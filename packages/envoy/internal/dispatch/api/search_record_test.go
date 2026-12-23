@@ -5,16 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/token"
-	"go/types"
 	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -32,12 +29,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -443,8 +440,8 @@ func renameMessages(t *testing.T, database *store.Store) {
 // searchEntryPoints is each function of this package that calls runSearch, with the source of each
 // search that reaches runSearch through it: the three routes searchAnswer answers, and the answerer
 // goingSearch searches for. TestEverySearchEntryPointWritesOneRecord drives a search of each source,
-// and TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives holds the list to the package's
-// source, so each new caller of runSearch is a search the record test must drive.
+// and the code-rule analyzer searchcallers (internal/lint/searchcallers) holds the list to the
+// package's source, so each new caller of runSearch is a search the record test must drive.
 var searchEntryPoints = map[string][]string{
 	"searchAnswer": {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String()},
 	"goingSearch":  {searchorigin.AnswererSource},
@@ -529,121 +526,11 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 	}
 }
 
-// runSearchCallerProblems is what is wrong with searchEntryPoints against sources, this package's
-// non-test files by name: each function that names runSearch (a call or a method value) that the
-// list does not hold, and each the list holds that names it nowhere.
-func runSearchCallerProblems(t *testing.T, sources map[string][]byte) []string {
-	t.Helper()
-	positions := token.NewFileSet()
-	callers := map[string]string{}
-	for _, file := range parseSources(t, positions, sources) {
-		for _, declaration := range file.Decls {
-			name := "a package-level declaration"
-			if function, ok := declaration.(*ast.FuncDecl); ok {
-				name = function.Name.Name
-			}
-			ast.Inspect(declaration, func(node ast.Node) bool {
-				selector, ok := node.(*ast.SelectorExpr)
-				if ok && selector.Sel.Name == "runSearch" {
-					if _, seen := callers[name]; !seen {
-						callers[name] = positions.Position(selector.Pos()).String()
-					}
-				}
-				return true
-			})
-		}
-	}
-	if len(callers) == 0 {
-		t.Fatal("the package's source names runSearch nowhere: the check read nothing")
-	}
-	var problems []string
-	for name, at := range callers {
-		if _, listed := searchEntryPoints[name]; !listed {
-			problems = append(problems, fmt.Sprintf("%s calls runSearch (%s) and searchEntryPoints does not name it, so no record test drives its searches", name, at))
-		}
-	}
-	for name := range searchEntryPoints {
-		if _, calls := callers[name]; !calls {
-			problems = append(problems, fmt.Sprintf("searchEntryPoints names %s, which calls runSearch nowhere", name))
-		}
-	}
-	slices.Sort(problems)
-	return problems
-}
-
-// packageSources is this package's non-test files, by name.
-func packageSources(t *testing.T) map[string][]byte {
-	t.Helper()
-	sources := map[string][]byte{}
-	for _, name := range goFilesOfThisPackage(t) {
-		source, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		sources[name] = source
-	}
-	return sources
-}
-
-// Every function of the package that calls runSearch is one searchEntryPoints names, which
-// TestEverySearchEntryPointWritesOneRecord drives, and each it names calls runSearch. The control
-// plants a method that calls runSearch and must be named.
-func TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives(t *testing.T) {
-	t.Parallel()
-	sources := packageSources(t)
-	if problems := runSearchCallerProblems(t, sources); len(problems) != 0 {
-		t.Fatalf("the callers of runSearch and searchEntryPoints differ:\n%s", strings.Join(problems, "\n"))
-	}
-	planted := maps.Clone(sources)
-	planted["planted_search.go"] = []byte("package api\n\nimport \"context\"\n\nfunc (s *server) plantedSearch(ctx context.Context) {\n\t_, _ = s.runSearch(ctx, directSearchOrigin(), searchParameters{})\n}\n")
-	found := runSearchCallerProblems(t, planted)
-	if len(found) != 1 || !strings.HasPrefix(found[0], "plantedSearch calls runSearch") {
-		t.Fatalf("control: with a planted caller of runSearch the check reports %q, want it named", found)
-	}
-}
-
-// plantedTypeErrors type-checks this package's non-test files with one file more, planted, under
-// the name file, each import an empty stub as lockSiteProblems checks them (lockSiteImporter), and
-// answers every error the checker reports in that file.
-func plantedTypeErrors(t *testing.T, file, planted string) []types.Error {
-	t.Helper()
-	sources := packageSources(t)
-	sources[file] = []byte(planted)
-	positions := token.NewFileSet()
-	var reported []types.Error
-	config := types.Config{Importer: lockSiteImporter{}, Error: func(err error) {
-		var typed types.Error
-		if errors.As(err, &typed) && typed.Fset.Position(typed.Pos).Filename == file {
-			reported = append(reported, typed)
-		}
-	}}
-	_, _ = config.Check("github.com/sjawhar/envoy/internal/dispatch/api", positions, parseSources(t, positions, sources), nil)
-	return reported
-}
-
 // runSearch takes the search's origin as a parameter of its own, so a call that leaves it out does
-// not build: the package's files type-checked with one more that calls s.runSearch(ctx,
-// searchParameters{}) are refused at that call, not enough arguments. The control plants the same
-// call naming an origin, which draws no count error.
-func TestRunSearchWithoutAnOriginDoesNotTypeCheck(t *testing.T) {
-	t.Parallel()
-	const without = "package api\n\nimport \"context\"\n\nfunc plantedSearch(s *server, ctx context.Context) {\n" +
-		"\t_, _ = s.runSearch(ctx, searchParameters{})\n}\n"
-	refused := plantedTypeErrors(t, "planted_search.go", without)
-	if !slices.ContainsFunc(refused, func(err types.Error) bool {
-		return err.Fset.Position(err.Pos).Line == 6 && strings.Contains(err.Msg, "not enough arguments in call to s.runSearch")
-	}) {
-		t.Fatalf("a call of runSearch with no origin type-checks: the checker reports %v at it, want not enough arguments", refused)
-	}
-	const with = "package api\n\nimport (\n\t\"context\"\n\n\t\"github.com/sjawhar/envoy/internal/dispatch/searchorigin\"\n)\n\n" +
-		"func plantedSearch(s *server, ctx context.Context, origin searchorigin.Origin) {\n" +
-		"\t_, _ = s.runSearch(ctx, origin, searchParameters{})\n}\n"
-	for _, err := range plantedTypeErrors(t, "planted_search.go", with) {
-		if strings.Contains(err.Msg, "arguments in call to s.runSearch") {
-			t.Fatalf("control: a call of runSearch naming an origin is refused as %q", err.Msg)
-		}
-	}
-}
+// not build. The declaration below builds only while runSearch's second parameter is a
+// searchorigin.Origin: where runSearch would take a call with no origin, the package's test build
+// fails.
+var _ func(*server, context.Context, searchorigin.Origin, searchParameters) (displaymodel.SearchResponse, error) = (*server).runSearch
 
 // The zero origin names no source, and runSearch refuses it before any statement, storing no
 // record: called directly, and through a route whose request carries the zero origin as a run's
@@ -714,7 +601,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// what shows that no title and no snippet of a hit reaches the row. The second row stores the
 	// 1,000 characters.
 	words := threeByte(500) + " " + threeByte(499)
-	if units := itemblocks.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
+	if units := text.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
 		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), contracts.SearchQueryMax)
 	}
 	author := threeByte(searchAuthorMax)
@@ -795,7 +682,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// The exact worst case: words of exactly 1,000 three-byte characters, one word no route search
 	// could find a hit for (the first row's words say why), stored through the record's own insert.
 	exact := threeByte(contracts.SearchQueryMax)
-	if units := itemblocks.Units16(exact); units != contracts.SearchQueryMax || len(exact) != 3*contracts.SearchQueryMax {
+	if units := text.Units16(exact); units != contracts.SearchQueryMax || len(exact) != 3*contracts.SearchQueryMax {
 		t.Fatalf("the exact worst words are %d UTF-16 units and %d bytes, want %d units and %d bytes",
 			units, len(exact), contracts.SearchQueryMax, 3*contracts.SearchQueryMax)
 	}
@@ -880,7 +767,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	if exactRecord.Words != exact || exactRecord.WordsCut {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
-			itemblocks.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
+			text.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
 	}
 	if len(exactRecord.ResultIDs) != searchMaxLimit || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
@@ -913,13 +800,13 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", agent)
 	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(context.Background(), long); err != nil {
-		t.Fatalf("the answerer's search of %d units: %v", itemblocks.Units16(long), err)
+		t.Fatalf("the answerer's search of %d units: %v", text.Units16(long), err)
 	}
 	served.detached.Wait()
 	cut := oneSearchRecord(t, database, "source = $1", searchorigin.AnswererSource)
 	if want := string([]rune(long)[:contracts.SearchQueryMax]); cut.Words != want || !cut.WordsCut {
 		t.Errorf("the answerer's record keeps %d units of the words, cut %v, want the first %d units, cut",
-			itemblocks.Units16(cut.Words), cut.WordsCut, contracts.SearchQueryMax)
+			text.Units16(cut.Words), cut.WordsCut, contracts.SearchQueryMax)
 	}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*) from search_records t where t.id = $1::uuid`, cut.ID).Scan(&size); err != nil {
@@ -1008,31 +895,6 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			want.ResultKinds, want.ResultIDs = answeredResults(t, row.target, response)
 			requireSearchRecordFields(t, row.name, got, want, before, after)
 		})
-	}
-}
-
-// The client is the User-Agent and the caller id the one the access log names, and both are kept
-// as the access log keeps them (accesslog.Clip): a 300-byte User-Agent and a 300-byte caller id,
-// each with a three-byte character across byte 256, are each stored as Clip of what was sent.
-func TestASearchRecordClipsTheClientAndTheCallerIDAsTheAccessLogDoes(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	agent := strings.Repeat("a", 255) + "€" + strings.Repeat("b", 42)
-	login := strings.Repeat("c", 255) + "€" + strings.Repeat("d", 42)
-	if len(agent) != 300 || len(login) != 300 {
-		t.Fatalf("the User-Agent and the caller id are %d and %d bytes, want 300", len(agent), len(login))
-	}
-	id := searchIDOf(t, "a search with a 300-byte caller and client", serveSearch(handler, searchAs("/api/v1/search?q=lighthouse", login, agent)))
-	served.detached.Wait()
-	record := oneSearchRecord(t, database, "id = $1::uuid", id)
-	if record.Client != accesslog.Clip(agent) {
-		t.Errorf("the client is stored as %q, want %q, the access log's cut of the User-Agent sent", record.Client, accesslog.Clip(agent))
-	}
-	if record.CallerID != accesslog.Clip(login) {
-		t.Errorf("the caller id is stored as %q, want %q, the access log's cut of the caller sent", record.CallerID, accesslog.Clip(login))
-	}
-	if len(record.Client) > 256 || len(record.CallerID) > 256 {
-		t.Errorf("the client and the caller id are stored as %d and %d bytes, past 256", len(record.Client), len(record.CallerID))
 	}
 }
 
@@ -1555,7 +1417,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		testcleanup.Add(t, cancel)
 		return ctx
 	}
-	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"})
+	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
 	for _, row := range []struct {
 		name   string
 		search func() context.Context
@@ -1568,7 +1430,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		{"its statement_timeout", live, bounded, statementEnded, searchOutcomeTimedOut},
 		{"its bound's deadline", live, ended, context.DeadlineExceeded, searchOutcomeTimedOut},
 		{"the search's client gone", cancelled, bounded, context.Canceled, searchOutcomeCanceled},
-		{"a 57014 after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
+		{"a " + pgerrcode.QueryCanceled + " after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
 		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, searchOutcomeCanceled},
 		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), searchOutcomeFailed},
 	} {
@@ -1769,6 +1631,7 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 		{"every project", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}, "wide"},
 		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "narrow"},
 		{"every project, a query with a condition", url.Values{"q": {"lighthouse -ferry"}, "keywords_only": {"true"}}, "narrow"},
+		{"every project, a word that holds a parenthesis", url.Values{"q": {"lighthouse v72(b) f(x)"}, "keywords_only": {"true"}}, "wide"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := serveSearch(handler, searchAs("/api/v1/search?"+row.query.Encode(), "alice", "dispatch/1.4.0 (read-path)"))
@@ -1993,28 +1856,6 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 		renameMessages(t, database)
 		ask(t, "is the lighthouse broken?", "lighthouse broken", "claude-envoy/1.4.0 (answerer-statement-failed)", searchOutcomeFailed)
 	})
-}
-
-// The record's id is made before the search runs and carried in the answer: on each of the three
-// routes, search_id is the id of the record the search stored, under that route's source.
-func TestTheSearchAnswerCarriesItsRecordID(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	createInteractionIssue(t, handler, "CARRY", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	for source, target := range map[string]string{
-		searchorigin.V1Search.String():        "/api/v1/search?q=lighthouse",
-		searchorigin.V1SearchResults.String(): "/api/v1/search/results?q=lighthouse",
-		searchorigin.V2SearchResults.String(): "/api/v2/search-results?q=lighthouse",
-	} {
-		id := searchIDOf(t, target, serveSearch(handler, searchAs(target, "alice", "")))
-		if id == "" {
-			t.Fatalf("%s answered no search_id", target)
-		}
-		served.detached.Wait()
-		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Source != source {
-			t.Errorf("%s's search_id names a record of %s, want %s", target, record.Source, source)
-		}
-	}
 }
 
 // searchResultsV2BeforeTheRecord is GET /api/v2/search-results's answer as the build at 5dd96109

@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -90,6 +92,24 @@ func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 	payload.Changed = changed
 	payload.Ancestors = ancestors
 	return payload, nil
+}
+
+func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after model.Issue, changed []string) (model.IssueEventPayload, error) {
+	edges, err := issueEdgeChanges(ctx, tx, before, after, slices.Contains(changed, "title"))
+	if err != nil {
+		return model.IssueEventPayload{}, err
+	}
+	return newIssueEventPayload(ctx, tx, after, edges, changed)
+}
+
+func (s *server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor model.Actor, payload model.IssueEventPayload, logins *events.Logins) (*model.Event, error) {
+	return s.queueLoggedEvent(ledger, issueOwner(payload.Key).event(kind, actor, payload), logins, "", "")
+}
+
+func (s *server) queueChildStatusEvent(ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
+	return s.queueEvent(ledger, issueOwner(*after.Parent).event("child.status", actor, map[string]any{
+		"child_key": after.Key, "from": previousStatus, "to": after.Status,
+	}))
 }
 
 // issueEdgeChanges names the issues whose reads an issue write moves through the issue's own

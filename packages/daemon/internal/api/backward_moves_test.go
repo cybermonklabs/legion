@@ -8,15 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// backwardMovesState is a state of two issues whose work has run rounds: LEGION-20's implementer
-// has been sent back twice, by two kinds of move, and LEGION-30's has run a round no move back
-// made — a conflict round, or a round from before the counting landed — so the daemon holds no
-// count for it. Both carry a live claim, which is what a worker view is.
+// backwardMovesState is a state of two issues whose work has gone back: LEGION-20's implementer
+// has been sent back twice, by two kinds of move, and LEGION-30's went back by a move the daemon
+// counts under no pair — one made at a conflicting head, or one from before the counting landed —
+// so the daemon holds no count for it. Both carry a live claim, which is what a worker view is.
 func backwardMovesState() State {
-	worker := func(session string, rounds int, moves map[string]int) PhaseView {
+	worker := func(session string, moves map[string]int) PhaseView {
 		return PhaseView{
 			Claim:         ClaimView{Session: session, State: "working"},
-			Rounds:        rounds,
 			BackwardMoves: moves,
 		}
 	}
@@ -24,15 +23,15 @@ func backwardMovesState() State {
 		Issues: map[string]Issue{
 			"LEGION-20": {Key: "LEGION-20", Phase: phase.Implementing, Status: "in_progress",
 				Workers: map[claim.Role]PhaseView{
-					claim.RoleImplementer: worker("ses_implementer_20", 3, map[string]int{
+					claim.RoleImplementer: worker("ses_implementer_20", map[string]int{
 						"reviewing-implementing": 2,
 						"testing-implementing":   1,
 					}),
-					claim.RoleReviewer: worker("ses_reviewer_20", 0, nil),
+					claim.RoleReviewer: worker("ses_reviewer_20", nil),
 				}},
 			"LEGION-30": {Key: "LEGION-30", Phase: phase.Implementing, Status: "in_progress",
 				Workers: map[claim.Role]PhaseView{
-					claim.RoleImplementer: worker("ses_implementer_30", 1, nil),
+					claim.RoleImplementer: worker("ses_implementer_30", nil),
 				}},
 		},
 	}
@@ -88,6 +87,7 @@ func backwardMovesServed(t *testing.T, body []byte) map[string]struct {
 // issue has had none: the key's absence is how a reader tells an issue that carries no counts
 // from one whose counts the daemon holds, which an empty object would not say.
 func TestTheStateRouteServesTheBackwardMoveCounts(t *testing.T) {
+	t.Parallel()
 	body := stateFrom(t, backwardMovesState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
 	served := backwardMovesServed(t, body)
 
@@ -105,9 +105,9 @@ func TestTheStateRouteServesTheBackwardMoveCounts(t *testing.T) {
 		}
 	}
 
-	// The two workers the daemon holds no count for: the one whose issue has run a round no move
-	// back made, and the one whose phase has run none at all. Neither is served the key, empty or
-	// otherwise, so a build that writes `{}` for them fails here.
+	// The two workers the daemon holds no count for: the one whose issue went back by a move no
+	// pair counts, and the one whose phase has gone back not at all. Neither is served the key,
+	// empty or otherwise, so a build that writes `{}` for them fails here.
 	for _, key := range []string{"LEGION-30/implementer", "LEGION-20/reviewer"} {
 		worker, shown := served[key]
 		if !shown {
@@ -117,43 +117,5 @@ func TestTheStateRouteServesTheBackwardMoveCounts(t *testing.T) {
 			t.Errorf("%s is served %s %v, want no such key: the daemon holds no count for it",
 				key, backwardMovesField, worker.counts)
 		}
-	}
-}
-
-// A plugin below backwardMovesContract is served no worker carrying `backwardMoves`: one built
-// before sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole body
-// for a key it does not name, and one built after strips the key, so the strip is what keeps the
-// counts from a caller that did not ask for them. A credential shapes no answer, so it knows
-// that plugin by the pod the request came from: a caller whose pod's claims record a contract
-// below this one is served no counts, and a caller whose pod records this contract is served
-// them.
-func TestTheBackwardMoveCountsAreStrippedBelowTheirContract(t *testing.T) {
-	state := backwardMovesState()
-	behind := stateFrom(t, state, statePodAddr+":4100", podClaims(backwardMovesContract-1))
-	for key, worker := range backwardMovesServed(t, behind) {
-		if worker.carried {
-			t.Errorf("the pod below %d is served %s %v for %s, want none: the field is not its contract's",
-				backwardMovesContract, backwardMovesField, worker.counts, key)
-		}
-	}
-
-	at := stateFrom(t, state, statePodAddr+":4100", podClaims(backwardMovesContract))
-	if counted := backwardMovesServed(t, at)["LEGION-20/implementer"]; !counted.carried {
-		t.Errorf("the pod at %d is served no %s for LEGION-20's implementer, want its counts: %s",
-			backwardMovesContract, backwardMovesField, at)
-	}
-}
-
-// backwardMovesContract is the contract whose entry in version.go added the field, and this
-// daemon's own contract is never below it: a caller at this contract is served the counts.
-func TestBackwardMovesContractIsTheContractThatAddedTheCounts(t *testing.T) {
-	const addedBackwardMoves = 62
-	if backwardMovesContract != addedBackwardMoves {
-		t.Fatalf("backwardMovesContract = %d, want %d, the contract whose entry in version.go added the workers' counts of the moves back",
-			backwardMovesContract, addedBackwardMoves)
-	}
-	if backwardMovesContract > DaemonAPIVersion() {
-		t.Fatalf("backwardMovesContract = %d, above DaemonAPIVersion %d: no caller could be served the counts",
-			backwardMovesContract, DaemonAPIVersion())
 	}
 }

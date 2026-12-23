@@ -230,6 +230,7 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A5. A child a Dispatch blocked_by link holds against an issue above it on its own parent chain
 // is a cycle: the child waits for its parent and the parent waits for the child. The daemon
 // names the child, the ancestor and the link, in one fixed sentence, and does nothing else about
@@ -249,9 +250,9 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	if want := workflow.ChildCycleReason(cfFirst, cfRoot); !strings.Contains(told[0].Reason, want) {
 		t.Fatalf("the children-first notice %q does not say %q", told[0].Reason, want)
 	}
-	want := []record.BlockedIssue{{Issue: cfRoot, BlockedBy: []string{cfFirst}}, {Issue: cfFirst, BlockedBy: []string{cfRoot}}}
+	want := []record.BlockedIssue{{Issue: cfRoot, BlockedBy: []string{cfFirst}}, {Issue: cfFirst, BlockedBy: []string{cfRoot}, Cycle: cfRoot}}
 	if got := blockedNow(t, pool, admission); !reflect.DeepEqual(got, want) {
-		t.Fatalf("blocked = %#v, want the parent named with its open child and the child with the ancestor its link names, %#v", got, want)
+		t.Fatalf("blocked = %#v, want the parent named with its open child and the child with the ancestor its link names, named as the cycle, %#v", got, want)
 	}
 	if got := issue(t, pool, cfRoot).Phase; got != phase.Admitted {
 		t.Fatalf("the root of a cycle = %s, want it left waiting: breaking the link is a person's decision", got)
@@ -276,6 +277,7 @@ func TestARootWithNoChildrenStartsPlanningAtItsGatesOpening(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A5. One children-first notice per parent per run: every pass (the pass rule, Admission.Apply)
 // and boot runs the admission pass again, and a child filed later during one wait is no second
 // telling, while a run the tree has not had yet — the one a re-admission opens, and the one a

@@ -84,6 +84,7 @@ func branchGitHub(t *testing.T, branch string, listed ...branchOpenPull) *handof
 // own; in each other row it applies the opened of the pull request onto the other base marked for
 // the completion, as the task's.
 func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name     string
 		key      string
@@ -135,8 +136,8 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 			}
 
 			implementer := newLiveClaim(t, h, tc.key, claim.RoleImplementer)
-			written := implementer.writeHandoff("implement", 1)
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
+			written := implementer.report("implement", 1)
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
 
 			applied := facts.recorded()
 			var opened []intake.PullRequestOpened
@@ -187,6 +188,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 // record holds the task's own open: #3955 stays out of the set, the per-issue read stops at the
 // task's own recorded open and never lists the branch, and no later event of #3955 finds a row.
 func TestTheImplementersCompletionRecordsEachOpenPullRequestOnItsBranch(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-276"
 	branch := claim.IssueBranch(key)
 	ciBase := branch + "-ci-base"
@@ -201,8 +203,8 @@ func TestTheImplementersCompletionRecordsEachOpenPullRequestOnItsBranch(t *testi
 	}
 
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-	written := implementer.writeHandoff("implement", 1)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
+	written := implementer.report("implement", 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
 
 	var set []record.PullRequest
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {

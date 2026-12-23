@@ -5,8 +5,6 @@ package daemon
 import (
 	"context"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,8 +21,9 @@ import (
 )
 
 // TestAFutureRoleCannotCompleteTheCurrentPhase drives both roles through their real Legion tool.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-completion.sh", "First-message completion proof", nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
 	issue := firstMessageIssue(t, r, "Completion proof", false)
@@ -36,19 +35,13 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	completion.serveGitHub()
 	r.githubAPI = completion.github.url
 	model := newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
-	models := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent", "models.yml")
-	body, err := os.ReadFile(models)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(string(body), r.standin.url) != 1 {
-		t.Fatalf("profile does not name the rig model once: %s", body)
-	}
-	writeProofFile(t, models, strings.Replace(string(body), r.standin.url, model.url, 1))
-	ownerCall := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change."}, true)
+	pointFirstMessageModel(t, r, model.url)
+	ownerCall := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
+		"report": completion.report("implement")}, true)
 	defer ownerCall.release()
 	message := "UNASSIGNED-COMPLETION-" + issue
-	testerCall := model.arm(message, map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass"}, true)
+	testerCall := model.arm(message, map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass",
+		"report": completion.report("test")}, true)
 	defer testerCall.release()
 	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
 	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Prove the first message."})
@@ -85,11 +78,15 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	if beforeFacts != 0 {
 		t.Fatalf("the fixture already has %d completion facts, want none", beforeFacts)
 	}
-	completion.writeRecord(future.Session, "test")
 	testerCall.release()
 	answer := testerCall.awaitResult(t, 3*time.Minute)
-	if !answer.isError || !strings.Contains(answer.text, "HANDOFF_NO_RUN") {
-		t.Fatalf("future tester's completion = error %t, %s; want HANDOFF_NO_RUN", answer.isError, answer.text)
+	// The daemon's record of the issue names no completionPhase for this tester's claim, which runs
+	// no run at the issue's generation, so the tester's own legion tool refuses its completion before
+	// it sends the completion request (completionPhaseOf, packages/pi-shared/src/handoff-record.ts);
+	// the daemon's HANDOFF_NO_RUN answers a caller that sends that request anyway.
+	if !answer.isError || !strings.Contains(answer.text, "names no completionPhase for this claim") {
+		t.Fatalf("future tester's completion = error %t, %s; want its legion tool's refusal of a record that names no completionPhase for its claim",
+			answer.isError, answer.text)
 	}
 	if got := r.issue(issue).Phase; got != phase.Implementing {
 		t.Fatalf("future tester advanced %s to %s", issue, got)
@@ -97,7 +94,6 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	if got := firstMessageCompletionFacts(t, r, issue); got != beforeFacts {
 		t.Fatalf("future tester changed completion facts from %d to %d; want no fact", beforeFacts, got)
 	}
-	completion.writeRecord(owner.Session, "implement")
 	ownerCall.release()
 	answer = ownerCall.awaitResult(t, 3*time.Minute)
 	if answer.isError {

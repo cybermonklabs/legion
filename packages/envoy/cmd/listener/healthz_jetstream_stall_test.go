@@ -27,30 +27,33 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// healthzWithin is a probe's own timeout that /healthz must answer a JetStream that stopped
-// answering inside: its healthzBudget (3 s) and a margin, well inside the JetStream MaxWait (10 s).
 const healthzWithin = 3500 * time.Millisecond
 
-// subjectStallRelay forwards NATS client connections to a server. Once stall names subject
-// prefixes, it drops each PUB or HPUB from the client whose subject starts with one, payload and
-// all, and forwards every other line: the server never sees those requests, so they get no
-// answer, while a core PING still gets its PONG. It is how JetStream alone stops answering.
-// stallFirst drops only the first few such requests and forwards the rest, which is how one
-// request is lost on a connection that stays up. swallowed holds the subject of each request it
-// dropped, in the order the client sent them.
 type subjectStallRelay struct {
 	listener net.Listener
 	target   string
 	relayed  string
 
 	swallowed testwait.Stream[string]
+	dropped   testwait.Stream[droppedRequest]
 
 	mu       sync.Mutex
 	prefixes []string
 	conns    []net.Conn
-	// limited is set by stallFirst, which drops only left more requests.
-	limited bool
-	left    int
+	limited  bool
+	left     int
+}
+
+type droppedRequest struct {
+	subject string
+	reply   string
+}
+
+func replyOf(fields []string) string {
+	if (strings.EqualFold(fields[0], "PUB") && len(fields) == 4) || (strings.EqualFold(fields[0], "HPUB") && len(fields) == 5) {
+		return fields[2]
+	}
+	return ""
 }
 
 func startSubjectStallRelay(t *testing.T, uri string) *subjectStallRelay {
@@ -114,6 +117,7 @@ func (r *subjectStallRelay) relay(client net.Conn) {
 			}
 			if r.stalls(fields[1]) {
 				r.swallowed.Add(fields[1])
+				r.dropped.Add(droppedRequest{subject: fields[1], reply: replyOf(fields)})
 				continue
 			}
 		}
@@ -138,7 +142,6 @@ func (r *subjectStallRelay) stalls(subject string) bool {
 	return true
 }
 
-// stall drops every request from here on whose subject starts with one of prefixes.
 func (r *subjectStallRelay) stall(prefixes ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -146,8 +149,6 @@ func (r *subjectStallRelay) stall(prefixes ...string) {
 	r.limited = false
 }
 
-// stallFirst drops the next n requests whose subject starts with one of prefixes, and forwards
-// every one after them.
 func (r *subjectStallRelay) stallFirst(n int, prefixes ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -165,19 +166,6 @@ func (r *subjectStallRelay) close() {
 	}
 }
 
-// /healthz flushes the connection first, a core PING, and then pings each cache's bucket and reads
-// the durable consumer's info, which are JetStream requests. nats.go's KV Status takes no context
-// and the info read waited out the JetStream MaxWait (10 s), so a JetStream that stops answering
-// while core NATS still does held /healthz past a probe's own timeout, and the container health
-// check (`curl -sf`) failed. Each must answer inside /healthz's 3 s budget instead, and still fail
-// that check: 503 unhealthy, naming the dependency and the context's deadline. The negative control
-// is /healthz on the same rig before the stall: 200 healthy.
-//
-// The budget is armed on the listener's clock, a fake here: the request starts, the budget is
-// armed, the relay swallows the request the stall holds, and /healthz has not answered; the fake
-// then moves to the request's arrival plus healthzBudget, and the 503 must come there. A budget
-// armed past that moment is still pending after the move, which fails the row naming the 503 that
-// did not come.
 func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.T) {
 	t.Parallel()
 	if healthzBudget >= healthzWithin {
@@ -186,9 +174,8 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 	for _, stall := range []struct {
 		name     string
 		prefixes []string
-		// request is the subject prefix of the request /healthz makes that the stall holds.
-		request string
-		want    string
+		request  string
+		want     string
 	}{
 		{"every JetStream request", []string{"$JS.", "$KV."}, "$JS.API.STREAM.INFO.", "interest KV unavailable: context deadline exceeded"},
 		{"the durable consumer's info read", []string{"$JS.API.CONSUMER.INFO."}, "$JS.API.CONSUMER.INFO.", "durable consumer unavailable: context deadline exceeded"},

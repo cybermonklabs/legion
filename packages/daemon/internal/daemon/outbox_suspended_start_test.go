@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -58,7 +59,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 			// The claim as the daemon holds it when the tree stopped and the re-admission comes:
 			// stopped where it stood, keeping its session and the unconfirmed task of the phase it
 			// was working.
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 				Role: claim.RoleImplementer, State: tc.state, Generation: 1, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
 				SuspendedBy: supervise.SuspendedByDaemon,
 				Pending:     &supervise.Delivery{ID: "outbox:17", Task: kept, Phase: issue.Phase, Generation: issue.Generation},
@@ -75,6 +76,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 					},
 				},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 			}
 
 			// The start as the re-admission writes it, with no slot for the issue: one row, which
@@ -87,7 +89,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the outbox while the issue holds no slot: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if got := machine.Claim(); got.State != tc.state || got.Pending == nil || got.Pending.ID != "outbox:17" {
 				t.Fatalf("the claim while the issue holds no slot = %+v, want it still %s holding the task it kept: bringing it back sends that task as soon as its agent is ready",
 					got, tc.state)
@@ -105,7 +107,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the start row: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			got := machine.Claim()
 			if got.State == tc.state {
 				t.Fatalf("the claim after the start row = %+v, want it brought back: the row that carries the task is the one that does it", got)

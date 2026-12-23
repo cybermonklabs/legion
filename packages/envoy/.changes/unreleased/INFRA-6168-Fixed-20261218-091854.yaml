@@ -1,22 +1,17 @@
 kind: Fixed
 body: |-
-  `GET /api/v1/references`, `GET /api/v2/references` and `GET /api/v2/reference-reads` of them no
-  longer tell a caller anything of a record in a project its credential cannot see. Before, only a
-  document and its blocks were hidden: a reference to an issue, a comment, a block of a comment or
-  any other record of such a project answered the record and its edges, and a read of a public
-  record listed an edge to or from such a record, with its words. Now such a reference is answered
-  `404` as a reference to a record no row holds, and such an edge is left out. An issue's
-  references read (`GET /api/v1/issues/{key}/references`, `GET /api/v2/issues/{key}/references`)
-  leaves out each link, backlink and member of such a project, with its name. The
-  `referenced_by_count` of an issue and of an ask that a read answers no longer counts such an edge.
-  A restricted member also sees no edge from or to a node of no project, such as a file of an
-  agent's conversation, in these lists and counts. The count of an ask in an
-  event's payload is the reader's own: the event feeds and the event log count it as the reader's
-  read of the ask does, and the live stream, which sends one payload to every subscriber, carries
-  no count. The lens read (`GET /api/v1/lenses`, `GET /api/v2/lenses`) of a node of such a project,
-  by `on` or `chain`, answers `404` as the read of a node no row holds. A write's event written
-  from this release on no longer names, in `references_changed`, a cited record of another
-  private project, nor, while a project is private, a file of an agent's conversation.
+  Generic reference reads report an unreadable record as missing. They and an issue's reference
+  lists omit links to and from unreadable projects and files, including items and blocks owned by
+  an agent conversation file. Issue and ask backlink counts check the source of each backlink
+  against the same file access rule, including citations from item blocks. A full member can
+  still see records of no project that do not belong to an unreadable file.
+
+  Request-specific event feeds and the event log compute ask backlink counts for the reader;
+  shared live and replay payloads omit the count. A new `references_changed` event can name
+  targets in the event's own project and public projects, not other private projects. It can
+  name projectless targets while all projects are public. This is a write-time filter, not a
+  per-subscriber read check. Lens reads by `on` or `chain` report nodes in unreadable projects
+  as missing.
 time: 2026-12-18T09:18:54Z
 custom:
     Issue: INFRA-6168

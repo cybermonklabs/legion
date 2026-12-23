@@ -6,7 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,8 +14,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // mintCall is one token a fakeMinter minted: the endpoint and user it was asked for.
@@ -80,7 +83,6 @@ func passwordRole(t *testing.T, password string) (role, adminURL, databaseURL st
 	adminExec(t, adminURL, "grant create on schema public to "+role)
 	parsed, err := url.Parse(adminURL)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database's URL does not parse")
 	}
 	parsed.User = url.User(role)
@@ -92,7 +94,6 @@ func endpointOf(t *testing.T, databaseURL string) string {
 	t.Helper()
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database's URL does not parse")
 	}
 	return net.JoinHostPort(parsed.Hostname(), cmp.Or(parsed.Port(), "5432"))
@@ -150,18 +151,8 @@ func TestOpenSignsEveryNewConnectionInWithAFreshlyMintedToken(t *testing.T) {
 	}
 }
 
-// TestMigrateLockWatchSignsInWithAFreshToken pins the lock watch's own connection to the pool's
-// sign-in. The watch dials while a migration waits for a lock, from the configuration of the
-// connection the migration runs on, which may have signed in up to the pool's connection lifetime
-// before, longer than an RDS token lasts. Here the role's password moves on after the migration's
-// connection signed in, as a token's expiry would: a watch that reused that connection's token is
-// refused and cannot say which lock the migration waited for, while one that mints its own names
-// the lock and its holder. The Store migrates under a 200 ms lock_timeout of its Locking, on the
-// real clock, so the row waits out none of production's 5 s, and the watch, which reads every 8 ms
-// (a 25th of the Timeout), still dials and reads within the wait; the error's Timeout says the
-// bound was the Store's.
 func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	role, adminURL, databaseURL := passwordRole(t, "fake-iam-token-1")
 
 	minter := &fakeMinter{token: "fake-iam-token-1"}
@@ -170,7 +161,9 @@ func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 		t.Fatalf("Open with the token minter: %v", err)
 	}
 	t.Cleanup(s.Pool.Close)
-	s.locking = pgmigrate.Locking{Timeout: 200 * time.Millisecond}
+	fake := clocktest.New(time.Unix(0, 0))
+	const retryBudget = time.Second
+	s.locking = pgmigrate.Locking{Timeout: 2 * time.Second, RetryBudget: retryBudget, Clock: fake}
 	if _, err := s.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
 		t.Fatalf("create the held table: %v", err)
 	}
@@ -194,25 +187,27 @@ func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 		t.Fatalf("the minter minted %d tokens before the migration, want 1: the migration must run on the connection that signed in with the token since rotated", got)
 	}
 
-	err = s.migrate(ctx, fstest.MapFS{
-		"migrations/0001_widen_held.up.sql": {Data: []byte("alter table guard_held add column wider integer")},
-	})
-	if err == nil {
-		t.Fatal("migrate applied a migration whose lock another transaction held")
-	}
-	t.Logf("migrate gave up: %v", err)
+	cut := fake.Now().Add(retryBudget)
+	done := make(chan error, 1)
+	go func() {
+		done <- s.migrate(ctx, fstest.MapFS{
+			"migrations/0001_widen_held.up.sql": {Data: []byte("alter table guard_held add column wider integer")},
+		})
+	}()
+	holderPID := holder.PgConn().PID()
+	awaitMigrationWait(t, ctx, held, done)
+	fake.AwaitArmedAt(t, "the lock watch's budget cut", cut)
+	fake.Set(cut)
+
+	err = testwait.Receive(t, "the watch to cancel the held migration", done)
 	var lockTimeout *pgmigrate.LockTimeoutError
-	switch {
-	case !errors.As(err, &lockTimeout):
-		t.Errorf("migrate gave up with %v; want a *pgmigrate.LockTimeoutError, Postgres cancelling it at the %s lock_timeout of the Store's Locking", err, s.locking.Timeout)
-	case lockTimeout.Timeout != s.locking.Timeout:
-		t.Errorf("migrate gave up under a lock_timeout of %s; want %s, the Timeout of the Store's Locking", lockTimeout.Timeout, s.locking.Timeout)
+	if !errors.As(err, &lockTimeout) || !lockTimeout.RunDeadline {
+		t.Fatalf("migrate = %v, want the lock watch's cancellation after the run's retry budget", err)
 	}
-	holderPID := strconv.FormatUint(uint64(holder.PgConn().PID()), 10)
-	for _, want := range []string{"AccessExclusiveLock", "guard_held", "pid " + holderPID} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("migrate error = %q, want it to name %q: the lock watch did not sign in", err, want)
-		}
+	wait := lockTimeout.Wait
+	if wait == nil || wait.Mode != "AccessExclusiveLock" || wait.Object != "guard_held" ||
+		!slices.ContainsFunc(wait.Holders, func(h pgmigrate.Session) bool { return h.PID == holderPID }) {
+		t.Errorf("watch read %+v, want the exclusive lock on guard_held held by backend %d", wait, holderPID)
 	}
 	if got := len(minter.minted()); got < 2 {
 		t.Errorf("the minter minted %d tokens, want the lock watch to have minted its own", got)

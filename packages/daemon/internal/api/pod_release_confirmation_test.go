@@ -1,14 +1,19 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -86,6 +91,62 @@ func confirmed(t *testing.T, recorder *httptest.ResponseRecorder) PodReleaseReco
 	return view
 }
 
+// readPreWarningPodReleaseRecords keeps the pre-warning CLI's success reader independent of the
+// live API structs. Its fields are the old PodReleaseRecordsView and nested views, and its decoder
+// is cmd/legion's decodeAnswer: DisallowUnknownFields remains enabled. It reads actual handler
+// bytes while ignoring the new response header, as a deployed client does.
+func readPreWarningPodReleaseRecords(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	type actor struct {
+		Kind    string `json:"kind"`
+		Session string `json:"session,omitempty"`
+	}
+	type notice struct {
+		OutboxID    int64      `json:"outboxId"`
+		Queued      bool       `json:"queued"`
+		Attempts    int        `json:"attempts"`
+		LastError   string     `json:"lastError,omitempty"`
+		NextAt      *time.Time `json:"nextAt,omitempty"`
+		Outcome     string     `json:"outcome,omitempty"`
+		DeliveredAt *time.Time `json:"deliveredAt,omitempty"`
+	}
+	type observation struct {
+		PodUID           string     `json:"podUid"`
+		Operation        string     `json:"operation"`
+		Evidence         []string   `json:"evidence"`
+		ObservedAt       time.Time  `json:"observedAt"`
+		LastReadAt       *time.Time `json:"lastReadAt,omitempty"`
+		LastEvidence     []string   `json:"lastEvidence,omitempty"`
+		ArchitectNotice  notice     `json:"architectNotice"`
+		ControllerNotice notice     `json:"controllerNotice"`
+	}
+	type confirmation struct {
+		ID          int64      `json:"id"`
+		PodUID      string     `json:"podUid"`
+		Caller      actor      `json:"caller"`
+		ConfirmedBy string     `json:"confirmedBy"`
+		Source      string     `json:"source,omitempty"`
+		Reason      string     `json:"reason"`
+		ConfirmedAt time.Time  `json:"confirmedAt"`
+		StartedRow  int64      `json:"startedRow"`
+		TurnStart   *time.Time `json:"turnStart,omitempty"`
+		UsedAt      *time.Time `json:"usedAt,omitempty"`
+		UsedAct     string     `json:"usedAct,omitempty"`
+	}
+	var records struct {
+		Observations  []observation  `json:"observations"`
+		Confirmations []confirmation `json:"confirmations"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&records); err != nil {
+		t.Fatalf("the pre-warning strict success reader rejected the handler's body %s: %v", response.Body, err)
+	}
+	if records.Observations == nil || len(records.Confirmations) != 1 || records.Confirmations[0].ID == 0 {
+		t.Fatalf("the pre-warning success reader decoded %+v, want observations and one saved confirmation", records)
+	}
+}
+
 // The controller and the operator each record a person's confirmation of the release of an issue
 // pod that no path can read, and no other caller does. A phase worker's grant and an architect's
 // are refused CONTROLLER_REQUIRED. The controller's request with no person or no reference is
@@ -101,6 +162,7 @@ func confirmed(t *testing.T, recorder *httptest.ResponseRecorder) PodReleaseReco
 // the operator's confirmation is a record of its own, which names `operator` as the person. None
 // stops a role.
 func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *testing.T) {
+	t.Parallel()
 	h := newPodReleaseHarness(t)
 	const issue = "LEGION-208"
 	at := time.Now().UTC().Truncate(time.Microsecond)
@@ -236,12 +298,261 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 	}
 }
 
+// stopRoleInPod records a pause of the harness's Dispatch project that stopped issue's
+// implementer in pod at at, as the stop transaction writes the row (store.RecordPauseStoppedTx),
+// and ends the pause a minute later, as a resume that found a role of the pod live leaves it.
+func stopRoleInPod(t *testing.T, h *harness, issue, pod string, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	var pause int64
+	if err := h.store.Pool().QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
+		values ($1, $2, 'operator', 'the model provider is down') returning id`, testDispatchProject, at).Scan(&pause); err != nil {
+		t.Fatalf("pause %s: %v", testDispatchProject, err)
+	}
+	token, err := claim.NewToken(testProject, issue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := store.RecordPauseStoppedTx(ctx, tx, store.Pause{ID: pause, Project: testDispatchProject},
+			store.PauseStopClaim{Claim: token, Issue: issue, Role: claim.RoleImplementer}, pod, at, false)
+		return err
+	}); err != nil {
+		t.Fatalf("record the pause's stop of %s in pod %s: %v", token, pod, err)
+	}
+	if _, err := h.store.Pool().Exec(ctx, `update project_pauses set ended_at = $2, ended_by_kind = 'operator', ended_by_session = ''
+		where id = $1`, pause, at.Add(time.Minute)); err != nil {
+		t.Fatalf("end pause %d: %v", pause, err)
+	}
+}
+
+// Both routes keep valid consent and warn without changing the records body. Each can be the
+// first writer or a repeat, including a repeat after a stop was recorded. Leaving the workflow
+// removes the warning without changing the original record.
+func TestPodReleaseConfirmationWarnsForPauseStoppedPodsWithoutChangingTheRecord(t *testing.T) {
+	t.Parallel()
+	for _, controllerFirst := range []bool{false, true} {
+		for _, stopAfterFirst := range []bool{false, true} {
+			name := "operator_first"
+			if controllerFirst {
+				name = "controller_first"
+			}
+			if stopAfterFirst {
+				name += "/stop_after_confirmation"
+			} else {
+				name += "/stop_before_confirmation"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h := newPodReleaseHarness(t)
+				const issue = "LEGION-208"
+				at := time.Now().UTC().Truncate(time.Microsecond)
+				seedTree(t, h, issue)
+				h.runtime.ScriptIssuePod(issue, "pod-a")
+				declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at)
+				grant := h.controllerSession()
+				post := func(controller bool) *httptest.ResponseRecorder {
+					if controller {
+						return h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
+							GrantID: grant, Issue: issue, PodUID: "pod-a", Reason: "The person lets the workspace go.",
+							ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7",
+						}, nil)
+					}
+					return h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute,
+						OperatorPodReleaseConfirmationRequest{Issue: issue, PodUID: "pod-a", Reason: "The operator lets the workspace go."})
+				}
+				if !stopAfterFirst {
+					stopRoleInPod(t, h, issue, "pod-a", at.Add(time.Minute))
+				}
+				requireWarning := func(response *httptest.ResponseRecorder) {
+					t.Helper()
+					warnings := response.Header().Values(PodReleaseWarningHeader)
+					if len(warnings) != 1 || warnings[0] == "" {
+						t.Fatalf("warning headers = %q, want exactly one nonempty warning", warnings)
+					}
+					warning := warnings[0]
+					// Go writes header bytes verbatim, but fetch decodes them as Latin-1.
+					// Printable ASCII keeps one line with the same text in both clients.
+					for i := range len(warning) {
+						if warning[i] < ' ' || warning[i] > '~' {
+							t.Fatalf("warning header byte %d = %#x, want printable ASCII on one line: %q", i, warning[i], warning)
+						}
+					}
+					for _, part := range []string{"pod-a", issue, "recorded pause stop", "workflow", "retro",
+						"Idle release", "update round", "launch", "cannot use this confirmation", "left-pod close",
+						"has left the workflow", "no retro holds the pod", "docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md",
+						"Carrying unpushed work out of an issue's pod"} {
+						if !strings.Contains(warning, part) {
+							t.Errorf("warning %q lacks the required restriction or remedy %q", warning, part)
+						}
+					}
+				}
+				var original PodReleaseConfirmationView
+				for i, controller := range []bool{controllerFirst, !controllerFirst, controllerFirst} {
+					if i == 1 && stopAfterFirst {
+						stopRoleInPod(t, h, issue, "pod-a", at.Add(time.Minute))
+					}
+					response := post(controller)
+					readPreWarningPodReleaseRecords(t, response)
+					view := confirmed(t, response)
+					if len(view.Confirmations) != 1 {
+						t.Fatalf("request %d answered %+v, want one confirmation", i, view.Confirmations)
+					}
+					if i == 0 {
+						original = view.Confirmations[0]
+						if original.ID == 0 || original.ConfirmedAt.IsZero() {
+							t.Fatalf("the first record = %+v, want a saved identity and time", original)
+						}
+					} else if !reflect.DeepEqual(view.Confirmations[0], original) {
+						t.Fatalf("request %d answered %+v, want the original record unchanged: %+v", i, view.Confirmations[0], original)
+					}
+					warnings := response.Header().Values(PodReleaseWarningHeader)
+					if i == 0 && stopAfterFirst {
+						if len(warnings) != 0 {
+							t.Fatalf("the confirmation before the stop has warnings %q, want none", warnings)
+						}
+					} else {
+						requireWarning(response)
+					}
+				}
+				warned := 3
+				recorded := 1
+				if stopAfterFirst {
+					warned, recorded = 2, 0
+				}
+				identity := []string{"would refuse a confirmation", "code=" + podPauseStopped, "issue=" + issue,
+					"pod=pod-a", "confirmation=" + strconv.FormatInt(original.ID, 10), "warning=", "docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md"}
+				if lines := h.serverLog.lines(identity...); len(lines) != warned {
+					t.Errorf("warning log lines = %q, want %d with the would-be code, issue, pod, confirmation and remedy", lines, warned)
+				}
+				if lines := h.serverLog.lines(append(identity, "recorded=true")...); len(lines) != recorded {
+					t.Errorf("new-record warning log lines = %q, want %d", lines, recorded)
+				}
+				if lines := h.serverLog.lines(append(identity, "recorded=false")...); len(lines) != warned-recorded {
+					t.Errorf("existing-record warning log lines = %q, want %d", lines, warned-recorded)
+				}
+				if _, err := h.store.Pool().Exec(context.Background(), `update issues set status = 'backlog' where key = $1`, issue); err != nil {
+					t.Fatalf("take %s out of the workflow: %v", issue, err)
+				}
+				response := post(!controllerFirst)
+				view := confirmed(t, response)
+				if len(response.Header().Values(PodReleaseWarningHeader)) != 0 || len(view.Confirmations) != 1 ||
+					!reflect.DeepEqual(view.Confirmations[0], original) {
+					t.Fatalf("the confirmation after leaving the workflow = %+v, headers %v; want the original record without a warning", view, response.Header())
+				}
+				if lines := h.serverLog.lines(identity...); len(lines) != warned {
+					t.Errorf("warning log lines after leaving the workflow = %q, want the same %d", lines, warned)
+				}
+				if _, err := h.store.Pool().Exec(context.Background(), `insert into run_retros
+					(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
+					values ($1, 1, $1, now() - interval '2 hours', now() - interval '1 hour',
+						now() - interval '1 hour', now() + interval '23 hours', 'legion-legion-legion-208-implementer')`, issue); err != nil {
+					t.Fatalf("open the retro that keeps the left pod live: %v", err)
+				}
+				for _, controller := range []bool{false, true} {
+					response := post(controller)
+					readPreWarningPodReleaseRecords(t, response)
+					view := confirmed(t, response)
+					requireWarning(response)
+					if len(view.Confirmations) != 1 || !reflect.DeepEqual(view.Confirmations[0], original) {
+						t.Fatalf("the confirmation while a retro holds the left pod = %+v; want the original record unchanged", view)
+					}
+				}
+				if lines := h.serverLog.lines(append(identity, "recorded=false")...); len(lines) != warned-recorded+2 {
+					t.Errorf("existing-record warning log lines after the retro holds the pod = %q, want %d", lines, warned-recorded+2)
+				}
+			})
+		}
+	}
+}
+
+// A stop that would warn never converts an invalid request to success. Both HTTP handlers keep
+// missing consent, the current-pod check, no-reader evidence, retained work and active-turn
+// refusals, and emit neither a warning header nor a would-be refusal log for them.
+func TestPodReleasePauseStopWarningsDoNotMaskConfirmationRefusals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{name: "missing_consent", status: http.StatusBadRequest, code: "MISSING_FIELD"},
+		{name: "wrong_pod", status: http.StatusConflict, code: podUIDMismatch},
+		{name: "no_observation", status: http.StatusConflict, code: podNotNoReader},
+		{name: "retained_work", status: http.StatusConflict, code: podNotNoReader},
+		{name: "active_turn", status: http.StatusConflict, code: podInTurn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newPodReleaseHarness(t)
+			const issue = "LEGION-208"
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			architect := treeArchitect(t, h)
+			machine, ok := h.supervisor.Machine(architect.token)
+			if !ok {
+				t.Fatalf("no machine for %s", architect.token)
+			}
+			if tc.name != "active_turn" {
+				if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: architect.token}); err != nil {
+					t.Fatalf("end the architect's turn: %v", err)
+				}
+			}
+			h.runtime.ScriptIssuePod(issue, "pod-a")
+			if tc.name != "no_observation" {
+				declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at)
+			}
+			stopRoleInPod(t, h, issue, "pod-a", at.Add(time.Minute))
+			switch tc.name {
+			case "wrong_pod":
+				h.runtime.ScriptIssuePod(issue, "pod-b")
+			case "retained_work":
+				declinePod(t, h, issue, "pod-a", pods.DeclineUnpushedWork, at.Add(2*time.Minute))
+				declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at.Add(3*time.Minute))
+			}
+			reason := "The person lets the workspace go."
+			if tc.name == "missing_consent" {
+				reason = " "
+			}
+			for _, operator := range []bool{false, true} {
+				route := "controller"
+				if operator {
+					route = "operator"
+				}
+				t.Run(route, func(t *testing.T) {
+					var response *httptest.ResponseRecorder
+					if operator {
+						response = h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute,
+							OperatorPodReleaseConfirmationRequest{Issue: issue, PodUID: "pod-a", Reason: reason})
+					} else {
+						response = h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
+							GrantID: h.controllerSession(), Issue: issue, PodUID: "pod-a", Reason: reason,
+							ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7",
+						}, nil)
+					}
+					refused(t, response, tc.status, tc.code)
+					if warnings := response.Header().Values(PodReleaseWarningHeader); len(warnings) != 0 {
+						t.Errorf("the refused request has warning headers %q, want none", warnings)
+					}
+					if lines := h.serverLog.lines("would refuse a confirmation", "code="+podPauseStopped); len(lines) != 0 {
+						t.Errorf("the refused request logged warning-success: %q", lines)
+					}
+					records, err := h.store.WorkspaceReleaseRecords(context.Background(), testProject, issue)
+					if err != nil || len(records.Confirmations) != 0 {
+						t.Fatalf("the records after refusal = %+v, %v; want no confirmation", records, err)
+					}
+				})
+			}
+		})
+	}
+}
+
 // The controller's confirmation answers the body the TypeScript client parses: it is written from
 // what the real route answers for a pod no path can read, read twice, so the observation carries
 // the later read too, and the contract's schema and the plugin's tool read the daemon's own bytes.
 // The ids and the moments the store chooses are pinned, so the golden changes only with the body's
 // shape.
 func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
+	t.Parallel()
 	h := newPodReleaseHarness(t)
 	const issue = "LEGION-208"
 	observed := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)

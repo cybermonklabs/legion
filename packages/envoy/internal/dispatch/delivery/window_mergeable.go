@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// writeWindowMergeableRead records only this read's answer. started is the database clock read
-// immediately before its GitHub query, never a row-wide update time. The caller holds the facts
-// row lock and has checked its event fence. No other production write changes mergeable_read_at.
 func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, base, answer string, started time.Time) error {
 	_, err := tx.Exec(ctx, `
 		update pull_request_window_facts
@@ -30,9 +25,6 @@ func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, numbe
 	return err
 }
 
-// windowMergeableReads is the global cap before any unbounded open-list/review work. Oldest
-// dedicated read times come first, so C stable stale candidates need at most ceil(C/20) successful
-// lease passes, due every WindowReconcileInterval. Wakes can finish the backlog sooner.
 const windowMergeableReads = 20
 
 type windowMergeableTarget struct {
@@ -48,6 +40,12 @@ type windowMergeableTarget struct {
 func (r *WindowReconcile) WithMergeableReadSince(since time.Time, liveWindow time.Duration) *WindowReconcile {
 	r.mergeableReadSince, r.mergeableLiveWindow = since, liveWindow
 	return r
+}
+
+func (r *WindowReconcile) readBoundedStaleMergeability(ctx context.Context, cost *windowPassCost) error {
+	repairCtx, cancel := r.clock.WithTimeout(ctx, windowMergeableTimeout)
+	defer cancel()
+	return r.readStaleMergeability(repairCtx, cost)
 }
 
 func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windowPassCost) error {
@@ -69,12 +67,17 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 		select f.repo, h.number, h.head_sha, h.base_ref
 		from pull_request_heads h
 		join pull_request_window_facts f on lower(f.repo) = lower(h.repo) and f.number = h.number
+		left join merge_window_mergeable_attempts a on a.repo = f.repo and a.number = f.number
+			and a.head_sha = f.head_sha
 		cross join cutoff
 		where cutoff.read_since is not null
 			and lower(h.repo) in (select lower(unnest($1::text[]))) and h.state = 'open'
 			and f.head_sha = h.head_sha
 			and (f.mergeable_read_at is null or f.mergeable_read_at < cutoff.read_since)
-		order by f.mergeable_read_at nulls first, f.repo, h.number limit $3`,
+		-- The stalest observation or repair attempt first, so an answer GitHub omitted waits
+		-- behind heads nobody tried since, and an ordinary head keeps its observation's place.
+		-- Every head row of one facts row shares its rank.
+		order by greatest(a.attempted_at, f.mergeable_read_at) nulls first, f.repo, h.number limit $3`,
 		r.repos, ownCutoff, windowMergeableReads+1, r.mergeableLiveWindow.Seconds())
 	if err != nil {
 		return err
@@ -90,11 +93,15 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 	r.mergeableMore = len(targets) > windowMergeableReads
 	targets = targets[:min(len(targets), windowMergeableReads)]
 	byRepo := make(map[string][]windowMergeableTarget)
+	var order []string
 	for _, target := range targets {
+		if _, seen := byRepo[target.repo]; !seen {
+			order = append(order, target.repo)
+		}
 		byRepo[target.repo] = append(byRepo[target.repo], target)
 	}
 	var errs []error
-	for _, full := range slices.Sorted(maps.Keys(byRepo)) {
+	for _, full := range order {
 		repo, err := settingRepo(full)
 		if err == nil {
 			err = r.readMergeableTargets(cost.requests.Observe(ctx, full), repo, byRepo[full], cost)
@@ -113,6 +120,21 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 }
 
 func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowRepo, targets []windowMergeableTarget, cost *windowPassCost) error {
+	numbers := make([]int, len(targets))
+	heads := make([]string, len(targets))
+	for i, target := range targets {
+		numbers[i], heads[i] = target.number, target.head
+	}
+	if _, err := r.pool.Exec(ctx, `
+		insert into merge_window_mergeable_attempts (repo, number, head_sha, attempted_at)
+		select distinct on (target.number) $1, target.number, target.head, clock_timestamp()
+		from unnest($2::integer[], $3::text[]) as target(number, head)
+		order by target.number
+		on conflict (repo, number) do update set head_sha = excluded.head_sha,
+			attempted_at = excluded.attempted_at`,
+		repo.full, numbers, heads); err != nil {
+		return fmt.Errorf("record mergeability attempts: %w", err)
+	}
 	vars := map[string]any{"owner": repo.owner, "name": repo.name}
 	var declared, fields strings.Builder
 	for i, target := range targets {
@@ -135,12 +157,10 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 	for i, target := range targets {
 		alias := "p" + strconv.Itoa(i)
 		p, present := data.Repository.Pulls[alias]
-		// Absence is no observation. An explicit null retains the UNKNOWN handling below.
 		if !present {
 			cost.missingPullAliases++
 			continue
 		}
-		// Nor is a pull request GitHub refused a part of; the others are read all the same.
 		if failure := data.Repository.failures[alias]; failure != nil {
 			failed = append(failed, fmt.Errorf("the mergeability read of #%d: %w", target.number, failure))
 			continue

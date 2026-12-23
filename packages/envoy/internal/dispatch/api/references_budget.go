@@ -7,12 +7,13 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // referencesClosureBound is the budget every statement of one GET of an issue's references shares
@@ -58,16 +59,24 @@ func (s *server) referencesClosureAllowance() time.Duration {
 // every other statement of the read does, so that pg_stat_activity names it as the read's.
 // TestTheIssueReferencesReadRunsWithJITOff holds the route's read to it on a session that starts
 // at jit = on.
-func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
+func (s *server) inClosureRead(ctx context.Context, who model.Actor, viewer model.Viewer, issueKey string) (refs.References, error) {
 	bound := s.referencesClosureAllowance()
 	started := s.clock().Now()
 	ctx, cancel := s.clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
 	var references refs.References
 	err := s.inJITOffRead(ctx, refs.ClosureTag, func(tx pgx.Tx) error {
-		var err error
-		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, issueKey, s.deps.Origins)
-		return err
+		q := closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}
+		closure, err := refs.Closure(ctx, q, who, issueKey, s.deps.Origins)
+		if err != nil {
+			return err
+		}
+		hiddenFiles, err := unreadClosureFiles(ctx, q, viewer, closure)
+		if err != nil {
+			return err
+		}
+		references = seenClosure(viewer, closure, hiddenFiles)
+		return nil
 	})
 	return references, err
 }
@@ -165,9 +174,6 @@ func setStatementBudget(ctx context.Context, tx pgx.Tx, left time.Duration) erro
 // statement at the statement_timeout its budget set (SQLSTATE 57014), the budget had less than a
 // millisecond left for the next statement (errClosureBudgetSpent), or the context expired first.
 func closureBoundHit(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errClosureBudgetSpent) {
-		return true
-	}
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && pgError.Code == "57014" // query_canceled
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errClosureBudgetSpent) ||
+		store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }

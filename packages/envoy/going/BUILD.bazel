@@ -13,10 +13,12 @@ go_library(
         "estimate.go",
         "events.go",
         "filter.go",
-        "reads.go",
+        "record.go",
         "search.go",
         "token.go",
+        "transform.go",
     ],
+    embedsrcs = ["decision_models.json"],
     importpath = "github.com/sjawhar/envoy/going",
     visibility = ["//visibility:public"],
     deps = [
@@ -29,20 +31,22 @@ go_library(
 
 go_test(
     name = "going_test",
+    size = "small",
     srcs = [
         "answer_check_test.go",
         "answer_steps_test.go",
         "answerer_test.go",
         "blocks_test.go",
+        "estimate_test.go",
         "events_test.go",
         "export_test.go",
         "filter_golden_test.go",
         "filter_test.go",
-        "reads_test.go",
-        "schema_test.go",
+        "search_test.go",
         "token_test.go",
+        "transform_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = ["testdata/filtered-answers.json"],
     embed = [":going"],
     deps = [
         "//packages/envoy/agentloop",
@@ -50,14 +54,15 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testwait",
     ],
 )
+
+exports_files(["decision_models.json"])
 
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data.
 # keep
 filegroup(
     name = "reads_proof_editor",
-    srcs = glob(["testdata/**"]),
+    srcs = ["testdata/filtered-answers.json"],
     visibility = ["//packages/proof-editor:__pkg__"],
 )

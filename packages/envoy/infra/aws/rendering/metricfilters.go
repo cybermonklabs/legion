@@ -5,9 +5,6 @@ import (
 	"unicode/utf8"
 )
 
-// The log metric filters both components register, and the alarms the listener pages with on its
-// filters' metrics.
-
 // MetricFilter is one log metric filter a component registers on its log group: the pattern of
 // the log lines it counts and the metric it counts them into. `envoy-infra render metric-filters
 // --json` prints a component's filters under these fields' JSON names.
@@ -18,13 +15,10 @@ type MetricFilter struct {
 	MetricNamespace string `json:"metricNamespace"`
 }
 
-// natsMetricFilters are the nats-server log lines a NatsService counts: each filter's name between
-// the prefix and -filter, its pattern and the metric it counts into.
 var natsMetricFilters = []struct{ name, pattern, metric string }{
 	{"route-disconnect", `"Router connection closed"`, "RouteDisconnections"},
 	{"slow-consumer", `"Slow Consumer Detected"`, "SlowConsumers"},
 	{"jetstream-error", `?"JetStream out of" ?"JetStream failed to store" ?"JetStream being DISABLED" ?"NO quorum, stalled"`, "JetStreamErrors"},
-	// nats-server's own log text for a refused credential and a denied subject.
 	{"auth-error", `?"authentication error" ?"Subscription Violation" ?"Publish Violation"`, "AuthErrors"},
 }
 
@@ -45,9 +39,9 @@ func NatsMetricFilters(prefix, namespace string) []MetricFilter {
 // LogSignal is one kind of listener log line that pages: its filters count the line's shapes into
 // one metric, and one alarm pages on that metric.
 type LogSignal struct {
-	alarm, metric string // the alarm is named after the component's name: <name>-<alarm>
+	alarm, metric string
 	filters       []struct{ name, pattern string }
-	description   string // the log group's name is written at %s
+	description   string
 }
 
 const (
@@ -74,11 +68,6 @@ const (
 // five of them hold one.
 var ListenerLogSignals = []LogSignal{
 	{
-		// A JetStream publish that did not complete: the delivery path's slog JSON line
-		// (cmd/listener/delivery.go) and a webhook handler's plain log line
-		// (internal/webhook/webhook.go, deliveryFailed). A GitHub delivery logs that line at its
-		// first failure in each listener task and `redelivery <delivery>: …` at each later one,
-		// whose third word no filter takes as a source.
 		alarm:  "publish-failure",
 		metric: "PublishFailures",
 		filters: []struct{ name, pattern string }{
@@ -94,16 +83,6 @@ var ListenerLogSignals = []LogSignal{
 			"`redelivery <delivery>: github publish failed` and not counted. Read %s for the nats error.",
 	},
 	{
-		// A delivery NATS can never take, answered 422 (internal/webhook/webhook.go's refusal
-		// branch), matching `refused*` where a failure says `failed`: `<source> publish refused`
-		// by its fields, and the CI record's refusals by one regular expression with a branch for
-		// each, each anchored on the line's date and time. The branches match the lines the
-		// listener logs, `github ci record refused` and `github ci suite record refused`, and
-		// `github ci head record refused`, which an older listener logged. CloudWatch's regular
-		// expressions have no parentheses, so the union repeats the anchor in each branch, and \s+
-		// splits the words on any run of whitespace, as a field pattern does. A GitHub delivery's
-		// refusals after its first in a listener task are logged `redelivery <delivery>: …`,
-		// which no filter matches.
 		alarm:  "webhook-refused",
 		metric: "WebhookRefusals",
 		filters: []struct{ name, pattern string }{
@@ -120,15 +99,10 @@ var ListenerLogSignals = []LogSignal{
 			"envelope past what NATS takes or a CI record past its bound needs a cap in legion's normalizer or " +
 			"a CI bound deployed within those hours, not larger NATS limits. `X-GitHub-Delivery is no GUID` " +
 			"means a signed body was replayed under a forged header: if the GitHub App's recent deliveries " +
-			"hold none at that time, rotate the webhook secret.",
+			"hold none at that time, rotate the webhook secret. A held CI refusal counts too; the refusal " +
+			"alone does not fail its delivery.",
 	},
 	{
-		// A rebuild of the listener's KV watches that has not succeeded within bus.RepairGrace of
-		// a NATS reconnect: the ERROR the bus logs through Go's default handler
-		// (internal/bus/recovery.go, reportHookFailure), so date, time and level anchor it. The
-		// WARN the same call writes below the grace, `envoy nats reconnect hook failed; it is
-		// retried`, is repaired by the next run and does not page, so the level and the plural
-		// `hooks` both keep it out.
 		alarm:  "reconnect-hooks-stalled",
 		metric: "ReconnectHooksStalled",
 		filters: []struct{ name, pattern string }{
@@ -147,9 +121,6 @@ var ListenerLogSignals = []LogSignal{
 			"`cutover marker read` with that bucket and key.",
 	},
 	{
-		// A start that dropped another deployment's overlapping stream subject: the WARN the bus
-		// logs through Go's default handler (internal/bus/stream.go), so date, time and level
-		// anchor it.
 		alarm:  "stream-subject-dropped",
 		metric: "StreamSubjectsDropped",
 		filters: []struct{ name, pattern string }{
@@ -162,8 +133,6 @@ var ListenerLogSignals = []LogSignal{
 			"reconcile the subject lists across the deployments.",
 	},
 	{
-		// A start that refused its durable consumer, or whose grant NATS refused a request of the
-		// durable, and exits (cmd/listener/main.go, durableRefused).
 		alarm:  "durable-refused",
 		metric: "DurableRefusals",
 		filters: []struct{ name, pattern string }{
@@ -179,8 +148,6 @@ var ListenerLogSignals = []LogSignal{
 			"durable's read, create or update, which the grant must allow.",
 	},
 	{
-		// A start that gave up binding its durable subscription and exits (cmd/listener/main.go,
-		// after cmd/listener/durable.go's deadline).
 		alarm:  "subscribe-exhausted",
 		metric: "SubscribesExhausted",
 		filters: []struct{ name, pattern string }{
@@ -195,18 +162,6 @@ var ListenerLogSignals = []LogSignal{
 			"error is JetStream failing the consumer lookup, create or update.",
 	},
 	{
-		// A copied KV bucket a listener found missing (cmd/listener/missing_buckets.go): the ERROR
-		// it logs at each check, every 30 s while the bucket stays missing, from the start's wait
-		// and from the self-health monitor alike, so the alarm stays raised until the bucket is back.
-		//
-		// The known-session bucket is the one a listener serves without, so the listener logs that
-		// bucket missing at WARN, once per start, and the alarm raises on that line too. Missing at
-		// the start, the line is the known-session store's own WARN at its open
-		// (internal/session/known_open.go), whose `error` says the bucket is missing; the same line
-		// for a grant that does not yet cover the bucket carries the server's refusal and raises
-		// nothing. Lost later, it is the listener's WARN `listener KV bucket is missing; the
-		// listener serves without it ...` (optionalBucketMissingLine). A line logged once keeps the
-		// alarm raised for its five-minute period only, and it clears while that bucket stays missing.
 		alarm:  "bucket-missing",
 		metric: "BucketsMissing",
 		filters: []struct{ name, pattern string }{

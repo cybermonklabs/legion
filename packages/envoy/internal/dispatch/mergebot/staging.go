@@ -36,7 +36,6 @@ type RunJob struct {
 type stagingLogState struct {
 	mu      sync.Mutex
 	refused map[string]time.Time
-	retry   map[string]uuid.UUID
 }
 
 func (b *Bot) logTokenRefusal(repo, permission string, err error) {
@@ -54,17 +53,33 @@ func (b *Bot) logTokenRefusal(repo, permission string, err error) {
 	b.stagingLogs.refused[key] = now
 	b.log().Warn("dispatch: merge bot: staging needs "+permission, "repo", repo, "error", err)
 }
-func (b *Bot) logRetryError(s Staging, err error) {
-	b.stagingLogs.mu.Lock()
-	defer b.stagingLogs.mu.Unlock()
-	if b.stagingLogs.retry == nil {
-		b.stagingLogs.retry = map[string]uuid.UUID{}
+
+// workflowDir is the directory GitHub refuses a push to change files in without workflows write.
+const workflowDir = ".github/workflows/"
+
+// membersChangeWorkflows reports whether a member's change leaves, adds or removes a file under
+// workflowDir, read from each member's changed files at its head (StagingGitHub.Changes) for each
+// decision: GitHub lists the files as a diff against the pull request's base, which can change
+// while the head does not. A list GitHub cut short, or that is not of the member's head, answers
+// true: no read decides it, and such a list can stay short for good (GitHub lists at most 3,000
+// files), so the write takes the workflows access, never the plain one. A read that fails is an
+// error, so the write waits for a later step's read.
+func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members []Member) (bool, error) {
+	if b.StagingGitHub == nil {
+		return false, errors.New("the bot reads no member's changed files")
 	}
-	if b.stagingLogs.retry[s.Repo] == s.ID {
-		return
+	inWorkflowDir := func(path string) bool { return strings.HasPrefix(path, workflowDir) }
+	for _, m := range members {
+		change, err := b.StagingGitHub.Changes(ctx, repo, m.Number, m.Head)
+		if err != nil {
+			return false, fmt.Errorf("read #%d's changed files: %w", m.Number, err)
+		}
+		if change.Truncated || slices.ContainsFunc(change.Files, inWorkflowDir) ||
+			slices.ContainsFunc(change.Added, inWorkflowDir) || slices.ContainsFunc(change.Removed, inWorkflowDir) {
+			return true, nil
+		}
 	}
-	b.stagingLogs.retry[s.Repo] = s.ID
-	b.log().Warn("dispatch: merge bot: retry record could not authorize a retry", "repo", s.Repo, "staging", s.ID, "error", err)
+	return false, nil
 }
 
 func (b *Bot) stageStep(ctx context.Context, repo string) {
@@ -135,12 +150,23 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
-	// skipHalf passes over a cooling half this step and consumes one that can no longer stage.
-	skipHalf := func(selected StagingSelection, split Staging, half []int) error {
+	// openDrops is drops less each whose member this step's reads show closed or merged.
+	openDrops := func(drops []StagingDrop) []StagingDrop {
+		facts := make([]StagingPullFact, 0, len(drops))
+		for _, d := range drops {
+			if fact, err := inspect(ctx, d.Member.Number); err == nil {
+				facts = append(facts, fact)
+			}
+		}
+		return OpenStagingDrops(drops, facts)
+	}
+	// skipHalf passes over a cooling half this step and consumes one that can no longer stage,
+	// with the drops its selections and reads made.
+	skipHalf := func(selected StagingSelection, split Staging, half []int, drops []StagingDrop) error {
 		if selected.CoolingDown {
 			return nil
 		}
-		_, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half)
+		_, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half, openDrops(drops))
 		return err
 	}
 	for range StagingTransitionsPerStep {
@@ -159,8 +185,11 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if !selected.Matched {
 			return false, nil
 		}
+		// Each drop of the half, from every selection and read below, goes to the transaction that
+		// consumes the half.
+		drops := selected.Drops
 		if hasHalf && len(selected.Members) == 0 {
-			if err := skipHalf(selected, split, half); err != nil {
+			if err := skipHalf(selected, split, half, drops); err != nil {
 				return false, err
 			}
 			continue
@@ -173,6 +202,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 					current, err := fresh(ctx, m.Number)
 					if err != nil || !current.Known || current.State.Closed || current.State.Merged || current.State.Head != m.Head {
 						readFailed = true
+						if drop, ok := freshHeadDrop(m, current, err); ok {
+							drops = append(drops, drop)
+						}
 						continue
 					}
 				}
@@ -182,13 +214,16 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			if err != nil {
 				return false, err
 			}
+			drops = append(drops, selected.Drops...)
 			if len(selected.Members) == 0 {
 				if !readFailed {
-					if err := skipHalf(selected, split, half); err != nil {
+					if err := skipHalf(selected, split, half, drops); err != nil {
 						return false, err
 					}
 					continue
 				}
+				// The latest group's own work is no consume: the half stays pending, and its
+				// drops are recorded only when a later step consumes it.
 				b.log().Warn("dispatch: merge bot: pending half has no current readable members; staging latest group", "repo", repo, "split", split.ID)
 				selected, err = ReadStagingSelection(ctx, b.Stagings, repo, group.Members, group)
 				if err != nil {
@@ -210,8 +245,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if found && (mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
-		if _, err := b.Tokens.ContentsWriteToken(ctx, repo); err != nil {
-			b.logTokenRefusal(repo, "Contents: write", err)
+		if _, ok := b.membersAccess(ctx, repo, members); !ok {
 			return false, nil
 		}
 		id, err := uuid.NewV7()
@@ -219,13 +253,16 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			return false, err
 		}
 		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode}
+		var halfDrops []StagingDrop
 		if hasHalf {
 			staging.HalfOf = split.ID
+			halfDrops = openDrops(drops)
 		}
-		return b.Stagings.StartStaging(ctx, staging)
+		return b.Stagings.StartStaging(ctx, staging, halfDrops)
 	}
 	return false, ErrStagingHalfSelectionBudget
 }
+
 func memberNumber(members []Member, number int) (Member, bool) {
 	for _, m := range members {
 		if m.Number == number {
@@ -238,15 +275,31 @@ func sameStagingMembers(a, b []Member) bool {
 	return slices.EqualFunc(a, b, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head })
 }
 
-// stagingRequest is s's build request under a fresh contents-write token, or
-// not ok after a logged token refusal or an unresolved lower-layer head.
-func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
-	token, err := b.Tokens.ContentsWriteToken(ctx, s.Repo)
+// membersAccess is the access a git write of members to repo takes, the workflows one where a
+// member changes a workflow file, or not ok after a logged refusal of a member's changed files or
+// of the access.
+func (b *Bot) membersAccess(ctx context.Context, repo string, members []Member) (StagingAccess, bool) {
+	workflows, err := b.membersChangeWorkflows(ctx, repo, members)
 	if err != nil {
-		b.logTokenRefusal(s.Repo, "Contents: write", err)
+		b.logTokenRefusal(repo, "its members' changed files", err)
+		return StagingAccess{}, false
+	}
+	access, err := b.Tokens.StagingAccess(ctx, repo, workflows)
+	if err != nil {
+		b.logTokenRefusal(repo, "Contents: write", err)
+		return StagingAccess{}, false
+	}
+	return access, true
+}
+
+// stagingRequest is s's build request under a fresh access (membersAccess), or not ok after a
+// logged refusal or an unresolved lower-layer head.
+func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
+	access, ok := b.membersAccess(ctx, s.Repo, s.Members)
+	if !ok {
 		return conflicts.StageRequest{}, false
 	}
-	req := conflicts.StageRequest{Repo: s.Repo, Token: token, Base: s.BaseSHA, Members: make([]conflicts.StageMember, 0, len(s.Members))}
+	req := conflicts.StageRequest{Repo: s.Repo, Token: access.Token, Proxy: access.Proxy, Base: s.BaseSHA, Members: make([]conflicts.StageMember, 0, len(s.Members))}
 	for _, m := range s.Members {
 		below := ""
 		if m.Lower != 0 {
@@ -323,9 +376,14 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return stagingCAS(b.Stagings.RecordStagingBuild(ctx, s.Repo, s.ID, answer.SHA, answer.Tree, answer.Commits))
 	}
 	if len(s.Pushes) == 0 {
-		return b.intendStagingPush(ctx, s, 0, 0, PushFirst, nil)
+		return b.intendStagingPush(ctx, s, 0, 0, PushFirst)
 	}
 	push := s.Pushes[len(s.Pushes)-1]
+	// An older executable may have started a keyed retry. Keep its journal, but never send
+	// or accept that push: the live bot no longer uses retry evidence to authorize landing.
+	if push.isKeyedRetry() {
+		return b.endStaging(ctx, s, push.N, push.Run, StagingRetryUnproven, nil, nil)
+	}
 	if push.SentAt.IsZero() {
 		req, ok := b.stagingRequest(ctx, s)
 		if !ok {
@@ -402,14 +460,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	// judgement cannot hold it past its 15-minute bound; the restarted run's end reads readiness.
 	// The jobs alone show it, so an unreadable run listing does not hold it.
 	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
-		if len(push.Retry) > 0 {
-			executed, readErr := b.StagingGitHub.ExecutedTargets(ctx, s.Repo, push.Run)
-			if readErr != nil {
-				b.log().Warn("dispatch: merge bot: read retry execution before recovery", "repo", s.Repo, "staging", s.ID, "run", push.Run, "error", readErr)
-			} else {
-				push.Retry = retryPasses(push.Retry, push.Run, executed)
-			}
-		}
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
 	if completionErr != nil || pushRun.ID == 0 {
@@ -470,51 +520,14 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 				break
 			}
 		}
-		if s.FirstFailure.Run == 0 {
-			started, err := b.StagingGitHub.AttemptStarted(ctx, s.Repo, push.Run, 1)
-			if err != nil {
-				return false, err
-			}
-			s.FirstFailure, err = b.Stagings.RecordFirstFailure(ctx, s.Repo, s.ID, push.Run, 1, started)
-			if err != nil {
-				return false, err
-			}
-		}
 	}
-	// Recovery changes the ref, not the evidence a previous retry still owes.
-	if len(push.Retry) > 0 {
-		executed, err := b.StagingGitHub.ExecutedTargets(ctx, s.Repo, push.Run)
-		if err != nil {
-			return false, err
-		}
-		push.Retry = retryPasses(push.Retry, push.Run, executed)
-		if unprovenRetryCache(s, push, executed) {
-			if state == RunRed {
-				record, _ := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
-				if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
-					return false, err
-				}
-			}
-			return b.endStaging(ctx, s, push.N, push.Run, StagingRetryUnproven, nil, nil)
-		}
-		var admitted bool
-		admitted, cause = admitRetry(s, push, state, cause, executed)
-		if admitted {
-			return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
-		}
-	} else if state == RunGreen {
+	if state == RunGreen {
 		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		return false, err
-	}
-	pairs, err := retryPairs(ctx, b.Flaky, s.Repo, cause, s.Retried, s.FirstFailure)
-	if err != nil {
-		b.logRetryError(s, err)
-	} else if len(pairs) > 0 {
-		return b.intendStagingPush(ctx, s, push.N, push.Run, PushRetry, pairs)
 	}
 	switch verdict {
 	case CauseLands:
@@ -536,7 +549,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		var left []StagingLeft
 		for _, number := range named {
 			if m, ok := memberNumber(s.Members, number); ok {
-				left = append(left, stagingLeft(s, m, LeftOwnFailure, push.Run, namingTest(cause, number)))
+				target := namingTarget(cause, number)
+				l := stagingLeft(s, m, LeftOwnFailure, push.Run, target.Label)
+				l.Log = target.Log
+				left = append(left, l)
 			}
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, left, nil)
@@ -611,8 +627,8 @@ func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
 func (b *Bot) endMode(s Staging) string {
 	return b.Modes.Of(s.Repo)
 }
-func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string, pairs []RetryPair) (bool, error) {
-	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1), Reason: reason, Retry: pairs}))
+func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string) (bool, error) {
+	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1), Reason: reason}))
 }
 func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, works []string, reason string) (bool, error) {
 	works = slices.Clone(works)
@@ -635,7 +651,7 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", ")), nil)
 	}
-	return b.intendStagingPush(ctx, s, push.N, push.Run, reason, push.Retry)
+	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)
@@ -684,13 +700,14 @@ func (b *Bot) finishStagings(ctx context.Context, repo string) error {
 			refs = append(refs, push.Ref)
 		}
 		if len(refs) > 0 {
-			token, err := b.Tokens.ContentsWriteToken(ctx, repo)
+			// A ref delete changes no workflow file, so it takes the plain access.
+			access, err := b.Tokens.StagingAccess(ctx, repo, false)
 			if err != nil {
 				b.logTokenRefusal(repo, "Contents: write", err)
 				pending = errors.Join(pending, err)
 				continue
 			}
-			if err := b.Builder.DeleteStagingRefs(ctx, conflicts.DeleteRefsRequest{Repo: repo, Token: token, Refs: refs}); err != nil {
+			if err := b.Builder.DeleteStagingRefs(ctx, conflicts.DeleteRefsRequest{Repo: repo, Token: access.Token, Proxy: access.Proxy, Refs: refs}); err != nil {
 				pending = errors.Join(pending, fmt.Errorf("delete refs of staging %s: %w", s.ID, err))
 				continue
 			}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -296,6 +297,7 @@ func openedWithVerdict(approved, current int) string {
 		"so the design you are working to is the approved one. A merge the closed gate held is released.", approved, current)
 }
 
+// If this test fails because it is brittle, delete it.
 // The workflow follows Dispatch's verdict on whether the approval of a gated document stands
 // (dispatch://INFRA-6065, R3 and R5), one subtest per W row of the plan's state table, beside W6b
 // (a review of the latest version while its digest is owed answers a wait once), W10c (a step
@@ -1538,8 +1540,10 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 	// applies any fact (record.ResetGatesAfterEarlierRelease), and tells nothing: the columns
 	// cannot show what the earlier release did, and the standing version mode reads is the one the
 	// earlier release left. The gate seed the reset queues then reads Dispatch, and its verdict
-	// tells the change from that standing, as any seed's verdict does. The earlier release's boot
-	// is a daemon_boot row with no row of design_gate_verdict_boots.
+	// tells the change from that standing, as any seed's verdict does. The reset answers the spec
+	// step's move from open to closed (record.GateReset.Moved), which the boot publishes after its
+	// boot event. The earlier release's boot is a daemon_boot row with no row of
+	// design_gate_verdict_boots.
 	t.Run("W29", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -1559,8 +1563,10 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("the boot's reset: %v", err)
 		}
-		if want := (record.GateReset{EarlierBoot: earlier, Rows: 1, Seeds: 1}); reset != want {
-			t.Fatalf("the reset answered %+v, want %+v: the spec row put in version mode, and its seed queued", reset, want)
+		want := record.GateReset{EarlierBoot: earlier, Rows: 1, Seeds: 1, Moved: []record.GatesMoved{{Issue: gatedRoot, Changes: []record.StateFieldChange{
+			{Field: record.StateFieldDesignGate, Step: string(record.DesignStepSpec), Old: json.RawMessage(`"open"`), New: json.RawMessage(`"closed"`)}}}}}
+		if !reflect.DeepEqual(reset, want) {
+			t.Fatalf("the reset answered %+v, want %+v: the spec row put in version mode, its move from open to closed, and its seed queued", reset, want)
 		}
 		// Version mode reads no approval of the latest version 5, so the row reads closed, and so
 		// does the standing it was last told, and the reset told nobody anything.

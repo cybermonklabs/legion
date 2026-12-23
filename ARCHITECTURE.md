@@ -49,8 +49,13 @@ Each package below belongs to one part or is shared by several; its line names t
 - `packages/daemon/ARCHITECTURE.md`: the Go daemon and the `legion` CLI.
   Each issue tree has a root architect and each child issue its own, and the daemon starts the phase workers.
   They run in tmux panes or in Agent Sandbox pods: one pod per issue, and the project's controller has its own.
+  Pure cores (`internal/core`) hold the rules they decide; they import only `internal/core`, read no clock or database and start no goroutine.
+  One runner (`internal/corerun`) applies each event of a core once and commits its state and effects in one transaction; it holds no core's rules.
+  The workflow core reaches the engine through its adapter's own `Engine` interface (`internal/corerun/workflowcore`), and the engine takes its door to the core as a constructor argument, so the engine imports no adapter.
+  The composed step (`internal/core/daemon`) holds the one obligation table every core opens, closes and withdraws through, and times every obligation's points and notices.
+  Those points run as `core_point` outbox rows on a lane of their own, on the core's clock, so no start or notice delays them.
 
-- `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image, with the Pulumi components that deploy them in its separate `infra/` module.
+- `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image, with the Pulumi components that deploy them in its separate `infra/` module and its pinned AWS provider build.
 
 - `packages/dispatch/ARCHITECTURE.md`: Dispatch's web app, in React, which the Dispatch server serves.
 
@@ -65,6 +70,8 @@ Each package below belongs to one part or is shared by several; its line names t
 - `packages/pi-envoy/ARCHITECTURE.md`: the Oh My Pi plugin every session loads, with the Envoy tools and the `dispatch` command.
 
 - `packages/pi-legion/ARCHITECTURE.md`: the Oh My Pi plugin a Legion pane loads beside pi-envoy, with the `legion` tool and the task agents workers run.
+
+- `packages/daemon/stockgit/ARCHITECTURE.md`: the public Go module by which Legion's `workspace-init --virtual` reads the git cache and sends it the pod's GitHub token.
 
 - `packages/pi-shared/ARCHITECTURE.md`: the private package both Oh My Pi plugins bundle, with the interface between them.
 
@@ -106,7 +113,7 @@ Each package below belongs to one part or is shared by several; its line names t
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra`.
 
-- Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes.md`).
+- Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
   A host runs one Envoy listener for its sessions (`packages/envoy/docs/architecture.md`); a pod reaches the listener at the deployment's `envoy_url`.
   The Dispatch server's processes share one Postgres database, and NATS JetStream hubs carry Envoy's streams.
 

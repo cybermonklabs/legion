@@ -8,7 +8,6 @@ import (
 // Option configures a Watcher.
 type Option func(*Watcher)
 
-// defaultRequestWait is the request wait of a watcher that WithRequestWait does not set.
 const defaultRequestWait = 10 * time.Second
 
 // WithLogger sets the logger the watcher writes its lines through: each read's warm-up, a first
@@ -138,6 +137,14 @@ func WithNow(now func() time.Time) Option {
 // AfterFunc.
 func WithScanIdleTimeout(idle time.Duration) Option {
 	return func(w *Watcher) { w.scanIdle = idle }
+}
+
+// WithRereadDelay sets how long the watcher waits before it reads its bucket again after a
+// timed-out scan, a re-read that failed to start, or a read whose stream could not be confirmed,
+// in place of rereadDelay (5 s): for a test whose watcher runs on the real clock and the real
+// AfterFunc. A re-read backoff (WithRereadBackoff) still waits by its own waits instead.
+func WithRereadDelay(delay time.Duration) Option {
+	return func(w *Watcher) { w.rereadWait = delay }
 }
 
 // WithStreamProbeInterval sets how often the watcher reads its bucket's stream to find a recreate

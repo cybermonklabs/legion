@@ -15,25 +15,14 @@ import (
 	"testing"
 )
 
-// guarded are the directories, from the module root, whose Go files register every cleanup through
-// Add: the Dispatch API's tests, the document service's tests and the helpers they share, the
-// broker and Google stand-ins among them. A cleanup registered there with t.Cleanup is held by
-// testing until the package's last parallel test ends, with all it captured. Each directory is read
-// with every directory below it.
 var guarded = []string{
 	"internal/ciphertoken/ciphertokentest",
 	"internal/dispatch/api",
 	"internal/dispatch/docs",
 	"internal/dispatch/store/storetest",
+	"internal/dispatch/xidwindowtest",
 }
 
-// The API and document tests and their helpers use no Cleanup method: they register a cleanup with
-// Add. The check reads their Go files as the parser does, test files and the helpers' other files
-// alike, and fails on every selector named Cleanup - a call, or a method value such as
-// `register := t.Cleanup` that a later call registers through - whatever it is taken from (a
-// *testing.T, a *testing.B, a testing.TB, a field holding one, or a type wrapping one). A comment
-// that says t.Cleanup in English is prose rather than an offence, and a type that defines a Cleanup
-// method of its own is no offence either.
 func TestTheAPIAndDocumentTestsRegisterEveryCleanupThroughAdd(t *testing.T) {
 	t.Parallel()
 	var offences []string
@@ -49,11 +38,6 @@ func TestTheAPIAndDocumentTestsRegisterEveryCleanupThroughAdd(t *testing.T) {
 	}
 }
 
-// The check finds a Cleanup call in a test file and in a helper's other file, a Cleanup method
-// value, one taken through a field, and a method value in a file that holds no Cleanup call at all
-// (value_test.go: a pre-filter that looked for "Cleanup(" would skip it), and leaves Add, a method
-// named Cleanup defined on a type, and the word in a comment alone. Without this, a check that read
-// nothing would pass.
 func TestTheCleanupCheckFindsWhatItLooksFor(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -91,9 +75,6 @@ func TestTheCleanupCheckFindsWhatItLooksFor(t *testing.T) {
 	}
 }
 
-// cleanupCalls names, as file:line and the selector, every selector named Cleanup in the Go files
-// under dir, written from root. A file whose bytes do not hold "Cleanup" is not parsed: an offence
-// is reported from a selector named Cleanup, copied from these same bytes.
 func cleanupCalls(t *testing.T, root, dir string) []string {
 	t.Helper()
 	var offences []string
@@ -136,7 +117,6 @@ func cleanupCalls(t *testing.T, root, dir string) []string {
 	if err != nil {
 		t.Fatalf("read %s: %v", dir, err)
 	}
-	// A directory moved or emptied would leave nothing to read, and the check would pass on it.
 	if read == 0 {
 		t.Fatalf("read no Go file under %s: the check has nothing to guard", dir)
 	}

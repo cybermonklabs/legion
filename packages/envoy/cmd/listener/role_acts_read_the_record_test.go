@@ -1,10 +1,3 @@
-// The acts of the role lane and its kept lane that turn on who holds a role - the role message's
-// resolution, the kept-role sweep's handover, the drain hold before each kept copy and the
-// handover's retry - each read the role's claim record from the role bucket, and none decides from
-// the registry's watched copy of that bucket. The tests here make the copy drift from the bucket
-// in the listener's own registry, in each direction a copy can drift, and require what the record
-// says; and they fail every read of the record and require each act to hold rather than forward.
-
 package main
 
 import (
@@ -29,17 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// driftRevision is the revision the two drift helpers write a role's entry at: past any revision a
-// test's role bucket reaches, so the copy's fence keeps every record the watcher delivers for that
-// role afterwards from undoing the drift (kvwatch.Copy), and the copy stays wrong for the rest of
-// the test, as a copy that missed a write or a delete stays wrong until a read of the bucket
-// repairs it.
 const driftRevision = uint64(1) << 62
 
-// roleClaimCopy reaches registry's copy of the role bucket - its unexported roleHolders, the
-// holdersMu that guards it and the roleWatcher whose epoch a write into it names - through the
-// reflection seam refuseRoleClaimView reaches the watcher field by, so a test makes the copy drift
-// from the bucket with no write the bucket sees.
 func roleClaimCopy(t *testing.T, registry *store.Registry) (*sync.RWMutex, *kvwatch.Copy[string], *kvwatch.Watcher) {
 	t.Helper()
 	fields := reflect.ValueOf(registry).Elem()
@@ -52,8 +36,6 @@ func roleClaimCopy(t *testing.T, registry *store.Registry) (*sync.RWMutex, *kvwa
 		field("roleWatcher").Elem().Interface().(*kvwatch.Watcher)
 }
 
-// dropRoleFromCopy takes role out of registry's copy of the role bucket while the bucket goes on
-// holding its claim, as a write or a delivery the copy missed leaves it: the lost direction.
 func dropRoleFromCopy(t *testing.T, registry *store.Registry, role string) {
 	t.Helper()
 	guard, roleCopy, watcher := roleClaimCopy(t, registry)
@@ -64,9 +46,6 @@ func dropRoleFromCopy(t *testing.T, registry *store.Registry, role string) {
 	}
 }
 
-// holdRoleInCopy makes registry's copy of the role bucket name holder for role whatever the bucket
-// holds - another session's claim, or none at all - as a write or a delete the copy missed leaves
-// it: the surplus direction.
 func holdRoleInCopy(t *testing.T, registry *store.Registry, role, holder string) {
 	t.Helper()
 	guard, roleCopy, watcher := roleClaimCopy(t, registry)
@@ -77,10 +56,6 @@ func holdRoleInCopy(t *testing.T, registry *store.Registry, role, holder string)
 	}
 }
 
-// requireDrift fails the test unless registry's copy of the role bucket names copyNames for role
-// while its claim record names storeNames (empty for none on either side): the drift a case is
-// about is in place before its act runs, so a case that passes does so against a copy that
-// disagrees with the record.
 func requireDrift(t *testing.T, registry *store.Registry, role, copyNames, storeNames string) {
 	t.Helper()
 	guard, roleCopy, _ := roleClaimCopy(t, registry)
@@ -97,16 +72,8 @@ func requireDrift(t *testing.T, registry *store.Registry, role, copyNames, store
 	}
 }
 
-// errRoleBucketReadFailed is what every read answers through the role bucket handle
-// failRoleClaimReads installs.
 var errRoleBucketReadFailed = errors.New("the role bucket's read did not answer")
 
-// failRoleClaimReads puts a bucketThatFails in front of registry's role bucket
-// (setRegistryRoleKV), each of its reads counted and answered errRoleBucketReadFailed, and returns
-// its count of reads, so a case shows its act made the read that failed. Every claim record the
-// registry reads through it fails, while the role claim watcher, which reads through a handle of
-// its own, goes on following the bucket, so the copy still names the holder an act would forward
-// to on its word.
 func failRoleClaimReads(t *testing.T, registry *store.Registry) *atomic.Int64 {
 	t.Helper()
 	reads := &atomic.Int64{}
@@ -118,13 +85,6 @@ func failRoleClaimReads(t *testing.T, registry *store.Registry) *atomic.Int64 {
 	return reads
 }
 
-// keptLaneHeadReads counts, from here on, the stored-message reads of role's kept lane made over
-// client's connection: the read of the lane each pass of a handover opens with, and the one the
-// sweep makes before it starts a handover (readKeptLaneHead), so a count above zero is a lane
-// that a handover or the sweep read. The count is exact for every read made before the call: the
-// reads come on a channel subscription, which the connection's reader fills as it reads each one,
-// so once a flush of that connection has returned, every read published on it before the flush
-// is on the channel, with no callback left to run.
 func keptLaneHeadReads(t *testing.T, client *bus.Client, role string) func() int64 {
 	t.Helper()
 	lane := fmt.Sprintf("%q", bus.KeptRoleSubject(role))
@@ -156,9 +116,6 @@ func keptLaneHeadReads(t *testing.T, client *bus.Client, role string) func() int
 	}
 }
 
-// unreadableLaneHead stores a drain cursor no read can decode on role's kept lane, so every
-// handover pass's lane-head read fails (readKeptLaneHead) and the handover's retry decides what
-// happens next.
 func unreadableLaneHead(t *testing.T, client *bus.Client, role string) {
 	t.Helper()
 	if _, err := client.PublishCursorAt(testwait.Context(t), bus.KeptRoleCursorSubject(role), []byte("{"), 0); err != nil {
@@ -166,26 +123,18 @@ func unreadableLaneHead(t *testing.T, client *bus.Client, role string) {
 	}
 }
 
-// logRecordsNamed is every JSON record in logs whose msg is name and whose role is role.
 func logRecordsNamed(logs, name, role string) []map[string]any {
 	return linesIn(logs, name, map[string]any{"role": role})
 }
 
-// liveRoleActEntry is the record every session here registers with: live and self-subscribed, so a
-// resolution of a role it holds forwards to it and a forward to it is refused by nothing.
 var liveRoleActEntry = session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}
 
-// roleActRig is one listener's delivery configuration over a harness, with every role forward
-// recorded rather than stored: the role lane's, a handover's and a walk's all reach forwards, so a
-// case reads which session each message reached.
 type roleActRig struct {
 	harness  listenerDeliveryHarness
 	cfg      listenerDeliveryHandlerConfig
 	forwards chan keptHandover
 }
 
-// newRoleActRig builds the rig over a harness whose session registry runs on a clock the rig holds
-// (heldSessionHarness), so a session a case registers live stays live however long the case takes.
 func newRoleActRig(t *testing.T) *roleActRig {
 	t.Helper()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -199,7 +148,6 @@ func newRoleActRig(t *testing.T) *roleActRig {
 	return rig
 }
 
-// register registers sessionID live.
 func (r *roleActRig) register(t *testing.T, sessionID string) {
 	t.Helper()
 	if err := r.harness.sessions.Put(sessionID, liveRoleActEntry); err != nil {
@@ -207,15 +155,11 @@ func (r *roleActRig) register(t *testing.T, sessionID string) {
 	}
 }
 
-// claim registers sessionID live and writes its claim of role to the bucket, which the copy then
-// names too.
 func (r *roleActRig) claim(t *testing.T, sessionID, role string) {
 	t.Helper()
 	claimRoleWith(t, r.harness, sessionID, role, liveRoleActEntry)
 }
 
-// deliver hands the role lane a message to role, as a core message, waits through the shared wait
-// for every forward it made to be reported and returns the message.
 func (r *roleActRig) deliver(t *testing.T, role, key string) contracts.Envelope {
 	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key)
@@ -224,8 +168,6 @@ func (r *roleActRig) deliver(t *testing.T, role, key string) contracts.Envelope 
 	return item
 }
 
-// keep stores a copy of a message to role on its kept lane, as the listener's give-up paths store
-// one (keepRoleMessage), with no handover behind it, and returns the message.
 func (r *roleActRig) keep(t *testing.T, role, key string) contracts.Envelope {
 	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key)
@@ -235,8 +177,6 @@ func (r *roleActRig) keep(t *testing.T, role, key string) contracts.Envelope {
 	return item
 }
 
-// walk reads role's kept lane head and walks it once for holder (walkKeptRole), as a handover's
-// pass that resolved holder does: the drain hold is read before each copy of that walk.
 func (r *roleActRig) walk(t *testing.T, role, holder string) (roleKeepDrainResult, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -245,17 +185,9 @@ func (r *roleActRig) walk(t *testing.T, role, holder string) (roleKeepDrainResul
 	if err != nil || !head.left {
 		t.Fatalf("read role %s's kept lane head: %+v, %v; want a copy left on it", role, head, err)
 	}
-	return walkKeptRole(ctx, r.cfg, lane, holder, liveRoleActEntry, head, time.Now)
+	return walkKeptRole(ctx, r.cfg, lane, holder, liveRoleActEntry, head, time.Now, reportsInline)
 }
 
-// handOver starts a handover of role's kept lane (drainKeptRole) on a copy of the rig's
-// configuration whose clock is clk, a fake the case moves: the handover's pauses and its reads'
-// bounds run on it (cfg.clock). Its window runs on clk too, and is two of the first pause a failed
-// read earns (roleKeepDrainRetryPause): it holds a first read, the pause after it and the read
-// behind that pause, and ends before anything that second read arms on clk, its claim read's
-// bound and the pause after it. handOver returns what the handover did first (endedOrPaused) - it
-// returned, having armed no pause, or it armed that first pause and waits in it - and the channel
-// its error comes on once a handover found paused has returned.
 func (r *roleActRig) handOver(t *testing.T, role string, clk *clocktest.Fake) (handoverEnd, <-chan error) {
 	t.Helper()
 	cfg := r.cfg
@@ -266,8 +198,6 @@ func (r *roleActRig) handOver(t *testing.T, role string, clk *clocktest.Fake) (h
 	return endedOrPaused(t, clk, roleKeepDrainRetryPause, ended), ended
 }
 
-// awaitForward waits through the shared wait for the next forward and fails unless it is item's,
-// to holder.
 func (r *roleActRig) awaitForward(t *testing.T, holder string, item contracts.Envelope) {
 	t.Helper()
 	forwarded := testwait.Receive(t, fmt.Sprintf("event %s's forward to %s", item.EventID, holder), r.forwards)
@@ -277,14 +207,6 @@ func (r *roleActRig) awaitForward(t *testing.T, holder string, item contracts.En
 	}
 }
 
-// requireNoForward fails when any forward has been made, or is still to come from a handover of
-// role under way. Every forward the rig records is made by the role lane, whose forwards deliver
-// has waited for; by an act the case called and that has returned (a walk, a handover, a sweep
-// pass, which waits for the handovers it started); or by a handover a keep started in a goroutine
-// of its own (keepForNextHolder, startHandover), counted on the listener's guards before the
-// keep's caller returned. So once no handover of role is under way on the listener
-// (awaitKeptHandoversIdle), every forward that will come has come, and the forwards are read with
-// no window.
 func (r *roleActRig) requireNoForward(t *testing.T, role string) {
 	t.Helper()
 	awaitKeptHandoversIdle(t, &r.cfg, role)
@@ -295,13 +217,6 @@ func (r *roleActRig) requireNoForward(t *testing.T, role string) {
 	}
 }
 
-// Every act that turns on who holds a role reads that role's claim record, in both directions the
-// copy can be wrong in: a surplus copy names a session the record does not (the record names
-// another session or none), and a lost copy lacks a claim the record gives a session. Each act is
-// required to do what the record says: the role message, the kept-role sweep, the drain hold and
-// the handover's retry. The handover's pauses run on a fake clock the case moves (handOver), so a
-// handover that retries is one that armed its pause there. The test logs the cases it ran and
-// their count.
 func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 	t.Parallel()
 	const (
@@ -312,14 +227,11 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 		casesMu sync.Mutex
 		cases   []string
 	)
-	// The cases run beside each other once this function has returned, so the line the test ends
-	// with is written once every one of them has ended.
 	t.Cleanup(func() {
 		casesMu.Lock()
 		defer casesMu.Unlock()
 		t.Logf("%d cases, each act run on a copy that disagrees with the claim record: %s", len(cases), strings.Join(cases, "; "))
 	})
-	// leaf records the case it is called from, for the line the test ends with.
 	leaf := func(t *testing.T) {
 		name := strings.TrimPrefix(t.Name(), "TestEachActReadsTheRecordInBothDirections/")
 		casesMu.Lock()
@@ -330,37 +242,24 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 
 	t.Run("role message", func(t *testing.T) {
 		t.Parallel()
-		// The copy names the session for a role whose record names another session, or none:
-		// the message goes where the record says - to that other session, or onto the kept lane
-		// for the role's next holder - and never to the session the copy names.
 		t.Run("surplus", func(t *testing.T) {
 			t.Parallel()
-			for name, storeHolder := range map[string]string{"another session": other, "no claim": ""} {
-				t.Run(name, func(t *testing.T) {
-					t.Parallel()
-					leaf(t)
-					const role = "act-message-surplus"
-					rig := newRoleActRig(t)
-					rig.register(t, holder)
-					if storeHolder != "" {
-						rig.claim(t, storeHolder, role)
-					}
-					holdRoleInCopy(t, rig.harness.registry, role, holder)
-					requireDrift(t, rig.harness.registry, role, holder, storeHolder)
+			t.Run("another session", func(t *testing.T) {
+				t.Parallel()
+				leaf(t)
+				const role = "act-message-surplus"
+				rig := newRoleActRig(t)
+				rig.register(t, holder)
+				rig.claim(t, other, role)
+				holdRoleInCopy(t, rig.harness.registry, role, holder)
+				requireDrift(t, rig.harness.registry, role, holder, other)
 
-					item := rig.deliver(t, role, "act-message-surplus")
+				item := rig.deliver(t, role, "act-message-surplus")
 
-					if storeHolder != "" {
-						rig.awaitForward(t, storeHolder, item)
-					} else {
-						waitForKeptRoleMessage(t, rig.harness.client, role, item.EventID)
-					}
-					rig.requireNoForward(t, role)
-				})
-			}
+				rig.awaitForward(t, other, item)
+				rig.requireNoForward(t, role)
+			})
 		})
-		// The record gives the session the role and the copy lost it: the session gets the
-		// message, and nothing is kept for a next holder.
 		t.Run("lost", func(t *testing.T) {
 			t.Parallel()
 			leaf(t)
@@ -379,11 +278,6 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 
 	t.Run("kept-role sweep", func(t *testing.T) {
 		t.Parallel()
-		// The copy names a live session for a role whose lane holds a copy and which no record
-		// claims: the sweep hands the lane over, as it hands over every lane, and the handover's
-		// resolution reads the record, finds no claim, and forwards nothing. The role's wake
-		// report, which the sweep raises again only after a handover that resolved no live
-		// holder, says which the resolution read.
 		t.Run("surplus", func(t *testing.T) {
 			t.Parallel()
 			leaf(t)
@@ -406,8 +300,6 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 					len(wakes), role, rig.harness.logs.String())
 			}
 		})
-		// The record gives a live session the role and the copy lost it: the sweep hands the
-		// lane over, and the copy on it reaches that session.
 		t.Run("lost", func(t *testing.T) {
 			t.Parallel()
 			leaf(t)
@@ -422,9 +314,6 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 			sweepOnce(testwait.Context(t), rig.cfg)
 
 			rig.awaitForward(t, holder, item)
-			// The same counter the surplus case requires a read on counts the reads this sweep,
-			// which handed the lane over, made of it: the pass is over (sweepOnce), so its reads
-			// are all counted, and none is a counter that counts nothing.
 			if got := reads(); got == 0 {
 				t.Fatalf("the sweep that handed role %s's copy over read its kept lane %d times, as the counter counts it; want its reads counted", role, got)
 			}
@@ -433,8 +322,6 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 
 	t.Run("drain hold", func(t *testing.T) {
 		t.Parallel()
-		// The copy names the walk's holder for a role no record claims: the walk ends before its
-		// first copy, as a walk whose holder moved, and forwards nothing.
 		t.Run("surplus", func(t *testing.T) {
 			t.Parallel()
 			leaf(t)
@@ -453,8 +340,6 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 			}
 			rig.requireNoForward(t, role)
 		})
-		// The record names the walk's holder and the copy names another session: the walk goes
-		// on and forwards the copy to its holder.
 		t.Run("lost", func(t *testing.T) {
 			t.Parallel()
 			leaf(t)
@@ -478,9 +363,6 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 
 	t.Run("handover retry", func(t *testing.T) {
 		t.Parallel()
-		// The lane-head read fails and the copy names a session for a role no record claims: the
-		// handover ends at its first read, reporting nothing and arming no pause, as it does for a
-		// role nobody holds.
 		t.Run("surplus", func(t *testing.T) {
 			t.Parallel()
 			leaf(t)
@@ -500,10 +382,6 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 			}
 			rig.requireNoForward(t, role)
 		})
-		// The lane-head read fails and the record names the session the copy lost: the handover
-		// waits the read out and reads the lane again, and reports the read it was retrying. It
-		// waits on its own clock, which the case moves past the pause once the handover has armed
-		// it, and its window, on that clock too, ends inside what follows the second read.
 		t.Run("lost", func(t *testing.T) {
 			t.Parallel()
 			leaf(t)
@@ -535,14 +413,6 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 	})
 }
 
-// No act forwards on a claim record it could not read. Every read of the role bucket's records
-// fails, while the copy, which the watcher still follows, names the role's live holder: a role
-// message is kept on the role's kept lane and reaches nobody, and a kept copy reaches nobody
-// through the drain hold, the handover or the sweep. A registration whose renewal cannot read the
-// claim is answered 200 all the same, and its WARN names the role. The control runs the same
-// drives with the reads answering: the message and each kept copy reach the holder, and the
-// registration renews the claim with no WARN. The handover's pauses run on a fake clock
-// (handOver), so a handover that would read again is one that armed its pause there.
 func TestTheActHoldsOnAFailedRead(t *testing.T) {
 	t.Parallel()
 	const holder = "ses_act_held"
@@ -652,8 +522,6 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 							role, roleKeepDrainRetryPause, end.paused, failed.Load(), end.err, end.armed)
 					}
 					rig.requireNoForward(t, role)
-					// Nothing reported is not nothing said: the handover says at WARN that it left the
-					// lane to the role's next claim, naming the resolution that failed.
 					requireLeftLines(t, rig.harness.logs.String(), role, 1, map[string]any{
 						"read":              "listener kept role message could not resolve the role's holder",
 						"bound":             float64(roleKeepHolderWindow),
@@ -734,11 +602,6 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 	}
 }
 
-// A copy that kept a claim the store dropped gives that claim's session no role delivery. The
-// role's claim record is deleted from the bucket behind the listener's copy, as another
-// listener's release or the role claim reaper deletes it, and the copy goes on naming the live
-// session that held it. The first role message after it does not reach that session: the role is
-// unclaimed, so the message is kept for its next holder.
 func TestARoleCopySurplusClaimGetsNoRoleDelivery(t *testing.T) {
 	t.Parallel()
 	const (

@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { AuthenticatedUser } from "../../api/types";
+import { useColumnSide } from "../../hooks/useColumnEdges";
 import {
   iconRailAccentBg,
   iconRailActive,
@@ -39,11 +40,16 @@ export function IconRail({
   project: string | undefined;
   user: AuthenticatedUser;
 }): ReactNode {
+  // A panel over the window's left side, which `<main>` pads for: the page's region starts at its
+  // edge, so a float kept from the region's edges stays off the rail (`useColumnSide`).
+  const rail = useRef<HTMLElement>(null);
+  useColumnSide(rail, true);
   return (
     <nav
       aria-label="App"
       className={`fixed inset-y-0 left-0 z-10 flex w-14 flex-col overflow-y-auto py-2.5 ${iconRailBg} ${iconRailText}`}
       data-testid="icon-rail"
+      ref={rail}
     >
       <Link
         aria-label="Dispatch"
@@ -60,7 +66,6 @@ export function IconRail({
       <RailLink icon={AGENTS_ICON} label="Agents" to="/agents" />
       <RailLink icon={PRIORITIES_ICON} label="Priorities" to={PRIORITIES_PATH} />
       <RailLink icon={DELIVERY_ICON} label="Delivery" to="/delivery" />
-      <RailLink icon={PIPELINE_ICON} label="Pipeline" to="/pipeline" />
       {/* The issue's own project, marked as where the reader is by the accent rule at its edge
           as well as its colour. */}
       {project === undefined ? null : (
@@ -153,13 +158,6 @@ const DELIVERY_ICON = icon(
   <>
     <path d="M3 15l4-5 3 3 4-6 3 4" />
     <path d="M3 17h14" />
-  </>
-);
-const PIPELINE_ICON = icon(
-  <>
-    <rect height="12" rx="1" width="4" x="3" y="4" />
-    <rect height="8" rx="1" width="4" x="8" y="4" />
-    <rect height="5" rx="1" width="4" x="13" y="4" />
   </>
 );
 const PROJECT_ICON = icon(<path d="M3 6h5l1.5 2H17v8H3z" />);

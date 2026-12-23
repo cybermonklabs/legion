@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -19,51 +20,39 @@ const BodyBudgetEnvVar = "ENVOY_WEBHOOK_BODY_BUDGET"
 // MergeWindowAppEnvVar names the merge window's App (GitHubWebhook.MergeWindowAppID).
 const MergeWindowAppEnvVar = "ENVOY_MERGE_WINDOW_APP_ID"
 
+// MergeBotAppEnvVar names the merge bot's App (GitHubWebhook.MergeBotAppID).
+const MergeBotAppEnvVar = "ENVOY_MERGE_BOT_APP_ID"
+
 // CILaneEnvVar turns the GitHub route's CI lane on (GitHubWebhook.CILane).
 const CILaneEnvVar = "ENVOY_CI_LANE"
+
+// CICopiesEnvVar turns on the GitHub route's copies of CI deliveries on GitHub's lane
+// (GitHubWebhook.CICopies).
+const CICopiesEnvVar = "ENVOY_GITHUB_CI_COPIES"
+
+// BodiesEnvVar turns on GitHub's body on each non-CI envelope the GitHub route publishes
+// (GitHubWebhook.Bodies).
+const BodiesEnvVar = "ENVOY_GITHUB_BODIES"
 
 // WebhookConfig holds parsed configuration for enabled webhook providers.
 // Nil pointer = provider not enabled.
 type WebhookConfig struct {
-	GitHub *GitHubWebhook
-	Slack  *SlackWebhook
-	// BodyBudget is the bytes of webhook body the listener holds at once across every route
-	// (BodyBudget), from BodyBudgetEnvVar: a positive whole number of bytes, DefaultBodyBudget
-	// when unset or blank.
+	GitHub     *GitHubWebhook
+	Slack      *SlackWebhook
 	BodyBudget int64
 }
 
 // GitHubWebhook holds GitHub-specific webhook configuration.
 type GitHubWebhook struct {
-	Secret         string
-	MentionTrigger string
-	// VerdictAppID is the verdict App's id, trimmed, from ENVOY_VERDICT_APP_ID or, while that is
-	// unset or blank, its former name ENVOY_REVIEWER_APP_ID (envconf.Renamed): a `tester` or
-	// `architect` run counts only from that App (contracts.ReviewerVerdictDecision), and its own
-	// check suites are left out of the CI record. It is never empty: the github provider refuses a
-	// start that sets neither.
-	VerdictAppID string
-	// MergeWindowAppID is the merge window's App id, trimmed, from ENVOY_MERGE_WINDOW_APP_ID: the
-	// App that posts the `merge-window` check run, Dispatch's own App. Such a run of that App, when
-	// the listener writes it first, is marked the merge window's own in the CI record
-	// (cistore.WithMergeWindowApp), and while a head's settlement waits on its verify answer it
-	// takes no claim away. Empty where the variable is unset or blank, where the listener marks no
-	// run. Only the listener may first mark a run; every writer preserves the stored mark for the
-	// same CheckRunID, including an absent mark. A run first found by Dispatch stays ordinary.
-	// A value that is not a GitHub App id refuses the start.
-	MergeWindowAppID string
-	// RepositoryRenames is each repository GitHub renamed, as ENVOY_GITHUB_REPOSITORY_RENAMES
-	// configures it: the listener publishes a copy of every envelope of the current repository
-	// under the former name, so a session that subscribed before the rename keeps hearing about
-	// it. The pair is one-way — a current name is published under its former name, never the
-	// other way round — and the zero value configures none.
+	Secret            string
+	MentionTrigger    string
+	VerdictAppID      string
+	MergeWindowAppID  string
+	MergeBotAppID     string
 	RepositoryRenames ghrename.Renames
-	// CILane is CILaneEnvVar set to "on": the listener creates the CI events stream and each
-	// consumer its row declares when the hub lacks them, and the route stores each workflow_job and
-	// workflow_run delivery there, after the GitHub lane's publish (WithCILane). Unset or blank, the
-	// route takes workflow_job as any other event it does not record and publishes workflow_run on
-	// the GitHub lane alone; any other value refuses the start.
-	CILane bool
+	CILane            bool
+	CICopies          bool
+	Bodies            bool
 }
 
 // SlackWebhook holds Slack-specific webhook configuration.
@@ -80,8 +69,6 @@ type Provider struct {
 	load     func(cfg *WebhookConfig) error
 }
 
-// providers is every webhook provider ENVOY_WEBHOOKS takes. LoadWebhookConfig refuses any other
-// name, so a provider is an entry here and nowhere else.
 var providers = []Provider{
 	{Name: "github", Required: []string{"ENVOY_GITHUB_WEBHOOK_SECRET"}, load: loadGitHub},
 	{Name: "slack", Required: []string{"ENVOY_SLACK_SIGNING_SECRET"}, load: loadSlack},
@@ -127,7 +114,6 @@ func LoadWebhookConfig() (*WebhookConfig, error) {
 	return cfg, nil
 }
 
-// loadGitHub reads the github provider's configuration, its required variables already checked.
 func loadGitHub(cfg *WebhookConfig) error {
 	trigger := strings.TrimSpace(os.Getenv("ENVOY_GITHUB_MENTION_TRIGGER"))
 	if trigger == "" {
@@ -137,12 +123,6 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if err != nil {
 		return fmt.Errorf("ENVOY_GITHUB_REPOSITORY_RENAMES: %w", err)
 	}
-	// The verdict App's id, from ENVOY_VERDICT_APP_ID or, while that is unset or blank, its former
-	// name ENVOY_REVIEWER_APP_ID. A value of ENVOY_VERDICT_APP_ID that is not a GitHub App's id
-	// would match no App, so no verdict would be recorded and no suite left out without a word: it
-	// refuses the start. A value of ENVOY_REVIEWER_APP_ID that is no App id is named at WARN and
-	// matches no App: a running deployment may hold a value under that name that is no App id, and
-	// refusing it would stop that listener at the upgrade.
 	name := envconf.Renamed(os.LookupEnv, "ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID")
 	verdictAppID := strings.TrimSpace(os.Getenv(name))
 	if verdictAppID == "" {
@@ -154,48 +134,64 @@ func loadGitHub(cfg *WebhookConfig) error {
 		}
 		log.Printf("WARN %s %q is not a GitHub App id: it matches no App, so the listener records no verdict check run and leaves no App's check suites out; set ENVOY_VERDICT_APP_ID to the verdict App's id", name, verdictAppID)
 	}
-	// The merge window's App id. A value that is not a GitHub App's id would match no App, so
-	// every merge-window run would take a waiting claim away without a word: it refuses the start.
 	mergeWindowAppID := strings.TrimSpace(os.Getenv(MergeWindowAppEnvVar))
 	if mergeWindowAppID != "" && !contracts.IsGithubAppID(mergeWindowAppID) {
 		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeWindowAppEnvVar, mergeWindowAppID)
 	}
-	var ciLane bool
-	switch value := strings.TrimSpace(os.Getenv(CILaneEnvVar)); value {
-	case "":
-	case "on":
-		ciLane = true
-	default:
-		return fmt.Errorf("%s %q is neither on nor unset", CILaneEnvVar, value)
+	mergeBotAppID := strings.TrimSpace(os.Getenv(MergeBotAppEnvVar))
+	if mergeBotAppID != "" && !contracts.IsGithubAppID(mergeBotAppID) {
+		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeBotAppEnvVar, mergeBotAppID)
+	}
+	ciLane, err := onOrUnset(CILaneEnvVar)
+	if err != nil {
+		return err
+	}
+	ciCopies, err := onOrUnset(CICopiesEnvVar)
+	if err != nil {
+		return err
+	}
+	bodies, err := onOrUnset(BodiesEnvVar)
+	if err != nil {
+		return err
 	}
 	cfg.GitHub = &GitHubWebhook{
 		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
 		MentionTrigger:    trigger,
 		VerdictAppID:      verdictAppID,
 		MergeWindowAppID:  mergeWindowAppID,
+		MergeBotAppID:     mergeBotAppID,
 		RepositoryRenames: renames,
 		CILane:            ciLane,
+		CICopies:          ciCopies,
+		Bodies:            bodies,
 	}
 	return nil
 }
 
-// loadSlack reads the slack provider's configuration, its required variable already checked.
+func onOrUnset(name string) (bool, error) {
+	switch value := strings.TrimSpace(os.Getenv(name)); value {
+	case "":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s %q is neither on nor unset", name, value)
+	}
+}
+
 func loadSlack(cfg *WebhookConfig) error {
 	cfg.Slack = &SlackWebhook{Secret: strings.TrimSpace(os.Getenv("ENVOY_SLACK_SIGNING_SECRET"))}
 	return nil
 }
 
-// parseBodyBudget reads BodyBudgetEnvVar: unset or blank is DefaultBodyBudget, and otherwise a
-// positive whole number of bytes. 0, a negative number or a word is refused naming the variable
-// and the value, and the listener does not start: an operator who wrote a value meant a budget.
 func parseBodyBudget(raw string) (int64, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
-		return DefaultBodyBudget, nil
+		return bodybudget.DefaultBodyBudget, nil
 	}
 	budget, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || budget < 1 {
-		return 0, fmt.Errorf("invalid %s %q: want a positive whole number of bytes, or unset for %d", BodyBudgetEnvVar, value, DefaultBodyBudget)
+		return 0, fmt.Errorf("invalid %s %q: want a positive whole number of bytes, or unset for %d", BodyBudgetEnvVar, value, bodybudget.DefaultBodyBudget)
 	}
 	return budget, nil
 }

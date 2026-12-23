@@ -28,6 +28,7 @@ go_binary(
 
 go_test(
     name = "heldportwrapper_test",
+    size = "small",  # keep
     srcs = [
         "descendants_linux_test.go",
         "descendants_other_test.go",
@@ -38,11 +39,8 @@ go_test(
         ":heldportwrapper",  # keep
         "//packages/envoy/cmd/listener",  # keep
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":heldportwrapper_lib"],
-    # Its tests run the wrapper and the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES), not
-    # host go builds, against NATS servers they start in the process, so they run in the sandbox
-    # and Bazel can reuse their result.
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
             "binaries": [{
@@ -61,7 +59,7 @@ go_test(
     ])},  # keep
     race = "on",  # keep
     deps = [
-        "//packages/envoy/infra/internal/pulumitest",
+        "//packages/envoy/infra/internal/heldport",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/sockettest",
@@ -70,16 +68,6 @@ go_test(
     ],
 )
 
-# The held-port listener image the envoy-infra live tests run: its image target builds the root
-# context through this Dockerfile's own Dockerfile.dockerignore, on the smoke image (BASE), loaded
-# into the runner's Docker under ENVOY_SMOKE_HELD_PORT_IMAGE, which it inherits.
-# .github/scripts/ci-leg.sh prepare builds it, after the smoke image, in the test-x86_64 leg whose
-# part holds a test that reads it (//packages/envoy/infra/host:host_test and its parts, which hold
-# it in their data, so a change to an input of the image reaches them). ci-shared-image: as with
-# //packages/envoy:smoke_image, no route selects it as a test of its own, so that leg builds it
-# once, where a part that held it would build it again in its ordinary run. Its data are the
-# Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by its tree) and the smoke
-# image it builds on.
 # keep
 step_test(
     name = "heldport_image",
@@ -101,10 +89,11 @@ step_test(
     data = [
         "Dockerfile",
         "Dockerfile.dockerignore",
+        "//packages/envoy:context_tree",
         "//packages/envoy:smoke_image",
-        "//packages/envoy:tree",
     ],
     deadline = 900,
+    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
     env_inherit = [
         "ENVOY_SMOKE_HELD_PORT_IMAGE",
         "ENVOY_SMOKE_IMAGE",
@@ -118,8 +107,6 @@ step_test(
     visibility = ["//packages/envoy/infra/host:__pkg__"],
 )
 
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["Dockerfile"],

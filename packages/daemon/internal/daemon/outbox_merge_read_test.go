@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // mergeReadIssue is the closed issue every merge read test reads the merge of, at generation 3.
@@ -232,7 +233,7 @@ func newMergeReadRig(t *testing.T) *mergeReadRig {
 func (r *mergeReadRig) restart() {
 	r.runner = &outbox{log: quietLogger(), pool: r.pool, records: r.records, dispatch: r.board, handlers: []intake.Handler{r.handler},
 		tokens: outboxTokens{}, githubAPI: r.github.url, dispatchProject: "ACME", project: "acme", now: r.clock,
-		engine: workflow.New(r.records, workflow.Config{Project: "ACME"}, quietLogger())}
+		engine: workflow.New(r.records, workflow.Config{Project: "ACME"}, quietLogger(), workflowtest.Core), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock}
 }
 
 func (r *mergeReadRig) clock() time.Time {
@@ -446,6 +447,43 @@ func TestAMergeReadRecoversTheSnapshot(t *testing.T) {
 			t.Fatalf("the progress = %+v, want it unread with #41 read and not merged", progress)
 		}
 	})
+}
+
+// A merge read logs each read of its issue's results, naming the row and the issue, before it
+// sends it, and logs no read of any other stage so: the close read reads the same route of
+// Dispatch, so an operator who counts Dispatch's reads of that route tells the two apart by these
+// lines.
+func TestAMergeReadLogsEachReadOfItsIssueResults(t *testing.T) {
+	t.Parallel()
+	const resultsMerge, productionMerge = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	earlier, later, latest := mergeReadStart.Add(-72*time.Hour), mergeReadStart.Add(-48*time.Hour), mergeReadStart.Add(-24*time.Hour)
+	r := newMergeReadRig(t)
+	logs := &syncBuffer{}
+	r.runner.log = jsonLogger(logs)
+	r.clearedClock(41)
+	r.productionCheck(0, productionMerge)
+	r.board.links = []dispatch.IssueLink{{URL: "https://github.com/acme/widgets/pull/70", Kind: "github_pr"}, {URL: "https://tracker.example/ACME-1"}}
+	r.board.results = dispatch.IssueResults{Issue: mergeReadIssue, Checks: []dispatch.CheckBlock{{BlockID: "k1", When: dispatch.CheckAfterMerge,
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: resultsMerge}}}}}
+	r.github.pages["acme/widgets@"+resultsMerge] = [][]int{{72}}
+	r.github.pages["acme/widgets@"+productionMerge] = [][]int{{73}}
+	r.github.pulls["acme/widgets#41"] = mergeReadPull{branch: "legion/ACME-1", head: "h41"}
+	r.github.pulls["acme/widgets#70"] = mergeReadPull{branch: "legion/ACME-1", head: "h70", merge: "m70", merged: true, at: earlier}
+	r.github.pulls["acme/widgets#72"] = mergeReadPull{branch: "legion/ACME-1", head: "h72", merge: "m72", merged: true, at: later}
+	r.github.pulls["acme/widgets#73"] = mergeReadPull{branch: "legion/ACME-9", head: "h73", merge: "m73", merged: true, at: latest}
+	r.queue()
+	r.drain(40)
+
+	logged := 0
+	for _, line := range loggedMessages(t, logs.String(), "outbox merge read reads the issue's results") {
+		if line["issue"] == mergeReadIssue {
+			logged++
+		}
+	}
+	if reads := r.board.counted("results"); logged != reads || reads < 1 {
+		t.Fatalf("the merge read logged %d reads of the results of %s and sent %d, want one line for each read it sent, and at least one read\n%s",
+			logged, mergeReadIssue, reads, logs.String())
+	}
 }
 
 // A merge read resumes where it stopped and spends a bounded pass. Its results compare checks with

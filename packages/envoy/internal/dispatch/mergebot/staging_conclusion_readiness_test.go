@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -22,7 +24,7 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			// verification: it reads open here, so the issue results decide.
 			publishOpenGate(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0
-			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 				reads++
 				if issue != "TEST-1" || head != "head-1" || repo != stagingRepo || base != "base" || number != 1 {
 					t.Errorf("readiness was not read at the staged pull request, head and base: %s #%d %s %s %s", issue, number, head, repo, base)
@@ -79,6 +81,53 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 	}
 }
 
+func TestStagingConclusionRechecksTheClaimedIssue(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	publishOpenGate(t, r, "CLAIM-1")
+	publishOpenGate(t, r, "BROAD-1")
+	now := time.Now()
+	broad := "BROAD-1"
+	pr := &r.readiness.Snapshot.PullRequests[0]
+	url := "https://github.com/" + stagingRepo + "/pull/1"
+	if err := delivery.UpsertPullRequestHead(t.Context(), r.p, nil, delivery.PullRequestHead{
+		Repo: stagingRepo, Number: 1, HeadSHA: pr.Head, HeadRef: "impl", BaseRef: botBranch, State: "open",
+		IssueKey: &broad, URL: url, CheckedAt: &now, AttributionComplete: true, AttributionSource: "title",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.p.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind) values ('CLAIM-1', $1, 'url')`, url); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := delivery.NewAttributor().LoadEveryWindowSnapshot(t.Context(), r.p, stagingRepo, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.PullRequests) != 1 || snapshot.PullRequests[0].Rank.IssueKey != "CLAIM-1" {
+		t.Fatalf("snapshot = %+v, want one member claimed by CLAIM-1", snapshot.PullRequests)
+	}
+	pr.Rank = snapshot.PullRequests[0].Rank
+	r.b.Results = func(_ context.Context, issue, _, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+		if issue != "CLAIM-1" || number != 1 {
+			t.Errorf("the conclusion asked for %s on #%d, want CLAIM-1 on #1", issue, number)
+			return mergebot.IssueResults{Read: true}, nil
+		}
+		return mergebot.IssueResults{Read: true, Failing: []string{"before_merge"}}, nil
+	}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	st := r.first(t)
+	if st.Verdict != mergebot.StagingNotReady {
+		t.Fatalf("the claimed issue's failing result ended staging with %s, want not_ready", st.Verdict)
+	}
+	if got := departures(t, r, st.ID)[1]; got.issue != "CLAIM-1" || got.test != "issue_results_not_passed" {
+		t.Fatalf("departure = %+v, want CLAIM-1 and issue_results_not_passed", got)
+	}
+}
+
 func TestStagingReadyAtConclusionRefusesAnUnreadDefaultBranch(t *testing.T) {
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
@@ -101,7 +150,7 @@ func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
 	pr.Head = "head-1-new"
 	pr.Rank.HasIssue = true
 	pr.Unread = []string{mergewindow.UnreadChecks}
-	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+	r.b.Results = func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 		t.Error("a moved head was treated as a still-current staging readiness case")
 		return mergebot.IssueResults{}, errors.New("new head has no staged readiness")
 	}

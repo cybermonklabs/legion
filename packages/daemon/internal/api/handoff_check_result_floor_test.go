@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -71,6 +72,7 @@ func seedReassessment(t *testing.T, h *harness, key string, last bool) {
 // without changing the open check. A pass still closes it as recorded, an earlier pending ends
 // only the look and names its next wake, and an ordinary check's last pending closes it as not_run.
 func TestADispatchOutageRefusesOnlyCheckReportsThatNeedItsCursor(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		reassessment bool
@@ -149,6 +151,7 @@ func TestADispatchOutageRefusesOnlyCheckReportsThatNeedItsCursor(t *testing.T) {
 // position 0, which would carry the unknown floor of an older fact. The same report sent again
 // once Dispatch answers is recorded with the position it then reads.
 func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		fault func(*statusRecorder)
@@ -166,7 +169,7 @@ func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			facts := &factRecorder{}
-			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, facts)
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) { o.Handlers = append([]intake.Handler{facts}, o.Handlers...) })
 			seedReassessment(t, h, "LEGION-208", true)
 			tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			before := recordedCheck(t, h, "LEGION-208")
@@ -202,6 +205,7 @@ func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
 // refuses the resumed report of the earlier look (CHECK_LOOK_NOT_OPEN), and the check keeps its
 // new look, open, with no floor and no outcome.
 func TestACheckReportWhoseLookMovedDuringItsReadIsRefusedWhenItApplies(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)

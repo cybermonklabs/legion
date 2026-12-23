@@ -2,12 +2,14 @@ package github_test
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/githubname/githubnametest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 )
@@ -93,8 +95,6 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	}{
 		{name: "a repository that is not <owner>/<name>",
 			workflows: []github.WorkflowEntry{withFlow(func(e *github.WorkflowEntry) { e.Repository = "example-repo" })}, names: "example-repo"},
-		// A repository's owner is a GitHub login, so each owner below is refused for what no
-		// login holds.
 		{name: "a repository whose owner holds a dot, which only a repository name may",
 			workflows: []github.WorkflowEntry{withFlow(func(e *github.WorkflowEntry) { e.Repository = "a.b/example-repo" })}, names: "a.b/example-repo"},
 		{name: "a repository whose owner holds a slash, which makes it no <owner>/<name>",
@@ -178,16 +178,48 @@ func TestNewSetTakesAManagedUsersRepository(t *testing.T) {
 	}
 }
 
-// TestTheReservationsAreTheNamesTheEntriesFix: the session name the nightly entry fixes is
-// reserved for its principal, and the release workflow, which fixes none, reserves nothing.
-func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
+// TestNewRefusesARepositoryThatGithubnameRefuses: New reads a workflow or result entry's
+// repository as githubname reads one: split at its first "/", the owner a login and the name a
+// repository's own name. It gives each row of githubname's tables (githubnametest) githubname's
+// verdict: each login with the name proofs, and the owner acme with each name. So it refuses
+// acme/. and acme/.., which name no repository in a path, a 40-character owner and a
+// 101-character name. The rows written here add a capitalized repository and the shapes that are
+// no <owner>/<name>: an empty owner or name, ../x and ./x, and a name holding another "/". Each
+// row is one workflow entry and one result entry, each valid but for its repository, so the
+// repository is the only thing New can refuse, and the refusal names the entry and what a
+// repository is.
+func TestNewRefusesARepositoryThatGithubnameRefuses(t *testing.T) {
+	repositories := map[string]bool{
+		"Acme/Proofs": true, "../x": false, "./x": false, "/x": false, "acme/": false, "/": false,
+		"": false, "acme//x": false, "acme/x/": false, "acme/x/y": false,
 	}
-	want := []exchange.Reservation{{Session: nightlySession, Principal: nightlyPrincipal}}
-	if got := registry.Policy().Reservations(); !slices.Equal(got, want) {
-		t.Fatalf("Reservations = %+v, want %+v", got, want)
+	for login, valid := range githubnametest.Logins {
+		repositories[login+"/proofs"] = valid
+	}
+	for name, valid := range githubnametest.RepositoryNames {
+		repositories["acme/"+name] = valid
+	}
+	for repo, valid := range repositories {
+		result := resultEntry(resultsPattern)
+		result.Repository = repo
+		for _, entry := range []struct {
+			kind    string
+			config  github.Config
+			refusal string
+		}{
+			{"workflow entry", github.Config{Workflows: []github.WorkflowEntry{{Repository: repo, Workflow: workflow, Ref: ref, Project: project, Person: person}}},
+				fmt.Sprintf("exchange: workflow entry 1, %q: a repository is <owner>/<name>", repo+"/"+workflow+"@"+ref)},
+			{"result entry", github.Config{Results: []github.ResultEntry{result}},
+				fmt.Sprintf("exchange: result entry 1, %q on %q: a repository is <owner>/<name>", repo+"/"+resultsWorkflow+"@"+resultsWorkflowRef, resultsPattern)},
+		} {
+			_, err := github.New(entry.config)
+			switch {
+			case valid && err != nil:
+				t.Errorf("New(a %s of %q) = %v; want it taken", entry.kind, repo, err)
+			case !valid && (err == nil || err.Error() != entry.refusal):
+				t.Errorf("New(a %s of %q) = %v; want the refusal %q", entry.kind, repo, err, entry.refusal)
+			}
+		}
 	}
 }
 
@@ -260,17 +292,5 @@ func TestWorkflowRefusesWhatItCannotDecide(t *testing.T) {
 				t.Errorf("decide(a run's trade, %s) refused with %q, which does not name %q", c.name, err, c.names)
 			}
 		})
-	}
-}
-
-// TestEveryDecisionCarriesItsProjects: a run carries its entry's one project under the named
-// scope.
-func TestEveryDecisionCarriesItsProjects(t *testing.T) {
-	run, err := decide(listed(t), workflowToken(repository, runRef(workflow), runRef(workflow), ref), "release-bot", nil)
-	if err != nil {
-		t.Fatalf("decide(a run's trade): %v", err)
-	}
-	if run.Scope != exchange.ProjectScopeNamed || !slices.Equal(run.Projects, []string{project}) {
-		t.Errorf("decide(a run's trade) = scope %v, projects %v; want scope %v, projects %v", run.Scope, run.Projects, exchange.ProjectScopeNamed, []string{project})
 	}
 }

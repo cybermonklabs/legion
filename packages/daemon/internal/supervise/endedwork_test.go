@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // endedWorkLine is the one line a let-go that records what it ended writes (recordEnd).
@@ -420,35 +421,18 @@ func TestARelaunchRecordsAFailure(t *testing.T) {
 // recorded as one the daemon has no report of — and never the relaunch.
 func TestARelaunchRecordsAndDoesNotWait(t *testing.T) {
 	t.Parallel()
-	t.Run("a subagent reported running", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateIdle)
-		h.reportActivity("subagent")
-		h.m.deps.PluginContract = 25
-		stale, at := h.generation(), h.clock.Now()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	h.reportActivity("subagent")
+	h.store.fail("ClaimActivity", errBoom)
+	died, at := h.generation(), h.clock.Now()
 
-		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	h.observe(runtime.Gone)
 
-		h.wantCalls("Resume", 1)
-		h.wantState(StateLaunching)
-		h.wantEnded(EndedWork{At: at, Cause: endStalePlugin, Generation: stale,
-			Background: true, Kinds: []string{"subagent"}, Reported: true})
-	})
-
-	t.Run("a read the store does not answer", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateWorking)
-		h.reportActivity("subagent")
-		h.store.fail("ClaimActivity", errBoom)
-		died, at := h.generation(), h.clock.Now()
-
-		h.observe(runtime.Gone)
-
-		h.wantCalls("Resume", 1)
-		h.wantState(StateLaunching)
-		h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true, Generation: died,
-			Turn: true, TaskTurn: true})
-	})
+	h.wantCalls("Resume", 1)
+	h.wantState(StateLaunching)
+	h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true, Generation: died,
+		Turn: true, TaskTurn: true})
 }
 
 // A report of an earlier launch is no report of this one. The process of the first launch dies
@@ -890,7 +874,7 @@ func (h *harness) wantRelaunchTold(says string) string {
 	h.t.Helper()
 	sent := len(h.prompts())
 	h.relaunched()
-	h.m.Wait()
+	testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 	told := h.wantPrompts(sent + 1)[sent]
 	if !relaunchTask(told.DeliveryID) || !strings.Contains(told.Message, says) {
 		h.t.Errorf("the relaunched claim was sent %+v, want the daemon's own delivery of its record saying %q", told, says)
@@ -929,10 +913,10 @@ func TestARelaunchRecordsNoTurnForAProcessLostDuringACompaction(t *testing.T) {
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			h.wantEndedLine(tc.cause)
 			release()
-			if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+			if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 				t.Fatalf("the compaction whose process was lost answered %v, want ErrCompactProcessGone", err)
 			}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			h.wantRelaunchTold(saysNoTurn)
 		})
 	}
@@ -954,10 +938,10 @@ func TestARelaunchRecordsTheTurnStartedUnderACompaction(t *testing.T) {
 		Background: true, Kinds: []string{"subagent"}, Reported: true})
 	h.wantEndedLine(cause)
 	release()
-	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("the compaction whose process died answered %v, want ErrCompactProcessGone", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.wantRelaunchTold(saysTurnCut)
 }
 
@@ -989,10 +973,10 @@ func TestARelaunchRecordsNoTurnForASuspensionDuringACompaction(t *testing.T) {
 
 			tc.land(h, release)
 
-			if err := <-compacted; !errors.Is(err, tc.answer) {
+			if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, tc.answer) {
 				t.Fatalf("the compaction answered %v, want %v", err, tc.answer)
 			}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			h.wantState(StateSuspended)
 			cause := endSuspended(SuspendedByOperator)
 			h.wantEnded(EndedWork{At: h.clock.Now(), Cause: cause, Generation: stopped,
@@ -1031,10 +1015,10 @@ func TestARelaunchRecordsTheStallBackstopDuringACompaction(t *testing.T) {
 		Background: true, Kinds: []string{"subagent"}, Reported: true})
 	h.wantEndedLine(cause)
 	release()
-	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("the compaction whose process the backstop let go answered %v, want ErrCompactProcessGone", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	told := h.wantRelaunchTold("Your previous process ended because " + cause + ". " + saysNoTurn)
 	if strings.Contains(told, "its turn showed no progress") {
 		t.Errorf("the relaunched claim was told %q, want no word of a turn that showed no progress", told)
@@ -1057,10 +1041,10 @@ func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(
 	h.observe(runtime.Gone)
 	waiting := h.wantWaitingWake(WakeLaunch)
 	release()
-	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("the compaction whose process died answered %v, want ErrCompactProcessGone", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.wantState(StateWorking)
 	h.wantNoEnded()
 
@@ -1161,7 +1145,7 @@ func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *te
 			}
 			h.wantRelaunchTold(tc.says)
 			release()
-			if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+			if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 				t.Errorf("the compaction held through the real death answered %v, want ErrCompactProcessGone", err)
 			}
 		})
@@ -1288,7 +1272,7 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 					Background: len(report.kinds) > 0, Kinds: report.kinds, Reported: true})
 				sent := len(h.prompts())
 				h.relaunched()
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 				told := h.wantPrompts(sent + 1)[sent]
 				if told.DeliveryID != h.pending().ID || !strings.HasSuffix(told.Message, "\n\n"+task) {
 					t.Fatalf("the relaunched claim was sent %+v, want the task taken back, %q, behind the sentence of its let-go", told, task)

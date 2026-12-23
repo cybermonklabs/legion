@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // heldTaskSeed is what heldTasks seeds LEGION-209 with: the phase it stands in and its hold, the
@@ -57,7 +58,7 @@ func retryHarness(t *testing.T) (*harness, *factRecorder) {
 	facts := &factRecorder{}
 	steps := config.DesignGateRootIssues.Steps()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: steps},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps: steps, Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
@@ -225,6 +226,7 @@ func taskStates(t *testing.T, h *harness) map[string]record.PlanTask {
 // claim with no phase start while another task runs (its control: restartWorkedPhase reading the
 // held task only for an issue that stands held, under which that case applies no retry).
 func TestARetryOfAClaimRetriesTheHeldTaskOfItsRole(t *testing.T) {
+	t.Parallel()
 	controllersRetry := func(t *testing.T, h *harness, _ claim.Token) *httptest.ResponseRecorder {
 		return askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleReviewer)
 	}
@@ -292,6 +294,7 @@ func TestARetryOfAClaimRetriesTheHeldTaskOfItsRole(t *testing.T) {
 // retry of the implementer's claim names task b, the plan's one held task, though b's step is the
 // reviewer's.
 func TestARetryOfAClaimWithNoHeldTaskOfItsRoleNamesNoTask(t *testing.T) {
+	t.Parallel()
 	h, facts, token := heldTasks(t, heldTaskSeed{
 		phase: phase.Held, hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped},
 		steps: []record.PlanStep{
@@ -346,7 +349,7 @@ func heldTasksOfOneRole(t *testing.T, aRuns bool) (*harness, *factRecorder, clai
 		if err != nil {
 			t.Fatalf("agent token for %s: %v", agent, err)
 		}
-		m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+		m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 			Token: token, Project: testProject, Tree: root, Issue: key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 		}, "role prompt")
 		if err != nil {
@@ -400,6 +403,7 @@ func heldTasksOfOneRole(t *testing.T, aRuns bool) (*harness, *factRecorder, clai
 // running task a's agent while b alone is held names b, whose step another claim works, which the
 // workflow's stepMovedRefusal refuses PHASE_NOT_RESTARTED).
 func TestARetryOfAClaimRetriesTheHeldTaskOfItsOwnAgent(t *testing.T) {
+	t.Parallel()
 	operatorRetry := func(_ *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder {
 		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
 	}
@@ -470,6 +474,7 @@ func TestARetryOfAClaimRetriesTheHeldTaskOfItsOwnAgent(t *testing.T) {
 // from heldTaskOfClaim so the one-held-task-of-the-role fallback decides: the running task's claim
 // then selects its sole held sibling, and two held tasks match neither claim.
 func TestAHeldTaskLookupWithoutARunningStepMatchesTheClaimsAgent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		aHeld    bool

@@ -727,10 +727,9 @@ func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []s
 // (decodeNodeAddress: a dispatch:// address by text.ParseRef and refs.TargetOf, or a store address)
 // and read through the registry with who's visibility (lensReadNode, through refs.Node), so an
 // address that decodes to nothing, a node of a kind no lens stands on (lensStandsOnKinds), a node
-// nobody holds, a node who may not see and a node of a project viewer does not read
-// (unreadProject) all answer one 404 NOT_FOUND, in the same words but the address. A kind no lens
-// stands on is refused before any node is read, so that answer is the same whatever the store
-// holds.
+// nobody holds or a node whose visibility, project or file refuses the viewer all answer one
+// 404 NOT_FOUND, in the same words but the address. A kind no lens stands on is refused before
+// any node is read, so that answer is the same whatever the store holds.
 //
 // Holding the node read to viewer holds the whole answer to it: every lens the answer holds
 // stands under the issue of that node, since a lens is invoked on a node under the issue its
@@ -767,6 +766,13 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, viewer mo
 		return nodeLenses{}, err
 	}
 	if !found || unreadProject(viewer, node.Project) {
+		return nodeLenses{}, notFound
+	}
+	hidden, err := unreadReferenceFile(ctx, q, viewer, referenceFileSource(node))
+	if err != nil {
+		return nodeLenses{}, err
+	}
+	if hidden {
 		return nodeLenses{}, notFound
 	}
 	on := farEndOf(node, address)

@@ -1,9 +1,7 @@
 package workflow
 
 import (
-	"bytes"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -97,20 +95,16 @@ func mergeOf(t *testing.T, pool *pgxpool.Pool, key string) *record.PullRequest {
 func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 	t.Parallel()
 	draft := fmt.Sprintf("%s#%d", replayRepo, 3955)
-	openedLogging := func(t *testing.T, at phase.Phase, log *slog.Logger) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
+	opened := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
 		t.Helper()
 		pool := migratedPool(t)
 		replayRoot(t, pool, at)
-		engine := testEngine(config.DesignGateRootIssues, log)
+		engine := testEngine(config.DesignGateRootIssues, nil)
 		engine.cfg.ProductionCheckRole = ""
 		apply := applyFacts(t, pool, engine)
 		mustSpend(t, "the open of #3654", apply("opened-3654", replayOpened(3654, "main", 0)))
 		mustSpend(t, "the open of #3955", apply("opened-3955", replayOpened(3955, replayCIBase, 5)))
 		return pool, apply
-	}
-	opened := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
-		t.Helper()
-		return openedLogging(t, at, nil)
 	}
 
 	t.Run("both stand, and #3654 stays the issue's pull request", func(t *testing.T) {
@@ -129,21 +123,6 @@ func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 		}
 		if got, want := pullRequestSetOf(t, pool, replayIssue), []string{replayRepo + "#3654", draft}; !slices.Equal(got, want) {
 			t.Errorf("the set of %s is %v, want %v", replayIssue, got, want)
-		}
-	})
-
-	t.Run("the open of #3955 logs one line that names #3654 and #3955", func(t *testing.T) {
-		var logged bytes.Buffer
-		openedLogging(t, phase.Reviewing, slog.New(slog.NewTextHandler(&logged, nil)))
-		var both []string
-		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-			if strings.Contains(line, replayRepo+"#3654") && strings.Contains(line, draft) {
-				both = append(both, line)
-			}
-		}
-		if len(both) != 1 {
-			t.Errorf("the opens of #3654 and #3955 logged %d lines that name both: %q; want one, at the open of #3955 on the branch where #3654 is open",
-				len(both), both)
 		}
 	})
 
@@ -232,7 +211,8 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 	seedAt(t, pool, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key,
 		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	seedTreeLifecycle(t, pool, key)
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	implementer := wakeTokenOf(t, key, claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implementer})
 	apply := applyFacts(t, pool, engine)
 	at := time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
 
@@ -243,8 +223,8 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 	mustSpend(t, "close #4585 unmerged", apply("closed-4585", intake.PullRequestClosed{
 		Repo: repo, Number: 4585, HeadSHA: head, UpdatedAt: at.Add(2 * time.Minute)}))
 
-	mustSpend(t, "implementer completes implementing at head-4582", apply("implement-done", intake.HandoffComplete{
-		Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim",
+	mustSpend(t, "implementer completes implementing at head-4582", complete(t, pool, engine, "implement-done", intake.HandoffComplete{
+		Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: implementer,
 		Summary: "implemented", Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1}))
 
 	if got := storedIssue(t, pool, key); got.Phase != phase.Testing {

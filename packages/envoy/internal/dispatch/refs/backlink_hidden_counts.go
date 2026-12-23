@@ -1,107 +1,167 @@
 package refs
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// This file holds how a backlink count leaves out the edges whose source belongs to a project the
-// caller does not read (backlinkTarget.hides): each arm answers, beside each edge it counts, whether
-// that edge's source is hidden, and the count of each address is its edges that are not.
-
-// grouped is the count of each address over arms, the union of the arms built for t: the number
-// of its edges, or, for a target that hides, of its edges whose source is not hidden, each arm
-// answering hidden beside each edge (hiddenSource). An address whose every edge is hidden is
-// absent, as an address with no edge is. The count of every project's statement is the first,
-// the one a test rewrites (WithCountStatement) and refstest splits on " union all ".
+// grouped keeps edge multiplicity while storing one row per target/source pair. It checks
+// each distinct source once and each distinct file once. Arms that already checked a source's
+// project do not need to retain its key beyond the arm.
 func (t backlinkTarget) grouped(arms []string) string {
 	union := strings.Join(arms, " union all ")
 	if t.hides == "" {
 		return `select to_id, count(*)::int from (` + union + `) edge (to_id) group by to_id`
 	}
-	return `select to_id, (count(*) filter (where not hidden))::int from (` + union + `) edge (to_id, hidden)
-		group by to_id having count(*) filter (where not hidden) > 0`
+	return `with edges as materialized (
+			select to_id, kind, id, count(*) as n from (` + union + `) edge (to_id, kind, id)
+			group by to_id, kind, id
+		), sources as materialized (
+			select distinct kind, id from edges where kind is not null and not ` + readsEveryRow(t.hides) + `
+		), ` + referenceFileVisibility(t.hides) + `,
+		hidden as materialized (
+			select kind, id from sources source where exists (
+				select 1 from graph_nodes unread
+				where unread.kind = source.kind and unread.id = source.id and ` + t.hiddenProject("unread") + `
+				offset 0
+			) or exists (
+				select 1 from file_owners owner join hidden_files file on file.id = owner.file_id
+				where owner.kind = source.kind and owner.id = source.id
+			)
+		)
+		select edge.to_id, sum(edge.n)::int from edges edge
+		where not exists (select 1 from hidden where hidden.kind = edge.kind and hidden.id = edge.id)
+		group by edge.to_id`
 }
 
-// hiddenSource is, for a target that hides (hides), the column `, ... as hidden` an arm answers
-// beside each edge: whether the node kindSQL and address name, as graph_nodes keys it, is one the
-// caller does not read (hiddenRow). The test is behind the gate that the caller sees every row
-// (readsEveryRow), a test of no row that Postgres reads once, so for such a caller no row of
-// graph_nodes is read for it. It is "" for a count of every edge. The project-owned kinds name
-// their project on their row (graphcensus's projectKinds): an issue, a document, an ask, a
-// comment, a message and a document's block, each from its own write or the project backfill. A
-// block of an ask, a comment or a message is held to its item's row (hiddenItem). A node the store
-// holds no row for hides nothing, so such an edge stays counted whatever the caller reads, where
-// the list beside the count, which reads a node's project from the node's own table
-// (resolveNodes), may leave it out. The node's own arm of a block's links reads the source's row
-// anyway and answers the same test from it (hiddenRow over that row).
-func (t backlinkTarget) hiddenSource(kindSQL, address string) string {
-	if t.hides == "" {
-		return ""
+// ReferenceFileSource identifies a node whose real document owner or parent can affect whether it
+// appears in a reference read. Artifact keys are ref_keys, except artifact_id uses the row UUID.
+// An item's block uses its parent item's key, not the displayed block's key.
+type ReferenceFileSource struct {
+	Kind string
+	ID   string
+}
+
+// HiddenReferenceFiles reads all the sources' file access in one statement. Sources with no
+// document keep the ordinary project rule applied by the caller. tag retains the issue closure's
+// statement tag, so the access read stays inside its budget and accounting.
+func HiddenReferenceFiles(ctx context.Context, q store.Queryer, viewer model.Viewer, sources map[ReferenceFileSource]struct{}, tag string) (map[ReferenceFileSource]bool, error) {
+	if len(sources) == 0 {
+		return nil, nil
 	}
-	return `, (not ` + readsEveryRow(t.hides) + ` and exists (select 1 from graph_nodes unread
-		where unread.kind = ` + kindSQL + ` and unread.id = ` + address + `
-			and ` + t.hiddenRow(`unread`) + `
-		offset 0)) as hidden`
+	kinds, ids := make([]string, 0, len(sources)), make([]string, 0, len(sources))
+	for source := range sources {
+		kinds, ids = append(kinds, source.Kind), append(ids, source.ID)
+	}
+	rows, err := q.Query(ctx, tag+`with sources as (select * from unnest($1::text[], $2::text[]) source(kind, id)), `+
+		referenceFileVisibility("$3")+`
+		select distinct owner.kind, owner.id from file_owners owner join hidden_files file on file.id = owner.file_id`,
+		kinds, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read reference file visibility: %w", err)
+	}
+	var hidden map[ReferenceFileSource]bool
+	var key ReferenceFileSource
+	if _, err := pgx.ForEachRow(rows, []any{&key.Kind, &key.ID}, func() error {
+		if hidden == nil {
+			hidden = make(map[ReferenceFileSource]bool)
+		}
+		hidden[key] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read reference file visibility: %w", err)
+	}
+	return hidden, nil
 }
 
-// hiddenRow is whether the graph_nodes row alias names is one the caller does not read, by the
-// shared clauses api's unreadProject copies for the lists beside the count: a row of a project the
-// caller does not see (access.ProjectClause), and a row of no project - a file of an agent's
-// conversation, a person, a session, a component - to a caller that is not open, a restricted
-// member (access.OpenClause; spec v21's decision d2, until row security replaces both).
-func (t backlinkTarget) hiddenRow(alias string) string {
+// referenceFileVisibility is shared by request graph reads and counts. Find owners in the records
+// that hold them, not in an edge's spelling, display parent, or the author's project. The actual
+// document behind an anchor can also supply the parent returned to a reader. The materialized
+// file set prevents the planner from repeating the document's content check for each citation.
+func referenceFileVisibility(viewer string) string {
+	id := store.CastableUUID("source.id")
+	return `file_owners as materialized (
+		select source.kind, source.id, owner.file_id from sources source cross join lateral (
+			select ` + id + ` where source.kind = 'artifact_id'
+			union all select a.id from artifacts a where source.kind = 'artifact' and a.ref_key = source.id
+			union all select b.artifact_id from document_blocks b where source.kind = 'block' and b.node_id = source.id
+			union all select parent.id from comments c
+				cross join lateral (values (c.artifact_id), (` + store.CastableUUID("c.anchor->>'artifact_id'") + `)) parent(id)
+				where c.id = case source.kind when 'comment' then ` + id + `
+					when 'comment_block' then (select b.comment_id from comment_blocks b where b.node_id = source.id) end
+			union all select parent.id from asks k
+				cross join lateral (values (k.artifact_id), (k.block_artifact_id), (` + store.CastableUUID("k.anchor->>'artifact_id'") + `),
+					(` + store.CastableUUID("k.approval->>'artifact_id'") + `)) parent(id)
+				where k.id = case source.kind when 'ask' then ` + id + `
+					when 'ask_block' then (select b.ask_id from ask_blocks b where b.node_id = source.id) end
+		) owner(file_id) where owner.file_id is not null
+	), hidden_files as materialized (
+		select a.id from (select distinct file_id from file_owners) files
+		cross join lateral (select a.id from artifacts a where a.id = files.file_id and not (
+			case when a.project_key is null and a.session_id is null then ` + access.OpenClause(viewer) + `
+			else ` + access.DocumentClause("a", viewer) + ` end
+		) offset 0) a
+	)`
+}
+
+// hiddenProject checks a stored source's project independently of its file's access. A source
+// with no stored project uses the ordinary open-viewer rule; the real file owner is checked too.
+func (t backlinkTarget) hiddenProject(alias string) string {
 	return `(case when ` + alias + `.project_key is null then not ` + access.OpenClause(t.hides) +
 		` else not ` + access.ProjectClause(alias+`.project_key`, t.hides) + ` end)`
 }
 
-// CountKey is everything of viewer that a backlink count read for it reads (hiddenRow,
-// readsEveryRow), as one line: whether it reads every project, whether it is open, whether the
-// deployment holds a private project, and the projects it sees. An answer kept or validated across
-// readers that carries such a count names this line, so two readers whose counts can differ never
-// share it; a change to what hiddenRow reads of the viewer changes this line beside it.
+// CountKey distinguishes the viewer scopes for event-page metadata validators. A feed cannot
+// reuse a metadata validator if session access can change its answer independently of the key.
 func CountKey(viewer model.Viewer) string {
 	return fmt.Sprintf("all=%t open=%t private=%t sees=%s", viewer.All, viewer.Open, viewer.AnyPrivate, strings.Join(viewer.Sees, ","))
 }
 
-// hiddenKind is hiddenSource of a node of kind, as the graph addresses it, at address, the id the
-// store keys it by, as VisibleKind reads them.
-func (t backlinkTarget) hiddenKind(kind, address string) string {
-	return t.hiddenSource(`'`+StoredKindOf(kind)+`'`, address)
-}
-
-// hiddenEnd is hiddenSource of an edge's source whose kind is the column kindExpr and whose id
-// idExpr is the from side's spelling, an artifact's uuid read as its address, as VisibleEnd reads
-// them.
-func (t backlinkTarget) hiddenEnd(kindExpr, idExpr string) string {
-	return t.hiddenSource(storedKindSQL(kindExpr), `case `+kindExpr+` when 'artifact' then `+artifactStoreAddress(idExpr)+` else `+idExpr+` end`)
-}
-
-// hiddenItem is hiddenSource of the item - an ask, a comment or a message - that holds the block
-// an edge comes from, the item whose id the item's column of the row alias names (ItemKind.tables).
-// The store's node of an item's block names no project (graphcensus's projectKinds holds no such
-// kind), so the project of the block is its item's, whose node names it.
-func (t backlinkTarget) hiddenItem(item ItemKind, alias string) string {
-	tables, _ := item.tables()
-	return t.hiddenKind(string(item), alias+`.`+tables.item+`::text`)
-}
-
-// hiddenOf is the hidden column of the rows alias names, which an arm that reads its edges in a
-// subquery of its own answered there, for a target that hides, and "" for one that does not.
-func (t backlinkTarget) hiddenOf(alias string) string {
+func (t backlinkTarget) countSource(kind, id string) string {
 	if t.hides == "" {
 		return ""
 	}
-	return `, ` + alias + `.hidden`
+	return `, ` + kind + `, ` + id
 }
 
-// readsEveryRow is whether the caller whose projects param binds sees every row - the server's
-// viewer, or an open one while the deployment holds no private project - as a subquery of no row
-// of the statement's, which Postgres reads once for the statement. Such a caller passes hiddenRow
-// for every row, so the gate only spares the read of graph_nodes.
+func (t backlinkTarget) countKind(kind, id string) string {
+	return t.countSource(`'`+StoredKindOf(kind)+`'`, id)
+}
+
+// visibleUnheldMentions normalizes a raw artifact UUID to its graph address once per
+// source, before applying actor visibility. Rejoin by the raw key so neither the lookup
+// nor source deduplication changes which targets or how many mentions are counted.
+func visibleUnheldMentions(target backlinkTarget, rows string) string {
+	rawID := `source.from_id`
+	artifact := `(select store_artifact.ref_key from artifacts store_artifact
+		where store_artifact.id = ` + store.CastableUUID(rawID) + ` and store_artifact.id::text = ` + rawID + `)`
+	return `(
+		with mentions (to_id, from_kind, from_id) as materialized (` + rows + `),
+		mention_sources as materialized (
+			select source.from_kind, source.from_id, case source.from_kind when 'artifact' then ` + artifact + ` else source.from_id end as address
+			from (select distinct from_kind, from_id from mentions) source
+		), visible_sources as materialized (
+			select source.* from mention_sources source
+			where ` + VisibleEnd(refsSources, `source.from_kind`, `source.address`, true, backlinkSeen) + `
+		)
+		select m.to_id` + target.countSource(storedKindSQL(`s.from_kind`), `s.address`) + `
+		from mentions m join visible_sources s using (from_kind, from_id)
+	)`
+}
+
+func (t backlinkTarget) countItem(item ItemKind, alias string) string {
+	tables, _ := item.tables()
+	return t.countKind(string(item), alias+`.`+tables.item+`::text`)
+}
+
+// readsEveryRow is independent of the source, so the database evaluates it once.
 func readsEveryRow(param string) string {
 	return `(select ` + access.ViewerFlag(param, "all") + ` or (` + access.OpenClause(param) + ` and not ` + access.ViewerFlag(param, "private") + `))`
 }

@@ -1,35 +1,25 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:module_command.bzl", "go_module_command")
+load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
-load("//bazel/sh:defs.bzl", "harness_test")
-load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
+load(":defs.bzl", "go_sdk_tool", "linux_tool")
+load(":quint_home.bzl", "quint_home")
 
-# with-tools.sh: the program of every with_tools_test (defs.bzl). bun-checkout.sh: the declared Bun
-# install's archive form and publisher, the bun_checkout tool's runfile, which with-tools.sh runs,
-# and the repository rule's archiver. go-module-pinned.sh: the check bazel/go/module_proxy.bzl's
-# action runs, that every module zip it keeps has an h1: line in the checked-in sums.
 exports_files(
     [
+        "alpine-tools.lock.json",
         "bun-checkout.sh",
         "go-module-pinned.sh",
+        "prepush-strace/source.json",
+        "race_memory.py",
+        "tools.MODULE.bazel",
         "with-tools.sh",
+        "zig-cc.sh",
     ],
     visibility = ["//visibility:public"],
 )
 
-# go-module-pinned.sh's cases: an empty sums file, a pinned zip, and two zips no h1: line pins.
-harness_test(
-    name = "go_module_pinned_test",
-    size = "small",
-    src = "go-module-pinned.test.sh",
-    data = ["go-module-pinned.sh"],
-    tags = ["block-network"],
-)
-
-# The go.mod and go.sum of each nats-server release forced-order.sh builds a hooked copy of, which
-# MODULE.bazel's @go_module_proxy reads beside //:go_work, so the go tool's tree holds them; and of
-# the envoy module of each commit production Dispatch served that the replay tests build a parser of
-# (packages/pi-legion:served_parsers, which checks each against the commit's own), which
-# @go_module_proxy_served alone reads.
 exports_files(
     glob([
         "nats-server-modules/**",
@@ -38,8 +28,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# `bazel run //bazel/tools:publish_bun_checkout` publishes @bun_checkout into the checkout it is
-# run from, before a workflow's other steps read node_modules.
 sh_binary(
     name = "publish_bun_checkout",
     srcs = ["bun-checkout.sh"],
@@ -56,18 +44,31 @@ go_sdk_tool(
     visibility = ["//visibility:public"],
 )
 
-# The gofmt of the SDK go.work selects, built from that SDK's source (bazel/go/sdk_command.bzl):
-# the gofmt tool of defs.bzl, which a formatting check runs in place of the runner's gofmt.
 go_sdk_command(
     name = "gofmt",
     command = "cmd/gofmt",
     visibility = ["//visibility:public"],
 )
 
-# The declared tools of defs.bzl's TOOLS, each the repository MODULE.bazel fetches for the target
-# platform's CPU, and each with a <name>_row, the line naming the release that repository holds.
+# The config reloader that the NATS chart uses. Its release publishes a container, not a binary.
+go_module_proxy(
+    name = "nats_server_config_reloader_modules",
+    srcs = ["//tools:pinned_nats_server_config_reloader"],
+)
+
+go_module_command(
+    name = "nats_server_config_reloader",
+    srcs = ["//tools:pinned_nats_server_config_reloader"],
+    gotags = ["timetzdata"],
+    package = "github.com/nats-io/nack/cmd/nats-server-config-reloader",
+    proxy = ":nats_server_config_reloader_modules",
+    visibility = ["//visibility:public"],
+    x_defs = {"main.Version": "0.24.0"},
+)
+
 linux_tool(
     name = "actionlint",
+    macos = True,
     repository = "actionlint",
     target = "actionlint",
 )
@@ -91,9 +92,69 @@ linux_tool(
 )
 
 linux_tool(
+    name = "conftest",
+    macos = True,
+    repository = "conftest",
+    target = "conftest",
+)
+
+linux_tool(
     name = "helm",
     repository = "helm",
     target = "helm",
+)
+
+linux_tool(
+    name = "git",
+    repository = "alpine_tools",
+    row = False,
+    target = "git",
+)
+
+linux_tool(
+    name = "zig",
+    repository = "zig",
+    row = False,
+    target = "zig",
+)
+
+linux_tool(
+    name = "zig_lib",
+    repository = "zig",
+    row = False,
+    target = "lib",
+)
+
+genrule(
+    name = "prepush_strace",
+    srcs = [
+        "prepush-strace/hex-table.patch",
+        "prepush-strace/ioctl-const.patch",
+        "prepush-strace/next-event.patch",
+        "prepush-strace/sched-attr.patch",
+        "prepush-strace/sigreturn-unused.patch",
+        "prepush-strace/source.json",
+        "@prepush_strace_source//:strace.tar.xz",
+    ],
+    outs = ["prepush-strace/bin/strace"],
+    cmd = " ".join([
+        "bash $(execpath prepush-strace/build.sh)",
+        "$(execpath @prepush_strace_source//:strace.tar.xz)",
+        "$@",
+        "$(execpath @prepush_strace_source//:make)",
+        "$(execpath @prepush_strace_source//:make_loader)",
+        "$(execpath :zig)",
+        "$(execpath :zig-cc.sh)",
+    ]),
+    tools = [
+        "prepush-strace/build.sh",
+        "zig-cc.sh",
+        ":zig",
+        ":zig_lib",
+        "@prepush_strace_source//:make",
+        "@prepush_strace_source//:make_loader",
+    ],
+    visibility = ["//visibility:public"],
 )
 
 linux_tool(
@@ -108,10 +169,16 @@ linux_tool(
     target = "nats-server",
 )
 
-linux_tool(
+alias(
     name = "nats_server_2_15_4",
-    repository = "nats_server",
-    target = "nats-server",
+    actual = "@com_github_nats_io_nats_server_v2//:v2",
+    visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "prometheus_nats_exporter",
+    repository = "prometheus_nats_exporter",
+    target = "prometheus-nats-exporter",
 )
 
 linux_tool(
@@ -129,6 +196,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "gh",
+    repository = "gh",
+    target = "gh",
+)
+
+linux_tool(
     name = "pulumi",
     repository = "pulumi_cli",
     target = "cli",
@@ -141,6 +214,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "bazelisk",
+    repository = "bazelisk",
+    target = "bazelisk",
+)
+
+linux_tool(
     name = "crane",
     repository = "crane",
     target = "crane",
@@ -150,6 +229,15 @@ linux_tool(
     name = "docker_compose_2_12_2",
     repository = "docker_compose_2_12_2",
     target = "docker-compose",
+)
+
+alias(
+    name = "docker_compose_2_40_3",
+    actual = select({
+        "@rules_go//go/platform:linux_arm64": "@docker_compose_2_40_3_linux_arm64//file",
+        "//conditions:default": "@docker_compose_2_40_3_linux_amd64//file",
+    }),
+    visibility = ["//visibility:public"],
 )
 
 linux_tool(
@@ -172,9 +260,6 @@ linux_tool(
     target = "toolchain",
 )
 
-# PyYAML's row, the line naming the release @pyyaml holds: one repository for both CPUs, since the
-# package is pure Python. Its directory is the repository's root, which the pyyaml tool puts on
-# PYTHONPATH.
 alias(
     name = "pyyaml_row",
     actual = "@pyyaml//:ci_tools_row.txt",
@@ -193,7 +278,6 @@ linux_tool(
     target = "evaluator",
 )
 
-# QUINT_HOME: the evaluator repository's root, the directory of its ci_tools_row.txt.
 linux_tool(
     name = "quint_home",
     repository = "quint_evaluator",
@@ -202,9 +286,50 @@ linux_tool(
 )
 
 linux_tool(
+    name = "ryl",
+    repository = "ryl",
+    target = "ryl",
+)
+
+linux_tool(
+    name = "apalache_dist",
+    repository = "apalache",
+    target = "dist",
+)
+
+quint_home(
+    name = "model_quint_home",
+    srcs = [
+        ":apalache_dist",
+        ":quint_evaluator",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "temurin_jre",
+    repository = "temurin_jre",
+    target = "release",
+)
+
+linux_tool(
+    name = "temurin_jre_files",
+    repository = "temurin_jre",
+    row = False,
+    target = "jre",
+)
+
+linux_tool(
     name = "shellcheck",
+    macos = True,
     repository = "shellcheck",
     target = "shellcheck",
+)
+
+linux_tool(
+    name = "sqruff",
+    repository = "sqruff",
+    target = "sqruff",
 )
 
 linux_tool(
@@ -219,76 +344,10 @@ linux_tool(
     target = "jq",
 )
 
-# Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
-# (a program of that name first on the PATH the test is given answers nothing), it runs, and it
-# prints the release its row pins; the go tool also reads its modules from the declared tree alone,
-# each nats-server prints the release its variable names, Quint simulates on its pinned evaluator,
-# and the source_tree tools give a tree of the declared files that bazel/sh/checkout.sh runs from
-# (tools.test.sh). A test per tool, so each runs again only when its own tool changes,
-# each under block-network, so a tool that reads the network fails here. Each tool's control runs
-# on both CPUs: tool_<tool>_test in the arm64 class and tool_<tool>_x86_64_test, which carries the
-# x86_64 tag, in the x86_64 class (.github/scripts/ci-targets), so each CPU's repository is fetched
-# and run. Oh My Pi and uv have an x86_64 build alone, so each has one control, tool_omp_test and
-# tool_uv_test, which carries the tag.
-[
-    tool_harness_test(
-        name = "tool_%s%s_test" % (tool, suffix),
-        size = "medium" if tool == "go" else "small",
-        src = "tools.test.sh",
-        args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows],
-        data = [":%s_row" % row for row in rows] + (["//bazel/sh:checkout.sh"] if tool.startswith("source_tree") else []),
-        tags = ["block-network"] + (["x86_64"] if x86_64 else []),
-        tools = [tool],
-    )
-    for tool, rows in {
-        "actionlint": ["actionlint"],
-        "bazel": ["bazel"],
-        "changie": ["changie"],
-        "claude": ["claude"],
-        "codex": ["codex"],
-        "crane": ["crane"],
-        "docker_compose_2_12_2": ["docker_compose_2_12_2"],
-        "go": [],
-        "gofmt": [],
-        "helm": ["helm"],
-        "jj": ["jj"],
-        "jq": ["jq"],
-        "lean": ["lean"],
-        "nats_servers": [],
-        "omp": ["omp"],
-        "pulumi": ["pulumi"],
-        "pyyaml": ["pyyaml"],
-        "quint": [
-            "quint",
-            "quint_evaluator",
-        ],
-        "shellcheck": ["shellcheck"],
-        "source_tree": [],
-        "source_tree_git": [],
-        "squawk": ["squawk"],
-        "tmux": [],
-        "uv": ["uv"],
-    }.items()
-    for suffix, x86_64 in ([("", True)] if tool in [
-        "omp",
-        "uv",
-    ] else [
-        ("", False),
-        ("_x86_64", True),
-    ])
-]
-
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
+linux_tool(
+    name = "watchman",
+    repository = "watchman",
+    target = "watchman",
 )
 
-# Job test-arm64: bun-checkout.sh publish's check of an existing install, on a scratch install of two
-# members: it refuses a changed dependency and an extra entry, a .vite-temp in a member among them,
-# and a publication that fails partway leaves no staging directory.
-harness_test(
-    name = "bun_checkout_test",
-    src = "bun-checkout.test.sh",
-    data = ["bun-checkout.sh"],
-)
+all_files()

@@ -31,6 +31,7 @@ func nulError(place string, at int) string {
 // with the six characters \u0000 so the refusal carries no NUL. The control is the same body with
 // no NUL, taken in both modes.
 func TestTheBodyDecoderRefusesAStringHoldingANul(t *testing.T) {
+	t.Parallel()
 	type task struct {
 		Text string `json:"text"`
 	}
@@ -81,14 +82,15 @@ func TestTheBodyDecoderRefusesAStringHoldingANul(t *testing.T) {
 // write would be stored with U+FFFD in its place and the completion answered 200, so the agent
 // would never learn that its summary was not kept as written.
 func TestACompletionSummaryWithANulIsRefusedAsInput(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.writeHandoff("implement", 1)
+	written := implementer.report("implement", 1)
 	complete := func(summary string) *httptest.ResponseRecorder {
 		t.Helper()
-		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: summary, Commit: headSHA, HandoffID: written, HandoffVersion: 1})
+		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: summary, Commit: headSHA, Report: written})
 	}
 
 	wantRefusal(t, complete("implemented"+nulText), http.StatusBadRequest, "invalid request body: "+nulError("summary", 13))
@@ -110,6 +112,7 @@ func TestACompletionSummaryWithANulIsRefusedAsInput(t *testing.T) {
 // anything is recorded, and the same completion written once and clean is taken: the route acts
 // on what the typed decode kept, so the decoder's check reads every copy the body writes.
 func TestACompletionHidesNoNulBehindARepeatedMember(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -149,6 +152,7 @@ func TestACompletionHidesNoNulBehindARepeatedMember(t *testing.T) {
 // names no method (the catch-all) is sent a POST, and a route whose pattern names a claim is sent
 // a claim of its own, launched for it.
 func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
+	t.Parallel()
 	h, _ := newStaleHarness(t) // newHarness serving the state route too
 	type nulRow struct {
 		body any
@@ -184,6 +188,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/controller/notice":                      noString,
 		"POST /legion/v1/controller/github-credential":           reads("secret"),
 		"POST /legion/v1/handoff/complete":                       reads("summary"),
+		"POST /legion/v1/reviews/submit":                         reads("body"),
 		"POST /legion/v1/issues/status":                          reads("status"),
 		"POST /legion/v1/claims/fresh-session":                   reads("issue"),
 		"POST /legion/v1/claims/compact":                         reads("issue"),
@@ -228,6 +233,8 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/operator/intake/discard":                reads("reason"),
 		"POST /legion/v1/operator/project/pause":                 reads("reason"),
 		"POST /legion/v1/operator/project/resume":                noString,
+		"POST /legion/v1/operator/project/release":               reads("bound"),
+		"GET /legion/v1/operator/project/release":                noBody,
 		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
 		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
 

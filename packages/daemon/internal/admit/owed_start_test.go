@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // midPhaseStart is one supervise start row of an issue, with whether a lane may run it now
@@ -159,7 +160,7 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
-		Clock: func() time.Time { return fixedNow }}, nil)
+		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
 	// The root closed with no merge in its record: a person confirmed that its work never merged
@@ -263,7 +264,7 @@ func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root
 		claims = append(claims, c)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		stranded, err := workflow.Stranded(context.Background(), tx, record.NewStore(), testProject, nil, claims, nil, time.Now().UTC())
+		stranded, err := workflow.Stranded(context.Background(), tx, record.NewStore(), testProject, nil, claims, nil, fixedNow)
 		if err != nil {
 			t.Fatalf("read the stranded claims: %v", err)
 		}

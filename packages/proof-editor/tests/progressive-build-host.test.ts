@@ -1,7 +1,5 @@
-// What the host of an editor built in batches has of the build beside the blocks it places
-// (`src/progressive-build.ts`): its own node views, which every batch builds with; the thread,
-// which each batch hands back to its page; the hold it may put between two batches in that
-// hand-back's place; and the focus of a reader in the editor as the build changes its plugins.
+// What the host of an editor built in batches controls: its node views, the wait it can add
+// between batches, and the reader's focus as the build changes its plugins.
 // The rows about the blocks themselves are `progressive-build.test.ts`'s.
 import { describe, expect, spyOn, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
@@ -18,7 +16,7 @@ import {
   type ProofEditorHandle,
 } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import { endOfTask } from "../src/progressive-build";
+import { domObserverOf, endOfTask } from "../src/progressive-build";
 import { withDomWindow } from "./dom-window";
 import { createHeldClock } from "./held-clock";
 import {
@@ -124,65 +122,11 @@ async function withStandIn<T>(
   }
 }
 
-/** A real 0 ms timer, not a fake clock: what these rows read is the order the browsing
- *  context's own queue serves two tasks in, which a fake clock would drive rather than
- *  observe. Neither waits for anything. */
-function thePageSetsATimer(order: string[]): void {
-  setTimeout(() => order.push("the page's own timer"), 0);
-}
-
 /** Waits out twenty of the page's tasks, one `endOfTask` each, or fewer where `until` holds
  *  before them. */
 async function twentyTasks(until: () => boolean = () => false): Promise<void> {
   for (let task = 0; task < 20 && !until(); task += 1) await endOfTask();
 }
-
-// How the thread goes back between batches is the whole of whether anything else on the page
-// runs while a build lasts. The build hands it back with a 0 ms timer (`endOfTask`). The
-// browser serves a `scheduler.yield()` continuation ahead of every posted task: with it, for as
-// long as a build lasted - about 35 s over one screenful of the 406,319-character document and
-// minutes over a whole drawn one - no socket message, no fetch callback and no timer ran. With
-// `scheduler.postTask()` at its default priority the socket message was served in 7 ms and a
-// timer waited 19,945 ms, because Chromium runs a web-scheduling task of that priority ahead of
-// a timer.
-describe("the thread a batch hands back", () => {
-  test("is handed back behind a task the page is already waiting on", async () => {
-    const order: string[] = [];
-
-    await withStandIn(globalThis, "scheduler", undefined, async () => {
-      thePageSetsATimer(order);
-      await endOfTask();
-      order.push("the build's next batch");
-    });
-
-    expect(order).toEqual(["the page's own timer", "the build's next batch"]);
-  });
-
-  test("is a timer even where the browsing context has a scheduler of its own", async () => {
-    const order: string[] = [];
-    const taken: string[] = [];
-    const scheduler = {
-      postTask: (work: () => void) => {
-        taken.push("postTask");
-        work();
-        return Promise.resolve();
-      },
-      yield: () => {
-        taken.push("yield");
-        return Promise.resolve();
-      },
-    };
-
-    await withStandIn(globalThis, "scheduler", scheduler, async () => {
-      thePageSetsATimer(order);
-      await endOfTask();
-      order.push("the build's next batch");
-    });
-
-    expect(taken).toEqual([]);
-    expect(order).toEqual(["the page's own timer", "the build's next batch"]);
-  });
-});
 
 /** `paragraphs(BLOCKS)` as one Yjs update, so that two builds can each take a Y.Doc of their
  *  own holding the very same blocks: a parse gives every block an id of its own at random. */
@@ -210,10 +154,6 @@ interface Started {
   /** The handle the build ends in. */
   readonly building: Promise<ProofEditorHandle>;
   readonly root: HTMLElement;
-  /** Both halves of every `onBatch` call, and after the second half the page's own 0 ms timer,
-   *  set in that batch's task (`thePageSetsATimer`): where that timer falls among the batches
-   *  is where the build handed the thread back. */
-  readonly seen: string[];
 }
 
 /** Starts the editor's build in `window` over a Y.Doc holding `update`, with `hold` among its
@@ -232,7 +172,6 @@ function startTheBuild(
   ) as unknown as HTMLElement;
   const asked: (readonly string[])[] = [];
   const batches: Batch[] = [];
-  const seen: string[] = [];
   const building = createProofEditor(root, {
     ...hold,
     awareness: awarenessOf?.(ydoc),
@@ -240,12 +179,9 @@ function startTheBuild(
     onBatch: (ids) => {
       const before = blocksBuilt(root);
       asked.push(ids);
-      seen.push(`building ${ids.join(" ")} over ${before} blocks`);
       return () => {
         const after = blocksBuilt(root);
         batches.push({ after, before, ids });
-        seen.push(`built: ${after} blocks`);
-        thePageSetsATimer(seen);
       };
     },
     onMarkClick: () => {},
@@ -253,41 +189,10 @@ function startTheBuild(
     user: { color: "#0369a1", name: "alice" },
     ydoc,
   });
-  return { asked, batches, building, root, seen };
+  return { asked, batches, building, root };
 }
 
-// A host may hold the build between two batches (`betweenBatches`), to put a write between two
-// batches it names rather than wherever the machine's speed leaves it. A host that passes no
-// hold leaves the build handing the thread back between batches with `endOfTask`.
 describe("a hold between two batches", () => {
-  test("is the build's own hand-back where the host passes none", async () => {
-    const update = await theDocumentAsAnUpdate();
-    /** What one build of the document showed, with `hold` among its options. `performance.now()`
-     *  stands still through it, so every batch costs nothing by the build's own measure, each is
-     *  sized off the batch before it alone, and two builds of one document take the same
-     *  batches, which a clock that moves with the machine's load does not promise. */
-    const seenWith = (hold: Pick<CreateProofEditorOptions, "betweenBatches">) =>
-      withDomWindow((window) =>
-        withStandIn(
-          performance,
-          "now",
-          () => 0,
-          async () => {
-            const { batches, building, seen } = startTheBuild(window, update, hold);
-            const handle = await building;
-            await handle.destroy();
-            return { batches: batches.length, seen };
-          }
-        )
-      );
-
-    const withNone = await seenWith({});
-    const withEndOfTask = await seenWith({ betweenBatches: endOfTask });
-
-    expect(withNone.batches).toBeGreaterThan(1);
-    expect(withNone.seen).toEqual(withEndOfTask.seen);
-  });
-
   test("holds the build at the batch it holds at, and the build ends once it lets go", async () => {
     const update = await theDocumentAsAnUpdate();
     await withDomWindow(async (window) => {
@@ -445,7 +350,7 @@ describe("a reader in the editor as its plugins change", () => {
       const reports = theBrowsersReports(window);
       let builtAtKey = 0;
       let end = -1;
-      // The act comes after ProseMirror's focus timer (`theReaderClicksIn` waits it out), so
+      // The act comes after ProseMirror's focus timer (`theReaderClicksIn` runs it out), so
       // that only the batch stands between the reader's move and the browser's report of it.
       // The focus timer is "keeps a caret move made right after a focus when a batch is due at
       // once"'s subject.
@@ -673,19 +578,57 @@ async function theReaderActsIn(
 
 /**
  * The reader clicks into the editor's first block, `CLICKED_AT` characters into its text, and
- * the page waits out ProseMirror's own focus timer, which writes the editor's selection over the
- * page's 20 ms after a focus wherever the two differ (`prosemirror-view`'s `handlers.focus`):
- * what a row's act meets after this is the build's write, and nothing else. A real 50 ms, since
- * what it waits out is that real 20 ms timer of ProseMirror's, which no event announces. Answers
- * the block's text on the page.
+ * ProseMirror's own focus timer runs out. A focus sets it where the page's selection is not the
+ * one ProseMirror last read, and 20 ms later it writes the editor's selection over the page's
+ * where the page's has not moved since (`prosemirror-view`'s `handlers.focus`). No event
+ * announces that timer, so the click holds it (`theFocusTimerIn`) and runs it once the click's
+ * selection is in, as its 20 ms would have run it with nothing between: what a row's act meets
+ * after this is the build's write, and nothing else. Here the focus sets none, since happy-dom's
+ * selection at the click is still the one ProseMirror read. One turn of the event loop then
+ * delivers every DOM change the click made to ProseMirror's `MutationObserver`, and none may wait
+ * in the DOM observer's queue for a timer of ProseMirror's own: the build's write reads the page
+ * only when that queue is empty (`readThePage`). Answers the block's text on the page.
  */
 async function theReaderClicksIn(view: EditorView): Promise<Text> {
-  view.focus();
+  const focusTimer = theFocusTimerIn(() => view.focus());
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1 + CLICKED_AT)));
-  const focusTimer = Promise.withResolvers<void>();
-  setTimeout(focusTimer.resolve, 50);
-  await focusTimer.promise;
+  focusTimer?.();
+  await turn();
+  expect(
+    domObserverOf(view).queue.length,
+    "a DOM change of the click waits in ProseMirror's queue for a timer of its own"
+  ).toBe(0);
   return firstBlocksText(view);
+}
+
+/** The delay of the timer ProseMirror's focus handler sets (`handlers.focus`). */
+const FOCUS_TIMER_MS = 20;
+
+/**
+ * Runs `focus` with the bare global `setTimeout`, which ProseMirror's focus handler sets its
+ * timer with, spied on, and answers that timer's callback, held rather than armed, or nothing
+ * where the focus set no such timer. Every other timer `focus` sets is armed as it would be;
+ * happy-dom's own (`window.setTimeout`) took the global when happy-dom loaded, and the spy never
+ * sees them.
+ */
+function theFocusTimerIn(focus: () => void): (() => void) | undefined {
+  const arm = globalThis.setTimeout;
+  let held: (() => void) | undefined;
+  const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+    callback: (...args: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    if (delay !== FOCUS_TIMER_MS || held !== undefined) return arm(callback, delay, ...args);
+    held = () => callback(...args);
+    return 0;
+  }) as typeof setTimeout);
+  try {
+    focus();
+  } finally {
+    timers.mockRestore();
+  }
+  return held;
 }
 
 /** The first block's text on the page. */

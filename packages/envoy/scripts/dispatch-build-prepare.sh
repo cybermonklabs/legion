@@ -1,53 +1,9 @@
 #!/usr/bin/env bash
-# Prepares one earlier Dispatch build for a two-build target, in a directory of that target's own,
-# with build-dispatch-build.sh beside it: the commit the build is resolved to, then a verified copy
-# of a cache entry of that commit where the caller restored one, else the build itself.
-#
-#   packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
-#   packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
-#   packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
-#
-# <build> names which build, and where its commit comes from:
-#   previous       the previous release: the commit TWO_BUILDS_PREVIOUS names where it is set (a
-#                  ci.yaml dispatch's two-builds-previous input, which release-envoy-listener.yaml
-#                  sends at each new tag), else the newest legion-envoy-v* release in main's
-#                  history (build-dispatch-build.sh --previous-release).
-#   first-rollout  FIRST_ROLLOUT_COMMIT of dispatch-build-pins.txt; FIRST_ROLLOUT_TAG of that file
-#                  must name the same commit, since the tag can move and the commit is the pin.
-#   base           BASE_COMMIT of dispatch-build-pins.txt.
-#   retry-rollback RETRY_ROLLBACK_COMMIT of dispatch-build-pins.txt, the keyed-write rollback build.
-#   rank-first     RANK_FIRST_COMMIT of dispatch-build-pins.txt, a release that takes its project's
-#                  board rank lock before the owner locks.
-#   same           HEAD, this tree's own build.
-#
-# resolve prints the full sha, with every refusal build-dispatch-build.sh --resolve makes (in the
-# history of HEAD, no older than its floor release), so a leg can key a cache entry by it before
-# the build.
-#
-# prepare writes the build into <dir>, which must be absent or empty. Where DISPATCH_BUILD_CACHE
-# names directories (a colon-separated list: the entries a leg restored of
-# .github/workflows/ci-caches.yaml's dispatch-builds fill), it copies the first whose COMMIT names
-# the resolved commit and lets build-dispatch-build.sh check the copy: the script leaves a complete
-# build of that commit as it is and refuses anything else, and a refused copy is removed and built
-# instead. A cache entry's key carries the hash of build-dispatch-build.sh, so a leg restores no
-# entry an older script built. With no entry of the commit it builds. same never reads the cache:
-# its commit is new in every run.
-#
-# builder is the step of //packages/envoy/scripts:dispatch_previous_build and
-# :dispatch_first_rollout_build. Where the build's output variable is set (DISPATCH_PREVIOUS_BUILD,
-# DISPATCH_FIRST_ROLLOUT_BUILD), it builds the commit of PREVIOUS_COMMIT or FIRST_ROLLOUT_COMMIT
-# into that directory. Where it is unset, it prepares the build into $TEST_TMPDIR/dispatch-<build>,
-# as prepare does.
-#
-# Run it from the checkout, never a runfiles copy: build-dispatch-build.sh reads git history from
-# the repository its own path is in. A two-build target runs the checkout's copy (bazel/sh/checkout.sh
-# for a step, packages/envoy/scripts/dispatch-build-test.sh for a Go scenario), with main's history
-# and the release tags fetched (.github/scripts/fetch-main-history.sh), which the leg does before
-# its tests, since that script can end every git process of the machine.
 set -euo pipefail
+shopt -s inherit_errexit
 
 usage() {
-  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous, first-rollout, base, retry-rollback, rank-first or same\n' "$0" >&2
+  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous or first-rollout\n' "$0" >&2
   exit 2
 }
 
@@ -65,7 +21,6 @@ readonly here
 readonly build_script=$here/build-dispatch-build.sh
 readonly pins=$here/dispatch-build-pins.txt
 
-# pin <name>: the one value dispatch-build-pins.txt gives <name>.
 pin() {
   local values
   values=$(sed -n "s/^$1=//p" "$pins") || fail "could not read $pins."
@@ -73,12 +28,175 @@ pin() {
   printf '%s\n' "$values"
 }
 
-# commit_pin <name>: pin <name>, refused unless it is a full commit sha.
 commit_pin() {
   local commit
   commit=$(pin "$1")
   [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "$pins sets $1 to '$commit', not a full commit sha."
   printf '%s\n' "$commit"
+}
+
+readonly fetch_seconds=300
+
+git_read() {
+  GIT_NO_LAZY_FETCH=1 git -C "$here" "$@"
+}
+
+compare_refs() {
+  local oid ref want local_ref local_oid local_lines
+  local -A local_refs=()
+  refspecs=()
+  local_lines=$(git_read for-each-ref --format='%(objectname) %(refname)' \
+    refs/dispatch-build/main 'refs/tags/legion-envoy-v*') ||
+    fail "git could not read the checkout's main and release refs."
+  while read -r oid ref; do
+    [[ -n "$oid" ]] || continue
+    local_refs["$ref"]=$oid
+    if [[ "$ref" == refs/tags/legion-envoy-v* && -z "${remote_tags[$ref]+present}" ]]; then
+      fail "local release tag $ref is not advertised by origin; refusing to delete it or select it as a release."
+    fi
+  done <<<"$local_lines"
+  while read -r oid ref; do
+    [[ -n "$oid" ]] || continue
+    case "$ref" in
+    refs/heads/main) local_ref=refs/dispatch-build/main want=$oid ;;
+    refs/tags/legion-envoy-v*) local_ref=$ref want=$ref ;;
+    *) fail "origin advertised an unexpected ref $ref." ;;
+    esac
+    local_oid=${local_refs[$local_ref]:-}
+    [[ "$local_oid" == "$oid" ]] || refspecs+=("+$want:$local_ref")
+  done <<<"$remote_refs"
+}
+
+words() {
+  local typed
+  printf -v typed '%q ' "$@"
+  printf '%s' "${typed% }"
+}
+
+git_failure() {
+  local file=$1 status=$2
+  if [[ "$status" == 124 || "$status" == 137 ]]; then
+    printf 'the remote command timed out'
+  elif grep -qiE 'could not resolve host|name or service not known|temporary failure in name resolution' "$file"; then
+    printf 'DNS lookup failed'
+  elif grep -qiE 'authentication failed|permission denied \(publickey\)|could not read username|access denied|returned error: (401|403)' "$file"; then
+    printf 'authentication or access was refused'
+  elif grep -qiE 'not our ref|unadvertised object|no such remote ref|could not find remote ref' "$file"; then
+    printf 'the remote did not provide a requested ref'
+  elif grep -qiE 'cannot lock ref|unable to create.*\.lock|another git process' "$file"; then
+    printf 'Git reported a lock conflict'
+  elif grep -qiE 'repository .* not found|does not appear to be a git repository' "$file"; then
+    printf 'the remote repository was not found or is inaccessible'
+  elif grep -qiE 'connection timed out|connection refused|failed to connect' "$file"; then
+    printf 'the network connection failed'
+  else
+    printf 'Git exited %s; its diagnostic is suppressed to protect credentials' "$status"
+  fi
+}
+
+release_history() {
+  local tool common lock attempt start shallow promisor fetched='' remote_refs='' remote_read='' oid ref main_seen='' tags_seen='' first_tag='' error_file error_status last_error=''
+  local refspecs=() fetch=() query=('refs/tags/legion-envoy-v*')
+  local -A remote_tags=()
+  if [[ -z "${LEGION_BASE_SHA:-}" ]]; then
+    query=(refs/heads/main "${query[@]}")
+  fi
+  for tool in flock timeout; do
+    command -v "$tool" >/dev/null || fail "the command $tool is necessary to check origin's refs. Install it and run this again."
+  done
+  common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir) ||
+    fail "git could not name the common directory of the checkout of $here."
+  lock=$common/dispatch-build-history.lock
+  exec 9>"$lock" || fail "could not open the history lock $lock."
+  flock 9 || fail "could not take the history lock $lock."
+  error_file=$(mktemp "${TMPDIR:-/tmp}/dispatch-build-git.XXXXXX") ||
+    fail "could not create a private file for Git's error."
+  trap 'rm -f -- "$error_file"' EXIT
+  for attempt in 1 2 3; do
+    if remote_refs=$(timeout -k 5 "$fetch_seconds" git -C "$here" ls-remote --refs origin \
+      "${query[@]}" 2>"$error_file" 9>&-); then
+      remote_read=1
+      break
+    else
+      error_status=$?
+      last_error=$(git_failure "$error_file" "$error_status")
+    fi
+    note "attempt $attempt of 3 could not read origin's refs: $last_error."
+  done
+  [[ -n "$remote_read" ]] || fail "could not read main and release tags from origin: $last_error."
+  while read -r oid ref; do
+    [[ -n "$oid" ]] || continue
+    [[ "$oid" =~ ^[0-9a-f]{40,64}$ ]] || fail "origin advertised a malformed object ID for $ref."
+    case "$ref" in
+    refs/heads/main) main_seen=$oid ;;
+    refs/tags/legion-envoy-v*)
+      remote_tags["$ref"]=1
+      tags_seen=1
+      [[ -n "$first_tag" ]] || first_tag=$ref
+      ;;
+    *) fail "origin advertised an unexpected ref $ref." ;;
+    esac
+  done <<<"$remote_refs"
+  [[ -n "${LEGION_BASE_SHA:-}" || -n "$main_seen" ]] || fail "origin did not advertise refs/heads/main."
+  [[ -n "$tags_seen" ]] || fail "origin did not advertise any legion-envoy-v* release tags."
+  compare_refs
+  shallow=$(git_read rev-parse --is-shallow-repository) ||
+    fail "git could not read whether the checkout of $here is shallow."
+  if [[ "$shallow" == true ]] || ((${#refspecs[@]} > 0)); then
+    if [[ "$shallow" == true && ${#refspecs[@]} -eq 0 ]]; then
+      if [[ -n "${LEGION_BASE_SHA:-}" ]]; then
+        refspecs+=("+$first_tag:$first_tag")
+      else
+        refspecs+=("+$main_seen:refs/dispatch-build/main")
+      fi
+    fi
+    promisor=$(git_read config --bool --get remote.origin.promisor) || promisor=false
+    if [[ "$promisor" != true && "$shallow" == true ]]; then
+      note "the checkout is shallow and not a partial clone of origin: the fetch makes it one, so git leaves out the files of older commits and fetches each from origin when it is read."
+    fi
+    for attempt in 1 2 3; do
+      fetch=(fetch --quiet --no-tags --refmap=)
+      shallow=$(git_read rev-parse --is-shallow-repository) ||
+        fail "git could not read whether the checkout of $here is shallow."
+      [[ "$shallow" == false ]] || fetch+=(--unshallow)
+      [[ "$promisor" != true && "$shallow" == false ]] || fetch+=(--filter=blob:none)
+      fetch+=(origin "${refspecs[@]}")
+      start=$SECONDS
+      if timeout -k 5 "$fetch_seconds" git -C "$here" "${fetch[@]}" >/dev/null 2>"$error_file" 9>&-; then
+        fetched=1
+        note "fetched in $((SECONDS - start)) s, attempt $attempt: git $(words "${fetch[@]}")"
+        break
+      else
+        error_status=$?
+        last_error=$(git_failure "$error_file" "$error_status")
+      fi
+      note "attempt $attempt of 3 failed after $((SECONDS - start)) s: $last_error."
+    done
+    [[ -n "$fetched" ]] || fail "three attempts to fetch the changed refs from origin failed: $last_error."
+    compare_refs
+    shallow=$(git_read rev-parse --is-shallow-repository) ||
+      fail "git could not read whether the checkout of $here is shallow."
+    [[ "$shallow" == false && ${#refspecs[@]} -eq 0 ]] ||
+      fail "the checkout still lacks the origin refs or complete history after the fetch: shallow=$shallow; differing refspecs: $(words "${refspecs[@]}")."
+  fi
+  if [[ -n "${LEGION_BASE_SHA:-}" ]]; then
+    release_base=$(git_read rev-parse --verify --quiet "${LEGION_BASE_SHA}^{commit}") ||
+      fail "the checkout does not hold the CI change base LEGION_BASE_SHA."
+    git_read merge-base --is-ancestor "$release_base" HEAD ||
+      fail "the CI change base LEGION_BASE_SHA is not an ancestor of HEAD."
+  else
+    release_base=$(git_read rev-parse --verify --quiet 'refs/dispatch-build/main^{commit}') ||
+      fail "the private release base is not a commit."
+    [[ "$release_base" == "$main_seen" ]] ||
+      fail "the private release base changed after the origin snapshot."
+  fi
+  exec 9>&-
+  rm -f -- "$error_file"
+  trap - EXIT
+}
+
+known_build() {
+  case "$1" in previous | first-rollout) ;; *) usage ;; esac
 }
 
 resolve() {
@@ -90,7 +208,7 @@ resolve() {
       note "the previous build is $TWO_BUILDS_PREVIOUS (TWO_BUILDS_PREVIOUS), commit $resolved"
       printf '%s\n' "$resolved"
     else
-      "$build_script" --previous-release --resolve
+      DISPATCH_RELEASE_BASE="$release_base" "$build_script" --previous-release --resolve
     fi
     ;;
   first-rollout)
@@ -101,10 +219,6 @@ resolve() {
       fail "the tag $tag names commit $resolved, but FIRST_ROLLOUT_COMMIT in $pins pins the first-rollout build to $commit, and firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit. Move the tag back to $commit, or change the pin in both places."
     printf '%s\n' "$commit"
     ;;
-  base) "$build_script" --commit "$(commit_pin BASE_COMMIT)" --resolve ;;
-  retry-rollback) "$build_script" --commit "$(commit_pin RETRY_ROLLBACK_COMMIT)" --resolve ;;
-  rank-first) "$build_script" --commit "$(commit_pin RANK_FIRST_COMMIT)" --resolve ;;
-  same) "$build_script" --commit HEAD --resolve ;;
   *) usage ;;
   esac
 }
@@ -115,7 +229,7 @@ prepare() {
   if [[ -e "$dir" && -n "$(ls -A -- "$dir")" ]]; then
     fail "$dir is not empty. Give an absent or empty directory."
   fi
-  if [[ "$build" != same && -n "${DISPATCH_BUILD_CACHE:-}" ]]; then
+  if [[ -n "${DISPATCH_BUILD_CACHE:-}" ]]; then
     IFS=: read -r -a entries <<<"$DISPATCH_BUILD_CACHE"
   fi
   for entry in ${entries[@]+"${entries[@]}"}; do
@@ -154,15 +268,20 @@ shift
 case "$command" in
 resolve)
   (($# == 1)) || usage
+  known_build "$1"
+  release_history
   resolve "$1"
   ;;
 prepare)
   (($# == 2)) || usage
-  case "$1" in previous | first-rollout | base | retry-rollback | rank-first | same) ;; *) usage ;; esac
+  known_build "$1"
+  release_history
   prepare "$1" "$2"
   ;;
 builder)
   (($# == 1)) || usage
+  case "$1" in previous | first-rollout) ;; *) usage ;; esac
+  release_history
   builder "$1"
   ;;
 *) usage ;;

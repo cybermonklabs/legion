@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/puddle/v2"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // BeginPool opens transactions for TransactRaw and its commit-outcome reads.
@@ -210,6 +211,8 @@ type commitHooksKey struct{}
 type commitScope struct {
 	hooks             []func()
 	unknown           []func()
+	beforeRelease     []func()
+	releasing         bool
 	tx                pgx.Tx
 	pool              BeginPool
 	options           pgx.TxOptions
@@ -269,6 +272,36 @@ func OnCommit(ctx context.Context, fn func()) {
 func OnCommitOutcomeUnknown(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommitOutcomeUnknown")
 	scope.unknown = append(scope.unknown, fn)
+}
+
+// OnCommitReleasing makes release the first of the transaction's commit hooks: once the
+// transaction commits, release runs right after the hooks registered with OnCommitBeforeRelease,
+// and before every other commit hook. store.TransactScoped calls it first in each attempt's body,
+// with the attempt's fact gate release, which it also calls when the attempt returns, so a
+// transaction that does not commit releases its gate too.
+func OnCommitReleasing(ctx context.Context, release func()) {
+	scope := writingScope(ctx, "pg.OnCommitReleasing")
+	scope.releasing = true
+	scope.hooks = append(scope.hooks, func() {
+		runHooks(scope.beforeRelease)
+		release()
+	})
+}
+
+// OnCommitBeforeRelease runs fn once ctx's transaction has committed and before its fact gate is
+// released (OnCommitReleasing), so what fn records in memory is there before any later holder of
+// the gate starts. It relies on OnCommitReleasing having run first in the transaction, as
+// store.TransactScoped calls it before the write; in a transaction where it has not, which holds no
+// gate, fn is an ordinary commit hook (OnCommit). Like OnCommit it writes nothing to the store,
+// waits on nothing, and a joined write's savepoint rollback cuts it. It holds the gate while it
+// runs.
+func OnCommitBeforeRelease(ctx context.Context, fn func()) {
+	scope := writingScope(ctx, "pg.OnCommitBeforeRelease")
+	if !scope.releasing {
+		scope.hooks = append(scope.hooks, fn)
+		return
+	}
+	scope.beforeRelease = append(scope.beforeRelease, fn)
 }
 
 // writingScope is ctx's commit scope for caller to register a hook on: it panics on a context no
@@ -377,6 +410,10 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 
 	scope := &commitScope{tx: tx, pool: pool, options: options}
 	scoped := context.WithValue(ctx, commitHooksKey{}, scope)
+	// The transaction's held barrier and keys (treelock): a new transaction starts with none, its
+	// savepoints rewind what they took (inSavepoint), and its end forgets them.
+	scoped = treelock.WithHeld(scoped, ProjectOf(pool), isolation(options))
+	defer treelock.HeldOf(scoped).End()
 	if err := runWrite(scoped, scope, write); err != nil {
 		return err
 	}
@@ -442,20 +479,41 @@ func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOp
 	return inSavepoint(ctx, s, s.tx, write)
 }
 
+// Savepoint runs write under a savepoint of tx, a raw transaction of ctx's TransactRaw, so that a
+// part of a body that fails leaves the transaction as that part found it and the body can go on:
+// write's rows are rolled back and the hooks it registered on ctx's scope (OnCommit,
+// OnCommitOutcomeUnknown) are cut where it fails, and both are kept where it succeeds, as a joined
+// write's are (join). A rollback or a release that fails is answered beside write's error, and on
+// a scoped ctx it keeps the transaction from committing (ErrSavepointNotEnded).
+func Savepoint(ctx context.Context, tx pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
+	scope := scopeOf(ctx)
+	if scope != nil && !scope.writing.Load() {
+		scope = nil
+	}
+	return inSavepoint(ctx, scope, tx, write)
+}
+
 // inSavepoint runs write under a savepoint of parent, on ctx, and answers nil only when the
 // savepoint was released: a write that fails is rolled back to it, one that succeeds releases it,
 // each on the commit's context (commitContext), as join says. scope, where not nil, is the open
 // transaction's: the hooks write registered on it (OnCommit, OnCommitOutcomeUnknown) are cut when
 // the write fails, and a rollback or a release that fails is kept on it (savepointNotEnded), so the
-// transaction commits nothing. join and Tx.Savepoint run every savepoint through it.
+// transaction commits nothing. join and Savepoint run every savepoint through it.
 func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
 	savepoint, err := parent.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	registered, uncertain := 0, 0
+	registered, uncertain, before := 0, 0, 0
 	if scope != nil {
-		registered, uncertain = len(scope.hooks), len(scope.unknown)
+		registered, uncertain, before = len(scope.hooks), len(scope.unknown), len(scope.beforeRelease)
+	}
+	// PostgreSQL releases the advisory locks a rolled-back savepoint took, so the held record forgets
+	// them too.
+	held := treelock.HeldOf(ctx)
+	mark := false
+	if held != nil {
+		mark = held.Mark()
 	}
 	written := write(ctx, savepoint)
 	ending, stop := commitContext(ctx)
@@ -464,6 +522,10 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	if written != nil {
 		if scope != nil {
 			scope.hooks, scope.unknown = scope.hooks[:registered], scope.unknown[:uncertain]
+			scope.beforeRelease = scope.beforeRelease[:before]
+		}
+		if held != nil {
+			held.Rewind(mark)
 		}
 		ended = savepoint.Rollback(ending)
 	} else {
@@ -509,6 +571,19 @@ func layerOf(pool BeginPool) *Pool {
 		return guarded.PG()
 	}
 	return nil
+}
+
+// ProjectNamer is a pool that names the project whose barrier its transactions take
+// (store.Pool.UseProject). A wrapper of such a pool names the project of the pool it wraps.
+type ProjectNamer interface{ Project() string }
+
+// ProjectOf is the project pool names (ProjectNamer), or "" for a pool that names none, on which
+// treelock refuses to take a barrier.
+func ProjectOf(pool BeginPool) string {
+	if named, ok := pool.(ProjectNamer); ok {
+		return named.Project()
+	}
+	return ""
 }
 
 // settleLostReply is TransactRaw's answer for a commit whose reply was lost with lost, for the

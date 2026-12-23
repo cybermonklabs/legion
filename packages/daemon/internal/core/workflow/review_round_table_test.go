@@ -1,0 +1,141 @@
+package workflow
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Site (ii): a reviewer's completion whose round moves nothing asks for the round's obligation
+// (round), which no route opens; a move on or a return asks for none, and neither does a task still
+// owed.
+
+const msRoundWordsC = "task c's review round at place 1 has answered nothing: no task moved and none returned. " +
+	"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " +
+	"The architect is told if the round stays open."
+
+const (
+	msRoundC = "effect round to=v task=c place=1 entry=1"
+	msRoundM = "effect round to=v task=m place=2 entry=1"
+)
+
+func msNoRound(t *testing.T, effects []Effect) {
+	t.Helper()
+	if slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectRound }) {
+		t.Errorf("the step asked for a round: %+v", effects)
+	}
+}
+
+func TestRoundTable(t *testing.T) {
+	t.Parallel()
+	linked := []PullRequest{msLinkedRejected}
+	// (ii-b): no decision anywhere, and no pull request of c's to decide: the round stays open.
+	open := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
+	open.PullRequest = PullRequest{}
+	// (ii-c): c's own pull request moved to c2 after the reviewer approved c1.
+	otherHead := msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), nil)
+	otherHead.PullRequest.Head = "c2"
+	// A task still owed: c's reviewer is owed again on a later entry, whose run the record does not hold. The
+	// report of the run of entry 1 is superseded by that owed start and refused HANDOFF_RUN_SUPERSEDED before any
+	// round is judged; settleRound's own guard on a still-owed task is TestRoundCopyControls' owedCase.
+	owed := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
+	owed.PullRequest = PullRequest{}
+	owed.Owed = []Owed{{Effect: 9, Claim: "v", Task: "c", Place: 1, Role: Reviewer, Entry: 2}}
+	report := NewReport(200, msReviewerReport("c", "c1", "rev-1"))
+	for _, c := range []struct {
+		name  string
+		start State
+		want  []string
+		check func(t *testing.T, got State, effects []Effect)
+	}{
+		// (ii-a) A linked pull request requests changes while c's own row holds no
+		// decision: the reviewer is told the request names no task, and the round is asked for.
+		{name: "ii_a_linked_rejection_own_undecided", start: msIntegration(PullRequestOpen, ReviewDecision{}, linked),
+			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
+				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
+				"told linked-rejection-undecided L-7:3:c:1:1:o/r#13:l1", "effect " + msLinkedUndecided, msRoundC}},
+		{name: "ii_b_open_round", start: open,
+			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
+				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", msRoundC},
+			check: func(t *testing.T, _ State, effects []Effect) {
+				if len(effects) == 0 {
+					t.Fatalf("the step emitted nothing; want a round")
+				}
+				r := effects[len(effects)-1]
+				if r.Message != (Message{To: "v", Role: Reviewer, Body: msRoundWordsC}) || r.Owe.Role != Reviewer || r.Owe.Phase != Reviewing {
+					t.Errorf("the round asks %+v, owing %+v; want the reviewer v told %q", r.Message, r.Owe, msRoundWordsC)
+				}
+			}},
+		{name: "ii_c_stuck_at_another_head", start: otherHead,
+			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
+				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", "effect notice", msRoundC},
+			check: func(t *testing.T, _ State, effects []Effect) {
+				if len(effects) == 0 || effects[0].Notice.Kind != NoticeReviewStuck || !strings.Contains(effects[0].Notice.Why, "does not approve head c2") {
+					t.Errorf("the effects are %+v, want first the review-stuck notice of the approval set aside", effects)
+				}
+			}},
+		// Controls: an approval that moves and a task still owed ask for none.
+		{name: "control_approved_moves_on", start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), nil),
+			check: func(t *testing.T, got State, effects []Effect) {
+				msNoRound(t, effects)
+				if c := got.Tasks[1]; c.Wait != WaitAttestation ||
+					!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectEndStep && e.Step.Result == ResultPassed }) {
+					t.Errorf("c is %+v with effects %+v; want its pass held at the merge's gate", c, effects)
+				}
+			}},
+		{name: "control_task_owed_again", start: owed,
+			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
+				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "effect refuse 409 HANDOFF_RUN_SUPERSEDED"},
+			check: func(t *testing.T, _ State, effects []Effect) { msNoRound(t, effects) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, effects := Step(c.start, report)
+			if dump := mergedStandsDump(got, effects); c.want != nil && !slices.Equal(dump, c.want) {
+				t.Errorf("the step answered\n  %s\nwant\n  %s", strings.Join(dump, "\n  "), strings.Join(c.want, "\n  "))
+			}
+			if c.check != nil {
+				c.check(t, got, effects)
+			}
+		})
+	}
+}
+
+// The copy's Proofs.lean valid_report_advances_coverage_26 and _27 (0c7a203b): a reviewer's approval, or its
+// request for changes, whose input attestation does not hold (input a passed at h1, the decision at h2, the report
+// at h1) asks for the round, then the settle asks a's read and rejoins d.
+func TestRoundHeadGap(t *testing.T) {
+	t.Parallel()
+	gap := func(d ReviewDecision) State {
+		return State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true,
+			PullRequest: PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean},
+			Tasks: []Task{
+				{ID: "a", At: 1, State: TaskPassed, PassedHead: "h1", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}},
+				{ID: "d", At: 1, State: TaskRunning, Needs: []string{"a"}, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true}}},
+			},
+			Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true},
+				{Task: "d", Place: 1, Role: Reviewer, Claim: "v", Entry: 1, Given: true}},
+			Rows: []Row{{Task: "d", Place: 1, Role: Reviewer, Decision: d}}}
+	}
+	report := Report{Key: "reviewer-1", Claim: "v", Role: Reviewer, Task: "d", Generation: 3, Serving: 3, Entry: 1, Commit: "h1",
+		Body: "{}", Record: "rec", Version: 1, Session: "s"}
+	for _, c := range []struct {
+		name string
+		d    ReviewDecision
+	}{
+		{name: "coverage_26_approval", d: ReviewDecision{State: DecisionApproved, Head: "h2"}},
+		{name: "coverage_27_rejection", d: ReviewDecision{State: DecisionChangesRequested, Head: "h2", Body: "fix"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			_, effects := Step(gap(c.d), NewReport(200, report))
+			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectJoin}) {
+				t.Fatalf("the step emitted %v, want [round read_attestations join]", kinds)
+			}
+			if o := effects[0].Owe; !reflect.DeepEqual(o, Owe{Claim: "v", Role: Reviewer, Task: "d", Place: 1, Phase: Reviewing, Entry: 1}) {
+				t.Errorf("the round owes %+v; want the reviewer v's run d/1 entry 1", o)
+			}
+		})
+	}
+}

@@ -62,14 +62,9 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //   - referenced_by_count, the edges that point at the ask. An inbound backlink is counted on
 //     the write that makes it, which is another issue's comment, message or document, and that
 //     write moves that issue's sequence and no sequence of this one. It can be stale. The count
-//     is the reader's: it leaves out each edge whose source is a node the reader does not read -
-//     of a project it does not see, or of no project for a reader that does not see every row
-//     (queueAskCountsAndParts, refs.QueueBacklinkCounts) - so the validator and the key name
-//     everything the count reads of the reader (countedProjects, refs.CountKey), and a reader
-//     whose projects change, or whose deployment gains a private project, is answered a new page.
-//     Every node Dispatch writes today is visible to everyone who may read its project
-//     (refs/visibility.go), so those are the whole of what the count is read for; a node kind
-//     reserved for its author would have to be named in this key.
+//     excludes sources the reader cannot see by project or file. A session's credential can
+//     change the count without moving this issue's sequence or the reader's grants. For a
+//     filtered viewer, read and count the page before comparing a validator over its bytes.
 //   - The part ids of the options and the answer, and the ask's part revision, from ask_blocks.
 //     Every write of an ask indexes its parts in the transaction that appends the ask's event
 //     (queueAskParts, over docs.Ledger.QueueAskParts, which reviews.go reaches as the ask routes
@@ -88,11 +83,8 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //     document on another issue can be stale.
 //   - opened_event_id is the id of the ask.opened event itself, written once and never moved.
 //
-// Each of those lasts exactly as long as the validator does, for the 304 and the kept bytes
-// alike: the next event of this issue moves last_seq, which is a new ETag and so a new kept
-// entry, and the read behind it attaches all of them again. An entry the cache evicts and a
-// restart end it sooner. Those fields are an ask's own facts rather than the feed's, and the
-// Inbox, the ask read and the issue read answer them fresh, from no kept list.
+// For readers that see every row, the next event of this issue moves last_seq and invalidates
+// the kept page. The Inbox, ask and issue reads instead count without reusing a kept page.
 //
 // A page at a cut is read whole every time. It reads no validator of metadata, since the issue's
 // sequence at the cut does not move for a post deleted after the cut, which the page then reads
@@ -112,9 +104,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
+	fresh := needsFreshEventCounts(who)
 	var key listAnswerKey
 	issueHeld := false
-	if !atCut {
+	if !atCut && !fresh {
 		lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), r.PathValue("key"))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -153,7 +146,27 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
+	if fresh {
+		s.writeFreshEventPage(w, r, eventFeedRoute, encoded, trees)
+		return
+	}
 	s.writeListAnswer(w, key, encoded, issueHeld)
+}
+
+func needsFreshEventCounts(who model.Actor) bool {
+	return who.Viewer != nil && !viewerSeesEveryRow(*who.Viewer)
+}
+
+// A filtered reader's counts can change without any event on the counted issue. Never look up
+// or keep such a page in the metadata cache; an unchanged body can still answer 304.
+func (s *server) writeFreshEventPage(w http.ResponseWriter, r *http.Request, route string, encoded listAnswerBytes, trees bool) {
+	hash := sha256.New()
+	_, _ = fmt.Fprintln(hash, route, "current body")
+	_, _ = hash.Write(encoded)
+	etag := s.listETag(hash, trees)
+	if !answerNotModified(w, r, etag) {
+		s.writeListAnswer(w, listAnswerKeyFor(r, route, r.PathValue("key"), etag), encoded, false)
+	}
 }
 
 // eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed

@@ -1,5 +1,3 @@
-// private_project_rig_test.go holds the rig of the private-project tests: the broker-token rig
-// with a project made private, and the checks of what a refused write leaves.
 package api
 
 import (
@@ -9,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -36,10 +35,11 @@ type privateProjectRig struct {
 	caller *brokerCaller
 }
 
-// newPrivateProjectRig builds the rig on a server built from serving.
-func newPrivateProjectRig(t *testing.T, serving testServerOptions) *privateProjectRig {
+// newPrivateProjectRig builds the rig on a server built from serving, each option applied to its
+// broker-token verifier's options.
+func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateProjectRig {
 	t.Helper()
-	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, serving), caller: newBrokerCaller(t)}
+	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, serving, options...), caller: newBrokerCaller(t)}
 	for token, project := range map[string]string{scopedToken: brokerTestProject, namingToken: privateTestProject} {
 		answer := liveNamedToken(rig.caller.jkt)
 		answer.Projects = []string{project}
@@ -70,8 +70,7 @@ func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	rig.makeProjectPrivate(t, privateTestProject)
 }
 
-// makeProjectPrivate makes project private, with the test's person as its owner, in one
-// transaction of the rig's database.
+// makeProjectPrivate sets the given project's owner and makes it private in one transaction.
 func (rig *privateProjectRig) makeProjectPrivate(t *testing.T, project string) {
 	t.Helper()
 	ctx := context.Background()

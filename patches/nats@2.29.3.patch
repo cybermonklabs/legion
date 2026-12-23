@@ -1,14 +1,21 @@
 diff --git a/lib/nats-base-client/protocol.js b/lib/nats-base-client/protocol.js
-index 63fac09631b888081e0b2b2ab4dd24854a6ae286..2982a497c7ec1ee4e5eec07eef752b3c885680ce 100644
+index 63fac09631b888081e0b2b2ab4dd24854a6ae286..e5d437b0f770d04d0eae07c0515fadd770b29015 100644
 --- a/lib/nats-base-client/protocol.js
 +++ b/lib/nats-base-client/protocol.js
+@@ -305,5 +305,6 @@ class ProtocolHandler {
+             : options.servers;
+         this.servers = new servers_1.Servers(servers, {
+             randomize: !options.noRandomize,
++            urlParseFn: options.urlParseFn,
+         });
+         this.closed = (0, util_1.deferred)();
 @@ -348,9 +348,30 @@ class ProtocolHandler {
          this.connectError = (err) => {
              pong.reject(err);
          };
 -        this.transport = (0, transport_1.newTransport)();
 -        this.transport.closed()
-+        const transport = (0, transport_1.newTransport)();
++        const transport = this.options.transportFactory ? this.options.transportFactory() : (0, transport_1.newTransport)();
 +        this.transport = transport;
 +        // The server's -ERR recorded before this dial, so a close during the handshake names only
 +        // what this dial was told.
@@ -104,6 +111,51 @@ index 63fac09631b888081e0b2b2ab4dd24854a6ae286..2982a497c7ec1ee4e5eec07eef752b3c
                  try {
                      lastErr = null;
                      this.dispatchStatus({ type: core_1.DebugEvents.Reconnecting, data: a.toString() });
+@@ -700,9 +751,17 @@ class ProtocolHandler {
+                 this.transport.send((0, encoders_1.encode)(`CONNECT ${cs}${transport_1.CR_LF}`));
+                 this.transport.send(PING_CMD);
+             }
+             catch (err) {
++                // A missing file credential is a local dial failure, not a fatal protocol
++                // error. Rejecting the current handshake lets the dial loop retry without
++                // sending CONNECT or closing the already-admitted connection's subscriptions.
++                if (err?.code === "NATS_TOKEN_FILE_UNAVAILABLE" && this.connectError) {
++                    this.dispatchStatus({ type: core_1.Events.Error, data: `${err.code}: ${err.message}` });
++                    this.connectError(err);
++                    return;
++                }
+                 // if we are dying here, this is likely some an authenticator blowing up
+                 this._close(err);
+             }
+         }
+         if (updates) {
+diff --git a/lib/nats-base-client/servers.js b/lib/nats-base-client/servers.js
+--- a/lib/nats-base-client/servers.js
++++ b/lib/nats-base-client/servers.js
+@@ -163,6 +163,7 @@ class Servers {
+         this.servers = [];
+         this.tlsName = "";
+         this.randomize = opts.randomize || false;
+-        const urlParseFn = (0, transport_1.getUrlParseFn)();
++        this.urlParseFn = opts.urlParseFn;
++        const urlParseFn = this.urlParseFn || (0, transport_1.getUrlParseFn)();
+         if (listens) {
+             listens.forEach((hp) => {
+@@ -198,5 +199,5 @@ class Servers {
+     addServer(u, implicit = false) {
+-        const urlParseFn = (0, transport_1.getUrlParseFn)();
++        const urlParseFn = this.urlParseFn || (0, transport_1.getUrlParseFn)();
+         u = urlParseFn ? urlParseFn(u) : u;
+         const s = new ServerImpl(u, implicit);
+         if ((0, ipparser_1.isIP)(s.hostname)) {
+@@ -238,6 +239,6 @@ class Servers {
+     update(info, encrypted) {
+         const added = [];
+         let deleted = [];
+-        const urlParseFn = (0, transport_1.getUrlParseFn)();
++        const urlParseFn = this.urlParseFn || (0, transport_1.getUrlParseFn)();
+         const discovered = new Map();
+         if (info.connect_urls && info.connect_urls.length > 0) {
 diff --git a/lib/src/node_transport.js b/lib/src/node_transport.js
 index 64752b9ff22603b70421170613e7cdac2b50cce2..818b9e802aedaa4e8c2f82934b51ead3503eed13 100644
 --- a/lib/src/node_transport.js

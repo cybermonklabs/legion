@@ -3,19 +3,17 @@ package session
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lateSessionWrite runs late, once, before the first write of key through it (Put, Create or
-// Update) reaches the bucket - what another writer does between a registration's read and its
-// write - and sends on answers what the bucket answered each write of key, so a write its caller
-// abandoned is seen too. late's own writes go through the raw handle and are not hooked. Create
-// is hooked whole: nats.go's Create updates through its own handle, not through this one.
 type lateSessionWrite struct {
 	natsgo.KeyValue
 
@@ -23,6 +21,7 @@ type lateSessionWrite struct {
 	late    func()
 	writes  atomic.Int32
 	answers chan error
+	workers chan uint64
 }
 
 func (kv *lateSessionWrite) Put(key string, value []byte) (uint64, error) {
@@ -41,6 +40,7 @@ func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uin
 	if key != kv.key {
 		return write()
 	}
+	kv.workers <- goroutinetest.ID()
 	if kv.writes.Add(1) == 1 {
 		kv.late()
 	}
@@ -49,21 +49,11 @@ func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uin
 	return revision, err
 }
 
-// A registration's write of a session the bucket held no entry for, which its caller abandons
-// (the request it answers ended: bus.BoundedOn) and which another writer's entry and its delete
-// (a deregistration, a reap) overtake before it lands, is refused over that delete and writes
-// nothing more, so the delete stands. The caller's retry reads the bucket again and writes its
-// entry over the delete it then reads (write, readStored): each write lands only over the very
-// entry its own read found.
-//
-// The row's write is one its caller abandons: a write its caller waits for, once refused, reads the
-// delete and writes its entry over it itself (write), so it cannot show the refusal.
+// If this test fails because it is brittle, delete it.
 func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	// No expiry: a write that landed over the delete must still be in the bucket when this test
-	// reads it, however late.
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
+	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -72,7 +62,7 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	ctx, abandon := context.WithCancel(context.Background())
 	defer abandon()
 	abandoned := make(chan struct{})
-	late := &lateSessionWrite{KeyValue: raw, key: sessionID, answers: make(chan error, 2*entryWriteLosses), late: func() {
+	late := &lateSessionWrite{KeyValue: raw, key: sessionID, answers: make(chan error, 2*entryWriteLosses), workers: make(chan uint64, 2*entryWriteLosses), late: func() {
 		abandon()
 		<-abandoned
 		if _, err := raw.Put(sessionID, []byte(`{"machine_id":"another-host"}`)); err != nil {
@@ -84,7 +74,7 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	}}
 	useKV(t, reg, late)
 
-	_, err = reg.PutWithin(ctx, sessionID, SessionEntry{MachineID: "example-host", Dir: "/late"})
+	_, _, err = reg.PutWithin(ctx, sessionID, SessionEntry{MachineID: "example-host", Dir: "/late"}, nil)
 	close(abandoned)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("register %s answered %v, want its caller's end (context.Canceled): the row needs a write its caller abandoned before it reached the bucket", sessionID, err)
@@ -92,8 +82,36 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	if err := testwait.Receive(t, "the abandoned write to reach the bucket after another writer's entry and delete", late.answers); !errors.Is(err, natsgo.ErrKeyExists) {
 		t.Fatalf("the abandoned write planned on no entry answered %v after another writer's entry and delete, want the bucket's refusal (nats.ErrKeyExists): it landed over the delete made after its read", err)
 	}
-	// A write made again after that refusal would follow two reads of a local bucket, well
-	// inside this wait.
+	var workers []uint64
+	recorded := func() {
+		for {
+			select {
+			case id := <-late.workers:
+				if !slices.Contains(workers, id) {
+					workers = append(workers, id)
+				}
+			default:
+				return
+			}
+		}
+	}
+	recorded()
+	if len(workers) == 0 {
+		t.Fatalf("the abandoned write of %s answered with no goroutine of it recorded: the test cannot wait for it to return", sessionID)
+	}
+	testwait.Until(t, "each goroutine that wrote "+sessionID+" to return", func() ([]uint64, bool) {
+		recorded()
+		live := slices.DeleteFunc(slices.Clone(workers), func(id uint64) bool { return !goroutinetest.Live(id) })
+		return live, len(live) == 0
+	})
+	select {
+	case err := <-late.answers:
+		t.Fatalf("the abandoned write of %s, refused, wrote again (answered %v): it landed over the delete made after its read", sessionID, err)
+	default:
+	}
+	if writes := late.writes.Load(); writes != 1 {
+		t.Fatalf("%d writes of %s reached the bucket by the time each goroutine that wrote it had returned, want the abandoned write alone", writes, sessionID)
+	}
 	select {
 	case err := <-late.answers:
 		t.Fatalf("the abandoned write of %s, refused, wrote again (answered %v): it landed over the delete made after its read", sessionID, err)

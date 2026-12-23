@@ -27,6 +27,12 @@ func (s *modeStepStore) RecordGroup(_ context.Context, g mergebot.Group) (bool, 
 func (s *modeStepStore) ExcludedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
 	return s.excluded, s.exclusionError
 }
+func (s *modeStepStore) StagingEvidenceNumbers(context.Context, string) ([]int, error) {
+	return nil, nil
+}
+func (*modeStepStore) IsLegionPR(context.Context, string, string, int, string) (bool, error) {
+	return true, nil
+}
 func (s *modeStepStore) DesignGate(context.Context, string) (*bool, bool, bool, error) {
 	return new(true), true, true, nil
 }
@@ -45,7 +51,7 @@ func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 			s := &modeStepStore{excluded: map[int][]string{1: {botHead(1)}}}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
 				Stagings: s, GitHub: newFakeReads(t), Writes: &modeWritePaths{}, Builder: &modeWritePaths{}, Tokens: &modeWritePaths{},
-				Now: func() time.Time { return botPassAt }, Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+				Now: func() time.Time { return botPassAt }, Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
 			in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)

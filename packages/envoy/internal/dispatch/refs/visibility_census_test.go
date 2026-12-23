@@ -4,12 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"go/types"
 	"maps"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -20,11 +15,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestEveryNodeKindAnswersAVisibilityPredicate is the census of the visibility registry. It
@@ -41,15 +39,18 @@ import (
 // bind.
 //
 // The reads it holds to the registry are every exported function of this package that reads
-// the graph for a viewer, and the test reads that list out of the package's own source, so a
-// read added later and left out of the census fails here, named. Each read is judged as a
-// whole: it fails, named, when no statement it issues binds a predicate of the registry's.
+// for a viewer, each called through the record calls of graphReads. Graph node reads must bind
+// a node registry predicate. A read of the owning file's access must bind the access package's
+// predicates for those files.
+// That the record calls name every such read the package's source declares is the storereads
+// analyzer's rule (internal/lint/storereads), which go vet runs: a read added later and left out
+// of the census fails there, named.
 //
-// A read that takes no acting person is out of that reach by construction, since the predicate
-// binds the acting credential and such a read has none to bind. So the test also lists every
-// exported read of the store that takes none, from the same source, and holds each one to
-// readsWithoutAViewer, which names it with the reason it answers no reader. A read in neither
-// place fails here, named, and so does an entry of that table that names no such read.
+// A read with neither an acting credential nor resolved access has no viewer to bind.
+// The code-rule analyzer storereads therefore
+// holds every exported read of the store that takes none to readsWithoutAViewer, which names it
+// with the reason it answers no reader. A read in neither place fails there, named, and so does
+// an entry of that table that names no such read.
 //
 // Last, it holds the kinds a writer may reserve for its author to what each read of a node answers
 // (requireEachAuthorKindAnswersItsAuthorAlone): a node of each at `project` is read by a second
@@ -91,25 +92,17 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	// (WithResultNodes), so the result loader sends the statement the census holds to the
 	// registry; a read that has not opted in sends none for a result.
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	file := seedReferenceCensusSessionFile(t, ctx, database)
+	families := graphReads(WithResultNodes(ctx), database, linked, file)
 	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
-	// other families and beside the parse of the package's source (storeReads). The group
-	// returns once every one of them has, and each hands what it read to the checks after it.
+	// other families. The group returns once every one of them has, and each hands what it read
+	// to the checks after it.
 	var (
-		mu               sync.Mutex
-		recorded         = map[string]bool{}
-		finished         int
-		viewing, without []string
+		mu       sync.Mutex
+		recorded = map[string]bool{}
+		finished int
 	)
 	t.Run("reads", func(t *testing.T) {
-		t.Run("source", func(t *testing.T) {
-			t.Parallel()
-			listedViewing, listedWithout := storeReads(t)
-			mu.Lock()
-			defer mu.Unlock()
-			viewing, without = listedViewing, listedWithout
-			finished++
-		})
 		for _, family := range families {
 			t.Run(family.name, func(t *testing.T) {
 				t.Parallel()
@@ -126,33 +119,13 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 			})
 		}
 	})
-	// A subtest that stops at a failed call or a failed parse names it and hands nothing over,
-	// so the reads it did not reach would read below as reads the census never calls.
-	if finished != len(families)+1 {
+	// A subtest that stops at a failed call names it and hands nothing over, so the reads it did
+	// not reach were never checked.
+	if finished != len(families) {
 		t.Fatal("a subtest of the census stopped at the failure it names above, so which reads the census records is not known")
 	}
 	if len(recorded) == 0 {
 		t.Fatal("no read of the graph was recorded, so no statement was checked")
-	}
-	t.Logf("the package's reads of the graph that take a viewer are %v", viewing)
-	for _, function := range viewing {
-		if !recorded[function] {
-			t.Errorf("%s reads the graph for a viewer and the census records no call of it, so no statement it issues was checked", function)
-		}
-	}
-	t.Logf("the package's reads of the store that take no acting person are %v", without)
-	for _, function := range without {
-		if _, named := readsWithoutAViewer[function]; !named {
-			t.Errorf("%s reads the store and takes no acting person, so it can bind no visibility predicate: "+
-				"give it the acting person and bind the registry's predicate of each kind it answers, "+
-				"or name it in readsWithoutAViewer with the reason it answers no reader", function)
-		}
-	}
-	for _, function := range slices.Sorted(maps.Keys(readsWithoutAViewer)) {
-		if !slices.Contains(without, function) {
-			t.Errorf("readsWithoutAViewer names %s, which is no exported read of this package that takes no acting person: "+
-				"a read that takes one is held to the predicates above, and a read that is gone needs no reason", function)
-		}
 	}
 	requireEachAuthorKindAnswersItsAuthorAlone(t, ctx, database)
 }
@@ -178,7 +151,7 @@ const (
 )
 
 // readsWithoutAViewer names each exported read of the store that takes no acting person, with
-// the reason it binds no predicate (storeReads lists them from the package's source).
+// the reason it binds no predicate (the code-rule analyzer storereads holds it to the package's source).
 var readsWithoutAViewer = map[string]string{
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
@@ -187,8 +160,7 @@ var readsWithoutAViewer = map[string]string{
 		"to decide which keep their changed version across another renderer version's spelling",
 	"BlockRefKinds": serverWork + " - a version write's block index reads the names of the block[] attributes the " +
 		"store's type nodes declare, which only a migration writes, to bind them as a parameter of its own read of the store's tuples",
-	"BlockTargets": serverWork + " - the write of a document checks the block pointers it holds against the blocks they name",
-	"BlockTextAt":  nodeDetail,
+	"BlockTextAt": nodeDetail,
 	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
 		"reads, under those comments' owner locks, which of their rows name no node",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
@@ -201,11 +173,13 @@ var readsWithoutAViewer = map[string]string{
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
 	"IssueAncestors": "every caller is a rule of a write - a reparent's cycle refusal, an issue event's ancestors, the near-copy " +
-		"gate's exclusion, a block pointer's ancestor rule, the scope a result's check resolves in and a status change's " +
-		"include_parent plan, which moves each ancestor that is not in work into work so that the parent status rule (R24) " +
-		"holds - and a rule that skipped an issue it may not see would let a cycle through that issue, route an event short " +
-		"of its root or leave an ancestor out of work above an issue in work; the status change's plan names the ancestors " +
-		"it will move to the caller who asked to move them, in its dry run, its answer and its 403 PROJECT_SCOPE",
+		"gate's exclusion, a block pointer's ancestor rule, the scope a result's check resolves in and the owner locks that a " +
+		"write the parent status rule (R24) judges takes above the issue (lockPatchOwnersAndParent): a reopen's on every issue " +
+		"above it, so the rule can move each closed issue of a listed project there to in_progress in the same write - and a " +
+		"rule that skipped an issue it may not see would let " +
+		"a cycle through that issue, route an event short of its root or leave a closed issue above the reopened one; a reopen " +
+		"names the closed issues it moves to the caller who reopens, in its dry run and its answer, minus each issue of a " +
+		"private project that caller's credential does not name, which the answer leaves out after the walk",
 	"IssueDescendantRows": "its caller is a rule of a write - a status change's plan, which moves or unlinks every open " +
 		"issue under the parent so that the parent status rule (R24) holds - and a plan that skipped an issue it may not " +
 		"see would leave that issue open under a done parent; the plan names the issues it will move or unlink to the " +
@@ -260,7 +234,9 @@ var readsWithoutAViewer = map[string]string{
 	"ReadItemIndex":             serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
-	"RecordExcerpts":   serverWork,
+	"RecordExcerpts": serverWork,
+	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
+		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
 	"ScopeSources":     serverWork,
 	"SourceText":       serverWork,
@@ -333,13 +309,17 @@ func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []
 	return kinds
 }
 
-// checkGraphRead holds one recorded read to the registry: no statement of it tests
-// `visibility` but through a predicate the registry rendered, every predicate it binds is of a
-// kind the registry declares, and the read as a whole binds at least one.
+// checkGraphRead checks the node registry predicates every statement binds. A file-access
+// read must bind its access predicates in one batched statement; a node read must bind at
+// least one node registry predicate.
 func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 	t.Helper()
 	var marks, tests int
 	for index, statement := range read.statements {
+		// Resolving a credential reads projects.visibility, not graph node visibility.
+		if statement == access.VisibleProjectsSQL {
+			continue
+		}
 		statementMarks := strings.Count(statement, VisibilityMarker)
 		// The column every loader selects to answer a node's stored visibility, beside its
 		// stored state (StoredRowOf), reads `visibility` once and tests nothing, and the
@@ -378,7 +358,20 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 	// another's: BlockLinks lists its links out of block_refs with no predicate and keeps
 	// only those whose two blocks the block loader, which binds the block predicate,
 	// resolves for the viewer.
-	if marks == 0 || tests == 0 {
+	if len(read.accessClauses) != 0 {
+		if len(read.statements) != 1 {
+			t.Errorf("the %s read issued %d statements; want one batched file-access read", read.call, len(read.statements))
+		}
+		for _, clause := range read.accessClauses {
+			var count int
+			for _, statement := range read.statements {
+				count += strings.Count(statement, access.Marker+clause+" */")
+			}
+			if count != 1 {
+				t.Errorf("the %s read binds %d %s access predicates; want one", read.call, count, clause)
+			}
+		}
+	} else if marks == 0 || tests == 0 {
 		t.Errorf("the %s read binds %d predicate of the registry's and makes %d test of `visibility` in all of its %d statements: a read of the graph that binds no visibility rule answers every node to everyone\n%s",
 			read.call, marks, tests, len(read.statements), strings.Join(read.statements, "\n----\n"))
 	}
@@ -403,9 +396,10 @@ var storedVisibilityColumn = regexp.MustCompile(regexp.QuoteMeta(StoredNodeMarke
 // graphRead is one call of a read of the graph: the exported function that made it, the call
 // as a failure names it, and every statement the call issued, in order.
 type graphRead struct {
-	function   string
-	call       string
-	statements []string
+	function      string
+	call          string
+	statements    []string
+	accessClauses []string
 }
 
 // graphReadFamily is one family of the reads of the graph that take a viewer, which the census
@@ -416,9 +410,9 @@ type graphReadFamily struct {
 	calls func(recorder *recordingQueryer, record recordCall)
 }
 
-// recordCall runs one call of the read function, which a failure names as call, and records
-// every statement the call issued.
-type recordCall func(function, call string, run func() error)
+// recordCall runs a read and records the SQL it issued. A read of owning-file access states
+// the access clauses it must bind in place of a graph node predicate.
+type recordCall func(function, call string, run func() error, accessClauses ...string)
 
 // record makes the family's calls on a recorder of its own and answers each call with the
 // statements it issued; a call that fails fails t, named.
@@ -426,13 +420,13 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 	t.Helper()
 	recorder := &recordingQueryer{inner: database.Pool}
 	var reads []graphRead
-	family.calls(recorder, func(function, call string, run func() error) {
+	family.calls(recorder, func(function, call string, run func() error, accessClauses ...string) {
 		t.Helper()
 		start := len(recorder.statements)
 		if err := run(); err != nil {
 			t.Fatalf("run the %s read: %v", call, err)
 		}
-		reads = append(reads, graphRead{function: function, call: call, statements: slices.Clone(recorder.statements[start:])})
+		reads = append(reads, graphRead{function: function, call: call, statements: slices.Clone(recorder.statements[start:]), accessClauses: accessClauses})
 	})
 	return reads
 }
@@ -444,12 +438,33 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 // asked for is called once for each kind it answers, and each call is held to the registry on
 // its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote.
 // No read writes, so the families share the database.
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+func graphReads(ctx context.Context, database *store.Store, linked, file string) []graphReadFamily {
 	who := model.Actor{Kind: "user", ID: "alice"}
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
 	}
+	family("HiddenReferenceFiles", func(recorder *recordingQueryer, record recordCall) {
+		project := ReferenceFileSource{Kind: "artifact_id", ID: linked}
+		session := ReferenceFileSource{Kind: "artifact_id", ID: file}
+		sources := map[ReferenceFileSource]struct{}{project: {}, session: {}}
+		for _, tc := range []struct {
+			name   string
+			viewer model.Viewer
+			hidden map[ReferenceFileSource]bool
+		}{
+			{"restricted outsider", model.Viewer{Restricted: true, AnyPrivate: true}, map[ReferenceFileSource]bool{project: true, session: true}},
+			{"reader of the project and session", model.Viewer{Session: "ses_census_file", Open: true, AnyPrivate: true, Sees: []string{"LINK"}}, nil},
+		} {
+			record("HiddenReferenceFiles", "HiddenReferenceFiles for a "+tc.name, func() error {
+				hidden, err := HiddenReferenceFiles(ctx, recorder, tc.viewer, sources, ClosureTag)
+				if err == nil && !maps.Equal(hidden, tc.hidden) {
+					return fmt.Errorf("hidden file sources = %v; want %v", hidden, tc.hidden)
+				}
+				return err
+			}, "OpenClause", "DocumentClause")
+		}
+	})
 	family("Edges", func(recorder *recordingQueryer, record recordCall) {
 		for _, query := range []Query{
 			{Direction: "in", Kind: "issue", ID: "CORE-1"},
@@ -504,6 +519,20 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		})
 	}
+	// The ask's count read (QueueAskBacklinkCounts) answers a stored count where one is exact and
+	// counts the rest with the live statement in the same statement, and counts only asks.
+	family("QueueAskBacklinkCounts", func(recorder *recordingQueryer, record recordCall) {
+		record("QueueAskBacklinkCounts", "QueueAskBacklinkCounts of an ask", func() error {
+			batch := &pgx.Batch{}
+			if err := QueueAskBacklinkCounts(ctx, batch, who, *model.ServerViewer, []string{"00000000-0000-4000-8000-000000000003"}, map[string]int{}); err != nil {
+				return err
+			}
+			for _, queued := range batch.QueuedQueries {
+				recorder.statements = append(recorder.statements, queued.SQL)
+			}
+			return database.Pool.SendBatch(ctx, batch).Close()
+		})
+	})
 	// Nodes is Node over a batch, ExcerptedNodes is Nodes with each node's excerpt, and
 	// TargetNames is Nodes with each node's name: one target of every kind, so each kind's loader
 	// issues its statement in the one call. BlockTexts reads each kind of block among them in a
@@ -564,6 +593,18 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			if err == nil && len(links) != 1 {
 				err = fmt.Errorf("the linked document lists %d block links, want its one: with no link to list the read never reaches the loader that binds its predicate", len(links))
 			}
+			return err
+		})
+	})
+	family("BlockTargets", func(recorder *recordingQueryer, record recordCall) {
+		record("BlockTargets", "BlockTargets of a task need in another issue", func() error {
+			writer := who
+			writer.Credential = &model.Credential{Scopes: model.Scopes}
+			task := &pmdoc.Node{Type: "plan_task", Attrs: pmdoc.Attrs{
+				Block: pmdoc.BlockValues{"needs": []string{"dispatch://CENSUS-2/artifact/plan-md#b-build"}},
+			}}
+			address := DocumentAddress{RefKey: "CENSUS-1/plan-md", IssueKey: "CENSUS-1"}
+			_, _, err := BlockTargets(ctx, recorder, "", address, nil, pmdoc.BlockPointers(task), writer)
 			return err
 		})
 	})
@@ -731,7 +772,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 		{ID: "target", Type: "paragraph", From: len(source), To: len(markdown)},
 	}
 	located := text.ExtractAt(markdown, text.NewOrigins("https://dispatch.example"))
-	_, _, write, err := IndexBlocks(ctx, tx, artifact, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
+	_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
 	if err != nil {
 		t.Fatalf("index the linked document: %v", err)
 	}
@@ -744,69 +785,25 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 	return artifact
 }
 
+func seedReferenceCensusSessionFile(t *testing.T, ctx context.Context, database *store.Store) string {
+	t.Helper()
+	var id string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ('ses_census_file', 'file-visibility', 'Census file', 'doc', '{"kind":"session","id":"ses_census_file"}')
+		returning id::text
+	`).Scan(&id); err != nil {
+		t.Fatalf("seed the session file for reference visibility: %v", err)
+	}
+	return id
+}
+
 // writerSigned names each exported read of the store whose model.Actor is the writer that signs
 // the facts it answers for a write to append, not a viewer: PreventionRetractions answers the
-// retractions a writer appends, each signed by that writer, and answers them to no reader.
-// storeReads counts such a read among the reads that take no acting person, so
+// retractions a writer appends, each signed by that writer, and answers them to no reader. The
+// code-rule analyzer storereads counts such a read among the reads that take no acting person, so
 // readsWithoutAViewer must name it with its reason.
 var writerSigned = []string{"PreventionRetractions"}
-
-// storeReads is every exported function of this package that reads the store, read out of the
-// package's own source rather than kept as a list: one that takes the store.Queryer it reads on, or
-// the *pgx.Batch it queues its statement in. viewing is those that take a model.Actor beside it,
-// or a *model.Actor where nil is no person (ResolvePrefixes), the reads of the graph for a
-// viewer, and without is the rest, a read of writerSigned among them. A method is named by its
-// receiver's type and its own name.
-func storeReads(t *testing.T) (viewing, without []string) {
-	t.Helper()
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatalf("list the package's source: %v", err)
-	}
-	fileSet := token.NewFileSet()
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(fileSet, file, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		for _, declaration := range parsed.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || !function.Name.IsExported() {
-				continue
-			}
-			var viewer, queries bool
-			for _, parameter := range function.Type.Params.List {
-				switch types.ExprString(parameter.Type) {
-				case "model.Actor", "*model.Actor":
-					viewer = true
-				case "store.Queryer", "*pgx.Batch":
-					queries = true
-				}
-			}
-			if !queries {
-				continue
-			}
-			name := function.Name.Name
-			if function.Recv != nil {
-				name = strings.TrimPrefix(types.ExprString(function.Recv.List[0].Type), "*") + "." + name
-			}
-			if viewer && !slices.Contains(writerSigned, name) {
-				viewing = append(viewing, name)
-			} else {
-				without = append(without, name)
-			}
-		}
-	}
-	if len(viewing) == 0 {
-		t.Fatal("the package's source holds no read of the graph that takes a viewer, so the census could check none")
-	}
-	sort.Strings(viewing)
-	sort.Strings(without)
-	return viewing, without
-}
 
 // recordingQueryer lets this test inspect the statements a read issues.
 type recordingQueryer struct {

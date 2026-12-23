@@ -27,7 +27,6 @@ function stagingText(repo: string, day: string, report: MergeBotStagingsV2): str
   return lines.join("\n");
 }
 
-/** Read a staging day through its authenticated, read-only v2 report route. */
 export async function mergeBotStagingCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const repo = stringArg(args, "repo");

@@ -151,6 +151,14 @@ class Expressions(unittest.TestCase):
             with self.assertRaises(Refused):
                 evaluator.evaluate(expression)
 
+    def test_repository_variables_read_as_given_or_unset(self):
+        self.assertEqual(Evaluator({}).evaluate("vars.QUALITY_REPORT"), "")
+        self.assertTrue(Evaluator({}).evaluate("vars.QUALITY_REPORT != 'off'"))
+        given = Evaluator({"vars": {"QUALITY_REPORT": "off"}})
+        self.assertEqual(given.evaluate("vars.quality_report"), "off")
+        self.assertFalse(given.evaluate("vars.QUALITY_REPORT != 'off'"))
+        self.assertEqual(given.evaluate("vars.OTHER"), "")
+
     def test_matrix_and_cache_switch_values(self):
         evaluator = Evaluator({"matrix": {"job": "lint", "leg": 2}})
         self.assertEqual(interpolate("${{ matrix.job }}-${{ matrix.leg }}", evaluator), "lint-2")
@@ -255,21 +263,21 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
     def test_ci_concurrency_by_event_and_broken_copy_controls(self):
         self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), (f"ci-42-{HEAD_SHA}", True))
         # A pull request's runs group by head, so a newer head's run never waits on an older head's,
-        # and a run of the hold's labeled or unlabeled event joins its head's group as `-held`. Any
-        # other label's run has a group of its own and cancels nothing: it starts no job.
+        # and a run of any label's labeled or unlabeled event joins its head's group, the hold's
+        # too, and cancels the older run there, which did the same work.
         self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, head_sha=NEW_SHA),
                          (f"ci-42-{NEW_SHA}", True))
         self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label=HELD),
-                         (f"ci-42-{HEAD_SHA}-held", True))
-        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label="priority"),
-                         ("ci-42-label-46000000001", False))
+                         (f"ci-42-{HEAD_SHA}", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label="ci-refresh"),
+                         (f"ci-42-{HEAD_SHA}", True))
         self.assertEqual(eval_concurrency(CI_DOC, "merge_group", sha=OLD_SHA), (f"ci-{OLD_SHA}", False))
         for sha in (OLD_SHA, NEW_SHA):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha),
-                             (f"ci-{sha}", False))
+                             ("ci-main", False))
         # GitHub expression comparison is case-insensitive on refs/heads/Main.
         self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/Main", sha=OLD_SHA),
-                         (f"ci-{OLD_SHA}", False))
+                         ("ci-main", False))
         for ref in ("refs/heads/feature", "refs/heads/force-march/train", "refs/tags/v1"):
             for sha in (OLD_SHA, NEW_SHA):
                 self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref=ref, sha=sha), (f"ci-{ref}", True))
@@ -283,8 +291,9 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
                                               inputs={"job": job, "fresh": True}),
                              (f"ci-refs/heads/feature-{job}", True))
-        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=OLD_SHA,
-                                          inputs={"job": "test-browser"}), (f"ci-{OLD_SHA}-test-browser", False))
+        for sha in (OLD_SHA, NEW_SHA):
+            self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha,
+                                              inputs={"job": "test-browser"}), ("ci-main-test-browser", False))
         for ref in ("refs/tags/legion-envoy-v1.2.3", "refs/heads/feature"):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref=ref, sha=OLD_SHA,
                                               inputs={"two-builds-previous": ""}), (f"ci-{ref}", True))
@@ -296,14 +305,16 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                               inputs={"two-builds-previous": NEW_SHA}), (f"ci-{ref}-{NEW_SHA}", True))
 
         # Negative broken-copy controls against real ci.yaml concurrency expressions.
-        other_label_joins_head = mutate_ci(("format('label-{0}', github.run_id)", "github.event.pull_request.head.sha"))
-        self.assertEqual(eval_concurrency(other_label_joins_head, "pull_request", pr_number=42, label="priority")[0],
-                         f"ci-42-{HEAD_SHA}")
-        other_label_cancels = mutate_ci((
-            "github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != "
-            "'merge-window:held') || github.event_name == 'workflow_dispatch'",
-            "github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'"))
-        self.assertIs(eval_concurrency(other_label_cancels, "pull_request", pr_number=42, label="priority")[1], True)
+        # A group of the pull request's number alone would put every head in one group.
+        number_only = mutate_ci(("format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && "
+                                 "format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha)",
+                                 "github.event.pull_request.number"))
+        self.assertEqual(eval_concurrency(number_only, "pull_request", pr_number=42, head_sha=NEW_SHA)[0], "ci-42")
+        # A pull request's run that did not cancel the older run of its head would leave two runs
+        # of the same work running.
+        no_cancel = mutate_ci(("cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'",
+                               "cancel-in-progress: ${{ github.event_name == 'workflow_dispatch'"))
+        self.assertIs(eval_concurrency(no_cancel, "pull_request", pr_number=42, label="ci-refresh")[1], False)
         no_prev = mutate_ci(("${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}", ""))
         self.assertEqual(eval_concurrency(no_prev, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
                                           inputs={"two-builds-previous": NEW_SHA}),
@@ -313,7 +324,10 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                           inputs={"job": "test-arm64"}), ("ci-refs/heads/feature", True))
         no_dispatch = mutate_ci(("github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || ", ""))
         self.assertEqual(eval_concurrency(no_dispatch, "workflow_dispatch", ref="refs/heads/feature", sha=OLD_SHA)[0],
-                         f"ci-{OLD_SHA}")
+                         "ci-main")
+        no_main_group = mutate_ci(("github.event_name == 'workflow_dispatch' && 'main' || ", ""))
+        self.assertEqual(eval_concurrency(no_main_group, "workflow_dispatch", ref="refs/heads/main", sha=OLD_SHA),
+                         (f"ci-{OLD_SHA}", False))
         no_schedule = mutate_ci(("github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || ", ""))
         self.assertEqual(eval_concurrency(no_schedule, "schedule", sha=OLD_SHA, run_id="46000000001"),
                          (f"ci-{OLD_SHA}", False))
@@ -335,15 +349,19 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertTrue(ran, (event, kwargs))
             self.assertEqual(set(env), {"MIGRATION_BASE"}, (event, kwargs))
             self.assertEqual(env["MIGRATION_BASE"], migration_base, (event, kwargs))
-        # Selection, changelog and the legs read targets' base.txt. The report uses the same base
-        # writer in pr-title, so no selection dependency delays it and neither job chooses a base.
+        # The changelog warning and the legs (through the ci-targets artifact, which holds this
+        # directory) read targets' base.txt. The report uses the same base writer in pr-title, so
+        # no selection dependency delays it and neither job chooses a base.
         names = [step.get("name") for step in targets_steps(CI_DOC)]
         base_at = names.index(BASE_STEP)
         step = targets_steps(CI_DOC)[base_at]
         self.assertIn('> "$RUNNER_TEMP/ci-targets/base.txt"', step["run"])
-        for reader in ("Select each leg's tests from the graph", "Warn about added changelog fragments"):
-            self.assertGreater(names.index(reader), base_at, reader)
-            self.assertIn("$RUNNER_TEMP/ci-targets/base.txt", targets_steps(CI_DOC)[names.index(reader)]["run"], reader)
+        reader = "Warn about added changelog fragments"
+        self.assertGreater(names.index(reader), base_at, reader)
+        self.assertIn("$RUNNER_TEMP/ci-targets/base.txt", targets_steps(CI_DOC)[names.index(reader)]["run"], reader)
+        upload = targets_steps(CI_DOC)[names.index("Keep the selection for the legs and ci-ok")]
+        self.assertGreater(names.index("Keep the selection for the legs and ci-ok"), base_at)
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/ci-targets")
         self.assertLess(names.index("Refuse a run no route admits"), base_at)
         self.assertNotIn("pull_request.base.sha", CI_TEXT)
         self.assertNotIn("merge_group.base_sha", CI_TEXT)
@@ -362,9 +380,10 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
         # Every job that reads history runs the one history step after its checkout and before
         # the reader: the base writer in targets, the text check and the report's base writer in
-        # pr-title, and `ci-leg.sh validate` in each test job, which reads the base in the leg's
-        # own checkout. The scripts refuse a shallow repository, so a job that lost this step
-        # would fail rather than fetch history of its own.
+        # pr-title, the graph checks in build's leg 1 on a pull request, and `ci-leg.sh validate`
+        # in each test job, which reads the base in the leg's own checkout. The scripts refuse a
+        # shallow repository, so a job that lost this step would fail rather than fetch history of
+        # its own.
         def step_index(steps, matches, what):
             found = [at for at, step in enumerate(steps) if matches(step)]
             self.assertEqual(len(found), 1, f"{what}: {len(found)} steps match")
@@ -382,6 +401,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         history_readers = {
             "targets": [runs_text("edited-migrations-base.sh")],
             "pr-title": [runs_text("pr-title-check.sh"), runs_text("edited-migrations-base.sh")],
+            "build": [runs_text("graph-checks.sh")],
             "test-arm64": [runs_text("ci-leg.sh validate")],
             "test-x86_64": [runs_text("ci-leg.sh validate")],
             "test-browser": [runs_text("ci-leg.sh validate")],
@@ -523,19 +543,16 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
 
 class StagingVerdictNames(unittest.TestCase):
-    """The verdict jobs ci.yaml runs on the merge bot's staging push, by the names GitHub gives
-    them there: the merge bot reads ci-ok by the name its judge holds (ready.go's CIOKCheck) and
-    skips the run's private-names by the name it holds (PrivateNamesCheck); merge-bot-check's
-    staging check reads ci-ok by its stagingVerdict; and the runtime stand-in's jobs.json lists them
-    as ci.yaml names them. None can read a job ci.yaml does not run on that push (pr-title skips
-    it)."""
+    """The attempt-1 jobs named by both CI layouts match the merge bot's exact verdict names and
+    the split runtime stand-in. The Go staging tests exercise selection: ci-ok takes precedence,
+    and ci is a verdict only when it is the sole job."""
 
-    BOT = REPO / "packages/envoy/internal/dispatch/mergebot/ready.go"
-    CHECKER = REPO / "packages/envoy/cmd/merge-bot-check/staging.go"
+    MERGEBOT = REPO / "packages/envoy/internal/dispatch/mergebot"
+    ONE_JOB_CI = MERGEBOT / "runner/testdata/native/50944622511/ci.yaml"
     STAND_IN = REPO / "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"
     # The bot pushes each staging to its own branch.
     REF = "refs/heads/automation/merge-bot/019b0234-1234-7000-8000-000000000001/1"
-    VERDICTS = ("ci-ok", "pr-title", "private-names")
+    VERDICTS = ("ci-ok", "ci", "pr-title", "private-names")
 
     @classmethod
     def named(cls, document):
@@ -549,38 +566,46 @@ class StagingVerdictNames(unittest.TestCase):
         return {job: interpolate(document["jobs"][job].get("name", job), evaluator)
                 for job in cls.VERDICTS if job in document["jobs"] and runs(document["jobs"][job], evaluator, job)}
 
-    def bot(self):
-        """The names the bot's judge reads, by the job they name: CIOKCheck and PrivateNamesCheck."""
-        text = self.BOT.read_text()
-        gates = {}
-        for job, constant in (("ci-ok", "CIOKCheck"), ("private-names", "PrivateNamesCheck")):
-            found = re.search(rf'^const {constant}\s*=\s*"([^"]+)"', text, re.M)
-            if found:
-                gates[job] = found.group(1)
-        return gates
+    def bot_names(self):
+        ready = (self.MERGEBOT / "ready.go").read_text()
+        contracts = (REPO / "packages/envoy/internal/contracts/ci_ok.go").read_text()
 
-    def checker(self):
-        found = re.search(r'^\s*stagingVerdict\s*=\s*"([^"]+)"', self.CHECKER.read_text(), re.M)
-        return found.group(1) if found else None
+        def value(source, name):
+            found = re.search(rf'^(?:const |[ \t]+){name}[ \t]*=[ \t]*(?:"([^"]+)"|contracts\.(\w+))$',
+                              source, re.M)
+            self.assertIsNotNone(found, f"missing literal or contract alias for {name}")
+            return found[1] if found[1] is not None else value(contracts, found[2])
+
+        return {job: value(ready, name) for job, name in (
+            ("ci-ok", "CIOKCheck"), ("ci", "CICheck"), ("private-names", "PrivateNamesCheck"))}
 
     def stand_in(self):
         return set(json.loads(self.STAND_IN.read_text()))
 
-    def test_the_bot_reads_ci_yamls_verdict_jobs_by_their_names_on_its_push(self):
-        named = self.named(CI_DOC)
-        self.assertEqual(set(named), {"ci-ok", "private-names"})
-        self.assertEqual(self.bot(), named, "the bot's judge")
-        self.assertEqual(self.checker(), named["ci-ok"], "merge-bot-check's staging verdict")
-        self.assertLessEqual(set(named.values()), self.stand_in(), "the runtime stand-in's jobs")
-        self.assertNotIn("pr-title", self.stand_in(), "the runtime stand-in lists a job ci.yaml skips on the push")
+    def test_the_bot_reads_both_workflows_verdict_jobs_by_their_names_on_its_push(self):
+        split = self.named(CI_DOC)
+        one_job_doc = yaml.safe_load(self.ONE_JOB_CI.read_text())
+        one_job = self.named(one_job_doc)
+        self.assertEqual(split, {"ci-ok": "ci-ok", "private-names": "private-names"})
+        self.assertEqual(set(one_job_doc["jobs"]), {"ci"})
+        self.assertEqual(one_job, {"ci": "ci"})
+        self.assertEqual(self.bot_names(), split | one_job)
+        stand_in = self.stand_in()
+        self.assertLessEqual(set(split.values()), stand_in, "the runtime stand-in's jobs")
+        self.assertNotIn("pr-title", stand_in, "the runtime stand-in lists a job ci.yaml skips on the push")
 
-    def test_a_verdict_job_ci_yaml_changes_is_caught(self):
-        # A verdict renamed on the push.
+    def test_renamed_or_unexpected_verdict_jobs_are_detected(self):
+        # Renaming either verdict or the private-names job breaks the name match.
+        bot = self.bot_names()
+        for document, job in ((CI_DOC, "ci-ok"), (yaml.safe_load(self.ONE_JOB_CI.read_text()), "ci")):
+            renamed = copy.deepcopy(document)
+            renamed["jobs"][job]["name"] = f"{job} (dispatch)"
+            self.assertEqual(self.named(renamed)[job], f"{job} (dispatch)")
+            self.assertNotEqual(bot[job], self.named(renamed)[job])
         renamed = mutate_ci(("'private-names' || github.event_name == 'schedule'", "'private-names (push)' || github.event_name == 'schedule'"))
-        self.assertNotEqual(self.bot(), self.named(renamed))
+        self.assertNotEqual(bot["private-names"], self.named(renamed)["private-names"])
         # pr-title run on the push: the bot would then read a pull request's title check on no pull request.
-        on_push = mutate_ci(("    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push' && "
-                             "!(github.event.label.name && github.event.label.name != 'merge-window:held')\n", ""))
+        on_push = mutate_ci(("    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push'\n", ""))
         self.assertIn("pr-title", self.named(on_push))
 
 

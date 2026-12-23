@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -662,6 +663,159 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	if !maps.Equal(counts, want) {
 		t.Errorf("block-held issue backlink counts = %v; want %v: each link counted once where a current block holds it, and none for the removed block", counts, want)
 	}
+}
+
+// Each of four files has a raw reference to all twelve targets. At the first target,
+// two current public blocks also cite it, beside a retracted link and a live link from a
+// gone node. At the second target the session file's block holds its mention. Repeated
+// statements of one block's link count once.
+func TestBacklinkCountBatchesUnheldFilesWithoutSkippingVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	seedInOneTransaction(t, ctx, pool, "count source fixture", []struct{ what, statement string }{
+		{"readers and projects", `
+			insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full'), ('frank', 'restricted')
+			on conflict (email) do update set member_kind = excluded.member_kind`},
+		{"source and target projects", `
+			insert into projects (key, name, default_assignee, owner) values ('FAN', 'Fan', 'alice', 'alice'), ('HOLD', 'Hold', 'alice', 'alice')`},
+		{"count targets", `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select 'FAN-' || n, 'FAN', n, 'Target', '{"kind":"user","id":"alice"}', 'U' from generate_series(1, 12) n`},
+		{"three project files, including one reserved for Alice", `
+			insert into artifacts (project_key, slug, name, kind, created_by) values
+			('FAN', 'public', 'Public', 'doc', '{"kind":"user","id":"alice"}'),
+			('FAN', 'reserved', 'Reserved', 'doc', '{"kind":"user","id":"alice"}'),
+			('HOLD', 'project', 'Project', 'doc', '{"kind":"user","id":"alice"}')`},
+		{"session file", `
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			values ('ses_count', 'session', 'Session', 'doc', '{"kind":"session","id":"ses_count"}')`},
+		{"reserve the author-only file in the graph", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+			select 'artifact', ref_key, 'artifact', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0, project_key
+			from artifacts where slug = 'reserved'`},
+		{"unheld citations from all four files", `
+			insert into refs (from_kind, from_id, to_kind, to_id)
+			select 'artifact', a.id::text, 'issue', i.key from artifacts a cross join issues i
+			where a.slug in ('public', 'reserved', 'project', 'session') and i.project_key = 'FAN'`},
+		{"distinct files for live and retracted block citations", `
+			insert into artifacts (project_key, slug, name, kind, created_by)
+			values ('FAN', 'blocks', 'Blocks', 'doc', '{"kind":"user","id":"alice"}'),
+			       ('FAN', 'gone-block', 'Gone', 'doc', '{"kind":"user","id":"alice"}')`},
+		{"index the citing blocks", `
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			select a.id, b.name, a.ref_key || '#' || b.name, 'paragraph', 'sha', 'excerpt', 1, now()
+			from artifacts a cross join (values ('blocks', 'live'), ('blocks', 'also-live'), ('blocks', 'retracted'), ('gone-block', 'gone'), ('session', 'session-live')) b(slug, name)
+			where a.slug = b.slug`},
+		{"store the blocks' nodes", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+			select 'block', b.node_id, 'paragraph', 'project', case when b.block_id = 'gone' then 'gone' else 'live' end,
+			       now(), '{"kind":"user","id":"alice"}', 0, a.project_key
+			from document_blocks b join artifacts a on a.id = b.artifact_id`},
+		{"state live, repeated, retracted and gone links", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select 'block', b.node_id, 'mentions', 'issue', 'FAN-1', now(), '{"kind":"user","id":"alice"}', 0, true
+			from document_blocks b`},
+		{"repeat one link and retract another", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select 'block', b.node_id, 'mentions', 'issue', 'FAN-1', now(), '{"kind":"user","id":"alice"}', 0, b.block_id = 'live'
+			from document_blocks b where b.block_id in ('live', 'retracted')`},
+		{"carry the first target's block links and the session block's link to the second", `
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
+			select b.artifact_id, b.block_id, b.node_id, 'issue', 'FAN-1', 'mentions', 1, 'block', b.node_id
+			from document_blocks b where b.block_id <> 'session-live'
+			union all
+			select b.artifact_id, b.block_id, b.node_id, 'issue', 'FAN-2', 'mentions', 1, 'block', b.node_id
+			from document_blocks b where b.block_id = 'session-live'`},
+		{"cite the second target from the session block", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select 'block', b.node_id, 'mentions', 'issue', 'FAN-2', now(), '{"kind":"user","id":"alice"}', 0, true
+			from document_blocks b where b.block_id = 'session-live'`},
+		{"mark session source indexing complete", `insert into session_projects_filled default values on conflict do nothing`},
+		{"record a fresh roster listing the public project", `
+			insert into route_roster (answered, sessions, sent_at, expires_at)
+			values (true, '[{"session_id":"ses_count","projects":["FAN"]}]', now(), now() + interval '1 hour')
+			on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
+				sent_at = excluded.sent_at, expires_at = excluded.expires_at`},
+	})
+	ids := []string{"FAN-1", "FAN-2", "FAN-3", "FAN-4", "FAN-5", "FAN-6", "FAN-7", "FAN-8", "FAN-9", "FAN-10", "FAN-11", "FAN-12"}
+	set := func(sql string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolve := func(login string) (model.Actor, model.Viewer) {
+		t.Helper()
+		who := model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}}
+		viewer, err := access.Resolve(ctx, pool, who)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return who, viewer
+	}
+	check := func(label string, who model.Actor, viewer model.Viewer, first, second, rest int, wide bool, wantEdgeRows float64) {
+		t.Helper()
+		for _, targets := range [][]string{ids, ids[:1]} {
+			want := make(map[string]int)
+			for i, id := range targets {
+				n := rest
+				if i == 0 {
+					n = first
+				} else if i == 1 {
+					n = second
+				}
+				if n != 0 {
+					want[id] = n
+				}
+			}
+			got, err := BacklinkCounts(ctx, pool, who, viewer, "issue", targets, nil)
+			if err != nil || !maps.Equal(got, want) {
+				t.Errorf("%s, %d targets: count = %v (%v), want %v", label, len(targets), got, err, want)
+			}
+		}
+		statement, args, err := backlinkCountStatement(ctx, who, viewer, "issue", ids, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, pool, statement, []string{"set local plan_cache_mode = force_custom_plan", "set local enable_seqscan = off"}, args...)
+		var fileChecks bool
+		var lookups, edgeRows float64
+		for _, node := range explaintest.Nodes(t, plan) {
+			fileChecks = fileChecks || node.SubplanName == "CTE hidden_files"
+			if node.SubplanName == "CTE edges" {
+				edgeRows = node.Loops * node.Rows
+			}
+			if node.Relation == "artifacts" && (node.Alias == "store_artifact" || strings.HasPrefix(node.Alias, "store_artifact_")) {
+				lookups += node.Loops
+			}
+		}
+		if fileChecks != wide {
+			t.Errorf("%s: count plan has file access checks = %t, want %t:\n%s", label, fileChecks, wide, explaintest.Outline(t, plan))
+		}
+		if lookups != 4 {
+			t.Errorf("%s: count plan resolves the four citing file UUIDs %.0f times, want 4 (not once per citation):\n%s", label, lookups, explaintest.Outline(t, plan))
+		}
+		if wantEdgeRows != 0 && edgeRows != wantEdgeRows {
+			t.Errorf("%s: count materializes %.0f target/source rows, want %.0f (the two scoped blocks share a count row):\n%s", label, edgeRows, wantEdgeRows, explaintest.Outline(t, plan))
+		}
+	}
+	bob, public := resolve("bob")
+	check("known public, fresh roster", bob, public, 5, 3, 3, false, 0)
+	set(`update route_roster set sent_at = now() - interval '2 hours', expires_at = now() - interval '1 hour'`)
+	check("known public, expired roster", bob, public, 5, 3, 3, false, 0)
+	frank, restricted := resolve("frank")
+	check("restricted while all projects are public", frank, restricted, 0, 0, 0, true, 0)
+	check("no resolved visibility", bob, model.Viewer{}, 0, 0, 0, true, 0)
+	// 35 unheld mentions, one session block, one grouped row for both scoped blocks.
+	check("open without a resolved project snapshot", bob, model.Viewer{Person: "bob", Open: true, Sees: public.Sees}, 5, 3, 3, true, 37)
+	set(`update projects set visibility = 'private' where key = 'HOLD'`)
+	_, limited := resolve("bob")
+	check("private project, expired roster", bob, limited, 3, 1, 1, true, 37)
+	set(`update route_roster set sent_at = now(), expires_at = now() + interval '1 hour'`)
+	check("private project, fresh roster", bob, limited, 4, 2, 2, true, 37)
+	alice, seesPrivate := resolve("alice")
+	check("private project, project owner and artifact author", alice, seesPrivate, 6, 4, 4, true, 49)
 }
 
 // A node kind with no arms declared is refused rather than counted from its mention arms alone,

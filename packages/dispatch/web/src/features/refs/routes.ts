@@ -36,6 +36,7 @@ import {
   type IssueRoute,
   isPlainIssueRoute,
   issueKeyPattern,
+  PROJECT_TABS,
   type ProjectDocumentRoute,
   type ProjectRoute,
   parseIssuePath,
@@ -187,10 +188,8 @@ export function isProjectRoute(
 ): route is ProjectRoute {
   return (
     route.kind === "project" ||
-    route.kind === "architecture" ||
-    route.kind === "issues" ||
-    route.kind === "documents" ||
-    route.kind === "document"
+    route.kind === "document" ||
+    PROJECT_TABS.some((tab) => tab === route.kind)
   );
 }
 
@@ -346,8 +345,8 @@ export function parseAgentArtifactPath(
  *  The builder lives in `features/refs` with the other paths the app builds, so a page links to
  *  a machine without importing `features/machines`; it is in this module and not in
  *  `page-routes.ts` because the shell does not read it. */
-export function buildMachinePath(host: string): string {
-  return `/machines/${encodeURIComponent(host)}`;
+export function buildMachinePath(machine: string): string {
+  return `/machines/${encodeURIComponent(machine)}`;
 }
 
 /** The `?component=` the Architecture pane holds its selected component in, the page a

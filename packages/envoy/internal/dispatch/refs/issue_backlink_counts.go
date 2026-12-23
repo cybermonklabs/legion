@@ -2,9 +2,9 @@ package refs
 
 // IS TRUE keeps the generic plan from turning pair membership into repeated scans of links.
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
-	return `select r.to_id` + target.hiddenOf("r") + ` from (
+	return `select r.to_id` + target.countItem(ItemComment, "r") + ` from (
 		with links as materialized (
-			select r.to_id, r.comment_id, r.block_id, r.from_node` + target.hiddenItem(ItemComment, "r") + ` from comment_block_refs r
+			select r.to_id, r.comment_id, r.block_id, r.from_node from comment_block_refs r
 			where r.to_kind = 'issue' and r.to_id` + target.addressed() + exclude + `
 		), current_blocks as materialized (
 			select b.comment_id, b.block_id from comment_blocks b
@@ -12,7 +12,7 @@ func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 			and b.block_id = any(array(select distinct block_id from links))
 			and ((b.comment_id, b.block_id) in (select comment_id, block_id from links)) is true
 		)
-		select r.to_id` + target.hiddenOf("r") + ` from links r join current_blocks b
+		select r.to_id, b.comment_id from links r join current_blocks b
 			on b.comment_id = r.comment_id and b.block_id = r.block_id
 		where ` + issueCommentBlockVisibility() + `
 	) r`
@@ -49,6 +49,5 @@ func heldIssueMentionsArm(target backlinkTarget, exclude string) string {
 		select 1 from held h where h.from_kind = r.from_kind and h.from_id = r.from_id and h.to_id = r.to_id
 	)
 	offset 0`
-	return `select r.to_id` + target.hiddenEnd(`r.from_kind`, `r.from_id`) + ` from (` + rows + `) r where ` +
-		VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)
+	return visibleUnheldMentions(target, rows)
 }

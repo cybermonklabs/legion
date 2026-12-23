@@ -2,24 +2,14 @@ import { type GraphEntry, GraphEntryError, parseGraphEntry, renderGraphEntry } f
 import { field, stringField } from "./json.ts";
 import { type DispatchGet, Unreadable } from "./source.ts";
 
-/**
- * The day's record document of the records project, `owner-proxy-record-<date>.md`, as the
- * graph_items kind keeps it: each entry goes under the kind's own `## graph_items` heading in
- * `renderGraphEntry`'s form, and is read back only from that section. Other writers keep their own
- * sections of the same document; the kind only adds after its last block.
- */
-
-/** What a `dispatch` write command answered: its output on exit 0, else its error. */
 export interface CommandText {
   ok: boolean;
   text: string;
 }
 
-/** One `dispatch doc-edit` insert, guarded by the document token of the read it follows. */
 export interface DocumentInsert {
   project: string;
   slug: string;
-  /** `block:<id>` of the block the markdown goes after, or `end`. */
   after: string;
   markdown: string;
   token: string;
@@ -27,27 +17,22 @@ export interface DocumentInsert {
 
 export interface RecordDeps {
   dispatchGet: DispatchGet;
-  /** `dispatch artifact --project <P> --name <name> --content <text>`, never with `--force`. */
   dispatchArtifact: (project: string, name: string, content: string) => Promise<CommandText>;
-  /** `dispatch doc-edit --project <P> --artifact <slug>` with one insert, guarded by its token. */
   dispatchDocEdit: (insert: DocumentInsert) => Promise<CommandText>;
 }
 
 type RecordAppend =
   | { ok: true; sends: number }
-  /** `full`: Dispatch refused the entry as too large to store. */
   | { ok: false; sends: number; reason: string; full: boolean };
 
 export interface RecordEntries {
   entries: GraphEntry[];
-  /** Each block of a `**graph_items**` line that holds no entry, by its line in the document. */
   bad: { line: number; raw: unknown; why: string }[];
 }
 
 interface Block {
   id: string;
   type: string;
-  /** Byte offsets of the block in the document's UTF-8 markdown. */
   from: number;
   to: number;
 }
@@ -62,27 +47,12 @@ const SECTION = "## graph_items";
 const KIND_LINE = "**graph_items**";
 const NO_BLOCK = "no json block follows the **graph_items** line";
 const MAX_SENDS = 3;
-/**
- * How `dispatch doc-edit` prints Dispatch's refusal of a write that would make the document larger
- * than it stores (413 CAP_EXCEEDED, ErrDocumentTooLarge). CAP_EXCEEDED alone also names a field
- * past its cap, which another send can still pass.
- */
 const TOO_LARGE = /^CAP_EXCEEDED: document too large to store\b/;
 
-/**
- * Whether an entry goes to its day's record document. An `in_progress` entry stays in the runner's
- * own log: every judgement writes one, and an item that never settles would fill the document.
- */
-export function inRecord(entry: GraphEntry): boolean {
-  return entry.state !== "in_progress";
-}
-
-/** The UTC day of an entry's `at`, which names the record document it belongs to. */
-export function recordDay(at: string): string {
+function recordDay(at: string): string {
   return at.slice(0, 10);
 }
 
-/** The name every day record document starts with, which the audit also matches. */
 export const RECORD_PREFIX = "owner-proxy-record-";
 
 export function recordName(day: string): string {
@@ -93,7 +63,6 @@ export function recordSlug(day: string): string {
   return `${RECORD_PREFIX}${day}-md`;
 }
 
-/** A heading of level 1 or 2 ends the kind's section, for the reader and the writer alike. */
 const SECTION_END = /^#{1,2}\s/;
 
 function message(error: unknown): string {
@@ -109,10 +78,6 @@ function isBlock(value: unknown): value is Block {
   );
 }
 
-/**
- * The day's document through Dispatch's API, or null when the project holds none under its slug.
- * `dispatch doc-read --blocks` cuts each block to its opening words, so it cannot show an entry.
- */
 async function readRecordDocument(
   get: DispatchGet,
   project: string,
@@ -128,7 +93,6 @@ async function readRecordDocument(
     }
     if (answer.status === 200) return answer.body;
     const error = stringField(answer.body, "error");
-    // Only this code says the slug names no document; NOT_FOUND alone can be a route Dispatch lacks.
     if (error.startsWith("ARTIFACT_NOT_FOUND:")) return null;
     throw new Unreadable(
       `${name} cannot be read: ${path} answered ${answer.status}${error === "" ? "" : `: ${error}`}`
@@ -159,13 +123,11 @@ async function readRecordDocument(
   return { markdown, token, blocks };
 }
 
-/** True when `line` closes a fenced block opened by `marks`: the same character, no fewer. */
 function closes(line: string, marks: string): boolean {
   const trimmed = line.trim();
   return trimmed.length >= marks.length && trimmed === (marks[0] as string).repeat(trimmed.length);
 }
 
-/** The entry of one fenced json block that starts at `line`, or the reason it holds none. */
 function readBlock(body: string, line: number, read: RecordEntries): void {
   let raw: unknown;
   try {
@@ -182,12 +144,6 @@ function readBlock(body: string, line: number, read: RecordEntries): void {
   }
 }
 
-/**
- * Each entry of a document's `## graph_items` sections: the fenced `json` block after each
- * `**graph_items**` line there. A line of another writer's section is not the kind's, whatever it
- * says. Dispatch fences a block whose text holds three backticks with four, so a fence is any run of
- * three or more.
- */
 export function readRecordEntries(markdown: string): RecordEntries {
   const read: RecordEntries = { entries: [], bad: [] };
   const lines = markdown.split("\n");
@@ -226,11 +182,9 @@ export function readRecordEntries(markdown: string): RecordEntries {
   return read;
 }
 
-/** Where an entry goes: after the last block of the kind's section, or a new section at the end. */
 function placement(doc: RecordDocument, rendered: string): { after: string; markdown: string } {
   const bytes = Buffer.from(doc.markdown);
   const text = (block: Block) => bytes.subarray(block.from, block.to).toString().trim();
-  // A nested block lies within the span of the block before it.
   const top: Block[] = [];
   for (const block of doc.blocks) {
     if (top.length === 0 || block.from >= (top.at(-1) as Block).to) top.push(block);
@@ -251,12 +205,6 @@ function held(doc: RecordDocument | null): Set<string> {
   );
 }
 
-/**
- * Appends `entry` to its day's document in `project`, making the document when the project holds
- * none. Each send names the token of the read before it, so another writer's version in between
- * refuses it; each read first looks for the entry, since a send whose answer was lost may have
- * landed. At most three sends, and none after Dispatch refuses one as too large to store.
- */
 export async function appendRecordEntry(
   deps: RecordDeps,
   project: string,
@@ -288,8 +236,6 @@ export async function appendRecordEntry(
       return failed(`${recordName(day)} cannot be made: ${why}`);
     }
     if (doc === null) {
-      // Without --force the command refuses a name another writer made meanwhile, and the read
-      // after it finds that writer's document.
       created = await deps.dispatchArtifact(
         project,
         recordName(day),
@@ -307,8 +253,6 @@ export async function appendRecordEntry(
       token: doc.token,
     });
     if (answer.ok) {
-      // An accepted send is done only when the entry reads back: one Dispatch stores in a form
-      // the reader cannot parse would otherwise read as written while it is lost.
       let after: RecordDocument | null;
       try {
         after = await readRecordDocument(deps.dispatchGet, project, day);
@@ -320,34 +264,12 @@ export async function appendRecordEntry(
       return failed("the send was accepted, but the entry does not read back");
     }
     const tooLarge = answer.text.split("\n").find((line) => TOO_LARGE.test(line.trim()));
-    // The runner sends a full day nothing more (FullRecords in the runner says why); it is no retry.
     if (tooLarge !== undefined)
       return failed(`${recordName(day)} is full: ${tooLarge.trim()}`, true);
     refused = answer.text.split("\n")[0] as string;
   }
 }
 
-/** The entries their day's document lacks, in their order; a day with no document lacks them all. */
-export async function missingFromRecord(
-  get: DispatchGet,
-  project: string,
-  entries: readonly GraphEntry[]
-): Promise<GraphEntry[]> {
-  const days = new Map<string, Set<string>>();
-  const missing: GraphEntry[] = [];
-  for (const entry of entries.filter(inRecord)) {
-    const day = recordDay(entry.at);
-    let have = days.get(day);
-    if (have === undefined) {
-      have = held(await readRecordDocument(get, project, day));
-      days.set(day, have);
-    }
-    if (!have.has(JSON.stringify(parseGraphEntry(entry)))) missing.push(entry);
-  }
-  return missing;
-}
-
-/** What the audit reads of one day: its entries, or null when the project holds no document. */
 export async function readDayRecord(
   get: DispatchGet,
   project: string,

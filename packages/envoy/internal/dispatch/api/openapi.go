@@ -119,11 +119,17 @@ type openAPIEmitter struct {
 	// and the /api/v1 document states none of these.
 	version   apiVersion
 	reflector *openapi31.Reflector
-	// schemas is the schema of each Go type already reflected. Reflect builds a fresh context
-	// and walks the whole reachable type graph every call, and the routes reflect one type
-	// over and over: errorBody once per route. A returned map is read, wrapped or marshalled
-	// by its callers and never written, so one value serves every caller of its type.
+	// schemas is the schema of each Go type already reflected. The routes reflect one type over
+	// and over: errorBody once per route. A returned map is read, wrapped or marshalled by its
+	// callers and never written, so one value serves every caller of its type.
 	schemas map[reflect.Type]map[string]any
+	// declared is each schema name define has declared, and declaredAs the name of each Go type
+	// it declared one for, the type behind its pointers. Reflect builds a fresh context for every
+	// root and walks all the root reaches, though an earlier root has declared most of it: errorBody,
+	// model.Actor and every shared answer. So a later reflection refers to what is declared rather
+	// than walking it again (referDeclared), and nothing is declared twice.
+	declared   map[string]bool
+	declaredAs map[reflect.Type]string
 	// schemaOwners is the Go type each schema name was taken by, which is how a second type
 	// wanting one name is caught: jsonschema-go would otherwise resolve the clash by suffixing
 	// the second name, and a TypeScript consumer would import a type called `IssueSummaryType2`.
@@ -157,11 +163,14 @@ func newOpenAPIEmitter(version apiVersion, routes []apiRoute) (*openAPIEmitter, 
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
 		schemas:       map[reflect.Type]map[string]any{},
+		declared:      map[string]bool{},
+		declaredAs:    map[reflect.Type]string{},
 		writeAnswers:  map[string]bool{},
 	}
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
 		jsonschema.InterceptProp(emitter.interceptProp),
+		jsonschema.InterceptSchema(emitter.referDeclared),
 	)
 	if version == apiV2 {
 		emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
@@ -794,26 +803,53 @@ func (e *openAPIEmitter) schema(value any) (map[string]any, error) {
 	return simple, nil
 }
 
-// define declares one schema the reflection named.
+// define declares one schema the reflection named, once: referDeclared keeps a later reflection
+// from walking a declared type again, and the declaration a type that writes its own schema
+// (jsonschema.RawExposer) makes at each reflection that reaches it is the same one. So the
+// first declaration stands, with the write_recipients member recipientAnswer adds to it in place.
 func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
+	if e.declared[name] {
+		return
+	}
 	simple, err := schema.ToSchemaOrBool().ToSimpleMap()
 	if err != nil {
 		e.fail("render schema %s: %v", name, err)
 		return
 	}
-	components := e.reflector.SpecEns().ComponentsEns()
-	// Reflecting another root can redeclare a shared write-answer component.
-	if properties, ok := simple["properties"].(map[string]any); ok {
-		if previous, ok := components.Schemas[name]["properties"].(map[string]any); ok {
-			if recipients, present := previous["write_recipients"]; present {
-				properties["write_recipients"] = recipients
-			}
-		}
+	e.declared[name] = true
+	if schema.ReflectType != nil {
+		e.declaredAs[openAPIIndirect(schema.ReflectType)] = name
 	}
 	if name == openAPISchemaName(reflect.TypeFor[model.WriteRecipients]()) {
 		simple["description"] = writeRecipientAnswerDescription
 	}
-	components.WithSchemasItem(name, simple)
+	e.reflector.SpecEns().ComponentsEns().WithSchemasItem(name, simple)
+}
+
+// referDeclared answers, in place of the walk of a value whose Go type define has declared, the
+// reference to that declaration: the bare reference (jsonschema.Ref.Schema) the reflector answers
+// for a type it reaches a second time within one reflection, with nothing walked or declared
+// again. Only a reflection that collects its definitions (schema) refers to them; one that inlines
+// every schema (queryParameters) walks each value as it did.
+func (e *openAPIEmitter) referDeclared(params jsonschema.InterceptSchemaParams) (bool, error) {
+	rc := params.Context
+	if params.Processed || !params.Value.IsValid() || rc.InlineRefs || rc.CollectDefinitions == nil {
+		return false, nil
+	}
+	name, declared := e.declaredAs[openAPIIndirect(params.Value.Type())]
+	if !declared {
+		return false, nil
+	}
+	*params.Schema = jsonschema.Ref{Path: rc.DefinitionsPrefix, Name: name}.Schema()
+	return true, nil
+}
+
+// openAPIIndirect is the Go type behind t's pointers, the type the reflector names (refl.DeepIndirect).
+func openAPIIndirect(t reflect.Type) reflect.Type {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
 }
 
 // operation builds one row's operation: what it is called, what it says of itself, what it takes
@@ -831,6 +867,9 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	}
 	if len(route.OAuthScopes) > 0 {
 		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
+	}
+	if route.OAuthAlternative != noScopeRule {
+		extensions["x-oauth-alternative"] = route.OAuthAlternative.String()
 	}
 	if hook {
 		extensions["x-test-hook"] = true
@@ -904,7 +943,7 @@ func openAPIV2Members(route apiRoute) map[string]any {
 		for _, rule := range route.Authorities {
 			authorities = append(authorities, openAPIAuthority{
 				In: string(rule.Where.In), Name: rule.Where.Name, Value: rule.Value, Absent: rule.Absent,
-				Scopes: slices.Clone([]string(rule.Scopes)),
+				Scopes: slices.Clone([]string(rule.Scopes)), Alternative: rule.Alternative.String(),
 			})
 		}
 		members["x-authorities"] = authorities
@@ -915,23 +954,27 @@ func openAPIV2Members(route apiRoute) map[string]any {
 // openAPIAuthority is one authority rule of a row (authorityRule) as the document writes it: the
 // part of the request and the member or key it reads, the value that needs the scopes (none for a
 // rule on a member's presence), absent for a rule that holds where the query key names no value,
-// and the scopes, every one of which the credential must hold (gateV2Authorities).
+// the scopes, every one of which the credential must hold (gateV2Authorities), and the rule that
+// admits a credential lacking them (scopeRule), none where the scopes alone decide.
 type openAPIAuthority struct {
-	In     string   `json:"in"`
-	Name   string   `json:"name"`
-	Value  string   `json:"value,omitempty"`
-	Absent bool     `json:"absent,omitempty"`
-	Scopes []string `json:"scopes"`
+	In          string   `json:"in"`
+	Name        string   `json:"name"`
+	Value       string   `json:"value,omitempty"`
+	Absent      bool     `json:"absent,omitempty"`
+	Scopes      []string `json:"scopes"`
+	Alternative string   `json:"alternative,omitempty"`
 }
 
 // callerCodes are the codes the resolution of a request's caller can answer (optionalActor,
-// through writeAuthenticationError): a bearer that is no token or a revoked one, a
+// through writeAuthenticationError): a bearer that is no token, a revoked one or an expired one, a
 // service-account token refused or its issuer out of reach, each refusal of a broker-issued token
-// (brokerTokenActor), and the identity layer's own (identity.Refusal).
+// and the proof store's own failure to record its proof (brokerTokenActor), and the identity
+// layer's own (identity.Refusal).
 var callerCodes = []apicode.Code{
-	apicode.Unauthorized, apicode.TokenRevoked, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
+	apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
 	apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
 	apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
+	apicode.ProofStoreUnavailable,
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 
@@ -953,6 +996,8 @@ var callerCodes = []apicode.Code{
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
+//   - sight refusals: a sightPath gate's 404 for a hidden or missing row (sightNotFound);
+//     RESTRICTED_MEMBER from a sightUntilPrivate or sightOpenOnly gate, or a sightSnapshot handler;
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
 //     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
@@ -998,6 +1043,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
+		if !delegationAdmits(route) || route.Delegation != "" {
+			codes = append(codes, apicode.DelegationOnlyToken)
+		}
 	}
 	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
@@ -1026,6 +1074,13 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 				codes = append(codes, notFound)
 			}
 		}
+	}
+	switch route.Sight {
+	case sightPath:
+		notFound, _ := sightNotFound(route)
+		codes = append(codes, notFound)
+	case sightUntilPrivate, sightOpenOnly, sightSnapshot:
+		codes = append(codes, apicode.RestrictedMember)
 	}
 	tooLarge := route.bodyLimit().TooLarge
 	if route.Method != http.MethodGet {
@@ -1689,8 +1744,8 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	// writes plain refusals at the same status as its rich one (an issue PATCH's 409
 	// ISSUE_CHANGED beside its 409 FOREIGN_CHILD_OPEN, a create's 409 PARENT_INPUT beside its 409
 	// POSSIBLE_DUPLICATE). So each such status holds errorBody beside its rich bodies. The zero
-	// value names the type alone: only writeVersionedError builds an errorBody
-	// (TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters).
+	// value names the type alone: only writeVersionedError builds an errorBody (the code-rule
+	// analyzer errorbody).
 	var plainBody errorBody
 	plain, err := e.schema(plainBody)
 	if err != nil {

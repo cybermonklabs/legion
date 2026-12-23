@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A Keep acts on the decision's own node: it is two appends on the
@@ -51,6 +52,9 @@ func (row keptRow) same(other keptRow) bool {
 
 func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.T) {
 	t.Parallel()
+	// No outbox beside the server: the test holds the decision.kept event's xmin to the
+	// transaction of the decision_keeps row, and an outbox that records the event published
+	// rewrites that row in a transaction of its own (dispatch://INFRA-7343).
 	handler, database, _, s := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
@@ -370,18 +374,9 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatalf("let %s go on: %v", race.what, err)
 		}
-		var write, keep *httptest.ResponseRecorder
-		select {
-		case write = <-written:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("%s answered nothing 30s after it was let go", race.what)
-		}
+		write := testwait.Receive(t, race.what+" to answer after it was let go", written)
 		requireAgentWrite(t, race.what, write, race.want)
-		select {
-		case keep = <-kept:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the Keep that waited behind %s answered nothing 30s after the write committed", race.what)
-		}
+		keep := testwait.Receive(t, "the Keep that waited behind "+race.what+" to answer after the write committed", kept)
 		if keep.Code != race.status || !strings.Contains(keep.Body.String(), race.code) {
 			t.Fatalf("the Keep that waited behind %s answers status=%d body=%s, want %d %s", race.what, keep.Code, keep.Body.String(), race.status, race.code)
 		}

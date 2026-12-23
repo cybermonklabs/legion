@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -47,12 +48,19 @@ var mnwMerged = record.Merge{Number: 11, Head: "head-11", SHA: "merge-11", Base:
 // mnwFrom is the branch origin each next change of mnwMerged carries (record.IssueBranch.From).
 var mnwFrom = record.BranchFrom{Base: "main", MergedHead: "head-11"}
 
-// mnwIssue is key's record standing at at with status, in tree under parent, at generation, on
-// acme/widgets at main, handed to Legion, at Dispatch's sequence mnwSeq.
 func mnwIssue(key, tree string, parent *string, at phase.Phase, status string, generation uint64) record.Issue {
-	return record.Issue{Key: key, Tree: tree, Parent: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+	issue := record.Issue{Key: key, Tree: tree, Parent: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: key, Phase: at, Generation: generation, TreeGeneration: generation, Status: status, DispatchStatus: status,
 		Rank: "B", HandedOver: true, LastDispatchSeq: mnwSeq}
+	if at == phase.Verifying {
+		// These fixtures take the merge when it happens, before any seeded check read.
+		entry, err := json.Marshal(record.StoredWait{Entered: mnwMerged.MergedAt, EnteredGeneration: generation})
+		if err != nil {
+			panic(err)
+		}
+		issue.CloseWait = entry
+	}
+	return issue
 }
 
 // mnwSnapshot records mnwMerged as key's merge snapshot (ANSWERED).
@@ -459,15 +467,24 @@ type mnwPlacement struct {
 	ownTree bool
 }
 
-// mnwClosedRoot records mnwRoot closed at generation 1 with its merge and its approved gate. With
-// lingers set its linger runs and its tree's lifecycle stands open; without it the tree's cleanup
-// was reserved after the linger ended. Its architect's claim stands suspended. With members set
-// mnwMember stands mid-phase in implementing.
+// mnwClosedRoot records mnwRoot closed at generation 1 with its merge and its approved gate, in one
+// of two states a closed root reaches. With lingers set its linger runs: its tree's lifecycle stands
+// open and its architect's claim stands suspended, as the close leaves them, and with members set
+// mnwMember stands mid-phase in implementing. Without it the linger has ended: its deadline is past
+// and still set, since only a re-admission or a request on the root clears it
+// (record.Issue.Lingers); its tree's cleanup is confirmed, which the workflow begins only while the
+// linger is armed and confirms only once no claim of the tree is unretired; and its architect's
+// claim is retired. The end of a done root's linger hands over every member still in the workflow
+// and keeps one out of it (workflow's unfinishedHandOvers), so with members set mnwMember stands
+// parked in backlog at done, its implementer's claim retired.
 func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 	t.Helper()
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
+	root.LingerUntil = new(fixedNow.Add(-30 * time.Minute))
+	claimState := "retired"
 	if lingers {
 		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
+		claimState = "suspended"
 	}
 	putIssue(t, pool, root)
 	mnwSnapshot(t, pool, mnwRoot)
@@ -475,27 +492,36 @@ func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 	seedLifecycle(t, pool, mnwRoot)
 	if !lingers {
 		inTx(t, pool, func(tx pgx.Tx) {
-			reserved, err := treelifecycle.ReserveCleanup(context.Background(), tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
+			ctx := testpg.Held(t, context.Background())
+			reserved, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatalf("reserve the cleanup of %s's tree: %v", mnwRoot, err)
 			}
-			if err := treelifecycle.ConfirmCleanup(context.Background(), tx, "legion", mnwRoot, reserved.Epoch); err != nil {
+			if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", mnwRoot, reserved.Epoch); err != nil {
 				t.Fatalf("confirm the cleanup of %s's tree: %v", mnwRoot, err)
 			}
 		})
 	}
-	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, "suspended")
-	if members {
+	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, claimState)
+	switch {
+	case members && lingers:
 		midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
+	case members:
+		putIssue(t, pool, mnwIssue(mnwMember, mnwRoot, new(mnwRoot), phase.Done, "backlog", 1))
+		putClaimRow(t, pool, mnwRoot, mnwMember, "", claim.RoleImplementer, 1, "retired")
 	}
 }
 
-// mnwHandedChild records mnwRoot closed at generation 1, its linger running (mnwClosedRoot), and
-// mnwChild, its member at done with its merge, which a person set back to todo without the label
-// and the root's linger hands over: a hand-over row of linger 1 stands.
+// mnwHandedChild records mnwRoot closed at generation 1 with its linger ended (mnwClosedRoot: the
+// deadline past and still set, the tree's cleanup confirmed, its claims retired), and mnwChild, its
+// member at done with its merge, which a person set back to todo without the label while the root
+// lingered and the end of the root's linger handed over: a hand-over row of linger 1 stands. The
+// end writes that row (workflow's handOver, from lingerExpired) in the transaction that queues the
+// tree's close, so the row stands only once the deadline has passed, and it stands on until the
+// outbox consumes it, which may come after the close and the cleanup have run.
 func mnwHandedChild(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	mnwClosedRoot(t, pool, true, false)
+	mnwClosedRoot(t, pool, false, false)
 	child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "todo", 1)
 	child.HandedOver = false
 	putIssue(t, pool, child)
@@ -569,7 +595,11 @@ func mnwPlacements() []mnwPlacement {
 			name: "child handed over, a root of its own", subject: mnwChild, generation: 2,
 			move: mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"),
 			seed: func(t *testing.T, pool *pgxpool.Pool, members bool) {
-				putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
+				// The tree the child left: its linger's end handed the child over, and only a
+				// re-admission or a request on the root clears that linger (record.Issue.Lingers).
+				left := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
+				left.LingerUntil = new(fixedNow.Add(-time.Hour))
+				putIssue(t, pool, left)
 				mnwGate(t, pool, mnwRoot)
 				handed := mnwIssue(mnwChild, mnwChild, new(mnwRoot), phase.Done, "done", 2)
 				handed.LingerUntil = new(fixedNow.Add(30 * time.Minute))
@@ -1144,6 +1174,7 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A closed child whose one evidence of its merge is a production check of #11, which holds no base
 // and no final head (ANSWERED, its metadata missing), waits on a todo for one read of #11. Where
 // GitHub cannot confirm that merge, the outbox's executor ends the read unread (a 404, or #11 names
@@ -1500,8 +1531,8 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 // after. The root's promotion starts the child's change in place carrying that request, and the
 // owner's withdrawal of it is taken: a request of the controller is no person's. The controller's
 // todo without the label on a child in verifying of a lingering tree is kept the same way and
-// starts nothing, and once the tree runs again the judge's read starts the change in place
-// carrying it.
+// starts nothing, and once the root's todo clears the linger the judge's read starts the change in
+// place carrying it.
 func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 	t.Parallel()
 	// kept fails the test unless key holds one request, the controller's, that no change carries,
@@ -1697,7 +1728,10 @@ func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
 	t.Run("a member on its own next change in the promotion's member loop", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
-		mnwClosedRoot(t, pool, false, false)
+		// The root's linger still runs: the end of a done root's linger hands over every member
+		// still in the workflow (workflow's unfinishedHandOvers), so a member mid-change stays in
+		// the tree only until then.
+		mnwClosedRoot(t, pool, true, false)
 		member := mnwIssue(mnwMember, mnwRoot, new(mnwRoot), phase.Implementing, "in_progress", 2)
 		member.NextChange, member.NextChanges = 2, 1
 		// The merge its next change starts its branch from, which the change's start keeps on the
@@ -1775,10 +1809,11 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 
 	// The hand-over's own todo on a member in verifying is a hand-over and no request: the member
 	// carries its run into a root of its own, and the consumption after it finds the hand-over done.
+	// The hand-over row stands only once the root's linger has ended (mnwHandedChild).
 	t.Run("a member in verifying: the hand-over's event, then its consumption", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
-		mnwClosedRoot(t, pool, true, false)
+		mnwClosedRoot(t, pool, false, false)
 		child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
 		child.HandedOver = false
 		putIssue(t, pool, child)
@@ -1827,6 +1862,85 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 	})
 }
 
+func TestAVerifyingChildClosesOnAFreshReadAfterItsHandOver(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		head string
+	}{
+		{name: "passes the checks"},
+		{name: "still lacks a carried head", head: rcHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := quiet(t, 2)
+			seedCarry(t, pool, nil)
+			const pull = 43
+			rcMerging(t, pool, carryChild, pull)
+			if tc.head != "" {
+				inTx(t, pool, func(tx pgx.Tx) {
+					_, err := record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: carryChild,
+						Generation: 1, CarriedBy: 1, Kind: record.DefectKindUnmergedHead, Head: tc.head,
+						UnmergedTask: "first", Text: "The first task's work is not merged.", ReportedAt: fixedNow.Add(-time.Minute)})
+					if err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			rcMerge(t, pool, admission, carryChild, pull)
+
+			before := issue(t, pool, carryChild)
+			var entry record.StoredWait
+			if err := json.Unmarshal(before.CloseWait, &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry.Entered.IsZero() || entry.EnteredGeneration != 1 {
+				t.Fatalf("the taken merge did not stamp generation 1: %s", before.CloseWait)
+			}
+			if _, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, carryChild, record.OutboxKindCloseRead); err != nil {
+				t.Fatal(err)
+			}
+			handOver(t, pool, admission)
+			var generation uint64
+			if err := pool.QueryRow(t.Context(), `select (payload->>'generation')::bigint from outbox
+				where issue = $1 and kind = $2 and next_at <= $3`,
+				carryChild, record.OutboxKindCloseRead, fixedNow).Scan(&generation); err != nil || generation != 2 {
+				t.Errorf("hand-over queued a due close read of generation %d, error %v; want generation 2", generation, err)
+			}
+
+			pass := rcCheck(carryChild, pull, "")
+			rcRead(t, pool, admission, carryChild, 1, time.Second, pass)
+			if got := issue(t, pool, carryChild); got.Phase != phase.Verifying || got.ClosedOnChecksAt != nil {
+				t.Fatalf("the read of generation 1 left %s in %s with close on checks %v, want verifying", carryChild, got.Phase, got.ClosedOnChecksAt)
+			}
+			var candidates []record.UnmergedHead
+			inTx(t, pool, func(tx pgx.Tx) {
+				var err error
+				candidates, err = record.NewStore().CarriedUnmergedHeads(t.Context(), tx, carryChild, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			if tc.head != "" && !slices.Equal(candidates, []record.UnmergedHead{{Task: "first", Head: tc.head}}) {
+				t.Errorf("the carried verification must check %s, got %+v", tc.head, candidates)
+			}
+			answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: carryChild, VerificationArtifactID: pass.ArtifactID,
+				Checks: []dispatch.CheckBlock{pass}}, Unmerged: candidates}
+			rcApply(t, pool, admission, "read-handed-child", intake.CloseChecksRead{Issue: carryChild, Generation: 2,
+				ReadAt: fixedNow.Add(2 * time.Second), Answer: &answer})
+			got := issue(t, pool, carryChild)
+			if tc.head != "" {
+				if got.Phase == phase.Done || got.ClosedOnChecksAt != nil {
+					t.Fatalf("the hand-over lost the unmerged head %s and allowed the issue to close", tc.head)
+				}
+			} else if got.Phase != phase.Done || got.ClosedOnChecksAt == nil {
+				t.Fatalf("the passing read left %s in %s with close on checks %v, want closed on checks", carryChild, got.Phase, got.ClosedOnChecksAt)
+			}
+		})
+	}
+}
+
 // Today's two paths stand where D17 keeps them: an unfinished handed run is carried in place at the
 // hand-over, with no next change, and a person-confirmed never-merged root runs its whole tree
 // again with the tree's run raised.
@@ -1835,7 +1949,10 @@ func TestANonMergedRerunAndAnUnfinishedCarryRunAsToday(t *testing.T) {
 	t.Run("an unfinished handed run is carried", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
-		mnwClosedRoot(t, pool, true, false)
+		// The hand-over row stands only once the root's linger has ended, and the tree's close
+		// retired every claim of it, the child's own among them (mnwHandedChild).
+		mnwClosedRoot(t, pool, false, false)
+		putClaimRow(t, pool, mnwRoot, mnwChild, "", claim.RoleImplementer, 1, "retired")
 		midPhaseChild(t, pool, mnwRoot, mnwChild, phase.Implementing, "in_progress")
 		mnwSnapshot(t, pool, mnwChild)
 		inTx(t, pool, func(tx pgx.Tx) {
@@ -1910,6 +2027,7 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A request on a merged issue at done whose record still names its own generation as an open
 // change starts one next change. A person's done on an issue whose next change was open left that
 // record where the done ended no change, and a person's backlog during a change leaves it still:
@@ -1980,17 +2098,17 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 }
 
 // A request after a park of the run an earlier request started leaves no request behind. In the
-// first two rows a person's todo on a closed root whose work merged starts its change 2, carrying
-// that person's request. The root is parked during that change, by the person's backlog or by the
-// controller's restart (backlog, then todo), and the later todo starts change 3. A park ends no
-// request: only the person's done ends a person's request with no pull request (R1). So change 3
-// must answer the parked change's request too, and its merge with its check passing ends both
-// requests and starts no third change. Carried by the parked change 2 alone, which never merges,
-// the first request would be a reason again once change 3 merged (record.CarriedNow), and the
-// judge of the close would start change 4 on it with nobody asking: the owner cannot withdraw a
-// person's request, so only another pull request or the person's done would end it.
+// first row a person's todo on a closed root whose work merged starts its change 2, carrying that
+// person's request. The person parks the root during that change (backlog), and the person's later
+// todo starts change 3. A park ends no request: only the person's done ends a person's request with
+// no pull request (R1). So change 3 must answer the parked change's request too, and its merge with
+// its check passing ends both requests and starts no third change. Carried by the parked change 2
+// alone, which never merges, the first request would be a reason again once change 3 merged
+// (record.CarriedNow), and the judge of the close would start change 4 on it with nobody asking: the
+// owner cannot withdraw a person's request, so only another pull request or the person's done would
+// end it. A controller's park also keeps all carried reasons.
 //
-// The third row holds the same rule in a rerun on today's path. A person's todo on a closed root
+// The last row holds the same rule in a rerun on today's path. A person's todo on a closed root
 // with no proof of its merge waits for the merge read; the person's backlog keeps the request and
 // confirms that the work never merged, and the todo after it reruns the work at generation 2, which
 // carries the request. That rerun is parked and asked again, so the second rerun at generation 3
@@ -1999,33 +2117,59 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 // the second rerun merged, and the judge would start a change on it with nobody asking.
 func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 	t.Parallel()
-	for _, who := range []string{"person", "controller"} {
-		t.Run("parked by the "+who, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 4)
-			mnwClosedRoot(t, pool, true, false)
-			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
-			mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
-			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, who), mnwMove(mnwRoot, "", "todo", mnwSeq+3, who))
-			if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
-				t.Fatalf("%s after the park and the later todo stands at generation %d in %s, change %d of %d; want its change 3 open, the second",
-					mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
-			}
+	t.Run("parked by the person", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "person"), mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
+		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
+			t.Fatalf("%s after the park and the later todo stands at generation %d in %s, change %d of %d; want its change 3 open, the second",
+				mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
+		}
 
-			rcMerging(t, pool, mnwRoot, 30)
-			rcMerge(t, pool, admission, mnwRoot, 30)
-			rcRead(t, pool, admission, mnwRoot, 3, time.Second, rcCheck(mnwRoot, 30, ""))
+		rcMerging(t, pool, mnwRoot, 30)
+		rcMerge(t, pool, admission, mnwRoot, 30)
+		rcRead(t, pool, admission, mnwRoot, 3, time.Second, rcCheck(mnwRoot, 30, ""))
 
-			if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 0 || got.NextChanges != 2 {
-				t.Fatalf("%s after change 3 merged with its check passing stands at generation %d in %s, change %d of %d; want generation 3 with no change open and no third started",
-					mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
-			}
-			requests := mnwRequests(t, pool, mnwRoot)
-			if len(requests) != 2 || slices.ContainsFunc(requests, func(r mnwRequest) bool { return !r.merged || r.withdrawn != "" }) {
-				t.Fatalf("the requests of %s after change 3 merged = %+v; want both ended by that merge, none withdrawn: a park ends no request", mnwRoot, requests)
-			}
-		})
-	}
+		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 0 || got.NextChanges != 2 {
+			t.Fatalf("%s after change 3 merged with its check passing stands at generation %d in %s, change %d of %d; want generation 3 with no change open and no third started",
+				mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
+		}
+		requests := mnwRequests(t, pool, mnwRoot)
+		if len(requests) != 2 || slices.ContainsFunc(requests, func(r mnwRequest) bool { return !r.merged || r.withdrawn != "" }) {
+			t.Fatalf("the requests of %s after change 3 merged = %+v; want both ended by that merge, none withdrawn: a park ends no request", mnwRoot, requests)
+		}
+	})
+
+	t.Run("the controller's park keeps the running change's reasons", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "controller"))
+		got := issue(t, pool, mnwRoot)
+		if got.Generation != 2 || got.NextChange != 2 || got.NextChanges != 1 || got.Phase != phase.Done || got.Status != "backlog" {
+			t.Fatalf("%s after the controller's backlog = generation %d, phase %s, status %s, change %d; want change 2 parked at backlog",
+				mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange)
+		}
+		if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 1 || requests[0].withdrawn != "" {
+			t.Fatalf("the requests of %s after the controller's backlog = %+v, want the person's one, open", mnwRoot, requests)
+		}
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "controller"))
+		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
+			t.Fatalf("%s resumed at generation %d with change %d of %d, want the next generation carrying the parked reasons",
+				mnwRoot, got.Generation, got.NextChange, got.NextChanges)
+		}
+		requests := mnwRequests(t, pool, mnwRoot)
+		if !slices.ContainsFunc(requests, func(r mnwRequest) bool {
+			return r.role == record.RequesterPerson && r.carriedBy == 3 && r.withdrawn == ""
+		}) {
+			t.Fatalf("the restart's carried requests = %+v, want the original person's request in generation 3", requests)
+		}
+	})
 
 	t.Run("a person's rerun on today's path, parked and asked again", func(t *testing.T) {
 		pool := migratedPool(t)

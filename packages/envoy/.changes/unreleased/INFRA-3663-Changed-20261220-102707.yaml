@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A webhook delivery's failure line now names, after the error, the delivery, its event and, for a
+  publish, the topic that failed: `github publish failed: <error> delivery="<guid>" event="<event>"
+  topic=<topic>`, and the same for `refused` and `in process`, a CI record's failure and Slack's
+  `slack publish` lines. The words the listener's `publish-failure` and `webhook-refused` alarms
+  count, and the `redelivery <delivery>: ` prefix, are unchanged.
+time: 2026-12-20T10:27:07Z
+custom:
+  Issue: INFRA-3663

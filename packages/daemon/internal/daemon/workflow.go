@@ -13,16 +13,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/githubrate"
-
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -32,8 +33,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -46,19 +49,27 @@ type workflowRuntime struct {
 	// lanes and callbacks open comes from it, and each of them marks a context of its own so a
 	// second connection asked for under a held one is refused at that call rather than waited for
 	// (poolguard.ErrNestedAcquire).
-	pool      *store.Pool
-	records   record.Store
-	engine    *workflow.Engine
-	admission *admit.Admission
-	handlers  []intake.Handler
-	dispatch  dispatch.Client
+	pool               *store.Pool
+	records            record.Store
+	engine             *workflow.Engine
+	virtualWorkspaceOf func(runtime.Locator) (bool, error)
+	admission          *admit.Admission
+	handlers           []intake.Handler
+	dispatch           dispatch.Client
+	// runner is the workflow core's runner (workflowcore.RunnerUnder, under coreLimits), which
+	// decides what a phase worker's completion advances and is told each delivery of a task it owed.
+	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
+	// startFailures retries observations that could not be stored while leaving the launch free
+	// to continue; the store checks the original live episode again on every attempt.
+	startFailures *startFailureQueue
 	// alerts is the route shared by the outbox and watched-workflow intake. Alerts go to this
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
-	controllerP0 bool
+	controllerP0    bool
+	blockerEvidence func(context.Context, string) (dispatch.BlockerEvidence, error)
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
 	// the boot can turn its state events on once the boot event is queued (publishRecordStates).
 	recordStore *record.Postgres
@@ -66,6 +77,9 @@ type workflowRuntime struct {
 	// `run` of every state message this daemon run publishes, which the state route serves as
 	// `daemon.stateRun` (source.stateRun). The boot writes it once, before the API serves.
 	stateRun string
+	// bootSchemaVersion is the schema version this boot's boot event carries, read in the boot's
+	// record (recordBoot), which run's line that turns the state events on names.
+	bootSchemaVersion int64
 	// issueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), shared by the API's sign_off and close_root, the outbox's status rows and
 	// the engine's status repair: one daemon process serves the project, so a lock of the process
@@ -85,6 +99,10 @@ type workflowRuntime struct {
 	// stop.
 	bootRecord int64
 	bootStore  *store.Store
+	// release is the build this daemon names itself by (dispatchRelease), recorded on its boot row
+	// once its repair of the open production checks commits (repairOpenChecks,
+	// store.RecordBootRelease); "" for a build that names none.
+	release string
 	// tokens mints every lease the workflow's own reads and writes use. apps is that same token
 	// source whole, the leases and the owners each App is installed on (appauth.Source), which
 	// the daemon hands on to the runtime it builds and to the API's routes (run, serve): both
@@ -92,10 +110,6 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
-	// roleApps is the App of each role for a claim of an issue, the boot's one value (run's
-	// claimApps: plan.deploymentApps, and run's reader of a role of an issue's plan), set once
-	// openWorkflow returns, which identity reads through appauth.RoleApps.Of.
-	roleApps appauth.RoleApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).
 	forget          appauth.Forgetter
@@ -119,7 +133,10 @@ type workflowRuntime struct {
 	// own ordering, and internal/daemon runs under the race detector in CI
 	// (//packages/daemon/internal/daemon:daemon_test and its group parts set race = "on", in the
 	// test-x86_64 legs of .github/workflows/ci.yaml).
-	conn      atomic.Pointer[nats.Conn]
+	conn atomic.Pointer[nats.Conn]
+	// dialed, when a test sets it, hears the name of each NATS connection the daemon's one dial
+	// (dial) opens, so a test can tell that a connection went through it; nil in production.
+	dialed    func(name string)
 	consumers *intake.Consumers
 	// setRepositories replaces the repositories GitHub intake hears, the one route the runtime
 	// reaches that stream call by (updateSubscription). The boot leaves it nil, which means
@@ -132,14 +149,30 @@ type workflowRuntime struct {
 	setRepositories func(ctx context.Context, repositories []ghrepo.Repository) error
 	// setRankProjects stands in for the Dispatch durable's filter update in reader tests.
 	setRankProjects func(context.Context, []string) error
-	outbox          *outbox
+	// githubBacklog stands in for the consumers' reading of the GitHub backlog that the start read
+	// waits on (awaitGitHubBacklog) in a test. Nil means w.consumers, and a runtime that opens no
+	// consumers, as a reader test's, waits for nothing. catchUpBound and catchUpEvery are a test's
+	// bound and interval of that wait; zero means startReadCatchUpBound and startReadCatchUpEvery.
+	githubBacklog              githubBacklog
+	catchUpBound, catchUpEvery time.Duration
+	outbox                     *outbox
 	// outboxWake is the outbox as the records' wake reaches it (wakeOutbox): the records are built
 	// at open, before the outbox exists, and the facts the boot applies before attach write rows
 	// through them, so the wake forwards to whatever attach has stored, and to nothing before
 	// then — the outbox's boot sweep finds every row written before it ran. The engine's read of a
 	// step's agent reaches the supervisor through it too (stepAgent), and reads nothing before.
 	outboxWake atomic.Pointer[outbox]
-	catchUps   *catchUpPacing
+	// gatewayClassLane is the boot's own outbox runner of the gateway-class lane alone
+	// (startGatewayClassLane), which runs from before the boot's listing, before the roots'
+	// catch-up and attach; nil where the runtime writes no mark (gatewayClassWriter) or
+	// before the boot started it. The records' wake of a row of that lane reaches it (wakeOutbox),
+	// and the outbox attach builds leaves the lane to it.
+	// stopGatewayClassLane ends it and waits for it to return (stop). stopLaunchMarks ends the
+	// drainer of the launches' words (launchMarks.bind) and waits for it, nil where none was bound.
+	gatewayClassLane     atomic.Pointer[outbox]
+	stopGatewayClassLane func()
+	stopLaunchMarks      func()
+	catchUps             *catchUpPacing
 	// totalsClock is the clock of each fact's reads of its agents' totals and its waits for their
 	// final totals (readTotals): plan.totalsClock, which run sets before any fact applies. nil, in
 	// a runtime a test builds by hand, is the wall clock.
@@ -183,6 +216,11 @@ type workflowRuntime struct {
 	// after the last event it handled rather than from the issue's cursor, and passes over an issue
 	// it finished (catchUpCheckStates). The boot alone writes it, from its one readiness goroutine.
 	checkStatesRead map[string]*checkStatesProgress
+	// listedSeqs is how far each issue's Dispatch event log had run when the boot's listing read
+	// it (reconcile, dispatch.IssueSummary.LastSeq), so the boot's catch-up of check states reads
+	// no log that runs no further than its cursor (catchUpCheckStates), which clears it once it
+	// finishes. The boot alone writes it, from its one readiness goroutine.
+	listedSeqs map[string]int64
 	// catchUpRootTimeout bounds each attempt of a boot catch-up of one root, or of one page of an
 	// issue's log the catch-up of check states reads (readWithRetries); zero means bootTimeout. A
 	// test shortens it.
@@ -202,6 +240,9 @@ type workflowRuntime struct {
 	// each moment it delivers and at no other, in place of both its timers. nil, in production, is
 	// the timers.
 	controllerTicks <-chan time.Time
+	// workerTicks, when not nil, is tickWorkerLane's one source of ticks, in place of its
+	// tickPeriod ticker: a test delivers the moments. nil, in production, is the ticker.
+	workerTicks <-chan time.Time
 	// keptSweepTicks is overrides.keptSweepTicks, the intake consumers' KeptSweepTicks (connect):
 	// when not nil, the deletion pass of kept facts runs once per moment it delivers. nil, in
 	// production, is the pass's ticker.
@@ -224,6 +265,14 @@ type workflowRuntime struct {
 	// the reading. Nil where release is off and in a test that builds the runtime by hand, which
 	// reads as no drift.
 	idleRepositoryDrifted func(ctx context.Context, issue string) bool
+	// releaseMark is the daemon's project release mark, set by attach: while it holds, the idle and
+	// unowned ticks decide no pod (idlePass) and the wakes fire nothing (wakePass). Nil, in a test
+	// that builds the runtime by hand, holds nothing.
+	releaseMark *projectRelease
+	// releaseStopped is the claims a boot found stopped by a project release whose sessions do not
+	// hold their roles yet, the set attach also gives the outbox: a claim's turn or failure takes
+	// it out (claimDurableState). Nil, in a test that builds the runtime by hand, holds no claim.
+	releaseStopped *releaseStoppedClaims
 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
 	// idle, wake and stuck passes read their now from, so a test clock moves all of them
@@ -251,6 +300,10 @@ type workflowRuntime struct {
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
+	// coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits,
+	// which openWorkflow takes before it builds the engine); the zero value is
+	// coredaemon.DefaultLimits.
+	coreLimits coredaemon.Limits
 	// holdWarnAfter and holdWarnEvery bound the watchdog log a hold that never releases gets: zero
 	// means the production defaults. A test shortens both to bound how long the warning takes to
 	// observe.
@@ -397,17 +450,6 @@ type workflowRuntime struct {
 	permissions   map[permissionKey]time.Time
 	permissionTTL time.Duration
 	limitedUntil  time.Time
-	// refusedReviews is every review, by GitHub's review id, whose author a read of a pull
-	// request's reviews found the workflow does not let decide (reviewToApply), so this process
-	// judges each such review once, as a webhook's review is judged once when it is delivered: an
-	// account given write access later never turns a review the read refused into a decision. It is
-	// held in memory only, so a restart's first read judges again with the permission GitHub gives
-	// then.
-	//
-	// readMemoMu guards it: the per-issue read (readIssuePullRequest) judges reviews on a
-	// goroutine of its own (reviewRefused).
-	readMemoMu     sync.Mutex
-	refusedReviews map[int64]bool
 	// failed carries the first supervision terminal fact that could not be applied. serve stops
 	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
 	// the fact the failed callback lost.
@@ -480,6 +522,10 @@ type workflowRuntime struct {
 	// the reading of the token manager the workflow makes itself, and nil beside a token source
 	// a test supplies, whose calls nothing counts.
 	rates *rateReader
+	// rateEvents is the daemon's github_rate messages (rateEvents), which run
+	// publishes on the workflow's NATS connection beside the other loops: of the same counter as
+	// rates, and nil beside a token source a test supplies.
+	rateEvents *rateEvents
 	// receipts belongs to the owned token manager and REST transport, and closes after they stop.
 	// A supplied token source owns no stream, so this is nil when ownsTransport is false.
 	receipts *githubrate.ReceiptStream
@@ -537,7 +583,13 @@ type workflowRuntime struct {
 //
 // acts is the acts boot chose for this host's workspaces (plan.paneActs), which the outbox makes
 // its workspace acts through and through which the backfill reads the shared clones.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs) (opened *workflowRuntime, _ error) {
+//
+// run is the id of this daemon run (run's runID), which the boot event the boot's record queues
+// carries (recordBoot).
+//
+// coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits):
+// the zero value, in production, is coredaemon.DefaultLimits.
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -550,19 +602,27 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	tokens := suppliedTokens
 	var owned *appauth.Manager
 	var rates *rateReader
+	var events *rateEvents
 	var receipts *githubrate.ReceiptStream
 	if tokens == nil {
 		// Every call the daemon makes to GitHub with an installation token counts on that
 		// installation (countingTokens): the manager's own and every workflow read's, all through
-		// the process's REST client. The rate reading logs the counts beside GitHub's own counters.
+		// the process's REST client. The rate reading logs the counts beside GitHub's own counters,
+		// and the github_rate messages publish them on the notification stream each minute, the
+		// installations a token_command releases written to the database at each release
+		// (recordRateReleases).
 		// The manager mints at the same GitHub root as the workflow reads (empty is
 		// api.github.com).
 		var counter *githubrate.Counter
-		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, recordRateReleases(st.Pool(), log), log)
+		if quota != nil {
+			quota.observe(counter)
+		}
 		receipts = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
 		counter.SetReceiptStream(receipts)
 		tokens = owned
-		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, repos.servedLiveRepositories, repos.liveReadDone(), log)
+		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)
+		events = newRateEvents(counter, st.Pool(), cfg.GitHubApps, cfg.Project, rates.listedScopes, log)
 	}
 	// The process runs one workflow, which owns the REST client's transport and the manager it
 	// made. A boot that fails before returning the workflow gives the transport back and closes
@@ -595,7 +655,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
-		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log,
+		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
@@ -603,7 +663,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
-		rates:           rates, receipts: receipts, ownsTransport: ownsTransport,
+		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport, coreLimits: coreLimits,
 	}
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
@@ -625,10 +685,18 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		return nil, err
 	}
 	w.oneApp = cfg.GitHubApps.OneAppForBothRoles
+	implementCredential := "private_key_command"
+	if cfg.GitHubApps.Implement.TokenCommand != "" {
+		implementCredential = "token_command"
+	}
 	log.Info("legion daemon: github apps", "project", cfg.Project, "one_app_for_both_roles", w.oneApp,
 		"implement_app_id", strings.TrimSpace(cfg.GitHubApps.Implement.AppID), "review_app_id", strings.TrimSpace(cfg.GitHubApps.Review.AppID),
-		"review_login", reviewAppLogin)
-	if err := proveAppKeys(ctx, tokens, installed, w.oneApp, waits, log); err != nil {
+		"review_login", reviewAppLogin, "implement_credential", implementCredential)
+	readOwners := tokens.InstalledOwners
+	if owned != nil {
+		readOwners = owned.BootInstalledOwners
+	}
+	if err := proveAppKeys(ctx, readOwners, installed, w.oneApp, waits, log); err != nil {
 		return nil, err
 	}
 	// The database is shared by every project's daemon: the workflow reads this project's issues.
@@ -638,10 +706,27 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// record store is kept beside the scoped records for the switch that turns its state events on
 	// (publishRecordStates).
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
-	w.recordStore = record.NewStore()
+	if cfg.BlockerMergeEndsWait {
+		w.blockerEvidence = client.BlockerEvidence
+		w.recordStore = record.NewStoreWithBlockerMerges(cfg.Project, 2*cfg.ControllerWakeInterval, clock)
+	} else {
+		w.recordStore = record.NewStore()
+	}
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
 		gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
+	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
+		if identity.Project != w.dispatchProject {
+			return false, fmt.Errorf("the start failure names project %s, not this daemon's project", identity.Project)
+		}
+		var written bool
+		err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			written, err = w.records.RecordLiveStartFailure(ctx, tx, token, identity, launch, text)
+			return err
+		})
+		return written, err
+	}, time.Second)
 	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
 	// The engine reads and writes the pod tables of the idle release through the store's own
 	// view of this project (store.Store.PodRecordsOf), which derives the claim token's spelling
@@ -675,7 +760,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.issueLocks = &issuelock.Locks{}
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
-	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, clock, log)
+	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
 	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).
@@ -704,11 +789,11 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// exists for, and admission runs second in any case.
 	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
-	// The boot records itself, with the reset after an earlier release's boot, before its first
-	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
-	// it recorded, as the runtime's stop does on a failure after openWorkflow returns
-	// (stampRecordedBoot).
-	if err := w.recordBoot(ctx, st); err != nil {
+	// The boot records itself, with the reset after an earlier release's boot and the run's boot
+	// event, before its first write of a record and before any fact (recordBoot). A step after it
+	// that fails stamps the row it recorded, as the runtime's stop does on a failure after
+	// openWorkflow returns (stampRecordedBoot).
+	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -795,6 +880,13 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
+	}
+	// A summary that names no sequence says nothing of how far its log ran, so its issue is read.
+	w.listedSeqs = make(map[string]int64, len(issues))
+	for _, summary := range issues {
+		if summary.LastSeq > 0 {
+			w.listedSeqs[summary.Key] = summary.LastSeq
+		}
 	}
 	refused, leftOut, err := w.reconcileListing(ctx, issues, nil, true, nil)
 	if err != nil {
@@ -1001,27 +1093,20 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}
 	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
 	// changes register (pg.OnCommit), as ApplyFact does for a fact, and it records issues, so it
-	// takes the lock every fact applies under: a read of the live records for the repository
-	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
-	// writes end as a fact does (intake.OpenSettlers), before it commits.
-	// Keep the fact turn until the listing's pass report reaches the owed-pass timer, before
-	// another fact takes its turn.
-	turn, err := w.pool.FactTurn(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("wait for the reconcile's fact turn: %w", err)
-	}
-	defer turn()
+	// runs under the project barrier held exclusive, as every fact does: a read of the live records
+	// for the repository caches (refreshLive) never publishes over an issue it is recording. It
+	// settles the runs its writes end as a fact does (intake.OpenSettlers), before it commits. The
+	// listing's pass report reaches the owed-pass timer before the runner releases the pool's fact
+	// gate (intake.OnCommitBeforeNextFact), before another fact takes the gate.
 	var refused []string
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		refused = nil
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the reconcile with every fact: %w", err)
-		}
 		// The boot's whole listing refills the project's rows of the copy of Dispatch's issues
 		// where the project's mark asks for it (record.Store.TakeDispatchRefill): the first boot
 		// of a project on the release of 20261120055717_dispatch_issue_value_sequences empties
 		// the project's rows here, and the mirror below fills them from this listing, so the
-		// empty, the fill and the mark's stamp commit together, under the fact lock and before
+		// empty, the fill and the mark's stamp commit together, under the barrier and before
 		// admission's pass, the boot's first decision. A transaction that fails leaves the mark,
 		// and the next attempt refills. A recovery's listing is a part of the project, and it
 		// never refills. Dispatch deletes no issue and moves none to another project, and the

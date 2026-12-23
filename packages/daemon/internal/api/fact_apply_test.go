@@ -132,6 +132,7 @@ type agentRoute struct {
 	none  string
 }
 
+// If this test fails because it is brittle, delete it.
 // Every route of the table is in this test's table, and each request of an agent whose fact names
 // an issue where the record names that agent the agent of a run that is not ended waits for the
 // agent's stream before its fact applies: the tester's completion, a phase worker's and the
@@ -142,6 +143,7 @@ type agentRoute struct {
 // the request. The routes are read from the server's own table (routes), so a route added later
 // fails here by name until it is put in this one.
 func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *testing.T) {
+	t.Parallel()
 	noFact := "it applies no fact"
 	noRequester := "the operator's bearer redeems no grant, so no requester is noted and a fact it applies waits for nothing (TestAFactNoAgentRequestedWaitsForNothing)"
 	controller := "the controller's grant notes no requester (redeem): the controller runs no step"
@@ -183,6 +185,8 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/roots/close":    {none: "its root has started no phase: admitted and awaiting a person run no step (workflow's Walk.PlaceOf)"},
 		"POST /legion/v1/children/rerun": {none: "its child is out of the workflow, at phase done, which runs no step"},
 		"POST /legion/v1/reviews/assign": {none: "it applies no fact: it records the architect's review assignment in its own table (record.ReviewAssignment), which no workflow decision reads"},
+		"POST /legion/v1/reviews/submit": {none: "its fact, intake.PullRequestReview, names no one issue (intake.IssueOf), so apply asks RunsAStep, the read " +
+			"TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds; a submitted review ends no step: the reviewer's completion ends it"},
 		"POST /legion/v1/intake/replay": {none: controller + "; a replay applies the stored message of a far side's event, " +
 			"which no agent's request made, through the intake's own handling (intake.GiveUps)"},
 		"POST /legion/v1/intake/discard": {none: controller + "; " + noFact},
@@ -190,9 +194,9 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
 			tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
 			r.runs(t, "LEGION-208", testingPlace, tester.token)
-			written := tester.writeHandoff("test", 1)
+			written := tester.report("test", 1)
 			return []agentRequest{{tester.token, func() *httptest.ResponseRecorder {
-				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1})
+				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written})
 			}}}
 		}},
 		"POST /legion/v1/phase/backward": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
@@ -308,6 +312,8 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/operator/intake/discard":                {none: noRequester},
 		"POST /legion/v1/operator/project/pause":                 {none: noRequester},
 		"POST /legion/v1/operator/project/resume":                {none: noRequester},
+		"POST " + ProjectReleaseRoute:                            {none: noRequester},
+		"GET " + ProjectReleaseRoute:                             {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound":              {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound/clear":        {none: noRequester},
 
@@ -370,6 +376,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 // child. A request refused before it applies a fact waits for nothing: the tester's completion
 // with no verdict, and the architect's move back of an issue of another tree.
 func TestAFactNoAgentRequestedWaitsForNothing(t *testing.T) {
+	t.Parallel()
 	r := newAwaitRig(t)
 	worker, _ := r.h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	r.h.ready(worker, "ses_implementer", 1)
@@ -401,8 +408,8 @@ func TestAFactNoAgentRequestedWaitsForNothing(t *testing.T) {
 	seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
 	r.runs(t, "LEGION-208", testingPlace, tester.token)
-	written := tester.writeHandoff("test", 1)
-	refused(t, r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "ran the suite", HandoffID: written, HandoffVersion: 1}),
+	written := tester.report("test", 1)
+	refused(t, r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "ran the suite", Report: written}),
 		http.StatusBadRequest, "TESTER_VERDICT_REQUIRED")
 	seedIssueAt(t, r.h, "LEGION-400", phase.Implementing)
 	other := newLiveClaim(t, r.h, "LEGION-400", claim.RoleArchitect)

@@ -299,8 +299,8 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		h, handlers, _ := statusHarness(t)
 		merger := newLiveClaim(t, h, statusRoot, claim.RoleMerger)
 		mergedWithItsMergerAtWork(t, h, handlers, merger.token)
-		result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "api", "merger-completion", intake.HandoffComplete{
-			Generation: 1, Issue: statusRoot, Role: claim.RoleMerger, Claim: merger.token, Summary: "merged", Commit: defectHead}, handlers...)
+		result, err := h.applyCompletion("merger-completion", intake.HandoffComplete{Generation: 1, Serving: 1, OwnClaim: true,
+			Issue: statusRoot, Role: claim.RoleMerger, Claim: merger.token, Summary: "merged", Commit: defectHead}, handlers...)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the merger's completion in verifying = %+v, %v; want it recorded", result.Refusal, err)
 		}
@@ -411,6 +411,7 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		{"no head", defectText, "", "", "DEFECT_HEAD_REQUIRED"},
 		{"a short head", defectText, "4d2f6a0", "", "DEFECT_HEAD_REQUIRED"},
 		{"an uppercase head", defectText, strings.ToUpper(defectHead), "", "DEFECT_HEAD_REQUIRED"},
+		{"a head of 63 digits", defectText, strings.Repeat("a", 63), "", "DEFECT_HEAD_REQUIRED"},
 		{"a check that runs onto a line of its own", defectText, defectHead, "c-done\n## Closed", "DEFECT_CHECK_INVALID"},
 		{"a check holding a carriage return, which Dispatch reads as a line of its own", defectText, defectHead, "c-done\r## Closed", "DEFECT_CHECK_INVALID"},
 		{"a check longer than a block id", defectText, defectHead, strings.Repeat("c", dispatchbody.MaxBlockIDBytes+1), "DEFECT_CHECK_INVALID"},
@@ -444,6 +445,22 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 			}
 		})
 	}
+
+	// The head of a pull request in a SHA-256 repository is 64 lowercase hex digits, and a report
+	// at it is recorded with that head, as one at a SHA-1 repository's 40 is.
+	t.Run("a head of a SHA-256 repository is recorded", func(t *testing.T) {
+		t.Parallel()
+		h, _, _ := statusHarness(t)
+		acceptPhase(t, h, statusRoot, phase.Retro)
+		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
+		sha256Head := strings.Repeat("c7", 32)
+		if answer := answeredDefect(t, reportDefectAs(h, implementer.grant(t), statusRoot, defectText, sha256Head, "")); answer.State != "recorded" {
+			t.Fatalf("answer = %+v, want recorded", answer)
+		}
+		if rows := defectRows(t, h, statusRoot); len(rows) != 1 || rows[0].head != sha256Head {
+			t.Fatalf("defects = %+v, want the one defect at %s", rows, sha256Head)
+		}
+	})
 
 	t.Run("a closed issue is refused DEFECT_ISSUE_CLOSED", func(t *testing.T) {
 		t.Parallel()
@@ -753,6 +770,7 @@ func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {
 // report in retro, the first defect of a fresh record, and the owning architect's withdrawal of
 // it (`defect-report.json` and `defect-withdraw.json`, which the contracts package parses).
 func TestTheDefectCallsAnswerTheirGoldens(t *testing.T) {
+	t.Parallel()
 	h, _, _ := statusHarness(t)
 	acceptPhase(t, h, statusRoot, phase.Retro)
 	implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)

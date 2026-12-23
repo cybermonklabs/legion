@@ -32,12 +32,12 @@ import (
 // backend; where one of its lock waits outlasts pgmigrate.IndexBuildLockTimeout (55P03); and where
 // the build fails with an error of its own. A statement_timeout or transaction_timeout a role or
 // database default sets does not end it: the build's settings set both to 0 (pgmigrate's
-// indexBuildSettings). So the boot builds them before it serves only where search_items is small,
-// and otherwise a background task of the serving process builds them
-// (cmd/dispatch/startup_search_indexes.go). Under load the background build can take over an hour,
-// 3.6 to 5 times the idle-host time. A search of the present answers meanwhile from the indexes
-// that are valid (MissingSearchIndexes, api's searchIndexesMissing), marked degraded
-// indexes_building.
+// indexBuildSettings). So a step-off boot, or envoy-dispatch migrate before a step-on rollout,
+// builds them before the serving processes serve only where search_items is small, and otherwise a
+// background task of the serving process builds them (cmd/dispatch/startup_search_indexes.go).
+// Under load the background build can take over an hour, 3.6 to 5 times the idle-host time. A search
+// of the present answers meanwhile from the indexes that are valid (MissingSearchIndexes, api's
+// searchIndexesMissing), marked degraded indexes_building.
 
 // SearchIndex names an index and its concurrent-build statement template. A bm25 index's
 // template holds searchBM25ConfigMarker where its text_config goes, and only the builder
@@ -256,7 +256,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held er
 	conn := pooled.Conn()
 	var granted bool
 	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, pgx.QueryExecModeExec, key).Scan(&granted); err != nil {
-		s.closeAndDrop(ctx, pooled)
+		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return nil, fmt.Errorf("take index build lock: %w", err)
 	}
 	if !granted {

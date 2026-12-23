@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,26 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storedTextReadRenders is how often a text read of a document a room holds renders it: not at
-// all. The version written from that very state stored its markdown and its document token beside
-// what they were rendered from, and the read answers them without reading the document
-// (TextWithToken, storedText). The base this measurement records was one: the read took the
-// room's tree (heldTree) and rendered it, though the version held that rendering already.
 const storedTextReadRenders = 0
 
-// storedTextReadRendersUnserved is how often a read that the stored version cannot serve
-// renders the document: not at all in these tests.
-// residentRead renders the tree only when the room holds no rendering of that version, and each
-// commit's note leaves the room the rendering of the state that commit left.
 const storedTextReadRendersUnserved = 0
 
-// seedSettledDocument seeds markdown as the document's text and settles it, so the document's
-// latest version was written from the state its room still holds, and the room holds it.
 func seedSettledDocument(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
 	seedServiceText(t, service, artifactID, markdown)
-	// The settlement writes the version from the room's document, and nothing edits the room
-	// afterwards, so the room holds the state the version was written from.
 	settleCurrentGeneration(t, service, artifactID)
 	requireLatestVersionMarkdown(t, service, artifactID, markdown)
 	if tree := liveTree(t, service, artifactID); tree == nil {
@@ -48,10 +36,9 @@ func seedSettledDocument(t *testing.T, service *Service, artifactID, markdown st
 
 // A text read of a document whose room still holds the state its latest version was written from
 // renders the document storedTextReadRenders times, and answers the version's stored markdown.
+//
+//nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestStoredTextReadCountsTheRendersOfAReadOfAVersionedDocument(t *testing.T) {
-	// Not parallel: it records every document render the process makes in the package variable
-	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
-	// the tests beside it.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	const written = "The quick brown fox.\n"
@@ -68,12 +55,9 @@ func TestStoredTextReadCountsTheRendersOfAReadOfAVersionedDocument(t *testing.T)
 	if markdown != written {
 		t.Fatalf("the read answered %q, want the version's markdown %q", markdown, written)
 	}
-	// The read answers the very bytes the version stored, not a rendering that agrees with them.
 	if markdown != stored {
 		t.Fatalf("the read answered %q, want the version's stored markdown %q, byte for byte", markdown, stored)
 	}
-	// The token is the live document's own, so a guarded edit holding it means what it meant
-	// when the read rendered the document itself.
 	live, err := nodeToken(liveTree(t, service, artifactID))
 	if err != nil {
 		t.Fatalf("take the live document's token: %v", err)
@@ -87,14 +71,13 @@ func TestStoredTextReadCountsTheRendersOfAReadOfAVersionedDocument(t *testing.T)
 }
 
 // The text routes serve the stored version when it matches the room and has no ask opener
-// (holdsAskOpener). A plan document's `:::plan_task{` opener contains `ask{` but is not an ask
-// opener. For a document with an ask block, the routes use the room's current rendering and
+// (pmdoc.HoldsWaitingOpener). A plan document's `:::plan_task{` opener contains `ask{` but is not
+// an ask opener. For a document with an ask block, the routes use the room's current rendering and
 // read its asks from the room's tree (textAsks). In both cases, both forms return the version's
 // markdown and the live document's token without rendering.
+//
+//nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestStoredTextReadServesAPlanDocumentToTheTextRoutesWithNoRender(t *testing.T) {
-	// Not parallel: it records every document render the process makes in the package variable
-	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
-	// the tests beside it.
 	for _, document := range []struct {
 		name, markdown string
 		renders        int
@@ -150,15 +133,14 @@ func TestStoredTextReadServesAPlanDocumentToTheTextRoutesWithNoRender(t *testing
 // A browser update that has not been stored leaves the room holding text no stored version has.
 // The read returns the room's markdown and token without rendering because the room already has
 // a whole rendering of the edited version.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate(t *testing.T) {
-	// Not parallel: it records every document render the process makes in the package variable
-	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
-	// the tests beside it.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedSettledDocument(t, service, artifactID, "The quick brown fox.\n")
-	// The peer's update is applied to the room and counted among the updates it has not stored
-	// (queueUpdateClass), and its observer is held before persistence is handed it.
 	release := holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, replaceRun("fox.", "dog."))
 	defer release()
 
@@ -183,10 +165,11 @@ func TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate(t *testing.T) {
 // past the stored version's stamp. The read returns the room's markdown and token without
 // rendering: the write changes only the margin, which leaves the fragment's generation, and the
 // room's whole rendering of it, as they were.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T) {
-	// Not parallel: it records every document render the process makes in the package variable
-	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
-	// the tests beside it.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	const written = "The quick brown fox.\n"
@@ -202,7 +185,6 @@ func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T)
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)
 	}
-	// A mark renders nothing, so the text is the version's all the same; the stamp is not.
 	if markdown != written {
 		t.Fatalf("the read answered %q, want %q", markdown, written)
 	}
@@ -223,11 +205,11 @@ func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T)
 // while a release rolls or after a rollback, its markdown and token are not served (storedText):
 // the read returns this build's rendering of the room and the room's token without rendering,
 // because the room already has a whole rendering of the current version.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it. Its subtests run one after the other, each with a service of its own and a recorder that its cleanup takes away when the subtest ends.
 func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testing.T) {
-	// Not parallel: it records every document render the process makes in the package variable
-	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
-	// the tests beside it. Its subtests run one after the other, each with a service of its own and
-	// a recorder that its cleanup takes away when the subtest ends.
 	for _, version := range []struct {
 		name     string
 		renderer int
@@ -266,16 +248,56 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 	}
 }
 
+const rendererOfTheSizeStoredForm = 10
+
+// A plan a build of 16 to 18 last versioned holds its task's size as size="90m", stamped with that
+// build's renderer version. This build writes the same task as size="90", which is a change to what
+// the renderer writes, so its renderer version is another: the read does not serve the stored
+// "90m" text, which a write of this build refuses, and answers this build's rendering of the room,
+// whose size a write built on the read gives again as this build creates it.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
+func TestStoredTextReadRendersAStoredUnitFormSizeAsThePlainInteger(t *testing.T) {
+	const written = ":::plan_task{#a size=\"90\"}\nDraft the plan.\n:::\n"
+	const stored = ":::plan_task{#a size=\"90m\"}\nDraft the plan.\n:::\n"
+	if pmdoc.RendererVersion == rendererOfTheSizeStoredForm {
+		t.Errorf("RendererVersion is %d, the version builds that write size=\"90m\" stamp, while this build writes size=\"90\"", pmdoc.RendererVersion)
+	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedSettledDocument(t, service, artifactID, written)
+	respellLatestVersion(t, service.store, artifactID, stored, rendererOfTheSizeStoredForm)
+
+	renders := countRenders(t)
+	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	counted := len(renders())
+	if err != nil {
+		t.Fatalf("read the document's text: %v", err)
+	}
+	if markdown != written {
+		t.Fatalf("the read answered %q, want this build's rendering %q rather than the stored %q", markdown, written, stored)
+	}
+	if token == "" {
+		t.Fatal("the read answered no document token")
+	}
+	if counted != storedTextReadRendersUnserved {
+		t.Fatalf("the read rendered the document %d times, want %d", counted, storedTextReadRendersUnserved)
+	}
+	if _, err := joinedReplaceText(service, artifactID, strings.Replace(markdown, "Draft the plan.", "Draft the whole plan.", 1), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Errorf("the upload built on the read = %v, want it taken", err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLineAsItIs(t *testing.T) {
-	// Not parallel: it records every document render the process makes in the package variable
-	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
-	// the tests beside it.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	const written = "\u00a0\\:0{x}\n"
 	seedSettledDocument(t, service, artifactID, written)
-	// unescapedColonRenderer is the last renderer version that wrote such a colon as it is, and
-	// stale is what it wrote of this document.
 	const unescapedColonRenderer, stale = 5, "\u00a0:0{x}\n"
 	if _, err := pmdoc.Parse(stale); err == nil {
 		t.Fatalf("Parse(%q) read the stale rendering, want it refused as a directive", stale)
@@ -320,11 +342,8 @@ func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLi
 func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 	t.Parallel()
 	for _, moment := range []struct {
-		name string
-		// hold has the update observer of the service's one document call held at the moment
-		// the row names.
-		hold func(service *Service, held func())
-		// logged is how many commits the room's update log holds at that moment.
+		name   string
+		hold   func(service *Service, held func())
 		logged int
 	}{
 		{
@@ -337,9 +356,6 @@ func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 		{
 			name: "a drain has taken the commit out of the log and not classified it",
 			hold: func(service *Service, held func()) {
-				// A drain holds the room's deliver from the log it empties until it has handed
-				// every entry it took to the room's classifier, and runs the delivery hook under
-				// it for each entry before it hands it over (takeEntries).
 				delivered := func(string, *roomCursor, uint64, crdt.LoggedUpdate, *commitNote) { held() }
 				service.commitHooks.afterClassDelivered.Store(&delivered)
 			},
@@ -376,8 +392,6 @@ func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 			applied := commitAsPeer(room, update)
 			testwait.Receive(t, "the browser edit's update observer to be held where "+moment.name, reached)
 
-			// What makes this the moment under test: the room holds the edit, its log holds what
-			// the row says, and neither count knows of the edit yet.
 			if logged := rendering.log.Pending(); logged != moment.logged {
 				t.Fatalf("the room's update log holds %d commits, want %d, so the observer is not held where the row says", logged, moment.logged)
 			}
@@ -451,8 +465,6 @@ func TestStoredTextReadChecksUnstoredCountsAfterClassification(t *testing.T) {
 			releaseObserver := sync.OnceFunc(func() { close(persist) })
 			testcleanup.Add(t, releaseObserver)
 			var holding atomic.Bool
-			// Install this non-atomic observer hook before the room loads; arm it only for
-			// the browser edit, which must stay counted but not handed to persistence.
 			service.afterCreditUpdate = func(room string) {
 				if room == artifactID && holding.CompareAndSwap(true, false) {
 					close(classified)

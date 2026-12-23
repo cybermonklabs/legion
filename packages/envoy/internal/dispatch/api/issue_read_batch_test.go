@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -549,7 +550,7 @@ func bareIssue(t *testing.T, handler http.Handler, database *store.Store, deps D
 
 // The issue read costs two round trips, and one for an issue with nothing the second batch is
 // for, where the sequential loaders spent a statement on each part of the answer. Neither counts
-// the read of the caller's projects its backlink counts are held to (withoutViewerResolve).
+// the sight gate's resolve of the caller's viewer (withoutViewerResolve).
 func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -616,14 +617,42 @@ func issueReadStatementNames(statements []string) []string {
 	return names
 }
 
+// isViewerResolve is whether statement is the one that resolves what the caller sees
+// (access.Resolve, which sends access.VisibleProjectsSQL as the whole of one statement): the
+// statement the sight gate sends, on the server's own pool, for every route it judges before the
+// route's handler runs (holdToSight through requestViewer), and which every reader behind it takes
+// from the request rather than read again (viewerFrom). It is the gate's cost of a request, the
+// same for every route, and no read's own, as the sign-in lookup is.
+func isViewerResolve(statement string) bool {
+	return statement == access.VisibleProjectsSQL
+}
+
+// withoutViewerResolve is statements without the resolve of the caller's viewer (isViewerResolve).
+// It requires exactly one, whether it was read at the gate or in the handler's snapshot.
+func withoutViewerResolve(t *testing.T, statements []string) []string {
+	t.Helper()
+	resolves := 0
+	for _, statement := range statements {
+		if isViewerResolve(statement) {
+			resolves++
+		}
+	}
+	if resolves != 1 {
+		t.Fatalf("the request resolved its caller's viewer %d times, want once:\n%s",
+			resolves, strings.Join(roundTripLines(statements), "\n"))
+	}
+	return slices.DeleteFunc(slices.Clone(statements), isViewerResolve)
+}
+
 // The read of an issue's row alone answers the issue's own fields, each as the row PATCH answers
 // is read (loadIssue) and as the detail answers it, and nothing of the issue's documents, asks,
 // comments or children. Read with no Dispatch-Trees header, as here, it costs one round trip, one
 // batch of the row's statement and its external links', whatever the issue holds: an issue with
 // two documents of two versions each, a file, three asks and a child with a grandchild runs no
-// statement on any of them. Each reader the detail takes reads it alike - a person, an agent's
-// bearer, and a broker-issued token, the Legion daemon's - and a key no issue carries answers 404
-// ISSUE_NOT_FOUND.
+// statement on any of them. Beside it stands the sight gate's one resolve of the caller's viewer,
+// sent before the handler (withoutViewerResolve), which the count requires once and leaves out.
+// Each reader the detail takes reads it alike - a person, an agent's bearer, and a broker-issued
+// token, the Legion daemon's - and a key no issue carries answers 404 ISSUE_NOT_FOUND.
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -634,6 +663,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 
 	response := countedGet(t, rig.handler, target)
 	trips, batched := counter.takeBatched()
+	trips = withoutViewerResolve(t, trips)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
@@ -835,5 +865,20 @@ func TestABacklinkCountForAReaderWithNoProjectsIsRefused(t *testing.T) {
 	}
 	if reads, err := countReads(model.ServerReader); err != nil || !reads.All {
 		t.Errorf("the server's reader is counted for %+v, %v, want every project", reads, err)
+	}
+}
+
+// TestIssueDetailWritesThePullRequestBeforeTheArtifacts holds the order a reader of the start of
+// GET /api/v1/issues/{key} relies on: merge-bot-check's verdict-time stops at artifacts, so a pull
+// request written after them would read as none.
+func TestIssueDetailWritesThePullRequestBeforeTheArtifacts(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(issueDetail{PullRequest: &issuePullRequest{Repo: "acme/widgets", Number: 7}, Artifacts: []artifactRead{}})
+	if err != nil {
+		t.Fatalf("encode an issue's read: %v", err)
+	}
+	pull, artifacts := bytes.Index(b, []byte(`"pull_request":`)), bytes.Index(b, []byte(`"artifacts":`))
+	if pull < 0 || artifacts < 0 || pull > artifacts {
+		t.Fatalf("pull_request at byte %d and artifacts at byte %d of %s; want both, the pull request first", pull, artifacts, b)
 	}
 }

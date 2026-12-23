@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A stored-message read returns the first message at or after its sequence on a subject its filter
-// matches, wildcards included, with the concrete subject, body and stored time; past the last one
-// it is nats.ErrMsgNotFound, and with no stream nats.ErrStreamNotFound.
 func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
@@ -39,7 +35,6 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	publish("notifications.dispatch.issue.KEY-1.ask.opened", `{"n":1}`)
 	publish("notifications.agent.ses_a", `{"n":2}`)
 	third := publish("notifications.dispatch.issue.KEY-1.ask.answered", `{"n":3}`)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 
 	stored, err := client.NextStoredMessage(ctx, "notifications.dispatch.issue.KEY-1.>", 2)
@@ -65,11 +60,8 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	}
 }
 
-// probeHeader is the header the listener's connection probe carries (cmd/listener).
 var probeHeader = nats.Header{"Envoy-Probe": []string{"1"}}
 
-// requestCoreClient connects a bus client and a plain connection of its own to one test server,
-// for the core requests the client makes and the subscriptions that answer or ignore them.
 func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -86,11 +78,6 @@ func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
 	return client, responder
 }
 
-// The connection probe's request (RequestCore) carries its header and no body to the subject's
-// subscriber, on the reply subject its caller names, and returns that subscriber's reply; a
-// subject nobody subscribes is nats.ErrNoResponders, and one whose subscriber keeps silent waits
-// out the caller's deadline and returns ctx's error. These are the three answers the send route
-// reads a session's connection from: connected, stopped and connected.
 func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 	t.Parallel()
 	client, responder := requestCoreClient(t)
@@ -108,7 +95,6 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	reply := SessionReplySubject(nats.NewInbox(), "ses_answers")
 	if _, err := client.RequestCore(ctx, DeliverSubject("ses_answers"), reply, probeHeader); err != nil {
@@ -127,8 +113,6 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		t.Fatalf("request to a subject nobody subscribes = %v, want nats.ErrNoResponders", err)
 	}
 
-	// A window, not a wait: the silent subscriber must not answer, and 300 ms is how long the
-	// request waits for it before its context ends it.
 	silentCtx, silentCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer silentCancel()
 	if _, err := client.RequestCore(silentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) {
@@ -136,15 +120,8 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 	}
 }
 
-// The connection probe's request takes its reply over a channel of nats.RequestChanLen slots, not
-// conn.SubscribeSync's, which nats.go sizes at nats.Options.SubChanLen (65,536 pointers, 512 KiB
-// allocated and zeroed per request): the send route probes once per send, so a send would cost
-// half a megabyte to hold one reply. requestConfirmed, which still subscribes that way, is
-// measured beside it, so a measurement that could not see the channel fails here rather than
-// passing the probe.
+//nolint:paralleltest // it counts the bytes the process allocated per request (runtime.ReadMemStats around them), which a test beside it would be counted into.
 func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T) {
-	// Not parallel: it counts the bytes the process allocated per request (runtime.ReadMemStats
-	// around them), which a test beside it would be counted into.
 	client, responder := requestCoreClient(t)
 	subject := DeliverSubject("ses_allocation")
 	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond(nil) }); err != nil {
@@ -156,7 +133,6 @@ func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T
 	const requests = 64
 	perRequest := func(request func(ctx context.Context) error) uint64 {
 		t.Helper()
-		// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 		ctx := testwait.Context(t)
 		if err := request(ctx); err != nil {
 			t.Fatalf("warm-up request: %v", err)
@@ -239,10 +215,6 @@ func TestCheckFilterSubjectRefusesWhatNATSCannotFilterOn(t *testing.T) {
 	}
 }
 
-// ControllerNoticeRole pairs one project's controller notice lane with the role token its holder
-// claims, from the project token the lane names, so the listener never builds the two strings
-// side by side. Only a literal lane of the family pairs: a wildcard, a bare prefix, an issue
-// notice and a longer subject name no role.
 func TestControllerNoticeRolePairsALaneWithItsRoleToken(t *testing.T) {
 	t.Parallel()
 	for topic, want := range map[string]string{
@@ -264,19 +236,6 @@ func TestControllerNoticeRolePairsALaneWithItsRoleToken(t *testing.T) {
 	}
 }
 
-// What a session may register as an interest (/v1/interests/subscribe): anything but a topic
-// reaching a private stream subject that is not its own: another session's agent subject by name
-// or any wildcard over the agent subjects, a failed-delivery lane of an agent subject (its own
-// included) or of a team topic, or a wildcard over either, a controller notice lane of a project
-// whose controller role it does not hold, and wildcards reaching any of those. Its own agent
-// subject is its own only when it is one literal subject, and so is the notice lane of the
-// project whose controller role its claims name: the holder registers that lane because the
-// notices reach it through its own consumer alone (INFRA-771), while another project's
-// controller lane, and every other private subject, stay out of a controller's registration too.
-// The cases are testdata/private-stream-subjects.json, which @legion/envoy-client's mirror of this
-// rule runs too (stream-topics.test.ts): one file, read by both, so a case added for either is run
-// by both on the next test run and neither can drift from a hand copy. Each case is a session id,
-// a topic, the roles that session holds and the answer.
 func TestReachesPrivateStreamSubjectBoundsInterests(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "private-stream-subjects.json"))
@@ -292,8 +251,6 @@ func TestReachesPrivateStreamSubjectBoundsInterests(t *testing.T) {
 	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatalf("read the shared cases: %v", err)
 	}
-	// The file held 37 cases when this was written: a read that answers a handful of them, or
-	// none, passes while covering nothing.
 	if len(cases) < 37 {
 		t.Fatalf("the shared cases hold %d rows, want at least 37", len(cases))
 	}
@@ -302,36 +259,31 @@ func TestReachesPrivateStreamSubjectBoundsInterests(t *testing.T) {
 			t.Errorf("ReachesPrivateStreamSubject(%q, %q, %v) = %v, want %v", tc.SessionID, tc.Topic, tc.Roles, got, tc.Want)
 		}
 	}
-}
-
-// Every private stream subject of the listener has a shared case of its own: a literal subject
-// under it that the rule answers private. @legion/envoy-client's mirror runs the same file, so a
-// private subject the listener adds without a case fails here, and one whose case the client's
-// list does not reach fails there.
-func TestEveryPrivateStreamSubjectHasALiteralSharedCase(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile(filepath.Join("testdata", "private-stream-subjects.json"))
-	if err != nil {
-		t.Fatalf("read the shared cases: %v", err)
-	}
-	var cases []struct {
-		Topic string `json:"topic"`
-		Want  bool   `json:"want"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil {
-		t.Fatalf("read the shared cases: %v", err)
-	}
-	for _, private := range privateStreamSubjects {
-		covered := false
-		for _, tc := range cases {
-			literal := !strings.ContainsAny(tc.Topic, "*>")
-			if tc.Want && literal && SubjectContains(private, tc.Topic) {
-				covered = true
-				break
+	t.Run("task subagent topics stay private to the parent", func(t *testing.T) {
+		const parent = "ses_v"
+		const agent = "notifications.agent."
+		const alias = "subagent~c2VzX3Y~child"
+		for _, tc := range []struct {
+			session string
+			topic   string
+			private bool
+		}{
+			{parent, agent + alias, false},
+			{parent, agent + "PRIV." + alias, false},
+			{"ses_w", agent + alias, true},
+			{"ses_w", agent + "PRIV." + alias, true},
+			{alias, agent + alias, true},
+			{parent, agent + "*." + alias, true},
+			{parent, agent + "PRIV.subagent~c2VzX3Y~*", true},
+			{parent, agent + "subagent~c2VzX3Y=~child", true},
+			{parent, agent + alias + ".lookalike", true},
+			{parent, agent + "ses_w", true},
+			{parent, "notifications.envoy.exceptions." + agent + alias, true},
+			{parent, "notifications.legion.priv.controller", true},
+		} {
+			if got := ReachesPrivateStreamSubject(tc.session, tc.topic, nil); got != tc.private {
+				t.Errorf("ReachesPrivateStreamSubject(%q, %q, nil) = %v, want %v", tc.session, tc.topic, got, tc.private)
 			}
 		}
-		if !covered {
-			t.Errorf("testdata/private-stream-subjects.json holds no literal subject under %q that the rule answers private: add one, so the client's mirror is checked on it", private)
-		}
-	}
+	})
 }

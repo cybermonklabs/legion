@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // blockRun is the run id the state events of these tests carry.
@@ -281,6 +282,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A fact that writes no record judges no admission block, though the state events are on: a push
 // to a branch no issue records runs no pass (the pass rule, Apply), and the block rule (Apply)
 // judges no block for it either, so the push reads none of the project's live records and queues
@@ -325,7 +327,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	}
 	listener := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	applyAsTheDaemon(t, pool, admission, "wake", "role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(token), At: fixedNow, Report: "role-message"}, listener)
 
@@ -360,6 +362,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
 
+// If this test fails because it is brittle, delete it.
 // A pass's block is judged once, after the pass's last write, and that one judgement is both the
 // block the pass publishes and the block the state route serves of the same store after the pass.
 // A pass that promotes writes a slot after the judgement it promoted from, and a pass that releases

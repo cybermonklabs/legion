@@ -2,54 +2,36 @@ package daemon
 
 import (
 	"context"
-	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The boot builds the one reader of a claim's App once its store is open (run's claimApps,
 // roleApps) and hands it to the runtime it builds (openSupervision, runtimeFactory), whose gh
-// bundle source and walks read it (appauth.GitHubBundles, sandbox.Options.RoleApps): the App each
-// role of the deployment acts as, and a role of an issue's plan read from the daemon's store, so
-// one walk builds a role of the deployment's bundle once per repository, over every issue whose
-// plan does not define its name (appauth.Bundles), and builds a role of a plan once for each App
+// bundle source and walks read it (appauth.GitHubBundles, sandbox.Options.RoleApps): a role of an
+// issue's plan read from the daemon's store, so one walk builds a role of a plan once for each App
 // it acts as. Of the two issues read here, the first has no plan, so its plan defines no role; the
 // plan of the second defines coder, of the type implementation, so coder acts there as the
 // implement App, the App of its type.
-func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeploymentAndOfAPlan(t *testing.T) {
+func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfAPlan(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	// Boot reads each role's prompt file (config.ReadRolePrompt), so each role names one.
-	dir := t.TempDir()
-	checkerPrompt, criticPrompt := filepath.Join(dir, "checker.md"), filepath.Join(dir, "critic.md")
-	writeInstructions(t, checkerPrompt, "You are the checker.\n")
-	writeInstructions(t, criticPrompt, "You are the critic.\n")
-	cfg.Roles = []config.Role{
-		{Name: "checker", Type: "testing", PromptFile: checkerPrompt, GitHubApp: config.RoleAppImplement},
-		{Name: "critic", Type: "review", PromptFile: criticPrompt, GitHubApp: config.RoleAppReview},
-	}
 	seen := &built{}
 	startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), seen))
 	seen.mu.Lock()
 	apps := seen.roleApps
 	seen.mu.Unlock()
-	want := appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
-	if !maps.Equal(apps.Deployed, want) {
-		t.Errorf("the runtime's RoleApps.Deployed = %v, want %v", apps.Deployed, want)
-	}
 	if apps.Plan == nil {
 		t.Fatal("the runtime was handed no reader of a role of a plan")
 	}
@@ -60,7 +42,7 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeploymentAndOfAPlan(t *test
 	}
 
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(planned, phase.Implementing)}})
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -78,8 +60,8 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeploymentAndOfAPlan(t *test
 // issue. The project works acme/widgets and globex/gadgets, the implement App is installed on acme
 // and globex and the review App on acme alone, so the owners show which App the role acts as:
 // under tmux, whose pane holds its own App's bundle, coder, of the type implementation, is named
-// acme and globex, where the review App's coder would be named acme alone; an issue pod under
-// Kubernetes projects only the directories both Apps' bundles hold, so there coder is named acme.
+// acme and globex, where the review App's coder would be named acme alone; under Kubernetes the
+// owners are read for both Apps of the role's pod (sandbox.PodAppRoles), so there coder is named acme.
 // The role is its issue's alone, so the same name on another issue, whose plan defines no such
 // role, resolves to no App and its addressing names no owner.
 func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
@@ -98,7 +80,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 		"kubernetes": {"LEGION-43": {"acme"}, "LEGION-44": nil},
 	}
 	for _, issue := range []string{"LEGION-43", "LEGION-44"} {
-		resolved, err := resolveClaimRole(ctx, planRole, nil, nil, issue, "coder")
+		resolved, err := resolveClaimRole(ctx, planRole, nil, issue, "coder")
 		if err != nil {
 			t.Fatalf("resolve coder on %s: %v", issue, err)
 		}

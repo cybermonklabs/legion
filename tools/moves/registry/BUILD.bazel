@@ -1,31 +1,45 @@
 load("//bazel/go:defs.bzl", "go_test")
+load(":inputs.bzl", "registry_test_files")
 
-# TestRegistryMoves reads the checkout's git history, so it runs outside the sandbox, in the
-# directory its test file's link resolves to (TestMain). A move's map reaches the target through
-# its all_files. REGISTRY_MODE, REGISTRY_HEAD_SHA and REGISTRY_BASE_SHA name the CI check's mode
-# and range; a local run without a mode checks HEAD against origin/main. History between the commits
-# is not a declared input, so the target stays outside the cache. CI_COMPARISON_KIND=none skips
-# the check against a base (registry_test.go says why).
+registry_test_files(
+    name = "test_files",
+    srcs = ["inputs.bzl"],
+    registry = glob(
+        ["*/**"],
+        allow_empty = True,
+    ),
+)
+
 go_test(
     name = "registry_test",
+    size = "small",  # keep
     srcs = [
+        "declared_test.go",
         "registry_test.go",
         "report_test.go",
     ],
-    deadline = 900,  # keep
-    env_inherit = [
-        "CI_COMPARISON_KIND",
-        "REGISTRY_BASE_SHA",
-        "REGISTRY_HEAD_SHA",
-        "REGISTRY_MODE",
+    data = [
+        "//tools/moves/internal/registryinputs",
+        "@registry_inputs//:bun",
+        "@registry_inputs//:comparison.json",
+        "@registry_inputs//:go",
+        "@registry_inputs//:trees.pack",
+        "@registry_inputs//:typescript",
     ],  # keep
-    tags = ["no-sandbox"],  # keep
+    deadline = 30,  # keep
+    env = {
+        "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
+        "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
+        "LEGION_REGISTRY_GO": "$(rlocationpath @registry_inputs//:go)",
+        "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
+        "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
+    },  # keep
     deps = [
-        "//tools/internal/testcheckout",
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/tsbridge",
     ],
 )

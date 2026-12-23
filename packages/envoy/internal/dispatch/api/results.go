@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -39,13 +40,8 @@ import (
 // is answered in results_comparison.go.
 
 // checkResultRole accepts 1 to 32 lowercase letters, digits or hyphens. The requested role is
-// never stored (resultRoleOf); the response reports when it differs from the held role.
+// never stored; the response reports when it differs from the held role.
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
-
-const resultCommitHexLength = 40
-
-// resultCommitSHA is the commit a result ran at, as the column's own check spells it.
-var resultCommitSHA = regexp.MustCompile(fmt.Sprintf(`^[0-9a-f]{%d}$`, resultCommitHexLength))
 
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
@@ -95,11 +91,9 @@ type resolvedCheck struct {
 }
 
 // checkResultInput is the body POST /api/v1/issues/{key}/results and POST
-// /api/v2/issues/{key}/results take. Role is optional and never stored: the stored role is the one
-// the recording session holds on {key}, taken only from a credential that proves the session while
-// the project records proven sessions (resultRoleOf), and a named role only earns the answer's
-// notice, the count and the log line (answerRole). A later release refuses a body that names it
-// (dispatch://INFRA-3994).
+// /api/v2/issues/{key}/results take. The optional Role only earns the answer's notice, count
+// and log line (answerRole); Dispatch stores the recording session's role on {key}, not the
+// check's issue's role. A later release refuses a body that names a role (dispatch://INFRA-3994).
 type checkResultInput struct {
 	Actor           *model.Actor `json:"actor"`
 	Check           string       `json:"check" required:"true"`
@@ -216,13 +210,13 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 //   - a role named and stored: that Dispatch records the role that the session holds;
 //   - a role named and not stored: that Dispatch did not take it, as notTaken, and the role it
 //     stored;
-//   - a session's result stored with no role, named or not: why, which is the project's
-//     proven-sessions setting where the credential does not prove the session, and else a role
-//     the Legion daemon has not published yet.
+//   - a session's result stored with no role, named or not: why the role was not taken. The
+//     credential did not prove the session, the daemon did not prove its publication in a
+//     project that requires proof, or the daemon has not published the session's role.
 //
 // A person's result that names no role, and a result stored under the role the session holds
 // that names none, answer nothing.
-func (s *server) answerRole(issueKey, named string, stored resultRole, session string) (notice, notTaken string) {
+func (s *server) answerRole(issueKey, named string, stored issueActorRole, session string) (notice, notTaken string) {
 	const later = " A later release refuses a result that names a role."
 	taken := named != "" && named == stored.role
 	if named != "" {
@@ -238,6 +232,8 @@ func (s *server) answerRole(issueKey, named string, stored resultRole, session s
 	case stored.unproven:
 		reason = fmt.Sprintf("Project %s records proven sessions, and the credential of this call does not prove session %s, so Dispatch took no role of %s for this call. A credential that proves the session, such as its broker token, records the role that the session holds.",
 			stored.project, session, issueKey)
+	case stored.unprovenRole != "":
+		reason = unprovenRoleHolderNotice(issueKey, stored.unprovenRole, session)
 	default:
 		reason = fmt.Sprintf("Session %s is not among the role holders of %s that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.",
 			session, issueKey)
@@ -246,7 +242,7 @@ func (s *server) answerRole(issueKey, named string, stored resultRole, session s
 		return reason, ""
 	}
 	notice = fmt.Sprintf("Dispatch did not take the role %s that this call named.", named)
-	if !stored.unproven {
+	if !stored.unproven && stored.unprovenRole == "" {
 		held := stored.role
 		if held == "" {
 			held = "no role"
@@ -257,52 +253,6 @@ func (s *server) answerRole(issueKey, named string, stored resultRole, session s
 		notice += " " + reason
 	}
 	return notice + later, named
-}
-
-// resultRole is the role a result stores, and why it stores none where the session holds one.
-type resultRole struct {
-	// role is the stored role: the one the session holds on the recording issue, or "".
-	role string
-	// unproven says that the recording issue's project, project, records proven sessions and the
-	// credential does not prove the actor's session, so no role of the session was taken.
-	unproven bool
-	project  string
-}
-
-// resultRoleOf is the role a result recorded on issueKey by actor stores: the role actor's session
-// holds on issueKey, as the Legion daemon published it (issue_role_session_holders), and "" for a
-// session that holds none and for a person, whose actor names no session. It reads the by-session
-// table, so a result a second session of a role records stores that role. While the issue's project
-// records proven sessions, a session's role is taken only from a credential that proves that
-// session (model.Actor.Proven), as refuseNewChildP0WithoutScope takes an architect's, so a
-// credential that proves no session, such as the shared token, records with no role whatever
-// session it names. It is the recording issue's role, not the check's issue's: a
-// Legion session holds its role on the issue it works, and a child's run of a parent's check is
-// recorded on the child. The request's own role never enters it (dispatch://INFRA-3994).
-func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.Actor) (resultRole, error) {
-	session := sessionOf(actor)
-	if session == "" {
-		return resultRole{}, nil
-	}
-	var held resultRole
-	var provenSessions bool
-	err := q.QueryRow(ctx, `
-		select p.key, p.proven_sessions, coalesce(h.role, '')
-		from issues i
-		join projects p on p.key = i.project_key
-		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
-		where i.key = $1
-	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return resultRole{}, nil
-	}
-	if err != nil {
-		return resultRole{}, err
-	}
-	if provenSessions && !actor.Proven {
-		return resultRole{unproven: true, project: held.project}, nil
-	}
-	return held, nil
 }
 
 // POST /api/v1/issues/{key}/results/dry-run  (any authenticated actor)
@@ -344,7 +294,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	role, err := resultRoleOf(r.Context(), pool, request.issueKey, request.actor)
+	role, err := readIssueActorRole(r.Context(), pool, request.issueKey, request.actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -429,14 +379,11 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// commit no repository the result may name holds. That refusal answers the linked repository
 	// the commit is taken to be of, if any, and the read-through of the pull requests GitHub
 	// names for that commit reads after the write through it, or through this one. It is
-	// nil when there is nothing to ask GitHub about — a deployment with no App key, an issue that
-	// resolves to no repository, and a read of Dispatch's own row of the issue's repository that
-	// failed, which is logged; with no repository to ask about, none of the refusals below is
-	// asked, and the result is stored, as with no App key. A failed read of Dispatch's own rows of
-	// the issue's links is another read, which the
-	// refusal below makes where there is a repository to ask about and GitHub does not say it
-	// holds the commit, and it refuses the record with 500 and stores nothing
-	// (refuseUnknownCommit, results_linked.go).
+	// nil when there is nothing to ask GitHub about — a deployment with no results reader, an
+	// issue that resolves to no repository, or a failed read of Dispatch's own repository row.
+	// In those cases the result can be stored without a GitHub read.
+	// A failed read of the issue's links when GitHub has not confirmed the commit refuses the
+	// record with 500 and stores nothing (refuseUnknownCommit, results_linked.go).
 	//
 	// It is the check's issue's repository, not the recording issue's, and refuseUnknownCommit
 	// reads the links of the check's issue too: the results read resolves check_issue_key, and a
@@ -445,9 +392,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// through (issue_repo.go, checkIssueRepository), so the refusal asks GitHub about the
 	// repository the read reads the commit from.
 	//
-	// The App key is checked here and not in the helper: every use of the answer below is a
-	// GitHub round trip, while the results read needs the repository even with no App key, for
-	// the default-branch answers it reads from Dispatch's own stored rows.
+	// The reader is checked here and not in the helper: every use of the answer below is a
+	// GitHub round trip, while the results read needs the repository even without GitHub access,
+	// to read default-branch answers from Dispatch's own stored rows.
 	//
 	// The helper says whether its resolve answered at all, which the results read needs to tell
 	// a check that compares with nothing from one it could not compare (results_comparison.go,
@@ -456,10 +403,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// earn one answer here anyway. Only GitHub's proof that the repository holds no such commit,
 	// a read of a linked repository that did not answer and a failed read of the issue's links
 	// refuse a record, and none of them is asked of a nil repository, so a resolve that did not
-	// answer stores the result, exactly as a deployment with no App key and an issue with no
-	// repository do.
+	// answer stores the result as it would with no repository to read.
 	var checkRepo *string
-	if s.deps.GitHub != nil {
+	if s.deps.resultsGitHub() != nil {
 		checkRepo, _ = checkIssueRepository(r.Context(), pool, check.IssueKey)
 	}
 
@@ -507,7 +453,7 @@ func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, ch
 	if err != nil {
 		return err
 	}
-	if !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+	if !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
 		return unknownCheck(check)
 	}
 	return nil
@@ -533,7 +479,7 @@ type recordedCheckResult struct {
 	result displaymodel.CheckResult
 	event  model.Event
 	check  resolvedCheck
-	role   resultRole
+	role   issueActorRole
 }
 
 // recordResultWithFreshWords records one result against the check as the transaction that writes
@@ -668,11 +614,9 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := s.refuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	// The stored role is the one the session holds on the recording issue, taken only from a
-	// credential that proves the session while the issue's project records proven sessions. It is
-	// read under the issue's owner lock in the transaction that writes the row, so a read error
-	// stores nothing and no publication of the set lands between the read and the write.
-	role, err := resultRoleOf(ctx, tx, issueKey, actor)
+	// Read the role under the issue's owner lock in the transaction that writes the result so no
+	// publication of the set lands between the read and the write.
+	role, err := readIssueActorRole(ctx, tx, issueKey, actor)
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
@@ -766,9 +710,9 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	at := r.URL.Query().Get("at")
-	if at != noCommitNamed && !resultCommitSHA.MatchString(at) {
+	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
-			"at must be a commit of 40 lowercase hex characters")
+			"at must be a commit of "+commitid.Words)
 		return
 	}
 	issueKey := r.PathValue("key")
@@ -777,7 +721,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, trees)
+	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -793,19 +737,22 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // each compared with what its `when` names, or with the one commit at names, as both versions of
 // the read answer them, and the reader that compared them, which GET /api/v2/issues/{key}/checks
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
-// An issue with no Verification document answers no check and a nil reader. trees is the
-// request's own reader of the checks' trees, nil for a caller that asked for none (checkBlocksIn);
-// the caller resolves it. At a cut it reads the checks of the Verification document's version
-// then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and compares nothing,
-// and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
+// An issue with no Verification document answers no check and a nil reader. snapshot is the merge
+// bot gate's evidence of the pull request at at, from which the read answers each check CI proves
+// and lists no check run (deriveCIResults); nil for every other read, which lists them. The count
+// it answers is the number of heads the read selected for its checks CI proves, 0 where it has
+// none. trees is the request's own reader of the checks' trees, nil for a caller that asked for
+// none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
+// document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
+// compares nothing, and answers a nil reader (results_as_of.go).
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
-		return body, nil, nil
+		return body, nil, 0, nil
 	}
 	_, atCut := asof.CutFrom(ctx)
 	var checks []displaymodel.CheckBlock
@@ -815,15 +762,15 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		checks, err = s.checkBlocksOf(ctx, s.deps.Store.Pool, artifact, trees)
 	}
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
@@ -841,20 +788,22 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	// The reader shares one merge-time fill across the comparison and every CI head. A read at a
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
+	ciHeads := 0
 	if !atCut {
-		if s.deps.GitHub != nil {
+		if s.deps.resultsGitHub() != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
-				return issueCheckResults{}, nil, err
+				return issueCheckResults{}, nil, 0, err
 			}
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at)
+		reader.gateHeads = claims
 		reader.learn(ctx, checks)
-		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)
+		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
 		if err != nil {
-			return issueCheckResults{}, nil, err
+			return issueCheckResults{}, nil, 0, err
 		}
-		reader.headCI = headCI
+		reader.headCI, ciHeads = headCI, heads
 	}
 	// Each result's observed text is registered for its tree once no check's results are replaced
 	// any more (deriveCIResults), since what is registered is a pointer into the row.
@@ -867,11 +816,13 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		checksAtTheCut(ctx, checks)
 	} else {
 		for index := range checks {
-			reader.answer(ctx, &checks[index])
+			if err := reader.answer(ctx, &checks[index]); err != nil {
+				return issueCheckResults{}, nil, 0, err
+			}
 		}
 	}
 	body.Checks = checks
-	return body, reader, nil
+	return body, reader, ciHeads, nil
 }
 
 // refusal is every refusal a result's own fields earn, before anything is read. The three counts
@@ -888,8 +839,8 @@ func (input checkResultInput) refusal() error {
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return errorf(apicode.ResultInput, "verdict is pass or fail")
 	}
-	if !resultCommitSHA.MatchString(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the 40-character lowercase hex commit the check ran at")
+	if !commitid.Valid(input.Commit) {
+		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
 	}
 	for _, count := range []struct {
 		name  string
@@ -1044,7 +995,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 }
 
 // validCICheck reports whether check, a block the results read loaded with its results, is one
-// CI proves: it carries ci_check and keeps the four rules of such a check, the three of
+// CI proves: it carries ci_check and keeps the five rules of such a check, the four of
 // docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
 // from the rows the read loaded. Only such a check is CI's to the results routes; any other is
 // an ordinary check, whatever its ci_check says.
@@ -1167,10 +1118,11 @@ func holdsLink(word string) bool {
 // recorded result's line carries (checkResultLine) and the check's words a CI result's line
 // carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
 // can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
-// (holdsLink), a private host (privateHost), a host of this Dispatch's own, or an
-// issue key of a project this Dispatch holds. Each run of consecutive dropped words leaves one
-// `…` in its place. No line is stored: each is written when the record, its dry run or the results
-// read answers it, by the projects Dispatch holds then.
+// (holdsLink), a host of this Dispatch's own, or an issue key of a project this Dispatch holds.
+// Every other host stays, one below `.internal.` included, since a host name is no private
+// reference. Each run of consecutive dropped words leaves one `…` in its place. No line is
+// stored: each is written when the record, its dry run or the results read answers it, by the
+// projects Dispatch holds then.
 type lineWords struct {
 	// issueKey matches a word holding an issue key of a project this Dispatch holds; nil when it
 	// holds no project (lineWordsFor).
@@ -1225,20 +1177,6 @@ func plainWord(word, punctuation string) bool {
 	return true
 }
 
-// privateHost is the host rule of .github/scripts/check-private-names.sh, read in any case as that
-// script reads it: a host below `.internal.`. It also takes a host that ends in `.internal` with no
-// ASCII letter or digit after it (a full stop, a parenthesis or a hyphen included). It reads
-// case-insensitively, so the Kelvin sign U+212A and the long s U+017F, which fold to `k` and `s`,
-// count as letters after a host too, while `é` does not. Its trailing `.internal` is what the
-// script refuses only in a pull request's own text (check-pr-text.sh turns it on there), where it
-// still lets metadata.google.internal and host.docker.internal pass: over the whole repository it
-// reads no such ending, since those names are well known and not private there. The line is pasted
-// into public text with no reader in between, so it is stricter than either on purpose. The line
-// drops every word holding one, written without a scheme too, the two well-known names and the
-// script's reserved example hosts with them, since no line needs such a host. A Tailscale MagicDNS
-// host is no private host: the line keeps it.
-var privateHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]internal([^[:alnum:]]|$)`)
-
 // readLineWords is lineWords for every project q reads and for this Dispatch's own origins.
 func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
 	rows, err := q.Query(ctx, `select key from projects`)
@@ -1284,11 +1222,10 @@ func (w lineWords) drops(word string) bool {
 	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
 }
 
-// holds reports whether word holds `://`, a private host, a host of this Dispatch's own or an
-// issue key of a project this Dispatch holds.
+// holds reports whether word holds `://`, a host of this Dispatch's own or an issue key of a
+// project this Dispatch holds.
 func (w lineWords) holds(word string) bool {
-	return holdsLink(word) || privateHost.MatchString(word) ||
-		w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
+	return holdsLink(word) || w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
 }
 
 // holdsHost reports whether word holds a host of this Dispatch's own, in any case: none with no
@@ -1366,11 +1303,11 @@ func blockContent(node *pmdoc.Node) string {
 
 // checkResultLine is the pull-request body line one recorded result implies. Dispatch writes it
 // rather than each caller, so every writer writes one grammar. Its reading carries no word
-// holding `://` (holdsLink), no private or Dispatch host, no word that is not plain but for the
+// holding `://` (holdsLink), no host of this Dispatch's own, no word that is not plain but for the
 // `…` that marks each run of consecutive dropped words or a cut, and no word holding an issue
-// key of a project Dispatch holds as lineWordsFor reads one (lineWords). A public host written as
-// `www.` and a domain, which GitHub renders as a link, is kept, and the check's block id and the
-// role are printed as written.
+// key of a project Dispatch holds as lineWordsFor reads one (lineWords). Every other host written
+// without a scheme is kept, a `www.` one GitHub renders as a link among them, and the check's block
+// id and the role are printed as written.
 //
 // The tail is the reading the role recorded (Observed) and not the check's own words, which
 // every reader of the pull request can read on the issue and which a pass and a fail would
@@ -1479,9 +1416,8 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 // commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
 // (results_linked.go), and else the repository the check's issue resolves to. So the pull
 // request of a linked repository is learned from that repository, not from the one the issue
-// resolves to, which does not hold the commit. A nil repo — a deployment with no App key, an
-// issue resolving to no repository, or a resolve that failed — leaves nothing to read through,
-// and it is answered before the database is read, since no head this read found could be used.
+// resolves to, which does not hold the commit. A nil repo — no results reader, no issue repository,
+// or a resolve that failed — leaves nothing to read through and returns before reading the database.
 //
 // It never fails the record: the row is written, and a head Dispatch could not learn leaves
 // the result read exactly as it would have been without the call.
@@ -1498,7 +1434,7 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 		return
 	}
 	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(
-		ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, time.Now()); err != nil {
+		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
 			"repo", *repo, "commit", sha, "error", err)
 	}

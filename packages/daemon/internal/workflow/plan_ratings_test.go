@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -32,7 +33,7 @@ var todaysDefaultSteps = []string{"planner", "implementer", "tester", "reviewer"
 func TestARunWithNoPlanRowsWalksTodaysDefaultSteps(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Generation: 1}
-	if node := planNode(issue, []Walk{todaysWalk()}); len(node.Tasks) != 1 || node.Tasks[0].ID != "default" || !slices.Equal(node.Tasks[0].Steps, todaysDefaultSteps) ||
+	if node := planNode(issue, []Walk{todaysWalk()}, nil); len(node.Tasks) != 1 || node.Tasks[0].ID != "default" || !slices.Equal(node.Tasks[0].Steps, todaysDefaultSteps) ||
 		node.Source != record.PlanSourceDefault || node.PlanDocument != nil {
 		t.Fatalf("the plan node of a run with no plan rows = %+v, want the task default of %q from the source default", node, todaysDefaultSteps)
 	}
@@ -67,8 +68,9 @@ func planWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRec
 // no plan.
 func defaultPlanNamed(name string, generation uint64) record.PlanRecord {
 	namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-plan-record"))
-	return record.PlanRecord{ID: uuid.NewSHA1(namespace, []byte(name)).String(), Generation: generation, Source: "default",
-		Tasks: []record.PlanRecordTask{{ID: "default", Steps: slices.Clone(todaysDefaultSteps), Needs: &[]string{}}}}
+	id := uuid.NewSHA1(namespace, []byte(name)).String()
+	return record.PlanRecord{ID: id, Generation: generation, Source: "default",
+		Tasks: []record.PlanRecordTask{{ID: "default", BlockID: "default:" + id, Steps: slices.Clone(todaysDefaultSteps), Needs: &[]string{}}}}
 }
 
 // retroPlace is the place of an issue's retro, which no list of steps holds.

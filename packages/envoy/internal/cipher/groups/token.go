@@ -39,18 +39,22 @@ var ErrNoDirectoryAccount = errors.New("no directory account")
 // client with a 30-second timeout when nil, and follows no redirect either way. Default, which is
 // required, is the broker pod's own credential (secrets.OwnGoogleCredential in cmd/cipherd), which
 // must hold Token Creator on Account: the Admin SDK refuses that credential's own token, and IAM
-// takes it to mint the one the Directory reads.
+// takes it to mint the one the Directory reads. Scopes are the scopes the token carries, in order,
+// the directory's one Scope when empty: the broker mints the account it reads a person's pods'
+// cluster as (podperson.Scopes) the same way.
 type TokenOptions struct {
 	Account           string
+	Scopes            []string
 	IAMCredentialsURL string
 	HTTP              *http.Client
 	Default           oauth2.TokenSource
 }
 
 // NewTokenSource answers the token the group read sends the Directory: the reader account's access
-// token, minted through generateAccessToken with the one scope Scope, called with the pod's own
-// credential. With no Account it answers ErrNoDirectoryAccount and mints nothing. A token is
-// handed out again until it is about to end (oauth2.ReuseTokenSource). No error quotes a token.
+// token, minted through generateAccessToken with Scopes (the directory's Scope when empty), called
+// with the pod's own credential. With no Account it answers ErrNoDirectoryAccount and mints
+// nothing. A token is handed out again until it is about to end (oauth2.ReuseTokenSource). No error
+// quotes a token.
 func NewTokenSource(o TokenOptions) oauth2.TokenSource {
 	if o.HTTP == nil {
 		o.HTTP = &http.Client{Timeout: tokenCallTimeout}
@@ -65,16 +69,17 @@ func (d directoryToken) Token() (*oauth2.Token, error) {
 	if d.o.Account == "" {
 		return nil, ErrNoDirectoryAccount
 	}
-	// A token source's error can quote the credential it read, so only its class is reported.
 	own, err := d.o.Default.Token()
 	if err != nil {
 		return nil, errors.New("the pod's own Google credentials gave no token")
 	}
-	// Only the email is escaped, and the verb is appended after, as the service-account minter
-	// builds its URL: an escaped colon reads to Google as a resource of its own.
 	endpoint := cmp.Or(d.o.IAMCredentialsURL, secrets.GoogleIAMCredentialsURL) +
 		"/v1/projects/-/serviceAccounts/" + url.PathEscape(d.o.Account) + ":generateAccessToken"
-	body, _ := json.Marshal(secrets.GenerateAccessTokenRequest{Scope: []string{Scope}, Lifetime: secrets.GoogleAccessTokenLifetime})
+	scopes := d.o.Scopes
+	if len(scopes) == 0 {
+		scopes = []string{Scope}
+	}
+	body, _ := json.Marshal(secrets.GenerateAccessTokenRequest{Scope: scopes, Lifetime: secrets.GoogleAccessTokenLifetime})
 	request, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("the token mint: %w", err)
@@ -89,7 +94,6 @@ func (d directoryToken) Token() (*oauth2.Token, error) {
 	if json.Unmarshal(payload, &minted) != nil || minted.AccessToken == "" {
 		return nil, fmt.Errorf("the token mint for %s answered no access token", d.o.Account)
 	}
-	// A token with no end would be handed out forever, past the hour Google gives it.
 	expiry, err := time.Parse(time.RFC3339, minted.ExpireTime)
 	if err != nil {
 		return nil, fmt.Errorf("the token mint for %s answered no expireTime", d.o.Account)

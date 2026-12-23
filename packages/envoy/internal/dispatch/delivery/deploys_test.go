@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.T) {
@@ -29,11 +31,9 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 		seedDeployRun(t, ctx, pool, id, base, base.Add(time.Duration(id/100)*time.Hour), DeliveryJobConclusionSuccess)
 	}
 	broker := events.NewBroker()
-	// Each pass is a record and then the fan-out worker's pass, which appends the events the
-	// record left owed.
 	pass := func(want int) {
 		t.Helper()
-		got, err := RecordProductionDeploys(ctx, pool, settings)
+		got, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings)
 		if err != nil || got != want {
 			t.Fatalf("record production deploys = %d, %v, want %d", got, err, want)
 		}
@@ -90,7 +90,6 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	current(fmt.Sprintf("%040d", 100), base.Add(4*time.Hour))
 	countEvents(2)
 	pass(0)
-	// A later different build must not make either already-observed same-build rerun new again.
 	seedDeployRun(t, ctx, pool, 500, base, base.Add(7*time.Hour), DeliveryJobConclusionSuccess)
 	pass(1)
 	current(fmt.Sprintf("%040d", 500), base.Add(7*time.Hour))
@@ -132,7 +131,7 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 			}}, true); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
+			if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 				t.Fatal(err)
 			}
 			deploys, err := CurrentDeploys(ctx, pool, "acme/widgets")
@@ -156,5 +155,155 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 				t.Fatalf("daemon's run_attempt field = %s, want explicit null or attempt 2", wire)
 			}
 		})
+	}
+}
+
+func TestRecordDeployAnswersARepeatWithTheStoredRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	first, created, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1))
+	if err != nil || !created {
+		t.Fatalf("record the first deploy = created %v, %v; want a new row", created, err)
+	}
+	again := routeDeploy("renderer", 1)
+	again.DeployedAt = again.DeployedAt.Add(time.Hour)
+	if repeat, created, err := RecordDeploy(ctx, pool, events.NewBroker(), again); err != nil || created || repeat.ID != first.ID {
+		t.Fatalf("record the current commit again = row %d, created %v, %v; want row %d, not created", repeat.ID, created, err, first.ID)
+	}
+	generation := int64(3)
+	generated := routeDeploy("renderer", 2)
+	generated.Generation = &generation
+	second, created, err := RecordDeploy(ctx, pool, events.NewBroker(), generated)
+	if err != nil || !created {
+		t.Fatalf("record generation 3 = created %v, %v; want a new row", created, err)
+	}
+	elsewhere := routeDeploy("renderer", 3)
+	elsewhere.Generation = &generation
+	for name, deploy := range map[string]displaymodel.Deploy{"at its own commit": generated, "at another commit": elsewhere} {
+		if repeat, created, err := RecordDeploy(ctx, pool, events.NewBroker(), deploy); err != nil || created || repeat.ID != second.ID {
+			t.Fatalf("record generation 3 again %s = row %d, created %v, %v; want row %d, not created", name, repeat.ID, created, err, second.ID)
+		}
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from deploys where program = 'renderer'`).Scan(&rows); err != nil || rows != 2 {
+		t.Fatalf("the renderer's deploys = %d, %v; want 2", rows, err)
+	}
+}
+
+func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
+	seedGadgetsIssue(t, ctx, pool, 1)
+	if _, err := pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ELSE', 'Elsewhere', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into issues (key, project_key, number, title, status, created_by, rank, repo)
+		values ('ELSE-1', 'ELSE', 1, 'ELSE-1', 'todo', '{"kind":"system","id":"test"}'::jsonb, 'ELSE-1', $1)`, deliveryRepo); err != nil {
+		t.Fatal(err)
+	}
+	type written struct {
+		project string
+		deploy  displaymodel.Deploy
+		notify  bool
+	}
+	read := func() []written {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select project_key, payload, notify from events where type = $1 order by id`, DeployWrittenEventType)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var got []written
+		for rows.Next() {
+			var one written
+			var payload []byte
+			if err := rows.Scan(&one.project, &payload, &one.notify); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(payload, &one.deploy); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, one)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	attempt := func(value *int) string {
+		if value == nil {
+			return "unknown"
+		}
+		return fmt.Sprint(*value)
+	}
+	appended := func(from int, deploy displaymodel.Deploy) {
+		t.Helper()
+		got := read()
+		if len(got) != from+2 {
+			t.Fatalf("%d deploy.written events, want %d: %d before and one on each of DLVY and ELSE", len(got), from+2, from)
+		}
+		for index, project := range []string{deliveryProject, "ELSE"} {
+			one := got[from+index]
+			if one.project != project || one.notify || one.deploy.ID != deploy.ID || one.deploy.Repo != deploy.Repo ||
+				one.deploy.Program != deploy.Program || one.deploy.Commit != deploy.Commit || !one.deploy.DeployedAt.Equal(deploy.DeployedAt) ||
+				one.deploy.Source != deploy.Source || one.deploy.URL != deploy.URL || attempt(one.deploy.RunAttempt) != attempt(deploy.RunAttempt) ||
+				one.deploy.RecordedBy.Kind != deploy.RecordedBy.Kind || one.deploy.RecordedBy.ID != deploy.RecordedBy.ID {
+				t.Fatalf("event %d is %+v on %s, notify %t; want deploy %+v on %s, quiet", from+index, one.deploy, one.project, one.notify, deploy, project)
+			}
+		}
+	}
+	stored := func(runID int64) displaymodel.Deploy {
+		t.Helper()
+		deploy, err := scanDeploy(pool.QueryRow(ctx, `select `+deployColumns+` from deploys where source = 'delivery_run' and run_id = $1`, runID))
+		if err != nil {
+			t.Fatalf("read the deploy of run %d: %v", runID, err)
+		}
+		return deploy
+	}
+
+	route := routeDeploy("renderer", 1)
+	route.RecordedBy = model.Actor{Kind: "user", ID: "alice"}
+	first, created, err := RecordDeploy(ctx, pool, events.NewBroker(), route)
+	if err != nil || !created {
+		t.Fatalf("record the route's deploy = created %v, %v; want a new row", created, err)
+	}
+	appended(0, first)
+	if _, created, err := RecordDeploy(ctx, pool, events.NewBroker(), route); err != nil || created {
+		t.Fatalf("record the route's deploy again = created %v, %v; want the stored row", created, err)
+	}
+	if got := read(); len(got) != 2 {
+		t.Fatalf("a repeat appended deploy.written: %d events, want 2", len(got))
+	}
+
+	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	seedDeployRun(t, ctx, pool, 300, base, base.Add(3*time.Hour), DeliveryJobConclusionSuccess)
+	if recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 1 {
+		t.Fatalf("record production deploys = %d, %v, want 1", recorded, err)
+	}
+	run := stored(300)
+	appended(2, run)
+	seedDeployRun(t, ctx, pool, 300, base, base.Add(4*time.Hour), DeliveryJobConclusionSuccess)
+	if _, err := pool.Exec(ctx, `update delivery_runs set run_attempt = 2 where repo = $1 and run_id = 300`, deliveryRepo); err != nil {
+		t.Fatal(err)
+	}
+	if recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 1 {
+		t.Fatalf("record the rerun = %d, %v, want 1", recorded, err)
+	}
+	rerun := stored(300)
+	if rerun.ID != run.ID || !rerun.DeployedAt.Equal(run.DeployedAt) || !rerun.DeployedAt.Equal(base.Add(3*time.Hour)) || attempt(rerun.RunAttempt) != "2" {
+		t.Fatalf("the rerun's row is %+v, want row %d moved to attempt 2 with its deploy time %s kept", rerun, run.ID, base.Add(3*time.Hour))
+	}
+	appended(4, rerun)
+	if recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 0 {
+		t.Fatalf("a pass with nothing new = %d, %v, want 0", recorded, err)
+	}
+	if got := read(); len(got) != 6 {
+		t.Fatalf("a pass with nothing new appended deploy.written: %d events, want 6", len(got))
+	}
+
+	if announced := deployEventsOf(t, ctx, pool); len(announced) != 0 {
+		t.Fatalf("control: deploy.recorded announced %v, want none, since no issue checks these programs live", announced)
 	}
 }

@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The fan-out of a recorded deploy: each open issue with a live production or graph result of the
-// deploy's repository and program gets one deploy.recorded event, which tells its readers that the
-// deploy a live check compares against moved. The deploy row is the work item: fanned_out_at null
-// says it still owes events, and fan_out_cursor is the last issue key a committed batch reached,
-// so a worker that stopped resumes after it and no issue gets two events. No answer of a read
-// waits on an event: a live check reads the deploys table itself (api's withLiveDeploy).
-
 // DeployFanOutBatch is how many issues one fan-out transaction announces a deploy on, and so how
 // many owner locks it holds at once: a writer of one of those issues waits for at most one
 // batch's appends.
@@ -30,8 +23,8 @@ const DeployFanOutBatch = 50
 // while the process listened on nothing.
 const DeployFanOutScan = time.Minute
 
-// RunDeployFanOut appends the events every recorded deploy owes (FanOutDeploys) at each wake and
-// at each DeployFanOutScan, until ctx ends.
+// RunDeployFanOut appends the events every recorded deploy owes (FanOutDeploys) once at start,
+// at each wake and at each DeployFanOutScan, until ctx ends.
 func RunDeployFanOut(ctx context.Context, pool *store.Pool, broker *events.Broker, wake <-chan struct{}) {
 	scan := time.NewTicker(DeployFanOutScan)
 	defer scan.Stop()
@@ -66,17 +59,12 @@ func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker)
 	}
 }
 
-// fanOutBatch announces the oldest deploy that owes events on its next batch of issues, after its
-// cursor, and moves the cursor in the same transaction, or marks the deploy fanned out once a batch
-// reads fewer than DeployFanOutBatch issues. worked is false when no deploy owes events.
 func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (appended int, worked bool, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return 0, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// For no key update, so a pull_request_deploys row that names the deploy, whose foreign key
-	// takes the row for key share, is not held up by a batch.
 	var cursor *string
 	deploy, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor from deploys
 		where fanned_out_at is null order by id limit 1 for no key update skip locked`), &cursor)
@@ -134,12 +122,6 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	return len(recorded), true, nil
 }
 
-// liveCheckIssues reads stored result attributes, never a document: the open issues, after the key
-// after and at most limit of them in key order, that hold a live production or graph result of
-// program, as the recording issue or as the check's owner, and that resolve to repo. The
-// repository is resolved in the same statement (refs.IssueRepoTerms), for the open issues after
-// the cursor alone, so a page of issues costs one statement; an issue whose parent chain runs past
-// refs.IssueDepthCap resolves to none.
 func liveCheckIssues(ctx context.Context, q store.Queryer, repo, program, after string, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `with recursive subjects as (
 			select distinct candidate.issue_key as key

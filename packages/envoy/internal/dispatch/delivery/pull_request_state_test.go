@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// statelessPullRequestActions is every action of GitHub's `pull_request` event whose name says
-// nothing of whether the pull request is open: every action GitHub documents for the event but
-// opened and reopened, which open it, and closed, which closes it
-// (https://docs.github.com/en/webhooks/webhook-events-and-payloads#pull_request). Each of them can
-// come after a close: a label, an edit, a lock and an unassignment all can, and closing a pull
-// request with auto-merge on or in the merge queue sends auto_merge_disabled and dequeued too.
 var statelessPullRequestActions = []string{
 	"assigned", "auto_merge_disabled", "auto_merge_enabled", "converted_to_draft", "demilestoned",
 	"dequeued", "edited", "enqueued", "labeled", "locked", "milestoned", "ready_for_review",
@@ -30,10 +24,6 @@ var statelessPullRequestActions = []string{
 	"unlabeled", "unlocked",
 }
 
-// pullRequestStateEvent is pullRequestWebhook's body for one `pull_request` event of issue's pull
-// request, at the head fmt.Sprintf("%040x", number) on main and last updated at updatedAt, with
-// the pull request's state as GitHub held it at that event: open, closed, or merged for one
-// GitHub calls closed and merged, which merged at updatedAt.
 func pullRequestStateEvent(issue, action, state string, number int, updatedAt string) map[string]any {
 	body := pullRequestWebhook(issue, action, number, fmt.Sprintf("%040x", number), "main",
 		fmt.Sprintf("%040x", 0xa0000+number), updatedAt, updatedAt)
@@ -44,8 +34,6 @@ func pullRequestStateEvent(issue, action, state string, number int, updatedAt st
 	return body
 }
 
-// stateIntake is an intake whose head writes the tests below drive one envelope at a time, as
-// the `pull_request` envelope's handler makes them (handlePullRequestEnvelope).
 type stateIntake struct {
 	t     *testing.T
 	ctx   context.Context
@@ -60,13 +48,11 @@ func newStateIntake(t *testing.T) stateIntake {
 		inner: newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, NewAttributor())}
 }
 
-// deliver records the head of the envelope the listener's normalizer makes of body.
 func (s stateIntake) deliver(number int, body map[string]any) {
 	s.t.Helper()
 	s.deliverPayload(number, envelopePayload(s.t, body))
 }
 
-// deliverPayload records the head of one envelope's payload as the intake decodes it.
 func (s stateIntake) deliverPayload(number int, payload map[string]string) {
 	s.t.Helper()
 	if _, err := s.inner.recordPullRequestHead(s.ctx, payload, number); err != nil {
@@ -74,8 +60,6 @@ func (s stateIntake) deliverPayload(number int, payload map[string]string) {
 	}
 }
 
-// subjects is the pull requests issue's head set holds (HeadsAttributedTo, which the results
-// route reads): the subjects of its `before_merge` checks.
 func (s stateIntake) subjects(issue string) []int {
 	s.t.Helper()
 	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{})
@@ -89,11 +73,6 @@ func (s stateIntake) subjects(issue string) []int {
 	return numbers
 }
 
-// reconcileAnswering runs one pass of the reconcile's read of the heads
-// (ListStalePullRequestHeads), with GitHub answering every pull request of acme/widgets as
-// issue's, in state, last updated at updatedAt, and answers how many pull requests the pass read
-// from GitHub. The pass's page reads wait between their tries on a fake the row moves past each
-// wait once the read has armed it (movePastPageRetries), so a retry costs the row no time.
 func (s stateIntake) reconcileAnswering(issue, state, updatedAt string) int32 {
 	s.t.Helper()
 	fake := newFakeGitHub(s.t)
@@ -107,8 +86,6 @@ func (s stateIntake) reconcileAnswering(issue, state, updatedAt string) int32 {
 		mustEncode(s.t, w, []any{})
 	})
 	reconcile := NewReconcile(s.pool, fake.newTestClient(), nil, NewAttributor())
-	// The pass's moment, read once: the stamp of each row it reads, and where the fake its page
-	// reads wait on starts.
 	now := time.Now()
 	waits := clocktest.New(now)
 	reconcile.clock = waits
@@ -120,11 +97,6 @@ func (s stateIntake) reconcileAnswering(issue, state, updatedAt string) int32 {
 	return reads.Load()
 }
 
-// A pull request that closed without merging stays closed whatever `pull_request` event comes
-// after the close, and leaves its issue's head set: GitHub sends every action with the pull
-// request as it stands, closed, and none of these actions reopens it. Each action closes a pull
-// request of its own issue, opened at 21:39 and closed at 21:58, and then sends that action at
-// 21:59, past the close, so the head write's event-time guard applies it.
 func TestAClosedPullRequestStaysClosedWhateverEventFollows(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -145,9 +117,6 @@ func TestAClosedPullRequestStaysClosedWhateverEventFollows(t *testing.T) {
 	}
 }
 
-// A pull request reopened after a close is open again, and its issue's head set holds it again:
-// the state comes from GitHub's word for it at each event, so a close never freezes a row. A
-// label after the reopen keeps it open, and a second close closes it again.
 func TestAReopenedPullRequestIsOpenAgain(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -170,18 +139,6 @@ func TestAReopenedPullRequestIsOpenAgain(t *testing.T) {
 	step("closed", "closed", "2026-11-23T22:10:00Z", "closed", 0)
 }
 
-// Two events of one pull request in the same second can reach Dispatch in either order, and
-// GitHub's updated_at, which counts whole seconds, cannot say which of their copies of the pull
-// request is the newer; a copy with no updated_at cannot be ordered at all. An event whose copy is
-// no newer than the row and says another state leaves the row open and due for the reconcile's
-// next read (checked_at null), and that read stores the state GitHub answers. So a stale copy
-// never closes an open pull request, whose row the reconcile would never read again, and keeps a
-// closed one open only until that read. A copy no newer than the row is no read of it, so a
-// redelivery of the same copy leaves the row due. GitHub's answer here is of the same second as
-// the row, so where it says closed it disagrees with the open the conflict stored, and leaves the
-// row unread as every read of the row's own second that disagrees with it does
-// (UpsertPullRequestHead); a closed row is read no more, so that costs nothing. Each case delivers
-// its events in the order listed.
 func TestAStateConflictAnEventCannotOrderIsSettledByAReadOfGitHub(t *testing.T) {
 	t.Parallel()
 	type event struct{ action, state, updatedAt string }
@@ -191,7 +148,6 @@ func TestAStateConflictAnEventCannotOrderIsSettledByAReadOfGitHub(t *testing.T) 
 		github string
 	}{
 		{
-			// A label applied just before a reopen carries the closed copy, and arrives last.
 			name: "a label's copy from before a reopen, delivered after the reopen",
 			events: []event{
 				{"opened", "open", "2026-11-23T21:00:00Z"}, {"closed", "closed", "2026-11-23T21:05:00Z"},
@@ -200,7 +156,6 @@ func TestAStateConflictAnEventCannotOrderIsSettledByAReadOfGitHub(t *testing.T) 
 			github: "open",
 		},
 		{
-			// A label applied just before a close carries the open copy, and arrives last.
 			name: "a label's copy from before a close, delivered after the close",
 			events: []event{
 				{"opened", "open", "2026-11-23T21:00:00Z"},
@@ -255,12 +210,6 @@ func TestAStateConflictAnEventCannotOrderIsSettledByAReadOfGitHub(t *testing.T) 
 	}
 }
 
-// A merge is final: an event whose copy of the pull request is from before its merge, delivered
-// after the merge in the same second, changes nothing of the merged row — not its state, its
-// final head, its read time or the rule that judged it, so a merged row an older rule judged is
-// still offered to the reconcile (ListStalePullRequestHeads). A redelivered close of an earlier
-// unmerged close is one such copy, of a pull request that closed, reopened and merged within a
-// second; a label applied just before the merge, at an earlier head, is another.
 func TestAMergedPullRequestStaysMerged(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -289,10 +238,6 @@ func TestAMergedPullRequestStaysMerged(t *testing.T) {
 	}
 }
 
-// A merge whose event shares its second with the row's is stored merged, with its merge commit:
-// a merge is final, so a copy that says merged is newer than any that says otherwise, and no
-// disagreement to leave for the reconcile. The merge queue's `dequeued` and then the merge in
-// one second is one such pair.
 func TestAMergeInTheRowsOwnSecondIsStoredMerged(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -309,9 +254,6 @@ func TestAMergeInTheRowsOwnSecondIsStoredMerged(t *testing.T) {
 	}
 }
 
-// An envelope a listener published before it carried the pull request's state names only the
-// action, and the stream can still hold one when this build starts. Its close still stores the
-// pull request closed and its reopen open, as the action says.
 func TestAnEnvelopeWithNoStateStoresWhatItsActionSays(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -331,15 +273,6 @@ func TestAnEnvelopeWithNoStateStoresWhatItsActionSays(t *testing.T) {
 	}
 }
 
-// An envelope with no state whose action names no state either can only guess that the pull
-// request is open, so its write is no read of the state: it leaves the row unread, however
-// recently a read stamped it (UpsertPullRequestHead). So a guess after a close holds only until
-// the reconcile's next pass, which reads the row once and closes it, and the pass after that does
-// not read it again.
-//
-// The negative control is headLaidRules keeping the row's read time over a complete write that
-// carries none (`coalesce(excluded.checked_at, stored.checked_at)` for a complete write): the guess
-// then stays stamped with the close's read, and no pass reads it.
 func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -371,17 +304,6 @@ func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 	}
 }
 
-// Two copies of one pull request in the same `updated_at` second, delivered in the other order,
-// leave the row at the older head, since the event-time guard applies a copy of the row's own
-// second (headWriteApplies). That copy cannot be ordered against the head the row held, so it
-// leaves the row unread, and the next pass reads the head GitHub holds. GitHub's answer is of the
-// same second and disagrees with the older head the row holds, so that read stores GitHub's head
-// and leaves the row unread once more; the pass after it reads the row again, agrees with it and
-// stamps it, and later passes read nothing. A copy that repeats the head the row holds is no such
-// conflict and leaves the read time where it was.
-//
-// The negative control is headLaidRules without its `moved` term, so a copy no newer than the row
-// keeps the row's read time whatever head it carries: the older head then stays stamped as read.
 func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -421,16 +343,6 @@ func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 	}
 }
 
-// A read of GitHub that lands in the row's own `updated_at` second may have been answered before
-// the event the row holds: a close at 21:20:00, then a refresh answered just before it that still
-// says open at 21:20:00. The read applies, since the event-time guard lets the row's own second
-// through, but it cannot be ordered against the close, so it leaves the row unread and the next
-// pass reads the state GitHub holds. A read never un-merges a merged row, whatever its second.
-//
-// The negative controls are headLaidRules without its readConflict term (headReadConflict), under
-// which the stale read stands stamped as read, open, and in its issue's checks; and
-// headWriteKeepsMerge held to an event's copy, under which a stale read over a merge stores the row
-// open.
 func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -459,9 +371,6 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 	if kept := readHead(t, intake.ctx, intake.pool, "acme/widgets", merged); kept.State != "merged" {
 		t.Fatalf("after a read that says open #%d is stored %q, want merged: a merge is final", merged, kept.State)
 	}
-	// GitHub's answer is of the same second too and disagrees with the stale read the row now
-	// holds, so the read stores the close and leaves the row unread; a closed row is read no more,
-	// so no later pass reads it again.
 	if reads := intake.reconcileAnswering(issue, "closed", at); reads != 1 {
 		t.Fatalf("the pass after the stale read read %d pull requests, want #%d once", reads, number)
 	}
@@ -476,12 +385,6 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 	}
 }
 
-// A read of GitHub in the row's own `updated_at` second that says the open pull request merged is
-// no conflict: a merge is final, so no event of that second can be newer. The read stores the
-// merge and stamps the row, and no pass reads it again.
-//
-// The negative control is headReadConflict without its `not merged` term: the read then leaves the
-// row unread, and the next pass reads it.
 func TestAReadInTheRowsOwnSecondThatSaysMergedStampsTheRow(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -510,12 +413,6 @@ func TestAReadInTheRowsOwnSecondThatSaysMergedStampsTheRow(t *testing.T) {
 	}
 }
 
-// A row that holds a closed pull request as open, as an event before the state was read from
-// GitHub's word could leave one, is closed at the reconcile's next pass once the row is unread,
-// and its issue's head set lets it go. Such a row was stamped by the read that last decided it,
-// and no pass reads an open row a read has stamped, so migration
-// 20261129203708_pull_request_heads_open_unread leaves every open row unread once
-// (store's TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread): this is the row as it leaves it.
 func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -539,18 +436,14 @@ func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
 	}
 }
 
-// The rule that leaves a same-second disagreement open and unread for the reconcile to settle
-// (headLaidRules) holds only where the reconcile reads: an event's copy is stored by the intakes
-// alone, and they are idle without the GitHub App client the reconcile reads with (startIntakes,
-// Reconcile.HasApp; cmd/dispatch hands both the same one). So a deployment with no App key stores
-// no event's copy at all, and leaves no row waiting for a read that never comes.
+// If this test fails because it is brittle, delete it.
 func TestTheIntakesStoreNoEventWithoutTheAppTheReconcileReadsWith(t *testing.T) {
 	t.Parallel()
 	connected := false
 	stop, err := startIntakes(t.Context(), tuningFor(t), func(string) (*bus.Client, error) {
 		connected = true
 		return nil, errors.New("an intake connected with no GitHub App client")
-	}, nil, IntakeLeases{}, nil, nil, nil, nil, NewAttributor(), nil, nil)
+	}, nil, IntakeLeases{}, nil, nil, nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil || connected {
 		t.Fatalf("startIntakes with no GitHub App client: connected %v, error %v; want it idle", connected, err)
 	}

@@ -28,36 +28,35 @@ import (
 )
 
 // podFacts is what the fake runtime's issue pod was built without: lacks names each lacked role
-// or slot with the uid of the pod (runtime.IssuePodRoles), lacksTaskBranch names the uid of the
-// pod that lacks task-branch adoption (runtime.IssuePodTaskBranches), made is the contract the
-// issue's live pod records its maker at, with that pod's uid, read against this daemon's contracts
-// as the Sandbox runtime reads it (runtime.IssuePodMergedHeads, runtime.IssuePodReviewCommits,
-// sandboxContracts, sandbox.Contracts.BelowMergedHeads, sandbox.Contracts.ReviewRolesGap), and
-// slotsDrift, where a test sets it, is the pod's drift from the slots the issue's plan names
-// (runtime.PlanSlotsDrift); nil answers nothing, which every sweep test that sets no slots reads.
-// The zero value is a pod built with every role, with task-branch adoption and by this daemon: a
-// made that names no pod lacks nothing.
+// or slot with the uid of the pod (runtime.IssuePodRoles), made is the contract the issue's live pod
+// records its maker at, with that pod's uid, read against this daemon's contracts as the Sandbox
+// runtime reads it (runtime.IssuePodMergedHeads, runtime.IssuePodReviewCommits, sandboxContracts,
+// sandbox.Contracts.BelowMergedHeads, sandbox.Contracts.ReviewRolesGap), and slotsDrift, where a
+// test sets it, is the pod's drift from the slots the issue's plan names (runtime.PlanSlotsDrift);
+// nil answers nothing, which every sweep test that sets no slots reads. disk, where a test sets
+// it, is what the disks of the issue's pods hold that only the launcher's read of every head
+// counts, and when the API server made each pod (podDisk). The zero value is a pod built with
+// every role and by this daemon: a made that names no pod lacks nothing.
 type podFacts struct {
-	lacks           map[claim.Role]string
-	lacksTaskBranch string
-	made            sandbox.PodContract
-	slotsDrift      func(issue, podUID string) (runtime.DriftReasons, error)
+	lacks      map[claim.Role]string
+	made       sandbox.PodContract
+	slotsDrift func(issue, podUID string) (runtime.DriftReasons, error)
+	disk       *podDisk
 }
 
 // over is the runtime rt answering f (podRolesRuntime), and rt itself where f names no lacked role,
-// no pod that lacks task-branch adoption, no pod a contract records and no plan-slot drift.
-// newPodUpdateRigWith and the rig's restart both read it, so the two build the sweep's runtime the
-// one way.
+// no pod a contract records, no plan-slot drift and no disk. newPodUpdateRigWith and the rig's
+// restart both read it, so the two build the sweep's runtime the one way.
 func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
-	if f.lacks == nil && f.lacksTaskBranch == "" && f.made.Pod == "" && f.slotsDrift == nil {
+	if f.lacks == nil && f.made.Pod == "" && f.slotsDrift == nil && f.disk == nil {
 		return rt
 	}
 	return podRolesRuntime{Runtime: rt, podFacts: f}
 }
 
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment, before a slot of its plan, before task-branch adoption or below the
-// workspace-merged-heads entry, as its podFacts say.
+// deployment, before a slot of its plan or below the workspace-merged-heads entry, as its podFacts
+// say.
 type podRolesRuntime struct {
 	*fake.Runtime
 	podFacts
@@ -83,13 +82,6 @@ func (r podRolesRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 		return "", lack
 	}
 	return pod, lack
-}
-
-func (r podRolesRuntime) PodLacksTaskBranch(_ string) (string, bool) {
-	if r.lacksTaskBranch == "" {
-		return "", false
-	}
-	return r.lacksTaskBranch, true
 }
 
 func (r podRolesRuntime) PodLacksMergedHeads(string) (string, bool) {
@@ -146,6 +138,7 @@ func podWaitRunner(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervi
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	return runner, sup, rt, issue
 }
@@ -525,7 +518,7 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if enqueue {
 					// Replace the task's step before its next start, as the workflow does. Each
-					// deployment role must own the open run the shared start fence reads.
+					// role of the plan must own the open run the shared start fence reads.
 					open, err := runner.records.OpenRuns(ctx, tx, []string{issue.Key})
 					if err != nil {
 						return err
@@ -860,7 +853,7 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 		return func(t *testing.T, now time.Time) store.IdleReleaseDecline {
 			t.Helper()
 			decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-ago),
-				noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{})
+				noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{}, false)
 			if err != nil {
 				t.Fatal(err)
 			}

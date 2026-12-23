@@ -1,9 +1,3 @@
-// A session's interest record can be larger than one NATS message. POST /v1/interests/subscribe
-// still registers such a session, reads its record back whole and renews the claims of its
-// process at every heartbeat. A write the bus still refuses for its size is the caller's own input,
-// answered 413 with the size and the bound, never the bus-unavailable 503 a retry cannot clear.
-// Every case drives the real route over the package's own NATS server.
-
 package main
 
 import (
@@ -31,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// These counts put the long cases just above 64 KiB, while leaving the short
-// controls comfortably below even the chunk writer's reserved header space.
 const (
 	recordTestMaxPayload = 64 << 10
 	recordTestTopicCount = 24
@@ -60,10 +52,6 @@ func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
 	return client, url
 }
 
-// openRouteTestRegistries opens real interest and session registries, with stores and
-// sessionOptions on their opens, and waits for their caches. The record size and body limit tests
-// use them to serve requests. The sender stamp, socket read error, and publish refusal tests use
-// them to set up cache hits and misses.
 func openRouteTestRegistries(t *testing.T, client *bus.Client, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -90,11 +78,7 @@ func recordSizeRegistration(t *testing.T, maxValue int32) (*listenerDeps, *clock
 	t.Helper()
 	client, url := recordSizeBus(t, maxValue)
 	fake := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	// Both registries run on the fake, as a listener runs both on the wall clock: a renewal is
-	// stamped with the registration time the session registry stamps.
 	registry, sessions := openRouteTestRegistries(t, client, []store.OpenOption{store.WithClock(fake.Now)}, session.WithSessionClock(fake.Now))
-	// Match the claim renewal rig's consumer and kept-role drain setup, on the
-	// server with the lower payload limit.
 	consumers, err := connectSessionDelivery([]string{url}, bus.SessionConsumerInactiveThreshold, nil, logging.NewWithWriter("test", io.Discard))
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
@@ -113,11 +97,6 @@ func requireRecordPayloadSide(t *testing.T, client *bus.Client, topics []string,
 	}
 }
 
-// wideTopics is a registration's topics of the shape a session with many issues sends: one
-// wildcard over a project's issues, count issue topics under it whose last token holds
-// tokenBytes letters, and the lane of role. Every issue topic is inside the wildcard, so the
-// session consumer's filter reduces to a few subjects whatever their length, and only the
-// interest record grows with them.
 func wideTopics(count, tokenBytes int, role string) []string {
 	topics := make([]string, 0, count+2)
 	topics = append(topics, "notifications.dispatch.issue.K-0.>")
@@ -127,8 +106,6 @@ func wideTopics(count, tokenBytes int, role string) []string {
 	return append(topics, contracts.RoleTopicPrefix+role)
 }
 
-// registerTopics sends one registration of topics for sessionID by holdingProcess through
-// subscribe, asking for the session's own consumer, and returns the answer.
 func registerTopics(t *testing.T, subscribe http.Handler, sessionID string, topics []string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -159,11 +136,6 @@ func mustJSON(t *testing.T, value any) []byte {
 	return encoded
 }
 
-// requireWideRegistrationRenews registers sessionID's wide topics twice, the first registration
-// and the heartbeat after it, and requires each to be answered 200, to renew the claim the
-// session's process holds, and to leave a record that reads back whole from the bucket. pastMax
-// says which side of the server's max payload the topics' JSON must be on, so the case and its
-// control cannot drift to the same side.
 func requireWideRegistrationRenews(t *testing.T, sessionID string, tokenBytes int, pastMax bool) {
 	t.Helper()
 	const role = "legion-controller"
@@ -180,7 +152,7 @@ func requireWideRegistrationRenews(t *testing.T, sessionID string, tokenBytes in
 		t.Fatalf("seed %s's unrenewed claim: %v", role, err)
 	}
 	ctx := testwait.Context(t)
-	if _, err := deps.registry.UpsertWithin(ctx, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}); err != nil {
+	if _, err := deps.registry.UpsertWithin(ctx, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
 		t.Fatalf("register %s's interest in %s's lane: %v", sessionID, role, err)
 	}
 	testwait.Until(t, role+" to reach the role claim view", func() ([]string, bool) {
@@ -222,22 +194,16 @@ func requireWideRegistrationRenews(t *testing.T, sessionID string, tokenBytes in
 	}
 }
 
-// The case: the topics exceed the test server's max payload.
 func TestARegistrationPastTheMaxPayloadIsStoredWholeAndRenewsItsClaim(t *testing.T) {
 	t.Parallel()
 	requireWideRegistrationRenews(t, "ses_wide_long_topics", recordTestLongToken, true)
 }
 
-// The control: the same number of shorter topics fits within one message.
 func TestARegistrationUnderTheMaxPayloadIsStoredWholeAndRenewsItsClaim(t *testing.T) {
 	t.Parallel()
 	requireWideRegistrationRenews(t, "ses_wide_short_topics", recordTestShortToken, false)
 }
 
-// An interest bucket whose largest value is smaller than a record refuses that record's write
-// however often it is sent, so the registration is answered 413 naming the record's size and the
-// bucket's bound, with no Retry-After, and the client is not told to retry a write that cannot
-// land. A registration whose record fits the same bucket is the control: it is answered 200.
 func TestARegistrationTheBusRefusesForItsSizeIsAnsweredTooLarge(t *testing.T) {
 	t.Parallel()
 	const valueBound = 4096
@@ -263,12 +229,6 @@ func TestARegistrationTheBusRefusesForItsSizeIsAnsweredTooLarge(t *testing.T) {
 	}
 }
 
-// A registration whose topics no wildcard among them covers keeps every topic in its session
-// consumer's filter, and a filter past the server's max payload makes a consumer create request
-// the bus refuses however often it is sent. So the registration is answered 413 naming the filter's
-// size and the bound, with no Retry-After, rather than a 503 the client retries for good. The
-// control is the same topics under a wildcard that covers them, whose filter reduces to a few
-// subjects: it is answered 200, and its record, larger than one message, is stored in chunks.
 func TestARegistrationWhoseConsumerFilterIsPastTheMaxPayloadIsAnsweredTooLarge(t *testing.T) {
 	t.Parallel()
 	deps, _ := recordSizeRegistration(t, 0)
@@ -286,7 +246,7 @@ func TestARegistrationWhoseConsumerFilterIsPastTheMaxPayloadIsAnsweredTooLarge(t
 	if retry := recorder.Header().Get("Retry-After"); retry != "" {
 		t.Fatalf("the 413 carries Retry-After %q, want none: the same create is refused at every retry", retry)
 	}
-	var refusal deliveryRefusal
+	var refusal listenerwire.DeliveryRefusal
 	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal: %v", err)
 	}
@@ -297,27 +257,6 @@ func TestARegistrationWhoseConsumerFilterIsPastTheMaxPayloadIsAnsweredTooLarge(t
 	t.Logf("the refusal: %+v", refusal)
 }
 
-// requireStoppedSessionKnown registers sessionID's wide topics of tokenBytes letters each, and a
-// team topic beside them, stops it cleanly and removes its interest row so the known-session
-// record is the one store left that knows it. It then sends to the session and publishes on the
-// team topic, and requires the send to be stored for it (200, stopped) rather than refused 404,
-// the publish to count it as a recipient that is not connected, and the record to hold every
-// topic registered. The publish is on a team topic because
-// the publish route refuses a `notifications.dispatch.` topic, which Dispatch alone publishes. Every
-// one of the three is read and logged before any is judged, so a run that fails names all three
-// answers.
-//
-// The routes run on a fake clock the case never moves (stillClock), so no bound the registration
-// arms on it can end: its budget (sendRequestBudget, 3.5 s), its consumer calls' and its
-// known-session record write's (knownRecordWriteTimeout, 1 s). The record is the registration's
-// last write, and one its bound no longer covers is answered 503 with no record at all. With only
-// the budget and the consumer calls given the time left before the test binary's deadline
-// (budgetsUntilTheDeadline), the write would keep its 1 s of the real clock, and a record past the
-// server's max payload, written in chunks, can run past it on a loaded machine. So the case
-// asserts what the registration writes, not how soon, and the send waits through the shared wait
-// (sendOnStillClock), which names a route that never answers. The rows that assert those bounds
-// move their clock past them (registration_known_record_test.go) or keep them
-// (write_routes_frozen_bus_test.go).
 func requireStoppedSessionKnown(t *testing.T, sessionID string, tokenBytes int, pastMax bool) {
 	t.Helper()
 	const topic = "notifications.team.counted"
@@ -325,7 +264,7 @@ func requireStoppedSessionKnown(t *testing.T, sessionID string, tokenBytes int, 
 	rig := newRecipientRigOn(t, client, url)
 	rig.stillClock()
 	topics := wideTopics(recordTestTopicCount, tokenBytes, "legion-controller")
-	topics = append(topics[:len(topics)-1], topic) // no role lane: the session holds no role
+	topics = append(topics[:len(topics)-1], topic)
 	requireRecordPayloadSide(t, client, topics, pastMax)
 	rig.register(t, recipientSender, []string{topic})
 	rig.knownSessionRig.register(t, sessionID, map[string]any{"topics": topics})
@@ -351,15 +290,11 @@ func requireStoppedSessionKnown(t *testing.T, sessionID string, tokenBytes int, 
 	}
 }
 
-// The case: the topics exceed the test server's max payload. The known-session
-// record is stored in chunks, so once the session stops a send is stored for it
-// and a publish on its topics counts it.
 func TestAStoppedSessionPastTheMaxPayloadIsStillSentToAndCounted(t *testing.T) {
 	t.Parallel()
 	requireStoppedSessionKnown(t, "ses_known_wide_long", recordTestLongToken, true)
 }
 
-// The control: the same number of shorter topics fits within one message.
 func TestAStoppedSessionUnderTheMaxPayloadIsSentToAndCounted(t *testing.T) {
 	t.Parallel()
 	requireStoppedSessionKnown(t, "ses_known_wide_short", recordTestShortToken, false)

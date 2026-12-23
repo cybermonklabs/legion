@@ -22,8 +22,8 @@
 // listener as the pane sees it (newPaneListener), GitHub's REST API, and, in the fault modes, a
 // proxy between the daemon and Dispatch that can hold or refuse a role-holder PUT. The model
 // endpoint has no part in registering, readying, suspending, stopping or restarting a claim; it
-// answers each turn with one WAITING line, and, for the U tester and the failing planner, the one
-// answer a step sets.
+// answers each turn with one line of plain prose, and, for the U tester and the failing planner,
+// the one answer a step sets.
 //
 // One thing is the proof's own and no part of a pane: the start of each seeded claim is held at
 // the runtime (rhrGatedRuntime) until the step that drives it opens it, as the fake-runtime
@@ -72,6 +72,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -110,8 +111,9 @@ type rhrRun struct {
 
 // TestRoleHoldersRealSessionsLive runs the steps RH_MODE names against one daemon over real panes
 // and one real Dispatch.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestRoleHoldersRealSessionsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRHRRun(t)
 	switch r.mode {
@@ -217,7 +219,8 @@ func newRHRRun(t *testing.T) *rhrRun {
 	r.gate = &rhrGatedRuntime{localRuntime: rt, gates: map[claim.Token]chan struct{}{}}
 	r.gate.hold(r.seededTokens()...)
 	r.tester = r.panes[r.token(r.u, claim.RoleTester)].stand.arm("Issue: "+r.u+". Phase: testing.",
-		map[string]any{"op": "handoff_complete", "summary": "Tested the change: it passes.", "verdict": "pass"}, true)
+		map[string]any{"op": "handoff_complete", "summary": "Tested the change: it passes.", "verdict": "pass",
+			"report": "{\"summary\": \"the acceptance tester's pass\", \"proof\": [{\"criterion\": \"live\", \"observed\": \"pass\"}]}"}, true)
 
 	r.seed()
 	if r.mode == "" {
@@ -531,9 +534,9 @@ func (g *rhrGatedRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 // ---- each pane's model endpoint -------------------------------------------------------------------
 
 // rhrPane is one claim's model endpoint: the late-completion proof's stand-in, which answers every
-// turn with one WAITING line unless a call is armed, with the arrival of each Messages request
-// recorded, and a switch that has it refuse every turn with an invalid_request_error, which fails
-// the claim.
+// turn with one line of plain prose unless a call is armed, with the arrival of each Messages
+// request recorded, and a switch that has it refuse every turn with an invalid_request_error,
+// which fails the claim.
 type rhrPane struct {
 	provider string
 	stand    *completionStandin
@@ -1083,20 +1086,13 @@ func (r *rhrRun) endByStop() {
 }
 
 // A role the daemon starts itself: the real tester's own legion tool completes testing with a
-// pass, the issue moves to reviewing, and the daemon launches the reviewer, whose real pane readies.
+// pass and its report, the issue moves to reviewing, and the daemon launches the reviewer, whose
+// real pane readies.
 func (r *rhrRun) daemonStartedRole() {
-	tester := r.up(claim.RoleTester, r.u)
+	r.up(claim.RoleTester, r.u)
 	r.converge(r.u, 90*time.Second)
 	task := r.tester.awaitReached(r.t, paneReady)
 	r.note("the U tester's pane is in the turn its testing task began, held at its model endpoint: %q", task)
-	status, answer := r.dispatch.agentPost("/api/v1/issues/"+r.u+"/handoffs/test", map[string]any{
-		"actor": map[string]string{"kind": "session", "id": tester.Session},
-		"body":  fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": \"test\", \"issue\": %q, \"summary\": \"the acceptance tester's pass\", \"proof\": [{\"criterion\": \"live\", \"observed\": \"pass\"}]}\n", r.u),
-	})
-	if status != http.StatusCreated {
-		r.t.Fatalf("write the test handoff as %s = %d %s", tester.Session, status, answer)
-	}
-	r.note("the test handoff of %s is written as the tester's own session %s", r.u, tester.Session)
 	r.tester.release()
 	result := r.tester.awaitResult(r.t, 2*time.Minute)
 	r.note("the tester's turn called legion handoff_complete; the tool answered (error %t): %s", result.isError, result.text)
@@ -1371,7 +1367,7 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 			return nil
 		})
 	}()
-	<-locked
+	testwait.Receive(r.t, "the row lock of "+string(c.Token), locked)
 	r.note("another transaction now holds the row of %s (select … for update)", c.Token)
 	start := time.Now()
 	type answer struct {
@@ -1401,7 +1397,7 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 	r.check(stored != ended, "%s: with the row held the store already holds %s, so no write of the %s was owed", issue, stored, action)
 	r.check(memory == ended, "%s: after the %s's write was owed the daemon's machine shows %s, want %s: memory that holds the row's state is a refusal, which no decision writes again", issue, action, memory, ended)
 	close(release)
-	if err := <-done; err != nil {
+	if err := testwait.Receive(r.t, "the row lock's transaction to end", done); err != nil {
 		r.t.Fatalf("the row lock's transaction: %v", err)
 	}
 	released := time.Now()

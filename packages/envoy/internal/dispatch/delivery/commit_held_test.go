@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// PullRequestOpenOrMerged answers yes for a pull request that is open or merged, whichever of
-// `merged` and `merged_at` carries the merge, and no for one that closed without a merge. A pull
-// request GitHub answers 404 for is the error, never a no: Dispatch cannot tell it from a pull
-// request the App cannot reach.
 func TestPullRequestOpenOrMergedReadsTheStateGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -56,12 +52,6 @@ func TestPullRequestOpenOrMergedReadsTheStateGitHubAnswers(t *testing.T) {
 	}
 }
 
-// A stored name GitHub's names do not allow never becomes a GitHub path: refs.SplitGitHubRepo
-// refuses it, naming it, before any request, whichever read of the repository asks. `acme/..`
-// and `acme/` are what a repository written as `acme/...git` and `acme/.git` was stored as once
-// the trailing `.git` was trimmed, and `..` in a path asks GitHub about the one above the
-// repository's (`/repos/acme/../installation`). The GitHub stand-in counts every request it
-// receives, and answers none.
 func TestAStoredNameGitHubDoesNotAllowMakesNoGitHubRequest(t *testing.T) {
 	t.Parallel()
 	const sha = "6767676767676767676767676767676767676767"
@@ -83,8 +73,8 @@ func TestAStoredNameGitHubDoesNotAllowMakesNoGitHubRequest(t *testing.T) {
 		refused("RepositoryHoldsCommit", name, err)
 		_, err = PullRequestOpenOrMerged(ctx, client, name, 7)
 		refused("PullRequestOpenOrMerged", name, err)
-		_, err = repositoryDefaultBranch(ctx, client, name)
-		refused("repositoryDefaultBranch", name, err)
+		_, err = readRepository(ctx, client, name)
+		refused("readRepository", name, err)
 		_, err = askGitHubCommitOnBranch(ctx, client, name, "main", sha)
 		refused("askGitHubCommitOnBranch", name, err)
 	}

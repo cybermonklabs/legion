@@ -2,13 +2,17 @@
 
 `@legion/test-fixtures` is a private workspace package of the helpers the Bun tests of the other TypeScript packages share.
 `bun test` runs every file of a package in one process, so what one file leaves behind is what the next file reads; these helpers are how a test waits, makes scratch state and leaves nothing behind.
-The rules they serve are in `docs/testing/`, indexed by `docs/testing.md`; this package has no `AGENTS.md`.
+The rules they serve are in `docs/testing/`; this package has no `AGENTS.md`.
 
 ## Parts
 
 - Waits: the one wait of the Bun tests, the deadline every wait ends by, the row-deadline preload that sets it, and the waits for a row on Bun's fake clock.
 
 - Scratch state: temporary directories, a test's own PostgreSQL database, environment restores, ports, sockets and the host programs a test runs.
+
+- Go commands: the runs of go that a test or test helper starts, with go's standard error reaching the test's output as go writes it, its standard output kept apart as the caller's data, and a failure that names the command and carries both streams; the asynchronous run also works under Node, for the Dispatch e2e harness that Playwright loads.
+
+- `sleep-rule/` contains the Biome plugin that detects real-clock sleeps in TypeScript tests and the per-package Bazel checks that run it.
 
 Its `package.json`'s `exports` lists the modules a test of another package may import.
 
@@ -22,7 +26,8 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 - Apart from the preloads, no module here registers a test hook in its module body; a helper that needs hooks registers them where the test calls it.
   Bun evaluates an imported module once per process, so a hook in a module body would take the scope of whichever file imported it first.
 
-- This package imports only its own modules, `node:`, `bun:` and `bun`, and depends on no workspace package.
+- The fixture helpers import only their own modules, `node:`, `bun:` and `bun`, and depend on no workspace package.
+  The checks in `sleep-rule/` also load `typescript`.
   Each other TypeScript package directly under `packages/` depends on it as a devDependency, so an import of one of them here would make a dependency cycle.
 
 - No shipped code imports it: it is private, and no package lists it among its runtime dependencies.
@@ -30,7 +35,10 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 ## Build and deploy
 
 It is not built or released; other packages' test commands load it from the workspace.
-Its own suite is `bun run test`; "A Bun test waits for its fact, and its command sets its one guard" in `docs/testing/` says why the guard sits on the command line.
+`bun run typecheck` checks this package.
+Tests that use its fixtures run in their own packages.
+Packages that have TypeScript tests run the sleep rule as `sleep_rule`.
+The `//packages/test-fixtures/sleep-rule:policy` target checks that the allowlist does not grow.
 
 ## Where to start
 

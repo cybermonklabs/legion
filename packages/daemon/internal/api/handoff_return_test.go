@@ -42,20 +42,21 @@ func completionKeys(t *testing.T, h *harness, key string) []string {
 }
 
 // A step that failed names the step its task returns to with returnTo, by its place in the
-// task, 1 for its first. Only the completion of a tester or of a role of the deployment with the
+// task, 1 for its first. Only the completion of a tester or of a role of the issue's plan with the
 // verdict fail names one: a pass, another of Legion's roles' completion and a place below 1 are refused before anything is recorded, each
 // with its reason. A fail naming a step carries it on the fact, and its key names the place, so a
 // fail naming another step, after the workflow refused the first, is a fact of its own; a fail
 // naming none keeps today's key.
 func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	written := tester.writeHandoff("test", 1)
+	written := tester.report("test", 1)
 	report := func(verdict string, returnTo *int) *httptest.ResponseRecorder {
 		t.Helper()
 		return h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests " + verdict, Verdict: verdict,
-			HandoffID: written, HandoffVersion: 1, ReturnTo: returnTo})
+			Report: written, ReturnTo: returnTo})
 	}
 	needsFail := returnToNeedsFail("this completion of phase testing of LEGION-208")
 
@@ -92,8 +93,8 @@ func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
 		t.Fatalf("the completions' ReturnTo = %v, want %v", named, want)
 	}
 	// The seed stands the issue on the default plan, whose one task its completion's key names
-	// (recordtest.SeedAt, answerCompletion).
-	today := "handoff:LEGION-208:1:1:1:tester:testing:" + plan.DefaultTask + ":0:" + written + ":fail"
+	// (recordtest.SeedAt, answerCompletion), at entry 0 and with no commit.
+	today := "handoff:LEGION-208:1:1:1:tester:testing:" + plan.DefaultTask + ":0:0::fail"
 	if got, want := completionKeys(t, h, "LEGION-208"), []string{today, today + ":1", today + ":2"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the completion keys = %q, want %q", got, want)
 	}
@@ -103,6 +104,7 @@ func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
 // returnTo is refused, whatever its verdict, and nothing is recorded. Control: the same report
 // without it is taken.
 func TestACheckReportNamesNoStepToReturnTo(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)

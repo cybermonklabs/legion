@@ -31,21 +31,24 @@ func completeCheck(h *harness, req HandoffCompleteRequest, opened time.Time) *ht
 }
 
 func TestAStepsCompletionWithNoCheckCompletesTheStep(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
 	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	takeTask(t, h, c.token, "outbox:testing-1", "test it", 1, 1)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}))
+		Commit: headSHA, Report: c.report("test", 1)}))
 	lastCompletion(t, facts)
 }
 
 func TestALookOfADoneIssueIsReportedByNamingItsCheck(t *testing.T) {
+	t.Parallel()
 	testNamedLook(t, phase.Done)
 }
 
 func TestALookOfAnIssueThatIsNotDoneIsReportedByNamingItsCheck(t *testing.T) {
+	t.Parallel()
 	testNamedLook(t, phase.Implementing)
 }
 
@@ -63,6 +66,7 @@ func testNamedLook(t *testing.T, at phase.Phase) {
 }
 
 func TestADoneIssuesLookReportThatNamesNoCheckIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
@@ -73,6 +77,7 @@ func TestADoneIssuesLookReportThatNamesNoCheckIsRefused(t *testing.T) {
 }
 
 func TestAVerifyingIssuesUnnamedLookReportAsksForItsCheckOpening(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-208"
 	seedIssueAt(t, h, key, phase.Verifying)
@@ -81,7 +86,7 @@ func TestAVerifyingIssuesUnnamedLookReportAsksForItsCheckOpening(t *testing.T) {
 	// The plugin prepares a phase completion from the tester's handoff record when the
 	// call omits the opening. Its commit must not bypass the unnamed-look refusal.
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "production passes", Verdict: "pass",
-		Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}),
+		Commit: headSHA, Report: c.report("test", 1)}),
 		http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 	if !strings.Contains(message, "serves a look of "+key+"'s production check") ||
 		!strings.Contains(message, "checkOpenedAt") || strings.Contains(message, "no phase of it is open") {
@@ -91,6 +96,7 @@ func TestAVerifyingIssuesUnnamedLookReportAsksForItsCheckOpening(t *testing.T) {
 }
 
 func TestAMergerCanCompleteItsMergeWhileTheIssueIsVerifying(t *testing.T) {
+	t.Parallel()
 	h, handlers, _ := statusHarness(t)
 	merger := newLiveClaim(t, h, statusRoot, claim.RoleMerger)
 	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
@@ -107,6 +113,7 @@ func TestAMergerCanCompleteItsMergeWhileTheIssueIsVerifying(t *testing.T) {
 // it clears what the issue owes, and still backs a retry after the mark is cleared: the retry
 // reaches the recorded completion's key instead of being refused as a completion of no run.
 func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *testing.T) {
+	t.Parallel()
 	h, handlers, _ := statusHarness(t)
 	merger := untaskedClaim(t, h, statusRoot, claim.RoleMerger)
 	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
@@ -130,6 +137,7 @@ func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *
 // refused HANDOFF_NO_RUN with their case's reason. None records a completion or clears what the
 // issue still owes its merger.
 func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		role        claim.Role
@@ -216,6 +224,7 @@ func assertNoNamedFact(t *testing.T, h *harness, facts *factRecorder) {
 }
 
 func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
+	t.Parallel()
 	for _, order := range []string{"step then look", "look then step", "step queued during look", "unconfirmed look"} {
 		t.Run(order, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -227,7 +236,7 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 			m, _ := h.supervisor.Machine(c.token)
 			step := func() {
 				completion(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass",
-					Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}))
+					Commit: headSHA, Report: c.report("test", 1)}))
 				lastCompletion(t, facts)
 			}
 			look := func() {
@@ -286,6 +295,7 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 }
 
 func TestAReportNamingNoOpenCheckOfThatTimeIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, which := range []string{"replaced", "wrong time", "closed", "absent", "step without a check"} {
 		t.Run(which, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -330,14 +340,14 @@ func TestAReportNamingNoOpenCheckOfThatTimeIsRefused(t *testing.T) {
 }
 
 func TestANamedCheckReportRefusesPhaseOnlyFields(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		req  HandoffCompleteRequest
 	}{
 		{"commit", HandoffCompleteRequest{Commit: headSHA}},
-		{"handoff id", HandoffCompleteRequest{HandoffID: "test-phase-1"}},
-		{"handoff version", HandoffCompleteRequest{HandoffVersion: 1}},
-		{"all phase fields", HandoffCompleteRequest{Commit: headSHA, HandoffID: "test-phase-1", HandoffVersion: 1}},
+		{"report", HandoffCompleteRequest{Report: `{"note":"production passes"}`}},
+		{"all phase fields", HandoffCompleteRequest{Commit: headSHA, Report: `{"note":"production passes"}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -352,6 +362,7 @@ func TestANamedCheckReportRefusesPhaseOnlyFields(t *testing.T) {
 }
 
 func TestAReportNamingAnotherRolesCheckIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
@@ -361,15 +372,18 @@ func TestAReportNamingAnotherRolesCheckIsRefused(t *testing.T) {
 }
 
 func TestACallWithNoCheckAndNoStepOfARunningIssueIsRefused(t *testing.T) {
+	t.Parallel()
 	testLateNamedCompletion(t, false, true, "HANDOFF_NOT_CURRENT_PHASE")
 }
 
 func TestAStartedStepsLateCompletionBesideItsRolesLookIsRecorded(t *testing.T) {
+	t.Parallel()
 	testLateNamedCompletion(t, true, true, "")
 }
 
-func TestAStartedStepsLateCompletionWithNoRecordIsRefused(t *testing.T) {
-	testLateNamedCompletion(t, true, false, "HANDOFF_RECORD_REQUIRED")
+func TestAStartedStepsLateCompletionWithNoReportIsRefused(t *testing.T) {
+	t.Parallel()
+	testLateNamedCompletion(t, true, false, "HANDOFF_REPORT_REQUIRED")
 }
 
 func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string) {
@@ -402,11 +416,15 @@ func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string)
 	}
 	req := HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA}
 	if hasRecord {
-		req.HandoffID, req.HandoffVersion = c.writeHandoff("test", 1), 1
+		req.Report = c.report("test", 1)
 	}
 	response := h.complete(req)
 	if want != "" {
-		refused(t, response, http.StatusConflict, want)
+		status := http.StatusConflict
+		if want == "HANDOFF_REPORT_REQUIRED" {
+			status = http.StatusBadRequest
+		}
+		refused(t, response, status, want)
 	} else {
 		completion(t, response)
 	}
@@ -415,7 +433,7 @@ func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string)
 		if !reflect.DeepEqual(before, after) {
 			t.Fatalf("refusal changed tester row:\nbefore %+v\nafter %+v", before, after)
 		}
-	} else if !after.Completed() || after.HandoffRecord != req.HandoffID || after.HandoffVersion != 1 || after.HandoffCommit != headSHA {
+	} else if !after.Completed() || after.HandoffRecord != h.writtenRecord(req.Report).ID || after.HandoffVersion != 1 || after.HandoffCommit != headSHA {
 		t.Fatalf("late completion = %+v, want the fresh testing handoff", after)
 	}
 	if got := recordedCheck(t, h, c.issue); !reflect.DeepEqual(got, check) {

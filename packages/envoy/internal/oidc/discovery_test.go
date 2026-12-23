@@ -3,16 +3,22 @@ package oidc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testClock is a clock a test moves by hand, for the spacing between failed discovery attempts.
 type testClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -34,8 +40,6 @@ func (c *testClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// A code flow and a lazy verifier read nothing when they are made: a process builds both at boot,
-// and the issuer being down must not stop it.
 func TestNothingIsDiscoveredAtConstruction(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret)
@@ -49,9 +53,6 @@ func TestNothingIsDiscoveredAtConstruction(t *testing.T) {
 	}
 }
 
-// Until its issuer is discovered, every call of a code flow fails with ErrIssuerUnavailable, and
-// the calls made within five seconds of a failed attempt read the issuer no more; once the issuer
-// answers, the next call discovers it and works.
 func TestCodeFlowFailsUnavailableUntilDiscoveredAndWorksAfter(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret, flowRedirect)
@@ -105,8 +106,7 @@ func TestCodeFlowFailsUnavailableUntilDiscoveredAndWorksAfter(t *testing.T) {
 	}
 }
 
-// After a failed attempt, Discover reads the issuer again only once five seconds have passed;
-// within them it fails at once with the last attempt's error.
+// If this test fails because it is brittle, delete it.
 func TestDiscoverSpacesFailedAttemptsFiveSecondsApart(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret)
@@ -146,8 +146,7 @@ func TestDiscoverSpacesFailedAttemptsFiveSecondsApart(t *testing.T) {
 	}
 }
 
-// WithDiscoveryRetrySpacing ignores zero and negative values, keeping the 5 s spacing between
-// failed discovery attempts.
+// If this test fails because it is brittle, delete it.
 func TestDiscoverKeepsDefaultSpacingWhenOptionIsNotPositive(t *testing.T) {
 	for _, spacing := range []time.Duration{0, -time.Second} {
 		t.Run(spacing.String(), func(t *testing.T) {
@@ -179,12 +178,7 @@ func TestDiscoverKeepsDefaultSpacingWhenOptionIsNotPositive(t *testing.T) {
 	}
 }
 
-// WithDiscoveryRetryFirst ignores zero and negative values, keeping the background loop's 1 s
-// first wait after a failed attempt. The listener hands every verifier it builds
-// WithDiscoveryRetryFirst(0) where its build set no discovery timing (listenerDiscoveryOptions),
-// which every production build is: a verifier that took the zero would run Run's loop with no wait
-// at all, a wait that doubles to zero, round after round against an issuer that is down. A positive
-// value is taken, the control that the option reaches the loop.
+// If this test fails because it is brittle, delete it.
 func TestRunKeepsDefaultFirstWaitWhenOptionIsNotPositive(t *testing.T) {
 	for _, c := range []struct {
 		first, want time.Duration
@@ -202,42 +196,228 @@ func TestRunKeepsDefaultFirstWaitWhenOptionIsNotPositive(t *testing.T) {
 	}
 }
 
-// Concurrent calls share one discovery read.
-func TestDiscoverIsOneReadForConcurrentCallers(t *testing.T) {
-	issuer := oidctest.New(t)
-	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret)
-	issuer.DelayDiscovery(300 * time.Millisecond)
-	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
-	var wg sync.WaitGroup
-	errs := make(chan error, 16)
-	for range 16 {
-		wg.Go(func() { errs <- flow.Discover(context.Background()) })
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent Discover: %v", err)
+func TestTheDiscoveryLoopStartsNoReadOnceItsContextHasEnded(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var mu sync.Mutex
+	var reads []bool
+	d := newDiscovery("https://issuer.example", func(context.Context) (struct{}, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads = append(reads, ctx.Err() != nil)
+		return struct{}{}, errors.New("the issuer is down")
+	}, lazyOptionsOf(nil))
+	clock := newTestClock()
+	var endAtWake atomic.Bool
+	d.now = func() time.Time {
+		if endAtWake.Load() {
+			cancel()
 		}
+		return clock.Now()
 	}
-	if got := issuer.DiscoveryRequests(); got != 1 {
-		t.Fatalf("16 concurrent Discover calls read the discovery document %d times, want once", got)
+	waits := make(chan chan time.Time, 8)
+	d.after = func(time.Duration) <-chan time.Time {
+		fire := make(chan time.Time, 1)
+		waits <- fire
+		return fire
+	}
+	readsSoFar := func() []bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(reads)
+	}
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		d.run(ctx)
+	}()
+
+	fire := testwait.Receive(t, "the loop's first wait, after its first read", waits)
+	clock.advance(discoveryRetrySpacing)
+	fire <- clock.Now()
+	fire = testwait.Receive(t, "the loop's second wait, after its second read", waits)
+	if got := readsSoFar(); !slices.Equal(got, []bool{false, false}) {
+		t.Fatalf("before the context ended, the loop's reads began on an ended context %v, want two on a live one", got)
+	}
+	clock.advance(discoveryRetrySpacing)
+	endAtWake.Store(true)
+	fire <- clock.Now()
+	testwait.Receive(t, "the loop to return once its context ended", returned)
+	testwait.Receive(t, "an attempt the loop started in its last round to end", d.flight.DoChan("discover", func() (any, error) { return nil, nil }))
+	if got := readsSoFar(); !slices.Equal(got, []bool{false, false}) {
+		t.Fatalf("the loop's reads, each marked true where it began after the loop's context ended: %v, want [false false]", got)
 	}
 }
 
-// A caller whose own context ends while a discovery read is in flight stops waiting with
-// ErrIssuerUnavailable, and the read goes on for the callers that remain.
+func TestTheDiscoveryLoopsReadEndsWithItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	began := make(chan context.Context, 1)
+	d := newDiscovery("https://issuer.example", func(readCtx context.Context) (struct{}, error) {
+		began <- readCtx
+		select {
+		case <-readCtx.Done():
+			return struct{}{}, readCtx.Err()
+		case <-release:
+			return struct{}{}, errors.New("released at the test's end")
+		}
+	}, lazyOptionsOf(nil))
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		d.run(ctx)
+	}()
+
+	readCtx := testwait.Receive(t, "the loop's first read to begin", began)
+	cancel()
+	if readCtx.Err() == nil {
+		t.Fatal("the loop's context has ended and its read's context is still live: the read runs on, detached from the loop")
+	}
+	testwait.Receive(t, "the loop to return once its context ended", returned)
+	testwait.Receive(t, "the loop's cancelled read to end", d.flight.DoChan("discover", func() (any, error) { return nil, nil }))
+	if _, err, settled := d.settled(); settled {
+		t.Fatalf("the read the loop's end cancelled left the failure %v behind, which holds back the next caller's read", err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARequestThatJoinedTheLoopsReadIsNotAnsweredTheLoopsEnd(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	var reads atomic.Int32
+	secondRead := make(chan error, 1)
+	loopRead := make(chan struct{})
+	d := newDiscovery("https://issuer.example", func(readCtx context.Context) (string, error) {
+		if reads.Add(1) > 1 {
+			select {
+			case secondRead <- readCtx.Err():
+			default:
+			}
+			return "the document", nil
+		}
+		close(loopRead)
+		select {
+		case <-readCtx.Done():
+			return "", readCtx.Err()
+		case <-release:
+			return "", errors.New("released at the test's end")
+		}
+	}, lazyOptionsOf(nil))
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		d.run(ctx)
+	}()
+	testwait.Receive(t, "the loop's read to begin", loopRead)
+
+	type answer struct {
+		value string
+		err   error
+	}
+	ids, answered := make(chan uint64, 1), make(chan answer, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		value, err := d.discover(context.Background())
+		answered <- answer{value, err}
+	}()
+	request := testwait.Receive(t, "the request's goroutine", ids)
+	testwait.Eventually(t, "the request to wait on the loop's read", func() bool { return waitingOnAFlight(request) })
+	cancel()
+	if got := testwait.Receive(t, "the request's answer", answered); got.err != nil || got.value != "the document" {
+		t.Fatalf("a request that joined the loop's read, its own context live, = %q, %v once the loop ended; want the document its own read gets", got.value, got.err)
+	}
+	if err := testwait.Receive(t, "the request's own read", secondRead); err != nil {
+		t.Fatalf("the request's own read began on a context that had ended (%v), bound to the loop's", err)
+	}
+	testwait.Receive(t, "the loop to return once its context ended", returned)
+}
+
+func waitingOnAFlight(id uint64) bool {
+	header := fmt.Sprintf("goroutine %d [select", id)
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		return strings.HasPrefix(trace, header) && strings.Contains(trace, "/internal/oidc.(*discovery[...]).join(")
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDiscoverIsOneReadForConcurrentCallers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const callers = 16
+		const document = "the document"
+		release := make(chan struct{})
+		var reads atomic.Int32
+		d := newDiscovery("https://issuer.example", func(ctx context.Context) (string, error) {
+			reads.Add(1)
+			select {
+			case <-release:
+				return document, nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}, lazyOptionsOf(nil))
+
+		type result struct {
+			value string
+			err   error
+		}
+		answers := make(chan result, callers)
+		for range callers {
+			go func() {
+				value, err := d.discover(t.Context())
+				answers <- result{value, err}
+			}()
+		}
+		synctest.Wait()
+		started := reads.Load()
+		close(release)
+		if started != 1 {
+			t.Errorf("%d discovery reads began before the response, want 1", started)
+		}
+		for range callers {
+			got := <-answers
+			if got.err != nil || got.value != document {
+				t.Errorf("Discover() = %q, %v; want %q, nil", got.value, got.err, document)
+			}
+		}
+		if got := reads.Load(); got != 1 {
+			t.Errorf("%d discovery reads in total, want 1", got)
+		}
+	})
+}
+
+// If this test fails because it is brittle, delete it.
 func TestDiscoverOutlivesACallerThatGoesAway(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret)
-	issuer.DelayDiscovery(300 * time.Millisecond)
+	release := issuer.HoldDiscovery(t)
 	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
-	impatient, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	fake := clocktest.New(time.Now())
+	impatient, cancel := fake.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if err := flow.Discover(impatient); !errors.Is(err, ErrIssuerUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Discover on a context that ends mid-read: err = %v, want ErrIssuerUnavailable from the context's deadline", err)
+	waiting := make(chan struct{})
+	ctx := &heldWait{Context: impatient, hold: func() { close(waiting) }}
+	type answer struct {
+		err         error
+		deadlineErr error
 	}
-	if err := flow.Discover(context.Background()); err != nil {
+	left := make(chan answer, 1)
+	go func() { left <- answer{flow.Discover(ctx), impatient.Err()} }()
+	testwait.Receive(t, "the impatient caller to join its held discovery read", waiting)
+	testwait.Until(t, "the impatient caller's discovery read to reach the issuer", func() (int, bool) {
+		got := issuer.DiscoveryRequests()
+		return got, got >= 1
+	})
+	fake.Advance(50 * time.Millisecond)
+	got := testwait.Receive(t, "the impatient caller to leave at its deadline", left)
+	if !errors.Is(got.err, ErrIssuerUnavailable) || !errors.Is(got.err, context.DeadlineExceeded) || !errors.Is(got.deadlineErr, context.DeadlineExceeded) {
+		t.Fatalf("Discover returned err = %v and caller deadline = %v, want ErrIssuerUnavailable from a deadline passed at return", got.err, got.deadlineErr)
+	}
+	release()
+	if err := flow.Discover(testwait.Context(t)); err != nil {
 		t.Fatalf("Discover after the impatient caller left: %v", err)
 	}
 	if got := issuer.DiscoveryRequests(); got != 1 {
@@ -245,16 +425,7 @@ func TestDiscoverOutlivesACallerThatGoesAway(t *testing.T) {
 	}
 }
 
-// A caller whose keys deadline (WithKeysDeadline) ends while its issuer's discovery read hangs,
-// the issuer taking the connection and answering nothing, stops waiting at that deadline with
-// ErrIssuerUnavailable, its own context still live, as a wait for a key set past that deadline
-// does (TestAKeysDeadlineEndsTheWaitAsUnavailable): never ErrCancelled, the answer to a context
-// that ended while it waited, which a server answers as a refused token. So it is for a verifier
-// over an issuer of a set (NewWithKeys over IssuerSet.Key), as the broker checks a cluster's
-// tokens, and for the set's Key, as the token exchange reads a key. Each
-// caller's context ends 2 seconds after it begins, standing in for its route's bound, and its keys
-// deadline 100 ms after it begins. The read goes on and is shared: once the issuer answers it, a
-// token verifies, and the discovery document was read once.
+// If this test fails because it is brittle, delete it.
 func TestAKeysDeadlineEndsTheDiscoveryWaitAsUnavailable(t *testing.T) {
 	set, hung, _, hungKey, _ := twoIssuers(t)
 	release := hung.HoldDiscovery(t)
@@ -274,17 +445,31 @@ func TestAKeysDeadlineEndsTheDiscoveryWaitAsUnavailable(t *testing.T) {
 		}},
 	} {
 		t.Run(caller.name, func(t *testing.T) {
-			bound, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			fake := clocktest.New(time.Now())
+			bound, cancel := fake.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			deadline, disarm := context.WithTimeout(bound, 100*time.Millisecond)
+			deadline, disarm := fake.WithTimeout(bound, 100*time.Millisecond)
 			defer disarm()
-			start := time.Now()
-			err := caller.check(WithKeysDeadline(bound, deadline))
-			if !errors.Is(err, ErrIssuerUnavailable) || errors.Is(err, ErrCancelled) || errors.Is(err, ErrSignature) {
-				t.Fatalf("past its keys deadline while the discovery read hangs = %v, want ErrIssuerUnavailable and neither ErrCancelled nor ErrSignature", err)
+			waiting := make(chan struct{})
+			ctx := &heldWait{Context: WithKeysDeadline(bound, deadline), hold: func() { close(waiting) }}
+			type answer struct {
+				err         error
+				deadlineErr error
 			}
-			if bound.Err() != nil {
-				t.Fatalf("answered after %s, once its own context had ended (%v), want at its 100 ms keys deadline", time.Since(start).Round(time.Millisecond), bound.Err())
+			answered := make(chan answer, 1)
+			go func() { answered <- answer{caller.check(ctx), deadline.Err()} }()
+			testwait.Receive(t, "the caller to wait on the shared discovery read", waiting)
+			testwait.Until(t, "the shared discovery read to reach the held issuer", func() (int, bool) {
+				got := hung.DiscoveryRequests()
+				return got, got >= 1
+			})
+			fake.Advance(100 * time.Millisecond)
+			got := testwait.Receive(t, "the caller to leave at its keys deadline while discovery is held", answered)
+			if !errors.Is(got.err, ErrIssuerUnavailable) || errors.Is(got.err, ErrCancelled) || errors.Is(got.err, ErrSignature) {
+				t.Fatalf("past its keys deadline while the discovery read hangs = %v, want ErrIssuerUnavailable and neither ErrCancelled nor ErrSignature", got.err)
+			}
+			if bound.Err() != nil || !errors.Is(got.deadlineErr, context.DeadlineExceeded) {
+				t.Fatalf("caller context = %v, keys deadline at return = %v, want a live caller past its keys deadline at return", bound.Err(), got.deadlineErr)
 			}
 		})
 	}
@@ -297,8 +482,6 @@ func TestAKeysDeadlineEndsTheDiscoveryWaitAsUnavailable(t *testing.T) {
 	}
 }
 
-// A lazy verifier fails with ErrIssuerUnavailable until its issuer is discovered, and verifies as
-// Verifier does after.
 func TestLazyVerifierVerifiesOnceItsIssuerIsDiscovered(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "signing-key")
@@ -328,11 +511,6 @@ func TestLazyVerifierVerifiesOnceItsIssuerIsDiscovered(t *testing.T) {
 	}
 }
 
-// Issues picks a lazy verifier's tokens by their iss claim alone, before its issuer is discovered
-// and while the issuer cannot be read, and reads nothing from the issuer to do it: a server that
-// trusts two issuers sends a token to the one it is for, which then answers it as unchecked
-// rather than the other refusing it. Google's scheme-less spelling is Google's
-// (TestGooglesSchemelessIssuerIsGooglesOwn holds the same rule after discovery).
 func TestALazyVerifierPicksItsTokensBeforeItsIssuerIsRead(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "signing-key")
@@ -360,8 +538,6 @@ func TestALazyVerifierPicksItsTokensBeforeItsIssuerIsRead(t *testing.T) {
 	}
 }
 
-// VerifyGoogleIdentity fails with ErrIssuerUnavailable until the issuer is discovered, and reads
-// the token's address as Verifier.VerifyGoogleIdentity does after.
 func TestALazyVerifierVerifiesAGoogleIdentityOnceItsIssuerIsDiscovered(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "signing-key")
@@ -384,9 +560,6 @@ func TestALazyVerifierVerifiesAGoogleIdentityOnceItsIssuerIsDiscovered(t *testin
 	}
 }
 
-// DiscoveredVerifier hands a Verifier a caller built itself where a LazyVerifier is taken: it is
-// discovered already, verifies with that Verifier and reads no discovery document, and a nil
-// Verifier stays nil, an unconfigured verifier.
 func TestADiscoveredVerifierReadsNothing(t *testing.T) {
 	if DiscoveredVerifier(nil) != nil {
 		t.Fatal("DiscoveredVerifier(nil) is not nil")

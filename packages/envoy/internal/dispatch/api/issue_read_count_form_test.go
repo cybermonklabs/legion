@@ -16,8 +16,10 @@ import (
 // count of the edges the reader's projects do not hide (refs' backlinkTarget.grouped). An open
 // ask's count is the same statement over asks, which names 'ask' there instead.
 func issueCountStatement(statement string) bool {
-	const count, notHidden = "select to_id, count(*)::int from (", "select to_id, (count(*) filter (where not hidden))::int from ("
-	return (strings.HasPrefix(statement, count) || strings.HasPrefix(statement, notHidden)) &&
+	const count = "select to_id, count(*)::int from ("
+	const filtered = "with edges as materialized ("
+	return (strings.HasPrefix(statement, count) || (strings.HasPrefix(statement, filtered) &&
+		strings.Contains(statement, "select edge.to_id, sum(edge.n)::int from edges edge"))) &&
 		strings.Contains(statement, "where r.to_kind = 'issue' and r.to_id")
 }
 

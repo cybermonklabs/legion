@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,9 +20,25 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type holdDecisionClock struct{ *clocktest.Fake }
+
+func (c holdDecisionClock) WithDeadline(parent context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	ctx, cancel := c.Fake.WithDeadline(parent, at)
+	return holdDecisionContext{Context: ctx, at: at}, cancel
+}
+
+type holdDecisionContext struct {
+	context.Context
+	at time.Time
+}
+
+func (c holdDecisionContext) Deadline() (time.Time, bool) { return c.at, true }
 
 // When Dispatch hangs, the hold gate must leave enough of the replica's one-second decision
 // budget to read the broker's stored answer. The session kept as not held must be admitted and
@@ -35,9 +50,9 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	served, held := newSession(t, "ses_kept_served", 15*time.Minute), newSession(t, "ses_kept_held", 15*time.Minute)
 	served.answer.Person, held.answer.Person = "ada@example.com", "bob@example.com"
 
-	// The broker keeps an answer for each person from a Dispatch that answered them: ada not held,
-	// bob held, each read back from person_standing as hold's own budget test reads it.
-	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	now := time.Now()
+	fake := clocktest.New(now)
+	asOf := now.UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	ctx := testwait.Context(t)
 	for person, isHeld := range map[string]bool{served.answer.Person: false, held.answer.Person: true} {
 		answering := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -59,9 +74,9 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	}
 
 	release := make(chan struct{})
-	var asks atomic.Int64
+	asks := make(chan struct{}, 2)
 	hanging := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		asks.Add(1)
+		asks <- struct{}{}
 		select {
 		case <-r.Context().Done():
 		case <-release:
@@ -69,12 +84,8 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	}))
 	t.Cleanup(hanging.Close)
 	t.Cleanup(func() { close(release) })
-	gate := hold.New(hold.Config{Access: keptBy(st, hanging.URL)})
+	gate := hold.New(hold.Config{Access: keptBy(st, hanging.URL), Clock: fake})
 	base := introspector(served, held)
-	// introspect is base with the gate's verdict mapped onto it by oauth.HoldAnswer, the mapping
-	// oauth.Provider's withHold makes: withHold itself is reached only through Provider.Introspect
-	// for a token the broker's own exchange stored, and the sessions here are this package's test
-	// sessions (introspector), which no broker store holds.
 	introspect := func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 		answer, err := base(ctx, token)
 		if err != nil {
@@ -85,15 +96,26 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
-	startTuned(t, url, keys, Deps{Introspect: introspect}, Decide, replicaBudget(time.Second))
+	registry := metrics.New()
+	service := startTuned(t, url, keys, Deps{Clock: holdDecisionClock{fake}, Introspect: introspect, Metrics: NewMetrics(registry)},
+		Decide, replicaBudget(time.Second))
+	t.Cleanup(func() { fake.Advance(time.Second) })
 
 	servedResult := connectSessionInBackground(t, url, served)
 	heldResult := connectSessionInBackground(t, url, held)
+	for range 2 {
+		testwait.Receive(t, "Dispatch to receive the decision's hold query", asks)
+	}
+	const askBudget = 500 * time.Millisecond
+	require.Equal(t, 2, armedAt(fake, now.Add(askBudget)), "both Dispatch asks must stop with decision time left")
+	fake.Advance(askBudget)
 	servedErr := testwait.Receive(t, "the connect result for the session kept as not held", servedResult)
 	heldErr := testwait.Receive(t, "the connect result for the session kept as held", heldResult)
 	require.NoError(t, servedErr, "the hub refused a session whose person the broker keeps as not held, while Dispatch hangs")
 	require.ErrorIs(t, heldErr, nats.ErrAuthorization, "the hub admitted a session whose person the broker keeps as held, while Dispatch hangs")
-	require.EqualValues(t, 2, asks.Load(), "Dispatch did not receive one request per decision")
+	service.Close()
+	require.Equal(t, 1, refusedFor(t, registry, labelMembershipHeld))
+	require.Zero(t, refusedFor(t, registry, labelBudget))
 }
 
 // keptBy is a client of the Dispatch at url that keeps its answers in st, as cmd/cipherd's does,

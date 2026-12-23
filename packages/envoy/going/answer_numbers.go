@@ -18,40 +18,57 @@ import (
 // or of a time such as 07:31 or 07:31Z, and the 23 and the 2026 of "November 23, 2026" are none.
 func answerNumbers(text string) iter.Seq[int64] {
 	return func(yield func(int64) bool) {
-		digit := func(at int) bool { return at < len(text) && '0' <= text[at] && text[at] <= '9' }
-		joined := func(c rune) bool { return c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c) }
 		// The dates' spans, in order, past each of which the numbers found move on.
 		dates := wordDates.FindAllStringIndex(text, -1)
 		for start := 0; start < len(text); {
-			if !digit(start) {
+			if !digitAt(text, start) {
 				start++
 				continue
 			}
-			end := start
-			for digit(end) {
-				end++
-			}
-			// A comma that three digits follow, and no fourth, groups thousands.
-			for end < len(text) && text[end] == ',' && digit(end+1) && digit(end+2) && digit(end+3) && !digit(end+4) {
-				end += 4
-			}
+			end := digitsEnd(text, start)
 			for len(dates) > 0 && dates[0][1] <= start {
 				dates = dates[1:]
 			}
 			before, _ := utf8.DecodeLastRuneInString(text[:start])
 			after, size := utf8.DecodeRuneInString(text[end:])
-			alone := !joined(before) && !strings.ContainsRune("-/.:", before) &&
-				!joined(after) && (!strings.ContainsRune("-.:", after) || !digit(end+size)) &&
+			alone := !joinsDigits(before) && !strings.ContainsRune("-/.:", before) &&
+				!joinsDigits(after) && (!strings.ContainsRune("-.:", after) || !digitAt(text, end+size)) &&
 				(len(dates) == 0 || start < dates[0][0])
 			if alone {
-				number, err := strconv.ParseInt(strings.ReplaceAll(text[start:end], ",", ""), 10, 64)
-				if err == nil && !yield(number) {
+				if number, ok := wholeNumber(text[start:end]); ok && !yield(number) {
 					return
 				}
 			}
 			start = end
 		}
 	}
+}
+
+// digitAt reports whether text holds a digit at at.
+func digitAt(text string, at int) bool { return at < len(text) && '0' <= text[at] && text[at] <= '9' }
+
+// joinsDigits reports whether c joins the digits beside it into a word: a letter, a digit or an
+// underscore.
+func joinsDigits(c rune) bool { return c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c) }
+
+// digitsEnd is the end of the run of digits text writes at start, with its thousands grouped by
+// commas or not: a comma that three digits follow, and no fourth, groups thousands.
+func digitsEnd(text string, start int) int {
+	end := start
+	for digitAt(text, end) {
+		end++
+	}
+	for end < len(text) && text[end] == ',' && digitAt(text, end+1) && digitAt(text, end+2) && digitAt(text, end+3) && !digitAt(text, end+4) {
+		end += 4
+	}
+	return end
+}
+
+// wholeNumber is the whole number run writes, a run of digits whose thousands commas may group,
+// and false where it is too long to be one.
+func wholeNumber(run string) (int64, bool) {
+	number, err := strconv.ParseInt(strings.ReplaceAll(run, ",", ""), 10, 64)
+	return number, err == nil
 }
 
 // wordDates are the dates a text writes with a month's name, in full or in its common short form,

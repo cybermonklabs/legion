@@ -63,7 +63,6 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 	flushDispatch := func(t *testing.T, nc *nats.Conn, errs <-chan error) {
 		t.Helper()
 		flush(t, nc)
-		// The client reads a permission error before the flush's PONG, but runs its handler asynchronously.
 		if nc.LastError() != nil {
 			t.Fatalf("Dispatch received an asynchronous error: %v", testwait.Receive(t, "Dispatch's connection error", errs))
 		}
@@ -139,7 +138,6 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 				requireViolation := func(want string) {
 					t.Helper()
 					flush(t, nc)
-					// Fail promptly if the PONG arrived without the expected refusal, then read the callback.
 					require.ErrorContains(t, nc.LastError(), want)
 					require.ErrorContains(t, testwait.Receive(t, want, errs), want)
 				}
@@ -149,8 +147,6 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 				require.NoError(t, err)
 				requireViolation(`Permissions Violation for Subscription to "dispatch.rooms.>"`)
 
-				// The server processed the refused publish before the flush returned. If it
-				// delivered the message anyway, the Dispatch subscriber sees it before this marker.
 				require.NoError(t, a.Publish("dispatch.rooms.doc-1.relay", []byte("marker")))
 				flushDispatch(t, a, aErrs)
 				msg := next(t, rooms)
@@ -163,25 +159,8 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 
 func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	t.Parallel()
-	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)
-	want := map[config.NATSServiceKind]bool{
-		config.NATSDispatch:          true,
-		config.NATSListener:          false,
-		config.NATSWebhookListener:   false,
-		config.NATSDaemon:            false,
-		config.NATSMeasure:           false,
-		config.NATSJSRead:            false,
-		config.NATSProofFrontier:     false,
-		config.NATSStepDown:          false,
-		config.NATSOSSVFind:          false,
-		config.NATSOSSVFindConsumers: false,
-		config.NATSTopology:          false,
-		config.NATSConsumerAge:       false,
-		config.NATSOperator:          false,
-		config.NATSProbe:             false,
-		config.NATSEdgeListener:      false,
-	}
+	kinds := config.NATSServiceKinds()
+	require.Contains(t, kinds, config.NATSDispatch)
 	reaches := func(entry string) bool {
 		fields := strings.Fields(entry)
 		return len(fields) > 0 && natsserver.SubjectsCollide(fields[0], "dispatch.rooms.>")
@@ -193,12 +172,9 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	}
 	for _, kind := range kinds {
 		t.Run(string(kind), func(t *testing.T) {
-			allowed, known := want[kind]
-			require.True(t, known, "no room-subject expectation for kind %q", kind)
-			grants := admittedServiceGrants(kind, phases)
-			if allowed {
-				require.NotEmpty(t, grants, "%s has no admitted grant", kind)
-			}
+			allowed := kind == config.NATSDispatch
+			grants := admittedServiceGrants(kind, operatorPhases)
+			require.NotEmpty(t, grants, "%s has no admitted grant", kind)
 			for _, grant := range grants {
 				check(t, grant, allowed)
 			}

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -16,16 +15,11 @@ import (
 // /api/v2/artifacts/{id}/asks, and the read of one ask, GET /api/v2/asks/{id} - and each read that
 // holds its rows or counts to its caller's projects beside them - both issue references reads and
 // GET /api/v2/issues/{key} with both members that count backlinks - looks its caller up once a
-// request: the route resolves the caller at its gate and reads the rows as that caller
-// (completeAsksV2, requestWithViewer), rather than resolve it a second time for the rows or for the
-// projects their backlinks are counted for (readerViewing). Those projects are read once a request,
-// a known statement each read requires once and counts apart (withoutViewerResolve). The caller signs in
-// with a session cookie, as a person at the dashboard does, and its identity reads the session on
-// the pool the counter traces (shotSignIn), so each lookup is one of the request's own statements;
-// the round-trip tests of the issue read resolve their caller on the untraced pool instead
-// (tracedIssueReadOptions). A lookup is the statement that holds actorReadText. The document and
-// the ask are named by their whole ids, which the prefix layer resolves no caller for
-// (resolveIDPrefixes).
+// request (resolveCaller, completeAsksV2). The viewer is also resolved once, inside the
+// repeatable-read transaction for the cross-project list and at the gate for the other reads.
+// The browser sign-in reads the session on the pool the counter traces (shotSignIn). The
+// round-trip tests of the issue read resolve their caller on the untraced pool instead
+// (tracedIssueReadOptions). A lookup is the statement that holds actorReadText.
 func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -57,13 +51,18 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 	for _, read := range []struct {
 		route, target string
 		// total is how many asks the read lists, id the ask it reads, and which says what they are.
-		total int
-		id    string
-		which string
+		total    int
+		id       string
+		which    string
+		document string
 		// holds are words the answer of a read that answers no ask holds.
 		holds []string
 	}{
 		{route: "GET /api/v2/asks", target: "/api/v2/asks", total: 2, which: "both open asks, the issue's and the document's"},
+		{route: "GET /api/v2/asks?source=artifact:<id>", target: "/api/v2/asks?source=artifact:" + document.ID,
+			document: document.ID, which: "the document's map, which has no question blocks"},
+		{route: "GET /api/v2/asks?source=artifact:<prefix>", target: "/api/v2/asks?source=artifact:" + document.ID[:13],
+			document: document.ID, which: "the same empty question map, named by a prefix"},
 		{route: "GET /api/v2/issues/{key}/asks", target: "/api/v2/issues/" + issue.Key + "/asks", total: 1, which: "the ask opened on " + issue.Key},
 		{route: "GET /api/v2/artifacts/{id}/asks", target: "/api/v2/artifacts/" + document.ID + "/asks", total: 1, which: "the ask opened on the document"},
 		{route: "GET /api/v2/asks/{id}", target: "/api/v2/asks/" + ask, id: ask, which: "the ask opened on " + issue.Key},
@@ -82,6 +81,16 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: status=%d body=%s", read.route, response.Code, response.Body.String())
 			}
+			path, _, _ := strings.Cut(read.target, "?")
+			if path == "/api/v2/asks" {
+				begin := slices.IndexFunc(trips, func(sql string) bool {
+					return strings.HasPrefix(sql, "begin isolation level repeatable read read only")
+				})
+				viewer := slices.IndexFunc(trips, isViewerResolve)
+				if begin < 0 || viewer <= begin {
+					t.Errorf("%s did not resolve its viewer in its read snapshot:\n%s", read.route, strings.Join(roundTripLines(trips), "\n"))
+				}
+			}
 			trips = withoutViewerResolve(t, trips)
 			for _, held := range read.holds {
 				if !strings.Contains(response.Body.String(), held) {
@@ -90,12 +99,13 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 			}
 			if read.holds == nil {
 				answer := decodeBody[struct {
-					Total int    `json:"total"`
-					ID    string `json:"id"`
+					Total    int    `json:"total"`
+					ID       string `json:"id"`
+					Document string `json:"document"`
 				}](t, response)
-				if answer.Total != read.total || answer.ID != read.id {
-					t.Fatalf("%s answered total %d and id %q, want %d and %q, %s: %s",
-						read.route, answer.Total, answer.ID, read.total, read.id, read.which, response.Body.String())
+				if answer.Total != read.total || answer.ID != read.id || answer.Document != read.document {
+					t.Fatalf("%s answered total %d, id %q and document %q, want %d, %q and %q, %s: %s",
+						read.route, answer.Total, answer.ID, answer.Document, read.total, read.id, read.document, read.which, response.Body.String())
 				}
 			}
 			// A batch is one round trip of the statements it holds (roundTrips), so the
@@ -115,24 +125,4 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 			}
 		})
 	}
-}
-
-// withoutViewerResolve is statements without the one statement that reads what the caller sees
-// (access.Resolve, which sends access.VisibleProjectsSQL as the whole of one statement), which it
-// requires among them exactly once: the read of the caller's projects that the issue read's
-// backlink counts are held to (readerViewing, countReads), made once for the request. A request
-// that sent none, or a second, fails here, so the read is counted as one known statement and
-// never dropped unseen.
-func withoutViewerResolve(t *testing.T, statements []string) []string {
-	t.Helper()
-	resolves := 0
-	for _, statement := range statements {
-		if statement == access.VisibleProjectsSQL {
-			resolves++
-		}
-	}
-	if resolves != 1 {
-		t.Fatalf("the request read its caller's projects %d times, want once:\n%s", resolves, strings.Join(roundTripLines(statements), "\n"))
-	}
-	return slices.DeleteFunc(slices.Clone(statements), func(statement string) bool { return statement == access.VisibleProjectsSQL })
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"net/http/httptest"
 	"strconv"
@@ -70,7 +71,7 @@ func TestSlackHandler(t *testing.T) {
 		publishErr    error
 		wantStatus    int
 		wantPublished int
-		wantBody      string // if non-empty, response body must contain this
+		wantBody      string
 	}{
 		{
 			name:       "non-POST returns 200",
@@ -148,7 +149,7 @@ func TestSlackHandler(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			pub := &mockPublisher{err: tc.publishErr}
-			handler := SlackHandler(tc.secret, pub, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := SlackHandler(tc.secret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 
 			body := []byte(tc.body)
 			req := httptest.NewRequest(tc.method, "/webhook/slack", strings.NewReader(tc.body))

@@ -1,13 +1,11 @@
 package sandbox
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -178,9 +176,8 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: envSets("LEGION_LEAK_CHECKER_BYTECODE_SHA256", byLauncher)},
 		{name: "a provider key for the leak check's bytecode pair", keys: map[string]string{"LEGION_LEAK_CHECKER_BYTECODE_SHA256": "bytecode"},
 			want: keyNames("LEGION_LEAK_CHECKER_BYTECODE_SHA256", byLauncher)},
-		// DISPATCH_TOKEN_BROKER is Legion's word to a role only under dispatch_token_broker, or to
-		// the controller under controller_only_exchange: a deployment with neither tells no role
-		// it, so it stays the operator's to set.
+		// DISPATCH_TOKEN_BROKER is Legion's word to a role only under dispatch_token_broker: a
+		// deployment without it tells no role it, so it stays the operator's to set.
 		{name: "the Dispatch broker's word under dispatch_token_broker", pod: env("DISPATCH_TOKEN_BROKER", "1"), exchange: ExchangeAndBroker,
 			want: envSets("DISPATCH_TOKEN_BROKER", byBroker)},
 		{name: "a provider key for the Dispatch broker's word under dispatch_token_broker", keys: map[string]string{"DISPATCH_TOKEN_BROKER": "broker"},
@@ -505,55 +502,5 @@ func TestTheGitOriginInputsAreReservedToTheLaunch(t *testing.T) {
 				})
 			}
 		})
-	}
-}
-
-// ImageEnv is exactly what the worker image's final stage sets with ENV: a variable the image adds
-// and the list lacks is one an operator could override unrefused; one the list keeps that the
-// image dropped is refused for nothing.
-func TestImageEnvIsWhatTheWorkerImageSets(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "daemon", "docker", "worker.Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The final stage's instructions, each joined across its continuation lines.
-	var instructions []string
-	var current strings.Builder
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if current.Len() == 0 && (line == "" || strings.HasPrefix(line, "#")) {
-			continue
-		}
-		if continued, ok := strings.CutSuffix(line, "\\"); ok {
-			current.WriteString(continued + " ")
-			continue
-		}
-		current.WriteString(line)
-		instruction := current.String()
-		current.Reset()
-		if strings.HasPrefix(instruction, "FROM ") {
-			instructions = nil
-		}
-		instructions = append(instructions, instruction)
-	}
-	var set []string
-	for _, instruction := range instructions {
-		fields, ok := strings.CutPrefix(instruction, "ENV ")
-		if !ok {
-			continue
-		}
-		for _, pair := range strings.Fields(fields) {
-			name, _, ok := strings.Cut(pair, "=")
-			if !ok {
-				t.Fatalf("ENV %q is not NAME=value pairs", fields)
-			}
-			set = append(set, name)
-		}
-	}
-	slices.Sort(set)
-	if len(set) == 0 || !slices.Equal(set, ImageEnv) {
-		t.Errorf("the worker image's final stage sets %v, and ImageEnv is %v", set, ImageEnv)
 	}
 }

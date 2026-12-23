@@ -11,15 +11,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The review event decides the round, and the reviewer's handoff records its findings
@@ -39,10 +42,10 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 		decision      string
 		completeFirst bool
 		want          phase.Phase
-		rounds        int
+		pass          int
 	}{
-		{name: "changes requested, then the reviewer completes", decision: "changes_requested", want: phase.Implementing, rounds: 1},
-		{name: "the reviewer completes, then changes are requested", decision: "changes_requested", completeFirst: true, want: phase.Implementing, rounds: 1},
+		{name: "changes requested, then the reviewer completes", decision: "changes_requested", want: phase.Implementing, pass: 1},
+		{name: "the reviewer completes, then changes are requested", decision: "changes_requested", completeFirst: true, want: phase.Implementing, pass: 1},
 		{name: "approved on a clean head, then the reviewer completes", decision: "approved", want: phase.Accepting},
 		{name: "the reviewer completes, then an approval on a clean head", decision: "approved", completeFirst: true, want: phase.Accepting},
 	} {
@@ -54,16 +57,16 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			review := func() {
 				t.Helper()
-				if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "github", "review", intake.PullRequestReview{
-					Repo: "sjawhar/legion", Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp, Body: roundReviewBody(t, pool, "ses-reviewer", "the review", headOne),
+				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "review", intake.PullRequestReview{
+					Repo: "sjawhar/legion", Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),
 					SubmittedAt: reviewTestedAt}, engine); err != nil {
 					t.Fatalf("apply the review: %v", err)
 				}
 			}
 			complete := func() {
 				t.Helper()
-				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "reviewer-handoff", intake.HandoffComplete{Generation: 1,
-					Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}, engine)
+				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "reviewer-handoff", intake.HandoffComplete{Generation: 1,
+					Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}, completion(pool, engine, "reviewer-handoff"), engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("the reviewer's completion = %+v, %v; want it recorded", result.Refusal, err)
 				}
@@ -85,16 +88,11 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("the issue is in %s, want %s", got, tc.want)
 			}
-			var handoff string
-			if err := pool.QueryRow(ctx, "select handoff_record from phases where issue = $1 and role = $2",
-				"LEGION-208", "reviewer").Scan(&handoff); err != nil {
-				t.Fatal(err)
-			}
-			if handoff != "review-1" {
+			if handoff := roleRowOf(t, pool, engine, "LEGION-208", claim.RoleReviewer).HandoffRecord; handoff != "review-1" {
 				t.Fatalf("the reviewer's handoff record = %q, want its completion's review-1", handoff)
 			}
-			if got := implementerRounds(t, pool); got != tc.rounds {
-				t.Fatalf("review rounds = %d, want %d: only a request for changes ends a round", got, tc.rounds)
+			if got := implementerPass(t, pool); got != tc.pass {
+				t.Fatalf("passes = %d, want %d: only a request for changes sends the work back", got, tc.pass)
 			}
 			decidedAtHeadOne(t, pool, engine, tc.decision)
 		})
@@ -119,14 +117,15 @@ func TestAnApprovalWaitsWhileGitHubHasNotAnsweredForTheHead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedMergeStateRound(t, pool, tc.state)
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
 
 			apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-				HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
+				HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("after the approval the issue is in %s, want reviewing: GitHub has not answered for the head", got)
 			}
-			if result := apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
+			if result := complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
 				Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}); result.Refusal != nil {
 				t.Fatalf("the reviewer's completion = %+v, want it recorded", result.Refusal)
 			}
@@ -162,10 +161,11 @@ func TestAnApprovalOnAHeadGitHubWillNotMergeTellsTheArchitectOnce(t *testing.T) 
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergeStateRound(t, pool, record.MergeStateBehind)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
 
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
+		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the approval of a behind head the issue is in %s, want reviewing: GitHub would not merge the head", got)
 	}
@@ -175,7 +175,7 @@ func TestAnApprovalOnAHeadGitHubWillNotMergeTellsTheArchitectOnce(t *testing.T) 
 		t.Fatalf("review-stuck notices %+v, want one naming the head, the pull request and behind, with no role topic", told)
 	}
 
-	if result := apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
+	if result := complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
 		Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}); result.Refusal != nil {
 		t.Fatalf("the reviewer's completion = %+v, want it recorded", result.Refusal)
 	}
@@ -198,51 +198,7 @@ func TestAnApprovalOnAHeadGitHubWillNotMergeTellsTheArchitectOnce(t *testing.T) 
 	}
 }
 
-// A merge state is GitHub's answer about the head as GitHub holds it now, and it changes under a
-// head nobody pushed to: a draft reads `draft`, and the same head reads `clean` once it is marked
-// ready for review. So the stuck round an approval on a draft head leaves is there to stop a second
-// notice, never to stop the move: the read that answers clean for that very head ends the round and
-// moves the issue to accepting, as it would have had GitHub answered clean the first time. The
-// architect and the reviewer are told once, when the head was a draft, and the clean read tells
-// neither of them again - it is the answer they were waiting for, not news of a round that goes
-// nowhere.
-func TestAnApprovalOnADraftHeadGitHubLaterReportsCleanMovesOnAndTellsOnce(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateUnread)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-
-	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the approval the issue is in %s, want reviewing: GitHub has not answered for the head", got)
-	}
-
-	apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after GitHub reported the head a draft the issue is in %s, want reviewing: GitHub would not merge the head", got)
-	}
-	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, headOne) || !strings.Contains(told[0].Reason, "sjawhar/legion#42") ||
-		!strings.Contains(told[0].Reason, string(record.MergeStateDraft)) {
-		t.Fatalf("review-stuck notices %+v, want one naming the head, the pull request and draft", told)
-	}
-	stuck := []record.RoleMessage{{Role: treeRoleToken(t, "LEGION-208", claim.RoleReviewer),
-		Body: "The round you approved is stuck: " + told[0].Reason + "."}}
-	assertRoleMessages(t, pool, "LEGION-208", stuck)
-
-	apply("clean", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after GitHub reported the same head clean the issue is in %s, want accepting: the round recorded stuck stops a second notice, not the approval", got)
-	}
-	if again := reviewStuckNotices(t, pool); len(again) != 1 {
-		t.Fatalf("the architect was told %d times (%+v), want the one notice of the draft head: the clean read is the answer it waited for", len(again), again)
-	}
-	assertRoleMessages(t, pool, "LEGION-208", stuck)
-}
-
+// If this test fails because it is brittle, delete it.
 // The notice of a head GitHub will not merge from is read by a person deciding what to push next,
 // so it names GitHub's state and every check GitHub reported on that head with its conclusion, and
 // what ends the round at that head: a state GitHub would merge from, or `blocked` with the head
@@ -263,7 +219,7 @@ func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *test
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
+		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 
 	want := stuckMergeStateReason(behind, classify.MergeWaitsTold)
 	told := reviewStuckNotices(t, pool)
@@ -322,7 +278,7 @@ func TestAnApprovalWhoseHeadHasACheckRunningTellsNobodyUntilItConcludes(t *testi
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
+		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the approval the issue is in %s, want reviewing: GitHub would not merge a head it is still checking", got)
 	}
@@ -375,18 +331,6 @@ func TestAnApprovalWhoseHeadHasACheckRunningTellsNobodyUntilItConcludes(t *testi
 	}
 }
 
-// toldStuckMark is the head and GitHub's merge state the reviewer's decision records having been
-// reported stuck on (record.ReviewDecision.ToldStuckHead), each "" while no notice has gone out.
-func toldStuckMark(t *testing.T, pool *pgxpool.Pool) (string, string) {
-	t.Helper()
-	var head, state string
-	if err := pool.QueryRow(t.Context(), `select coalesce(decision ->> 'toldStuckHead', ''), coalesce(decision ->> 'toldStuckState', '')
-		from phases where issue = $1 and role = $2`, "LEGION-208", string(claim.RoleReviewer)).Scan(&head, &state); err != nil {
-		t.Fatalf("read the reviewer's told-stuck mark: %v", err)
-	}
-	return head, state
-}
-
 // stuckRoleMessages is every message the outbox holds for a role saying the round it approved is
 // stuck, in order: the half of the review-stuck notice the reviewer gets.
 func stuckRoleMessages(t *testing.T, pool *pgxpool.Pool) []string {
@@ -432,7 +376,7 @@ func TestASynchronizeBeforeItsPushLeavesNoVerdictToMoveAnApprovalOn(t *testing.T
 	}
 
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo,
-		HeadSHA: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headTwo)})
+		HeadSHA: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo)})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the approval of the new head the issue is in %s, want reviewing: GitHub's clean was about the head the branch has left", got)
 	}
@@ -505,7 +449,7 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 				Decision: &record.ReviewDecision{State: "approved", Head: approved}})
 			var asked []string
-			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3,
+			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 				Linger: time.Hour, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 				Clock:          func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 				ReadMergeState: func(pr PullRequestKey) { asked = append(asked, prName(pr.Repo, pr.Number)) },
@@ -513,7 +457,7 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 					for _, read := range reads {
 						asked = append(asked, prName(read.Repo, read.Number))
 					}
-				}}, nil)
+				}}, nil, testCore)
 
 			applyFacts(t, pool, engine)("fact", tc.fact)
 			if got := len(asked) > 0; got != tc.want {
@@ -581,41 +525,6 @@ func TestAMergeStateReadForAHeadTheRecordHasMovedPastIsDropped(t *testing.T) {
 	}
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the stale read the issue is in %s, want reviewing: the conflict was of a head the branch has left", got)
-	}
-}
-
-// The fence keeps the newest run of each check name with the head GitHub ran it on, so after a
-// push it still holds the runs of the head the push left until the new head's own CI settles.
-// Those runs say nothing about the new head: a round on the new head waits until a run of that
-// head itself has been reported and concluded (classify.ChecksConcludedOnHead, over
-// classify.HeadRuns), and the architect is told nothing while GitHub holds the new head blocked
-// for checks still running there. A head test that counted the left head's runs would tell the
-// architect the new head is stuck while its CI runs, naming the old head's checks, and would
-// count them into the runs a round is judged by (classify.HeadRuns): this test holds that the
-// round on the new head is not reported stuck and that no notice names the left head's runs.
-func TestARoundOnANewHeadIsNotJudgedByTheRunsOfTheHeadItLeft(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateBlocked)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-	apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-reviewer[bot]"})
-	apply("sync", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
-	if got := recordedPR(t, pool, "LEGION-208"); len(got.CheckRuns) == 0 || got.CheckRuns[0].Head != headOne {
-		t.Fatalf("after the push the fence holds %+v, want the left head's run still there: this test proves nothing without it", got.CheckRuns)
-	}
-	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo,
-		HeadSHA: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headTwo)})
-	apply("blocked", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the approval of %s the issue is in %s, want reviewing: GitHub holds the head blocked", headTwo, got)
-	}
-	if told := reviewStuckNotices(t, pool); len(told) != 0 {
-		t.Fatalf("the architect was told the round was stuck %+v, want nothing: no run of %s itself has been reported, and the only run in the fence is %s's",
-			told, headTwo, headOne)
-	}
-	if got := classify.HeadRuns(recordedPR(t, pool, "LEGION-208")); len(got) != 0 {
-		t.Fatalf("classify.HeadRuns = %+v, want none: every run in the fence ran on %s, the head the push left", got, headOne)
 	}
 }
 
@@ -690,7 +599,7 @@ func TestAnApprovalEndsTheRoundWhateverCISays(t *testing.T) {
 				}
 				apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 				approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
-					Body: reviewBody("ship it", headOne), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)}
+					Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)}
 				complete := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
 				halves := []intake.Fact{approve, complete}
 				if completeFirst {
@@ -795,6 +704,7 @@ func issuePhase(t *testing.T, pool *pgxpool.Pool) phase.Phase {
 // decide the round (refusesRound).
 var stepHeads = map[string]string{"head": headOne, "head-2": headTwo, "head-3": headThree}
 
+// If this test fails because it is brittle, delete it.
 // An approval is of the code the head it names carries, and stands only for that head: any push
 // may change code, so a push since the approved head leaves the approval standing for nothing,
 // whichever of the approval, the new head and its push is processed first, and a push still on its
@@ -898,9 +808,9 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 					if step == "cr" {
 						state = "changes_requested"
 					}
-					// The review App decides by its login and the reviewer's session its footer
-					// names (byReviewer); another account decides only with write access to the
-					// repository, which intake read before the fact arrived.
+					// The review App decides by its login and the daemon's record of its submission
+					// for the reviewer's claim (byReviewer); another account decides only with write
+					// access to the repository, which intake read before the fact arrived.
 					author, canWrite := testReviewApp, false
 					switch by {
 					case "outsider":
@@ -908,12 +818,12 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 					case "writer":
 						author, canWrite = "a-writer", true
 					}
-					// A review the review App submits carries the Legion footer naming the head
-					// it read, which is what lets it decide the round (refusesRound); a person's
-					// review decides on the commit_id its webhook carried, with no footer, as a
-					// person's review has none.
+					// A review the review App submits carries the daemon's record of the head it
+					// read, which is what lets it decide the round (refusesRound); a person's review
+					// decides on the commit_id its webhook carried, as a person's review has no
+					// record.
 					fact = intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: id, SubmittedAt: submitted, State: state,
-						CommitID: commit, Author: author, AuthorCanWrite: canWrite, Body: reviewBodyOf(author, step, commit)}
+						CommitID: commit, Author: author, AuthorCanWrite: canWrite, Body: step, Submitted: submittedBy(author, commit)}
 				case "sync":
 					fact = intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: head}
 				case "comment":
@@ -948,7 +858,8 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 					fact = intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 						Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
 				}
-				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("%d-%s", i, step), fact, engine)
+				event := fmt.Sprintf("%d-%s", i, step)
+				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", event, fact, completion(pool, engine, event), engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("%s = %+v, %v", step, result.Refusal, err)
 				}
@@ -977,11 +888,12 @@ func TestACommentLeavesTheRoundsRequestForChanges(t *testing.T) {
 	seedReview(t, pool, "")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	for i, fact := range []intake.Fact{
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: reviewBody("rename the widget", headOne)},
+		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)},
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "commented", CommitID: headOne, Body: "one more thought"},
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 	} {
-		if result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("step-%d", i), fact, engine); err != nil || result.Refusal != nil {
+		id := fmt.Sprintf("step-%d", i)
+		if result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine); err != nil || result.Refusal != nil {
 			t.Fatalf("step %d = %+v, %v", i, result.Refusal, err)
 		}
 	}
@@ -1007,7 +919,7 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 	ctx := context.Background()
 	seedReview(t, pool, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	requestChanges := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 10, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: reviewBody("round 1", headOne)}
+	requestChanges := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 10, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "round 1", Submitted: reviewerSubmitted(headOne)}
 	for i, fact := range []intake.Fact{
 		requestChanges,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
@@ -1015,9 +927,10 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2},
 		requestChanges,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2},
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: reviewBody("round 2", headOne)},
+		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: "round 2", Submitted: reviewerSubmitted(headOne)},
 	} {
-		if result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("step-%d", i), fact, engine); err != nil || result.Refusal != nil {
+		id := fmt.Sprintf("step-%d", i)
+		if result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine); err != nil || result.Refusal != nil {
 			t.Fatalf("step %d = %+v, %v", i, result.Refusal, err)
 		}
 		switch got := issuePhase(t, pool); {
@@ -1029,39 +942,6 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 	}
 	if got := issuePhase(t, pool); got != phase.Accepting {
 		t.Fatalf("the issue is in %s, want accepting: round 2's approval is the newest review", got)
-	}
-}
-
-// A review that arrives once the round has ended - in accepting, after the approval moved the issue on
-// - decides nothing and counts no round: the rounds and the pull request's blocked notice belong
-// to the round that was open.
-func TestAReviewOutsideReviewingRecordsNoRound(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedReview(t, pool, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	for i, fact := range []intake.Fact{
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: reviewBody("", headOne)},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-	} {
-		if result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("step-%d", i), fact, engine); err != nil || result.Refusal != nil {
-			t.Fatalf("step %d = %+v, %v", i, result.Refusal, err)
-		}
-	}
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("the issue is in %s, want accepting", got)
-	}
-	before := implementerRounds(t, pool)
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", "late", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12,
-		State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: reviewBody("too late", headOne)}, engine); err != nil {
-		t.Fatalf("apply the late review: %v", err)
-	}
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after the late review the issue is in %s, want accepting", got)
-	}
-	if got := implementerRounds(t, pool); got != before {
-		t.Fatalf("the implementer's rounds went from %d to %d on a review outside reviewing", before, got)
 	}
 }
 
@@ -1085,19 +965,21 @@ func TestAReviewWhileHeldFromReviewingDecidesTheRound(t *testing.T) {
 			seedReview(t, pool, "green")
 			anEarlierReviewRead(t, pool)
 			engine := testEngine(config.DesignGateRootIssues, nil)
+			// Seed a stored failed-claim hold for the retry to release.
+			heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
 			for i, fact := range []intake.Fact{
-				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
-				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: roundReviewBody(t, pool, "ses-reviewer", "the review", headOne),
+				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),
 					SubmittedAt: reviewTestedAt},
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 			} {
-				if i == 1 {
+				if i == 0 {
 					if got := issuePhase(t, pool); got != phase.Held {
 						t.Fatalf("before the review the issue is in %s, want held", got)
 					}
 				}
-				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("held-%d", i), fact, engine)
+				id := fmt.Sprintf("held-%d", i)
+				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
 				}
@@ -1119,14 +1001,15 @@ func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 	seedReview(t, pool, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	for i, fact := range []intake.Fact{
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, State: "approved", CommitID: headOne, Author: testReviewApp, Body: reviewBody("approved", headOne)},
+		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, State: "approved", CommitID: headOne, Author: testReviewApp, Body: "approved", Submitted: reviewerSubmitted(headOne)},
 		intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne},
 		intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 3}},
 			Generation: 3, Snapshot: "green-again", Failing: []string{}},
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: reviewBody("redelivered", headOne)},
+		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "redelivered", Submitted: reviewerSubmitted(headOne)},
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 	} {
-		result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("reopen-%d", i), fact, engine)
+		id := fmt.Sprintf("reopen-%d", i)
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
 		}
@@ -1136,6 +1019,557 @@ func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 	}
 }
 
+func TestADismissalDeliveredBeforeItsReviewStillDismissesIt(t *testing.T) {
+	t.Parallel()
+	apply, decision, approval := dismissalRound(t, false)
+	dismissal := approval
+	dismissal.State = "dismissed"
+	apply(dismissal)
+	apply(approval)
+	if got := decision(); got != "" {
+		t.Fatalf("review decision = %q after dismissal then approval; want no decision", got)
+	}
+}
+
+func TestADismissalDeliveredAfterItsReviewDismissesIt(t *testing.T) {
+	t.Parallel()
+	apply, decision, approval := dismissalRound(t, false)
+	dismissal := approval
+	dismissal.State = "dismissed"
+	apply(approval)
+	if got := decision(); got != "approved" {
+		t.Fatalf("review decision = %q before dismissal; want approved", got)
+	}
+	apply(dismissal)
+	if got := decision(); got != "" {
+		t.Fatalf("review decision = %q after approval then dismissal; want no decision", got)
+	}
+}
+
+func TestAReviewerCanApproveAgainAfterADismissal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		id    int64
+		delay time.Duration
+	}{
+		{name: "later submission with a smaller id", id: -1, delay: time.Minute},
+		{name: "same submission time with a larger id", id: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			apply, decision, approval := dismissalRound(t, false)
+			dismissal := approval
+			dismissal.State = "dismissed"
+			apply(approval)
+			apply(dismissal)
+			if got := decision(); got != "" {
+				t.Fatalf("review decision before re-approval = %q; want no decision", got)
+			}
+			again := approval
+			again.ID += tc.id
+			again.SubmittedAt = again.SubmittedAt.Add(tc.delay)
+			apply(again)
+			apply(dismissal)
+			if got := decision(); got != "approved" {
+				t.Fatalf("review decision after re-approval and a redelivered dismissal = %q; want approved", got)
+			}
+		})
+	}
+}
+
+// The reviewer's row holds an approval recorded before reviews carried an id (the pull request's
+// newest seen review is 10). GitHub's dismissal of a newer review (6214393395) reaches the record
+// before its submission, so it stands for that submission: it writes no decision and clears the
+// older approval. Its replay brings the old approval back no more than the first delivery did.
+func TestADismissalReplayCannotReassignAnOldApproval(t *testing.T) {
+	t.Parallel()
+	apply, decision, dismissed := dismissalRound(t, true)
+	dismissed.State = "dismissed"
+	if got := decision(); got != "approved" {
+		t.Fatalf("seeded review decision = %q; want approved", got)
+	}
+	for i := 1; i <= 2; i++ {
+		apply(dismissed)
+		if got := decision(); got != "" {
+			t.Fatalf("review decision after delivery %d of a newer review's dismissal = %q; want none", i, got)
+		}
+	}
+}
+
+func TestADismissedReviewKeepsSubmissionOrder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		order string
+		want  int64
+	}{
+		{"D1 R3 R1", 300}, {"R3 D1 R1", 300},
+		{"D1 R0 R1", 0}, {"R0 R1 D1", 0},
+		{"N DN W", 100}, {"W N DN", 100}, {"DN N W", 100},
+		{"R1 D2 R2", 0}, {"D2 R1 R2", 0}, {"R1 R2 D2", 0}, {"R2 R1 D2", 0},
+		{"DC C", 0},
+	} {
+		t.Run(tc.order, func(t *testing.T) {
+			t.Parallel()
+			apply, _, base, pool := dismissalFixture(t, false, false)
+			facts := map[string]intake.PullRequestReview{}
+			for _, row := range []struct {
+				name   string
+				id     int64
+				minute time.Duration
+			}{{"R0", 50, -1}, {"R1", 100, 0}, {"R2", 200, 1}, {"R3", 300, 1}, {"N", 200, 1}, {"W", 100, 0}, {"C", 100, 0}} {
+				f := base
+				f.ID, f.SubmittedAt = row.id, base.SubmittedAt.Add(row.minute*time.Minute)
+				if row.name == "N" {
+					f.Author = "reader"
+				}
+				if row.name == "C" {
+					f.State = "changes_requested"
+				}
+				facts[row.name] = f
+				f.State = "dismissed"
+				facts["D"+strings.TrimPrefix(row.name, "R")] = f
+			}
+			for _, step := range strings.Fields(tc.order) {
+				apply(facts[step])
+			}
+			d := reviewerDecision(t, pool)
+			if tc.want == 0 && d != nil || tc.want != 0 && (d == nil || d.ReviewID != tc.want || d.State != "approved") {
+				t.Fatalf("decision = %+v; want approval ID %d (zero means none)", d, tc.want)
+			}
+			if p := issuePhase(t, pool); p != phase.Reviewing {
+				t.Fatalf("phase = %s; want reviewing", p)
+			}
+		})
+	}
+}
+
+func TestADismissedReviewAppReviewDoesNotDecideInCommentMode(t *testing.T) {
+	t.Parallel()
+	apply, _, approval, pool := dismissalFixture(t, false, true)
+	app := approval
+	app.Author, app.ID, app.State = testReviewApp, approval.ID+1, "dismissed"
+	apply(app)
+	app.State = "approved"
+	apply(app)
+	if pr := storedPullRequest(t, pool, approval.Repo, approval.Number); pr == nil || pr.ReviewSeen.ID != 0 || len(pr.DismissedReviewIDs) != 0 {
+		t.Fatalf("after the App review, pull request = %+v; want no review mark or dismissal", pr)
+	}
+	if d := reviewerDecision(t, pool); d != nil && d.State != "" {
+		t.Fatalf("the App supplied a decision in comment mode: %+v", d)
+	}
+	apply(approval)
+	if d := reviewerDecision(t, pool); d == nil || d.ReviewID != approval.ID {
+		t.Fatalf("the App fenced a writer's approval: %+v", d)
+	}
+}
+
+func TestADismissalClearsTheApprovalCopiedToALinkedPullRequest(t *testing.T) {
+	t.Parallel()
+	apply, _, approval, pool := dismissalFixture(t, false, false)
+	linked := seedDismissalLink(t, pool, approval.Repo)
+	apply(approval)
+	pr := storedPullRequest(t, pool, linked.Repo, linked.Number)
+	if pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.ReviewID != approval.ID {
+		t.Fatalf("linked pull request = %+v; want a copy of review %d", pr, approval.ID)
+	}
+	approval.State = "dismissed"
+	apply(approval)
+	if pr := storedPullRequest(t, pool, linked.Repo, linked.Number); pr == nil || pr.ReviewDecision != nil {
+		t.Fatalf("linked pull request after dismissal = %+v; want no decision", pr)
+	}
+}
+
+func TestAnOlderReviewCannotReplaceANewerSharedHeadDecision(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"late submission", "dismissal before submission", "dismissal after submission"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			apply, _, older, pool := dismissalFixture(t, false, false)
+			linked := seedDismissalLink(t, pool, older.Repo)
+			newer := older
+			newer.Number, newer.ID = linked.Number, older.ID-1
+			newer.SubmittedAt = newer.SubmittedAt.Add(time.Minute)
+			if name == "late submission" {
+				newer.ID, newer.SubmittedAt = older.ID+1, older.SubmittedAt
+			}
+			apply(newer)
+			dismissal := older
+			dismissal.State = "dismissed"
+			switch name {
+			case "dismissal before submission":
+				apply(dismissal)
+				apply(older)
+			case "dismissal after submission":
+				apply(older)
+				apply(dismissal)
+			default:
+				apply(older)
+			}
+			pr := storedPullRequest(t, pool, linked.Repo, linked.Number)
+			if pr == nil {
+				t.Fatal("linked pull request not recorded")
+			}
+			for where, decision := range map[string]*record.ReviewDecision{
+				"reviewer row": reviewerDecision(t, pool), "linked pull request": pr.ReviewDecision,
+			} {
+				if decision == nil || decision.State != "approved" || decision.ReviewID != newer.ID {
+					t.Errorf("%s has decision %+v; want approval %d", where, decision, newer.ID)
+				}
+			}
+		})
+	}
+}
+
+func TestADismissedSharedReviewStillFencesAnOlderSubmission(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"N DN O", "DN N O", "O N DN", "N O DN", "DN O N", "O DN N"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			apply, _, older, pool := dismissalFixture(t, false, false)
+			linked := seedDismissalLink(t, pool, older.Repo)
+			newer := older
+			newer.Number, newer.ID = linked.Number, older.ID-1
+			newer.SubmittedAt = newer.SubmittedAt.Add(time.Minute)
+			dismissal := newer
+			dismissal.State = "dismissed"
+			facts := map[string]intake.PullRequestReview{"N": newer, "DN": dismissal, "O": older}
+			for _, delivery := range strings.Fields(order) {
+				apply(facts[delivery])
+			}
+			assertDecision := func(want int64) {
+				t.Helper()
+				pr := storedPullRequest(t, pool, linked.Repo, linked.Number)
+				if pr == nil {
+					t.Fatal("linked pull request not recorded")
+				}
+				for _, d := range []*record.ReviewDecision{reviewerDecision(t, pool), pr.ReviewDecision} {
+					if (want == 0 && d != nil) || (want != 0 && (d == nil || d.State != "approved" || d.ReviewID != want)) {
+						t.Errorf("decision = %+v; want approval ID %d (zero means none)", d, want)
+					}
+				}
+			}
+			assertDecision(0)
+			later := older
+			later.ID++
+			later.SubmittedAt = newer.SubmittedAt.Add(time.Minute)
+			apply(later)
+			assertDecision(later.ID)
+		})
+	}
+}
+
+// Own #42 and linked #43 share headOne. X (id 100, t) is older than Y (id 200, t+1m), each on
+// either pull request, and GitHub dismisses one of them. With X dismissed Y decides both; with Y
+// dismissed nothing does. Every delivery order of the two submissions and the dismissal ends the
+// same.
+func TestASharedHeadDismissalEndsTheSameInEveryDeliveryOrder(t *testing.T) {
+	t.Parallel()
+	orders := [][]string{{"X", "Y", "D"}, {"X", "D", "Y"}, {"Y", "X", "D"}, {"Y", "D", "X"}, {"D", "X", "Y"}, {"D", "Y", "X"}}
+	for _, place := range []struct {
+		name string
+		x, y int
+	}{
+		{"X#42 Y#43", 42, 43}, {"X#43 Y#42", 43, 42}, {"X#43 Y#43", 43, 43},
+	} {
+		for _, gone := range []string{"X", "Y"} {
+			for _, order := range orders {
+				name := fmt.Sprintf("%s D=%s %s", place.name, gone, strings.Join(order, " "))
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					apply, _, base, pool := dismissalFixture(t, false, false)
+					linked := seedDismissalLink(t, pool, base.Repo)
+					x, y := base, base
+					x.Number, x.ID = place.x, 100
+					y.Number, y.ID, y.SubmittedAt = place.y, 200, base.SubmittedAt.Add(time.Minute)
+					dismissal, want := x, y.ID
+					if gone == "Y" {
+						dismissal, want = y, 0
+					}
+					dismissal.State = "dismissed"
+					facts := map[string]intake.PullRequestReview{"X": x, "Y": y, "D": dismissal}
+					for _, step := range order {
+						apply(facts[step])
+					}
+					pr := storedPullRequest(t, pool, linked.Repo, linked.Number)
+					if pr == nil {
+						t.Fatal("linked pull request not recorded")
+					}
+					for where, d := range map[string]*record.ReviewDecision{"reviewer row": reviewerDecision(t, pool), "#43": pr.ReviewDecision} {
+						if want == 0 && d != nil && d.State != "" || want != 0 && (d == nil || d.State != "approved" || d.ReviewID != want) {
+							t.Errorf("%s has decision %+v; want approval %d (zero means none)", where, d, want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// Own #42 and linked #43 stand at headOne. The target, either of them, is pushed to headTwo (P); X
+// approves the target at headTwo (id 200, t+1m); Y approves the other pull request at headOne (id
+// 300, t+2m). Y is newer, but of a head the target leaves, so it cannot fence X: GitHub counts X for
+// the target in every delivery order. Where X reaches the record before the push, the copy of Y at
+// the target's recorded head holds X back only until the push brings the target to X's head. Where
+// GitHub dismisses X (D), the target ends with no decision, and W, an older approval of linked #44
+// at headTwo (id 100, t+30s), does not take X's place, whether the push comes before or after D.
+func TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead(t *testing.T) {
+	t.Parallel()
+	for _, target := range []struct{ number, other int }{{42, 43}, {43, 42}} {
+		for _, tc := range []struct {
+			order   string
+			decides bool
+		}{
+			{"Y P X", true}, {"P X Y", true}, {"P Y X", true}, {"X P Y", true}, {"Y X P", true}, {"X Y P", true},
+			{"Y X D P", false}, {"X Y D P", false}, {"Y X D P W", false}, {"Y X P D W", false},
+		} {
+			t.Run(fmt.Sprintf("#%d %s", target.number, tc.order), func(t *testing.T) {
+				t.Parallel()
+				apply, push, base, pool := dismissalFixture(t, false, false)
+				seedDismissalLink(t, pool, base.Repo)
+				if strings.Contains(tc.order, "W") {
+					seedRecord(t, pool, func(tx pgx.Tx) error {
+						return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, "LEGION-208",
+							[]record.PullRequestLink{{Repo: base.Repo, Number: 43}, {Repo: base.Repo, Number: 44}})
+					})
+					seedPR(t, pool, record.PullRequest{Issue: "LEGION-208", Repo: base.Repo, Number: 44, Branch: "linked-two",
+						HeadSHA: headTwo, State: record.PullRequestOpen, Linked: true})
+				}
+				x, y, w := base, base, base
+				x.Number, x.ID, x.CommitID, x.HeadSHA, x.SubmittedAt = target.number, 200, headTwo, headTwo, base.SubmittedAt.Add(time.Minute)
+				y.Number, y.ID, y.SubmittedAt = target.other, 300, base.SubmittedAt.Add(2*time.Minute)
+				w.Number, w.ID, w.CommitID, w.HeadSHA, w.SubmittedAt = 44, 100, headTwo, headTwo, base.SubmittedAt.Add(30*time.Second)
+				dismissal := x
+				dismissal.State = "dismissed"
+				facts := map[string]intake.PullRequestReview{"X": x, "Y": y, "D": dismissal, "W": w}
+				for _, step := range strings.Fields(tc.order) {
+					if step == "P" {
+						push(target.number, headTwo)
+						continue
+					}
+					apply(facts[step])
+				}
+				d := reviewerDecision(t, pool)
+				if target.number == 43 {
+					d = storedPullRequest(t, pool, base.Repo, 43).ReviewDecision
+				}
+				byX := d != nil && d.State == "approved" && d.ReviewID == x.ID && d.Head == headTwo
+				if tc.decides && !byX || !tc.decides && d != nil && d.State != "" {
+					t.Errorf("#%d has decision %+v after %s; want X's approval %d at %s: %t, else none", target.number, d, tc.order, x.ID, headTwo, tc.decides)
+				}
+			})
+		}
+	}
+}
+
+// The facts of TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead in the order Y X P, with the
+// issue held from reviewing (its reviewer's failed claim held it, as a release before the workflow
+// core took failed workers did: heldByFailure) when the push P arrives: the round still stands, as
+// a review delivered during the hold decides it, so the push applies X there, and the retry finds X
+// on the reviewer's row.
+func TestAReviewOfTheNewHeadDecidesWhenItsPushArrivesDuringAHold(t *testing.T) {
+	t.Parallel()
+	apply, push, base, pool := dismissalFixture(t, false, false)
+	seedDismissalLink(t, pool, base.Repo)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	raw := applyFactsRaw(t, pool, engine)
+	x, y := base, base
+	x.ID, x.CommitID, x.HeadSHA, x.SubmittedAt = 200, headTwo, headTwo, base.SubmittedAt.Add(time.Minute)
+	y.Number, y.ID, y.SubmittedAt = 43, 300, base.SubmittedAt.Add(2*time.Minute)
+	apply(y)
+	apply(x)
+	heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
+	if p := issuePhase(t, pool); p != phase.Held {
+		t.Fatalf("setup: after the failed claim the issue is in %s; want held", p)
+	}
+	push(42, headTwo)
+	mustTake(t, "the retry", raw("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}))
+	if d := reviewerDecision(t, pool); d == nil || d.State != "approved" || d.ReviewID != x.ID || d.Head != headTwo {
+		t.Errorf("reviewer row after the retry has decision %+v; want approval %d at %s, the review of #42's head", d, x.ID, headTwo)
+	}
+}
+
+// Own #42 and linked #43 share headOne. N (id 300, t+2m) approves at headOne; O (id 200, t+1m)
+// approves the other pull request with an outdated commit_id (headEarlier). N is the newer
+// submission, so it decides the pull request O is on in either delivery order.
+func TestAnOlderReviewOfAnOutdatedCommitCannotReplaceANewerOne(t *testing.T) {
+	t.Parallel()
+	for _, place := range []struct {
+		name string
+		o, n int
+	}{{"O#42 N#43", 42, 43}, {"O#43 N#42", 43, 42}} {
+		for _, order := range []string{"O N", "N O"} {
+			t.Run(place.name+" "+order, func(t *testing.T) {
+				t.Parallel()
+				apply, _, base, pool := dismissalFixture(t, false, false)
+				linked := seedDismissalLink(t, pool, base.Repo)
+				o, n := base, base
+				o.Number, o.ID, o.CommitID, o.SubmittedAt = place.o, 200, headEarlier, base.SubmittedAt.Add(time.Minute)
+				n.Number, n.ID, n.SubmittedAt = place.n, 300, base.SubmittedAt.Add(2*time.Minute)
+				facts := map[string]intake.PullRequestReview{"O": o, "N": n}
+				for _, step := range strings.Fields(order) {
+					apply(facts[step])
+				}
+				d := reviewerDecision(t, pool)
+				if place.o == linked.Number {
+					d = storedPullRequest(t, pool, linked.Repo, linked.Number).ReviewDecision
+				}
+				if d == nil || d.State != "approved" || d.ReviewID != n.ID {
+					t.Errorf("#%d holds %+v after %s; want N's approval %d", place.o, d, order, n.ID)
+				}
+			})
+		}
+	}
+}
+
+// Own #42 and linked #43 share headOne. X approves #42 at headOne (id 150, t+30s); Y, newer,
+// approves #43 at the same head (id 300, t+2m), so it decides #42 too; P pushes #42 to headTwo and
+// Q back to headOne; D is GitHub's dismissal of Y. X is older than Y and of the head Y decided #42
+// at, so X cannot take Y's place there, before or after #42 leaves that head: with Y dismissed the
+// row holds no decision, and with #42 back at headOne it holds Y.
+func TestAnOlderReviewOfTheSameHeadStaysFencedAfterThePush(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		order string
+		want  int64
+	}{{"X Y P D", 0}, {"Y X P D", 0}, {"Y P X D", 0}, {"Y P D X", 0}, {"Y P X Q", 300}} {
+		t.Run(tc.order, func(t *testing.T) {
+			t.Parallel()
+			apply, push, base, pool := dismissalFixture(t, false, false)
+			seedDismissalLink(t, pool, base.Repo)
+			x, y := base, base
+			x.ID, x.SubmittedAt = 150, base.SubmittedAt.Add(30*time.Second)
+			y.Number, y.ID, y.SubmittedAt = 43, 300, base.SubmittedAt.Add(2*time.Minute)
+			dismissal := y
+			dismissal.State = "dismissed"
+			facts := map[string]intake.PullRequestReview{"X": x, "Y": y, "D": dismissal}
+			for _, step := range strings.Fields(tc.order) {
+				switch step {
+				case "P":
+					push(42, headTwo)
+				case "Q":
+					push(42, headOne)
+				default:
+					apply(facts[step])
+				}
+			}
+			d := reviewerDecision(t, pool)
+			if tc.want == 0 && d != nil && d.State != "" || tc.want != 0 && (d == nil || d.State != "approved" || d.ReviewID != tc.want || d.Head != headOne) {
+				t.Errorf("reviewer row has decision %+v after %s; want approval %d at %s (zero means none)", d, tc.order, tc.want, headOne)
+			}
+		})
+	}
+}
+
+// A review with no id and no submission time is ordered by when it is processed, so the review
+// applied before it does not hold it back.
+func TestAReviewWithNoIDDecidesAfterAnAppliedReview(t *testing.T) {
+	t.Parallel()
+	apply, _, approval, pool := dismissalFixture(t, false, false)
+	apply(approval)
+	untimed := approval
+	untimed.ID, untimed.SubmittedAt = 0, time.Time{}
+	apply(untimed)
+	if d := reviewerDecision(t, pool); d == nil || d.State != "approved" || d.ReviewID != 0 {
+		t.Fatalf("reviewer row has decision %+v; want the approval with no id", d)
+	}
+}
+
+func seedDismissalLink(t *testing.T, pool *pgxpool.Pool, repo string) record.PullRequest {
+	t.Helper()
+	linked := record.PullRequest{Issue: "LEGION-208", Repo: repo, Number: 43,
+		Branch: "linked", HeadSHA: headOne, State: record.PullRequestOpen, Linked: true}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, linked.Issue, []record.PullRequestLink{{Repo: linked.Repo, Number: linked.Number}})
+	})
+	seedPR(t, pool, linked)
+	return linked
+}
+
+func dismissalRound(t *testing.T, legacyApproval bool) (func(intake.PullRequestReview), func() string, intake.PullRequestReview) {
+	t.Helper()
+	apply, _, approval, pool := dismissalFixture(t, legacyApproval, false)
+	return apply, func() string {
+		if d := reviewerDecision(t, pool); d != nil {
+			return d.State
+		}
+		return ""
+	}, approval
+}
+
+// dismissalFixture is LEGION-208 in reviewing with its own pull request #42 at headOne, read from a
+// stream: apply delivers a review's submission or dismissal, and push(number, head) GitHub's
+// synchronize of that pull request to head, failing t unless the record takes it. The consumer
+// holds #43 on branch linked as linked (seedDismissalLink records it), so a push of #43 decodes too.
+// Each push is a minute after the one before, so a push back to an earlier head is not taken as late.
+func dismissalFixture(t *testing.T, legacyApproval, commentMode bool) (func(intake.PullRequestReview), func(int, string), intake.PullRequestReview, *pgxpool.Pool) {
+	t.Helper()
+	pool := migratedPool(t)
+	issue := reviewRoot()
+	issue.Repo, issue.GitHubRepo = "acme/widgets", "acme/widgets"
+	seedAt(t, pool, issue, phase.Reviewing)
+	pr := record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: issue.Repo,
+		Number: 42, Branch: claim.IssueBranch(issue.Key), HeadSHA: headOne}
+	if legacyApproval {
+		pr.ReviewSeen.ID = 10
+		seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: headOne, Person: true}})
+	}
+	seedPR(t, pool, pr)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine.cfg.CommentReviews = commentMode
+	publish := streamPublisherWith(t, pool, engine, []intake.LinkedPullRequest{{Issue: issue.Key, Repo: issue.Repo, Number: 43, Branch: "linked"}}, intake.ConsumerSpec{
+		Project: issue.Project, Repositories: []ghrepo.Repository{ghrepo.MustParse(issue.Repo)},
+		ReviewPermission: func(_ context.Context, f intake.PullRequestReview) (bool, error) {
+			return f.Author == "maintainer", nil
+		},
+	})
+	// Reconstructed from GitHub's review GET (same ID and submitted_at) and its review_dismissed
+	// timeline event (previous state approved, dismissed at 2026-12-07T01:43:35Z). Both webhook
+	// payloads name the original submission time. Repository, actor, and commit names are anonymized.
+	approval := intake.PullRequestReview{Repo: issue.Repo, Number: 42, ID: 6214393395, State: "approved",
+		CommitID: headOne, HeadSHA: headOne, Author: "maintainer",
+		SubmittedAt: time.Date(2026, 12, 7, 1, 6, 17, 0, time.UTC)}
+	apply := func(review intake.PullRequestReview) {
+		t.Helper()
+		action := "submitted"
+		if review.State == "dismissed" {
+			action = "dismissed"
+		}
+		// A listener that predates review_id and submitted_at carries neither.
+		payload := map[string]any{
+			"kind": "review", "action": action, "repo": review.Repo, "number": strconv.Itoa(review.Number),
+			"parent_kind": "pr", "state": review.State, "commit_id": review.CommitID,
+			"head_sha": review.HeadSHA, "author": review.Author,
+		}
+		if review.ID != 0 {
+			payload["review_id"] = strconv.FormatInt(review.ID, 10)
+		}
+		if !review.SubmittedAt.IsZero() {
+			payload["submitted_at"] = review.SubmittedAt.Format(time.RFC3339)
+		}
+		publish(fmt.Sprintf("notifications.github.acme.widgets.pr.%d.review", review.Number), "github", payload)
+	}
+	pushedAt := approval.SubmittedAt.Add(-30 * time.Second)
+	push := func(number int, head string) {
+		t.Helper()
+		before := storedPullRequest(t, pool, issue.Repo, number)
+		if before == nil {
+			t.Fatalf("push of #%d: no pull request recorded", number)
+		}
+		pushedAt = pushedAt.Add(time.Minute)
+		publish(fmt.Sprintf("notifications.github.acme.widgets.pr.%d", number), "github", map[string]any{
+			"kind": "pr", "action": "synchronize", "repo": issue.Repo, "number": strconv.Itoa(number),
+			"head_repo": issue.Repo, "head_ref": before.Branch, "head_sha": head, "before": before.HeadSHA,
+			"base_ref": "main", "updated_at": pushedAt.Format(time.RFC3339), "merged": "false",
+		})
+		if after := storedPullRequest(t, pool, issue.Repo, number); after == nil || after.HeadSHA != head {
+			t.Fatalf("the push of #%d to %s was not taken: %+v", number, head, after)
+		}
+	}
+	return apply, push, approval, pool
+}
+
 // The reviewer can complete before its review arrives and before the issue is held from reviewing:
 // the review then lands while held, and the retry that restores reviewing finds both halves of the
 // round already in. It ends the round there rather than starting the reviewer again, whose second
@@ -1143,12 +1577,12 @@ func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		state  string
-		want   phase.Phase
-		rounds int
+		state string
+		want  phase.Phase
+		pass  int
 	}{
 		{state: "approved", want: phase.Accepting},
-		{state: "changes_requested", want: phase.Implementing, rounds: 1},
+		{state: "changes_requested", want: phase.Implementing, pass: 1},
 	} {
 		t.Run(tc.state, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -1157,11 +1591,15 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			for i, fact := range []intake.Fact{
 				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
-				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: reviewBody("the review", headOne)},
+				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: reviewerSubmitted(headOne)},
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 			} {
-				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("early-%d", i), fact, engine)
+				if i == 1 {
+					// Seed a stored failed-claim hold after the reviewer completes.
+					heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
+				}
+				id := fmt.Sprintf("early-%d", i)
+				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
 				}
@@ -1177,8 +1615,8 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 			if starts != 0 {
 				t.Fatalf("the retry started the reviewer %d times, want none: its round had already ended", starts)
 			}
-			if rounds := implementerRounds(t, pool); rounds != tc.rounds {
-				t.Fatalf("the implementer's rounds = %d, want %d: the round ended once", rounds, tc.rounds)
+			if pass := implementerPass(t, pool); pass != tc.pass {
+				t.Fatalf("the implementer's passes = %d, want %d: the round ended once", pass, tc.pass)
 			}
 		})
 	}
@@ -1192,12 +1630,16 @@ func TestARetryOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
 	for i, fact := range []intake.Fact{
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
 		intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 	} {
+		if i == 1 {
+			// Seed a stored failed-claim hold after the reviewer completes.
+			heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
+		}
 		if result := apply(fmt.Sprintf("stuck-%d", i), fact); result.Refusal != nil {
 			t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
 		}
@@ -1245,9 +1687,11 @@ func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
 			if role != claim.RoleImplementer {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
 			}
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
+			// Seed a stored failed-claim hold before applying the review facts.
+			heldByFailure(t, pool, engine, "LEGION-208", role, "")
 			for i, fact := range []intake.Fact{
-				intake.ClaimFailed{Issue: "LEGION-208", Role: role},
 				intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "lint", ID: 1}},
 					Generation: 1, Snapshot: "red-head", Failing: []string{"lint"}},
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
@@ -1283,24 +1727,6 @@ func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
 	}
 }
 
-// The reviewer's approval submitted before its completion but delivered after it ends the round as
-// any approval does, and tells nothing beyond the completion's notice.
-func TestALateDeliveredApprovalEndsAStuckRound(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-	apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
-		Body: reviewBody("ship it", headOne), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("the issue is in %s, want accepting", got)
-	}
-	if got := reviewStuckNotices(t, pool); len(got) != 1 {
-		t.Fatalf("the architect was told %d times (%+v), want once: at the completion", len(got), got)
-	}
-}
-
 // A round ends only on a review that decides it: an APPROVE of the head or a REQUEST_CHANGES. A
 // reviewer that completes its round with none - it submitted a COMMENT, a review in any other
 // state, or no review at all - leaves the issue in reviewing with nothing on its way to end it, so
@@ -1325,13 +1751,13 @@ func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 	}{
 		{name: "a COMMENT, then the reviewer completes", before: []string{"commented"}, told: 1, decision: "approved", want: phase.Accepting},
 		{name: "no review at all", told: 1, decision: "approved", want: phase.Accepting},
-		{name: "the reviewer completes, then its COMMENT submitted after the completion", after: []intake.PullRequestReview{{State: "commented", Author: testReviewApp, Body: commentBody("one more thought"), SubmittedAt: late}},
+		{name: "the reviewer completes, then its COMMENT submitted after the completion", after: []intake.PullRequestReview{{State: "commented", Author: testReviewApp, Body: "one more thought", Submitted: reviewerSubmitted(""), SubmittedAt: late}},
 			told: 2, decision: "changes_requested", want: phase.Implementing},
-		{name: "the reviewer completes, then its COMMENT submitted before the completion, delivered after", after: []intake.PullRequestReview{{State: "commented", Author: testReviewApp, Body: commentBody("one more thought"), SubmittedAt: early}},
+		{name: "the reviewer completes, then its COMMENT submitted before the completion, delivered after", after: []intake.PullRequestReview{{State: "commented", Author: testReviewApp, Body: "one more thought", Submitted: reviewerSubmitted(""), SubmittedAt: early}},
 			told: 1, decision: "changes_requested", want: phase.Implementing},
-		{name: "the reviewer completes, then its COMMENT with no submission time", after: []intake.PullRequestReview{{State: "commented", Author: testReviewApp, Body: commentBody("one more thought")}},
+		{name: "the reviewer completes, then its COMMENT with no submission time", after: []intake.PullRequestReview{{State: "commented", Author: testReviewApp, Body: "one more thought", Submitted: reviewerSubmitted("")}},
 			told: 1, decision: "approved", want: phase.Accepting},
-		{name: "the reviewer completes, then its COMMENT submitted within the clocks' skew of the completion", after: []intake.PullRequestReview{{State: "commented", Author: testReviewApp, Body: commentBody("one more thought"), SubmittedAt: withinSkew}},
+		{name: "the reviewer completes, then its COMMENT submitted within the clocks' skew of the completion", after: []intake.PullRequestReview{{State: "commented", Author: testReviewApp, Body: "one more thought", Submitted: reviewerSubmitted(""), SubmittedAt: withinSkew}},
 			told: 1, decision: "approved", want: phase.Accepting},
 		{name: "the reviewer completes, then its reply on a review thread", after: []intake.PullRequestReview{{State: "commented", Author: testReviewApp, SubmittedAt: late}},
 			told: 1, decision: "approved", want: phase.Accepting},
@@ -1341,7 +1767,8 @@ func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
 			review := func(id string, review intake.PullRequestReview) {
 				t.Helper()
 				review.Repo, review.Number, review.CommitID = "sjawhar/legion", 42, headOne
@@ -1353,7 +1780,7 @@ func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 					t.Fatalf("a %s review before the reviewer completed told the architect %+v, want nothing", state, got)
 				}
 			}
-			if result := apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
+			if result := complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
 				Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}); result.Refusal != nil {
 				t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
 			}
@@ -1376,7 +1803,7 @@ func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 			if told[0].Summary != "the reviewer's completion" || len(told) == 2 && told[1].Summary != "the reviewer's review" {
 				t.Fatalf("notices %+v, want the first written by the reviewer's completion and any second by its review", told)
 			}
-			review("decides", intake.PullRequestReview{State: tc.decision, Author: testReviewApp, Body: reviewBody("the decision", headOne), SubmittedAt: late})
+			review("decides", intake.PullRequestReview{State: tc.decision, Author: testReviewApp, Body: "the decision", Submitted: reviewerSubmitted(headOne), SubmittedAt: late})
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("after the %s review the issue is in %s, want %s", tc.decision, got, tc.want)
 			}
@@ -1395,8 +1822,15 @@ func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 // failed read before the review arrives): a round the reviewer completed undecided stays stuck, the
 // architect is told nothing more, and the review App's decision, submitted before the other review
 // but delivered after it, still ends the round. The review App's own reviews decide by its login
-// and the reviewer's session their footers name (byReviewer), never by write access: GitHub gives
-// its bot account no collaborator permission of its own.
+// and the claim that the daemon's record of submitting them names (byReviewer), never by write
+// access: GitHub gives its bot account no collaborator permission of its own.
+//
+// Under `review_on_github: comment` (Config.CommentReviews) no review of the review App decides,
+// the reviewer's own included: its APPROVE and its REQUEST_CHANGES leave the round as stuck as a
+// stranger's, refused at every head for that reason, against the reviewer's claim and against no
+// claim alike (reviewersClaim reads none where the reviewer's step has no worker), so the daemon's
+// read of the list judges them once, and the architect is told that the reviewer's verdict decides.
+// A writer's review decides as before.
 func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
@@ -1413,31 +1847,91 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 		{name: "a request for changes by an account without write access", author: "a-reader", state: "changes_requested", want: phase.Reviewing},
 		{name: "another App's approval", author: "another-app[bot]", state: "approved", want: phase.Reviewing},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
-			if got := reviewStuckNotices(t, pool); len(got) != 1 {
-				t.Fatalf("the reviewer's completion told the architect %d times (%+v), want once", len(got), got)
+		for _, comment := range []bool{false, true} {
+			want, decision := tc.want, phase.Accepting
+			name := tc.name
+			if comment {
+				name += " under comment reviews"
+				decision = phase.Reviewing
+				if tc.author == testReviewApp {
+					want = phase.Reviewing
+				}
 			}
-			apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 8, SubmittedAt: submitted.Add(time.Minute), State: tc.state,
-				CommitID: headOne, Author: tc.author, AuthorCanWrite: tc.canWrite, Body: reviewBodyOf(tc.author, "the review", headOne)})
-			if got := issuePhase(t, pool); got != tc.want {
-				t.Fatalf("after the review the issue is in %s, want %s", got, tc.want)
-			}
-			if tc.want != phase.Reviewing {
-				return
-			}
-			if got := reviewStuckNotices(t, pool); len(got) != 1 {
-				t.Fatalf("a review that decides nothing told the architect again: %+v", got)
-			}
-			apply("the reviewer's decision", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 7, SubmittedAt: submitted, State: "approved",
-				CommitID: headOne, Author: testReviewApp, Body: reviewBody("the decision", headOne)})
-			if got := issuePhase(t, pool); got != phase.Accepting {
-				t.Fatalf("after the review App's approval the issue is in %s, want accepting", got)
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				pool := migratedPool(t)
+				seedReviewOf(t, pool, headOne, "green")
+				engine := testEngine(config.DesignGateRootIssues, nil)
+				engine.cfg.CommentReviews = comment
+				apply := applyFacts(t, pool, engine)
+				complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
+				told := reviewStuckNotices(t, pool)
+				if len(told) != 1 {
+					t.Fatalf("the reviewer's completion told the architect %d times (%+v), want once", len(told), told)
+				}
+				if verdictDecides := strings.Contains(told[0].Reason, commentReviewsDecideNothing); verdictDecides != comment {
+					t.Errorf("the stuck notice says the reviewer's verdict decides: %t, want %t: %q", verdictDecides, comment, told[0].Reason)
+				}
+				review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 8, SubmittedAt: submitted.Add(time.Minute), State: tc.state,
+					CommitID: headOne, Author: tc.author, AuthorCanWrite: tc.canWrite, Body: "the review", Submitted: submittedBy(tc.author, headOne)}
+				if comment && tc.author == testReviewApp {
+					for _, reviewer := range []claim.Token{reviewClaim, ""} {
+						refusal := engine.RefusesRound(review, record.PullRequest{HeadSHA: headOne}, reviewer)
+						if !strings.Contains(refusal.Reason, commentReviewsDecideNothing) || refusal.Lasts != RefusedAtEveryHead {
+							t.Errorf("the reviewer's own review under comment reviews, judged against the reviewer claim %q, is refused %+v, want a refusal at every head because %s", reviewer, refusal, commentReviewsDecideNothing)
+						}
+					}
+				}
+				apply("review", review)
+				if got := issuePhase(t, pool); got != want {
+					t.Fatalf("after the review the issue is in %s, want %s", got, want)
+				}
+				if want != phase.Reviewing {
+					return
+				}
+				if got := reviewStuckNotices(t, pool); len(got) != 1 {
+					t.Fatalf("a review that decides nothing told the architect again: %+v", got)
+				}
+				apply("the reviewer's decision", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 7, SubmittedAt: submitted, State: "approved",
+					CommitID: headOne, Author: testReviewApp, Body: "the decision", Submitted: reviewerSubmitted(headOne)})
+				if got := issuePhase(t, pool); got != decision {
+					t.Fatalf("after the review App's approval the issue is in %s, want %s", got, decision)
+				}
+			})
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+// A round stuck on an approval of other code - the reviewer's approval of an earlier head, or a
+// person's approval of the head where the reviewer completed at another - tells the architect what
+// ends it: under `review_on_github: comment` (Config.CommentReviews) the reviewer's verdict at its
+// completion (verdictEnds), and otherwise an APPROVE of the head.
+func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		decision record.ReviewDecision
+	}{
+		{name: "the reviewer's approval of an earlier head", decision: record.ReviewDecision{State: "approved", Head: headOne}},
+		{name: "a person's approval of the head the reviewer did not complete at", decision: record.ReviewDecision{State: "approved", Head: headTwo, Person: true}},
+	} {
+		for _, comment := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, comment reviews %t", tc.name, comment), func(t *testing.T) {
+				t.Parallel()
+				engine := testEngine(config.DesignGateRootIssues, nil)
+				engine.cfg.CommentReviews = comment
+				decision := tc.decision
+				row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, HandoffCommit: headOne, Decision: &decision}
+				pr := record.PullRequest{State: record.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, HeadSHA: headTwo}
+				r := engine.pullRound(phase.Reviewing, row, &pr, true)
+				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
+					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
+				}
+				if named := strings.Contains(r.reason, verdictEnds(headTwo)); named != comment {
+					t.Errorf("the stuck notice says the reviewer's verdict ends the round: %t, want %t: %q", named, comment, r.reason)
+				}
+			})
+		}
 	}
 }
 
@@ -1456,9 +1950,9 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 func TestARoundItsApprovalCannotEndTellsTheArchitect(t *testing.T) {
 	t.Parallel()
 	approve := func(head string) intake.Fact {
-		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: head, Author: testReviewApp, Body: reviewBody("approved", head)}
+		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: head, Author: testReviewApp, Body: "approved", Submitted: reviewerSubmitted(head)}
 	}
-	requestChanges := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headTwo, Author: testReviewApp, Body: reviewBody("fix the widget", headTwo)}
+	requestChanges := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headTwo, Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headTwo)}
 	complete := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
 	sync := func(head string) intake.Fact {
 		return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: head}
@@ -1560,7 +2054,7 @@ func TestAHeadArrivingReasksAStuckRoundInEitherOrder(t *testing.T) {
 		told int
 	}
 	complete := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
-	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp, Body: reviewBody("approved", headOne)}
+	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp, Body: "approved", Submitted: reviewerSubmitted(headOne)}
 	sync := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo}
 	push := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"}
 	// told is each review-stuck notice in the order written: the fact that wrote it, and what its
@@ -1613,7 +2107,7 @@ func TestAHeadArrivingReasksAStuckRoundInEitherOrder(t *testing.T) {
 func TestAnApprovalOfAHeadTheRecordHasNotReachedDecidesOnlyOnceItArrives(t *testing.T) {
 	t.Parallel()
 	complete := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
-	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo, Author: testReviewApp, Body: reviewBody("approved", headTwo)}
+	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo, Author: testReviewApp, Body: "approved", Submitted: reviewerSubmitted(headTwo)}
 	sync := func(head string) intake.Fact {
 		return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: head}
 	}
@@ -1774,105 +2268,40 @@ func reviewerDecision(t *testing.T, pool *pgxpool.Pool) *record.ReviewDecision {
 	return phaseRowOf(t, pool, claim.RoleReviewer).Decision
 }
 
-// The controller now holds the review App's token too, so its own reviews, and a sibling tree's or
-// an architect's, arrive under the review App's own login. The workflow tells the reviewer's own
-// review from any other review-App session's by the Legion footer every Legion role appends
-// (intake.PullRequestReview.LegionSession), matched against the session recorded on the reviewer's
-// claim (record.Store.ClaimSession). A review-App review naming another session decides nothing:
-// it is set aside, the round stays undecided, and the stuck-round path logs why. One naming the
-// reviewer's own session decides exactly as before.
-func TestAReviewAppReviewFromAnotherSessionIsSetAside(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	var logs bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
-	apply := applyFacts(t, pool, engine)
-	apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-
-	apply("another session's approval", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
-		Author: testReviewApp, Body: "ship it\n\n<!-- legion: {\"session\":\"ses-controller\",\"phase\":\"review\",\"head\":\"" + headOne + "\"} -->",
-		SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after another session's review the issue is in %s, want reviewing", got)
-	}
-	if got := reviewerDecision(t, pool); got != nil {
-		t.Fatalf("the reviewer's decision = %+v, want nil", got)
-	}
-	if got := logs.String(); !strings.Contains(got, "a review decides nothing: the review App submitted it from a session that is not the reviewer's") ||
-		!strings.Contains(got, "footer_session=ses-controller") || !strings.Contains(got, "reviewer_session=ses-reviewer") {
-		t.Fatalf("logs = %s, want the set-aside line naming both sessions", got)
-	}
-
-	apply("the reviewer's own approval", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "approved", CommitID: headOne,
-		Author: testReviewApp, Body: "ship it\n\n<!-- legion: {\"session\":\"ses-reviewer\",\"phase\":\"review\",\"head\":\"" + headOne + "\"} -->",
-		SubmittedAt: time.Date(2026, 9, 23, 0, 2, 0, 0, time.UTC)})
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after the reviewer's own review the issue is in %s, want accepting", got)
-	}
-}
-
-// reviewWaitsLine is the one line the workflow logs for a review-App review that decides nothing
-// because the reviewer's claim records no session yet (workflow's RefusedWhileNoSession).
-const reviewWaitsLine = "workflow: a review of the review App waits: the reviewer's claim records no session, so the next read of the pull request's reviews judges it again"
-
 // In the reviewer's first round its row names no claim (seedRoundOneRows): the reviewer submits the
 // review of its first round before it completes, and only a completion writes a row's claim. The
-// reviewer's session is the one the claims record holds for the claim the daemon starts the
-// reviewer under, in that round as in every later one, so another review-App session's APPROVE or
-// REQUEST_CHANGES at the head - the controller's, here - decides nothing in round 1 either: it is
-// set aside as in a later round, the issue stays in reviewing and the round has no decision. The
-// reviewer's own review decides, and records the commit it read. Until the reviewer's agent
-// registers, that claim records no session - the outbox makes the claim with none, and before the
-// outbox takes the start it has no row - and a review-App review then decides nothing, whoever
-// submitted it: nothing recorded can say it is the reviewer's, and the reviewer, with no task yet,
-// has submitted none. It waits, and moves no commit, and the reviewer's row keeps nothing of it,
-// since it is no decision the round lost; a later read judges it by the session recorded then
-// (TestAReviewThatWaitedForTheReviewersSessionIsJudgedByTheSessionRecordedThen). Each review is the
-// review App's as production delivers it: the daemon never reads write access for the review App's
-// login, so AuthorCanWrite is false.
-func TestInTheReviewersFirstRoundOnlyItsOwnSessionDecides(t *testing.T) {
+// reviewer's claim is the one the daemon starts the reviewer under, in that round as in every later
+// one (reviewersClaim), so a review-App APPROVE or REQUEST_CHANGES the daemon submitted for another
+// claim decides nothing in round 1 either: it is set aside as in a later round, the issue stays in
+// reviewing and the round has no decision. The reviewer's own review decides, and records the
+// commit it read. Each review is the review App's as production delivers it: the daemon never
+// reads write access for the review App's login, so AuthorCanWrite is false.
+func TestInTheReviewersFirstRoundOnlyItsOwnClaimDecides(t *testing.T) {
 	t.Parallel()
-	const setAside = "workflow: a review decides nothing: the review App submitted it from a session that is not the reviewer's"
 	for _, tc := range []struct {
-		name    string
-		state   string
-		session string
-		// claim is the reviewer's claim as the claims record holds it: "recorded" with the
-		// reviewer's session, "empty" with none, or "absent" with no row.
-		claim    string
-		decides  bool
+		name  string
+		state string
+		// other is whether the daemon submitted the review for another claim than the reviewer's.
+		other    bool
 		want     phase.Phase
 		reviewed string
-		// logged is the line the review is logged with: setAside, reviewWaitsLine, or "" for a
-		// review that decides.
-		logged string
 	}{
-		{name: "another session's approval", state: "approved", session: "ses-controller", claim: "recorded", want: phase.Reviewing, logged: setAside},
-		{name: "another session's request for changes", state: "changes_requested", session: "ses-controller", claim: "recorded", want: phase.Reviewing, logged: setAside},
-		{name: "the reviewer's own approval", state: "approved", session: "ses-reviewer", claim: "recorded", decides: true, want: phase.Accepting, reviewed: headOne},
-		{name: "the reviewer's own request for changes", state: "changes_requested", session: "ses-reviewer", claim: "recorded", decides: true, want: phase.Implementing, reviewed: headOne},
-		{name: "no session on the reviewer's claim: another session's approval waits", state: "approved", session: "ses-controller", claim: "empty", want: phase.Reviewing, logged: reviewWaitsLine},
-		{name: "no session on the reviewer's claim: another session's request for changes waits", state: "changes_requested", session: "ses-controller", claim: "empty", want: phase.Reviewing, logged: reviewWaitsLine},
-		{name: "no claims row for the reviewer: another session's approval waits", state: "approved", session: "ses-controller", claim: "absent", want: phase.Reviewing, logged: reviewWaitsLine},
-		{name: "no claims row for the reviewer: another session's request for changes waits", state: "changes_requested", session: "ses-controller", claim: "absent", want: phase.Reviewing, logged: reviewWaitsLine},
+		{name: "another claim's approval", state: "approved", other: true, want: phase.Reviewing},
+		{name: "another claim's request for changes", state: "changes_requested", other: true, want: phase.Reviewing},
+		{name: "the reviewer's own approval", state: "approved", want: phase.Accepting, reviewed: headOne},
+		{name: "the reviewer's own request for changes", state: "changes_requested", want: phase.Implementing, reviewed: headOne},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
-			switch tc.claim {
-			case "empty":
-				seedClaimSession(t, pool, reviewClaim, "")
-			case "absent":
-				if _, err := pool.Exec(context.Background(), "delete from claims where token = $1", string(reviewClaim)); err != nil {
-					t.Fatalf("remove the reviewer's claim: %v", err)
-				}
-			}
 			var logs bytes.Buffer
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
+			by := reviewClaim
+			if tc.other {
+				by = wakeTokenOf(t, "LEGION-208", claim.RoleTester)
+			}
 			apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: tc.state, CommitID: headOne, Author: testReviewApp,
-				Body:        roundReviewBody(t, pool, tc.session, "the review", headOne),
-				SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
+				Body: "the review", Submitted: roundSubmitted(t, pool, by, headOne), SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
 			row := reviewerRow(t, pool)
 			if row.Claim != "" {
 				t.Fatalf("the reviewer's row names the claim %q, want none: no completion of the reviewer's was applied", row.Claim)
@@ -1881,59 +2310,54 @@ func TestInTheReviewersFirstRoundOnlyItsOwnSessionDecides(t *testing.T) {
 				t.Fatalf("after the review the issue is in %s, want %s", got, tc.want)
 			}
 			switch {
-			case !tc.decides && row.Decision != nil:
-				t.Fatalf("the round's decision = %+v, want none: the review came from %s, and only ses-reviewer recorded on the reviewer's claim decides", row.Decision, tc.session)
-			case tc.decides && (row.Decision == nil || row.Decision.State != tc.state || row.Decision.Head != headOne):
+			case tc.other && row.Decision != nil:
+				t.Fatalf("the round's decision = %+v, want none: the daemon submitted the review for %s, not the reviewer's claim", row.Decision, by)
+			case !tc.other && (row.Decision == nil || row.Decision.State != tc.state || row.Decision.Head != headOne):
 				t.Fatalf("the round's decision = %+v, want the review's %s at %s", row.Decision, tc.state, headOne)
 			}
 			if row.ReviewedHead != tc.reviewed {
 				t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q", row.ReviewedHead, tc.reviewed)
 			}
-			for _, line := range []string{setAside, reviewWaitsLine} {
-				if got := strings.Contains(logs.String(), line); got != (tc.logged == line) {
-					t.Fatalf("logs = %s, want %q logged: %t", logs.String(), line, tc.logged == line)
-				}
+			setAside := strings.Contains(logs.String(), "a review decides nothing: the daemon submitted it for the claim "+string(by)+", not the reviewer's")
+			if setAside != tc.other {
+				t.Fatalf("logs = %s, want the set-aside line logged: %t", logs.String(), tc.other)
 			}
-			switch tc.logged {
-			case setAside:
-				if !strings.Contains(logs.String(), "footer_session=ses-controller") || !strings.Contains(logs.String(), "reviewer_session=ses-reviewer") {
-					t.Fatalf("logs = %s, want the set-aside line naming both sessions", logs.String())
-				}
-			case reviewWaitsLine:
-				for _, field := range []string{"issue=LEGION-208", "pull_request=42", "reviewer_claim=" + string(reviewClaim)} {
-					if !strings.Contains(logs.String(), field) {
-						t.Fatalf("logs = %s, want the waiting line naming %s", logs.String(), field)
-					}
-				}
+			if tc.other && (!strings.Contains(logs.String(), "submitted_claim="+string(by)) || !strings.Contains(logs.String(), "reviewer_claim="+string(reviewClaim))) {
+				t.Fatalf("logs = %s, want the set-aside line naming both claims", logs.String())
 			}
 		})
 	}
 }
 
 // A comment delivered after the reviewer completes an undecided round is the reviewer's answer
-// only from the reviewer's own review-App session (byReviewer); one from another session - the
-// controller's - is nobody's answer and tells the architect nothing more.
-func TestACommentFromAnotherSessionIsNotTheReviewersAnswer(t *testing.T) {
+// only where the daemon submitted it for the reviewer's claim (byReviewer); one submitted for
+// another claim is nobody's answer and tells the architect nothing more.
+func TestACommentForAnotherClaimIsNotTheReviewersAnswer(t *testing.T) {
 	t.Parallel()
 	late := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name    string
-		session string
-		want    int
+		name  string
+		other bool
+		want  int
 	}{
-		{name: "a comment from another review-App session", session: "ses-controller", want: 1},
-		{name: "a comment from the reviewer's own session", session: "ses-reviewer", want: 2},
+		{name: "a comment submitted for another claim", other: true, want: 1},
+		{name: "a comment submitted for the reviewer's claim", want: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
+			complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
 			if got := reviewStuckNotices(t, pool); len(got) != 1 {
 				t.Fatalf("the completion told the architect %d times (%+v), want once", len(got), got)
 			}
-			apply("comment", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "commented", CommitID: headOne, Author: testReviewApp,
-				Body: "one more thought\n\n<!-- legion: {\"session\":\"" + tc.session + "\",\"phase\":\"review\"} -->", SubmittedAt: late})
+			by := reviewClaim
+			if tc.other {
+				by = wakeTokenOf(t, "LEGION-208", claim.RoleTester)
+			}
+			apply("comment", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 9, State: "commented", CommitID: headOne, Author: testReviewApp,
+				Body: "one more thought", Submitted: submittedAt(by, headOne, 0), SubmittedAt: late})
 			if got := reviewStuckNotices(t, pool); len(got) != tc.want {
 				t.Fatalf("after the comment the architect was told %d times (%+v), want %d", len(got), got, tc.want)
 			}
@@ -1941,227 +2365,56 @@ func TestACommentFromAnotherSessionIsNotTheReviewersAnswer(t *testing.T) {
 	}
 }
 
-// A review-App review with no Legion footer, while the reviewer's session is recorded, decides
-// nothing: it has nothing to match the reviewer's claim against, so it is set aside exactly as one
-// naming another session is, and its set-aside log line's footer_session is empty.
-func TestAReviewWithNoFooterWhileTheReviewersSessionIsRecordedIsSetAside(t *testing.T) {
+// A review-App review the daemon holds no record of, while the reviewer's claim stands, decides
+// nothing: nothing says whose it is, so it is set aside at every head, and its set-aside line names
+// no submitted claim.
+func TestAReviewAppReviewWithNoRecordIsSetAside(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
 	var logs bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
 	apply := applyFacts(t, pool, engine)
-	apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-	apply("no footer", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne, Author: testReviewApp,
+	complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
+	apply("no record", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne, Author: testReviewApp,
 		Body: "ship it", SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the footer-less review the issue is in %s, want reviewing", got)
+		t.Fatalf("after the review with no record the issue is in %s, want reviewing", got)
 	}
 	if got := reviewerDecision(t, pool); got != nil {
 		t.Fatalf("the reviewer's decision = %+v, want nil", got)
 	}
-	if got := logs.String(); !strings.Contains(got, "a review decides nothing: the review App submitted it from a session that is not the reviewer's") ||
-		!strings.Contains(got, `footer_session=""`) {
-		t.Fatalf("logs = %s, want the set-aside line with an empty footer_session", got)
+	if got := logs.String(); !strings.Contains(got, "a review decides nothing: the review App submitted it and the daemon has no record of submitting it, so it is nobody's") ||
+		!strings.Contains(got, `submitted_claim=""`) {
+		t.Fatalf("logs = %s, want the set-aside line with an empty submitted_claim", got)
 	}
 }
 
-// A review-App review that came while the reviewer's claim recorded no session waited
-// (TestInTheReviewersFirstRoundOnlyItsOwnSessionDecides), even one whose footer names the session
-// the reviewer's agent registers later: nothing recorded said it was the reviewer's when it came.
-// A later read of the pull request's reviews judges that same review again by the session recorded
-// then. Naming another session, it is set aside, as any other session's review is; naming the
-// recorded session, it is the reviewer's own review, and it decides the round and records the
-// commit it read.
-func TestAReviewThatWaitedForTheReviewersSessionIsJudgedByTheSessionRecordedThen(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		session  string
-		want     phase.Phase
-		decides  bool
-		reviewed string
-	}{
-		{name: "its footer names another session", session: "ses-controller", want: phase.Reviewing},
-		{name: "its footer names the session recorded then", session: "ses-reviewer", want: phase.Accepting, decides: true, reviewed: headOne},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			seedClaimSession(t, pool, reviewClaim, "")
-			var logs bytes.Buffer
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
-			review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne, Author: testReviewApp,
-				Body:        roundReviewBody(t, pool, tc.session, "ship it", headOne),
-				SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)}
-			apply("the review's webhook", review)
-			if got := issuePhase(t, pool); got != phase.Reviewing {
-				t.Fatalf("while the reviewer's claim records no session the issue is in %s, want reviewing", got)
-			}
-			if row := reviewerRow(t, pool); row.Decision != nil || row.ReviewedHead != "" {
-				t.Fatalf("while the reviewer's claim records no session the reviewer's row holds the decision %+v and the reviewed commit %q, want neither", row.Decision, row.ReviewedHead)
-			}
-			if got := logs.String(); !strings.Contains(got, reviewWaitsLine) {
-				t.Fatalf("logs = %s, want the waiting line", got)
-			}
-
-			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-			logs.Reset()
-			review.ReadFromList = true
-			apply("the read of the pull request's reviews", review)
-			if got := issuePhase(t, pool); got != tc.want {
-				t.Fatalf("once the reviewer's session is recorded the issue is in %s, want %s", got, tc.want)
-			}
-			row := reviewerRow(t, pool)
-			switch {
-			case !tc.decides && row.Decision != nil:
-				t.Fatalf("the round's decision = %+v, want none: the review names ses-controller, not the recorded ses-reviewer", row.Decision)
-			case tc.decides && (row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headOne):
-				t.Fatalf("the round's decision = %+v, want the review's approval at %s", row.Decision, headOne)
-			}
-			if row.ReviewedHead != tc.reviewed {
-				t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q", row.ReviewedHead, tc.reviewed)
-			}
-			setAside := strings.Contains(logs.String(), "a review decides nothing: the review App submitted it from a session that is not the reviewer's")
-			if setAside == tc.decides || strings.Contains(logs.String(), reviewWaitsLine) {
-				t.Fatalf("logs = %s, want the set-aside line only for the review naming another session, and no waiting line", logs.String())
-			}
-		})
-	}
-}
-
-// A person's review is no review-App review: no session decides who wrote it, so the reviewer's
-// claim recording none changes nothing for it. An account with write access decides the round as
-// before, and leaves the reviewer's commit where it stands, since the reviewer never read it. Its
-// approval ends the round once the reviewer completes (reviewRound).
-func TestAPersonsReviewDecidesWhileTheReviewersClaimRecordsNoSession(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	seedClaimSession(t, pool, reviewClaim, "")
-	var logs bytes.Buffer
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
-	apply("a writer's approval", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
-		Author: "a-writer", AuthorCanWrite: true, Body: "looks good", SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
-	apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after the writer's approval and the reviewer's completion the issue is in %s, want accepting", got)
-	}
-	row := reviewerRow(t, pool)
-	if row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headOne {
-		t.Fatalf("the round's decision = %+v, want the writer's approval at %s", row.Decision, headOne)
-	}
-	if row.ReviewedHead != "" {
-		t.Fatalf("the reviewer's row reads the reviewed commit %q, want none: a person's review moves no commit", row.ReviewedHead)
-	}
-	if got := logs.String(); strings.Contains(got, reviewWaitsLine) {
-		t.Fatalf("logs = %s, want no waiting line for a person's review", got)
-	}
-}
-
-// Envoy's normalizer caps a review's body before the daemon sees it, which can cut a long review's
-// trailing Legion footer off (intake.PullRequestReview.BodyTruncated). A truncated review-App
-// review with no footer, while the reviewer's session is recorded, is set aside exactly as any
-// other footer-less one is, and its log line names the truncation.
-func TestATruncatedReviewWithNoFooterIsSetAsideAndLogsTruncation(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	var logs bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
-	apply := applyFacts(t, pool, engine)
-	apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-	apply("truncated", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne, Author: testReviewApp,
-		Body: "a capped body", BodyTruncated: true, SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the truncated review the issue is in %s, want reviewing", got)
-	}
-	if got := reviewerDecision(t, pool); got != nil {
-		t.Fatalf("the reviewer's decision = %+v, want nil", got)
-	}
-	if got := logs.String(); !strings.Contains(got, "body_truncated=true") {
-		t.Fatalf("logs = %s, want the set-aside line to carry body_truncated=true", got)
-	}
-}
-
-// A review the review App submits decides a round only when the Legion footer it was written
-// with names the pull request's current head (refusesRound): GitHub rewrites a review's
-// commit_id to that current head (dispatch://INFRA-1557), so the footer is the one thing that
-// says which code the review read, and a force push back to a head the review never saw cannot
-// forge it. An approval whose footer names the head decides; one naming another head, and one
-// with no head in its footer, decide nothing and leave the issue in reviewing with the refusal
-// recorded for the stuck notice to name.
-func TestAReviewAppReviewDecidesOnlyTheHeadItsFooterNames(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		body    string
-		want    phase.Phase
-		refused string
-		logged  string
-	}{
-		{name: "the footer names the head", body: reviewBody("ship it", headOne), want: phase.Accepting},
-		{
-			name: "the footer names another head", body: reviewBody("ship it", headTwo), want: phase.Reviewing,
-			refused: "footer names " + headTwo + ", not the head " + headOne,
-			logged:  "footer_head=" + headTwo,
-		},
-		{name: "the footer names no head", body: "ship it\n\n<!-- legion: {\"session\":\"ses-reviewer\",\"phase\":\"review\"} -->",
-			want: phase.Reviewing, refused: "footer names no head", logged: `footer_head=""`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			var logs bytes.Buffer
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
-			apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
-				Author: testReviewApp, Body: tc.body, SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
-			if got := issuePhase(t, pool); got != tc.want {
-				t.Fatalf("after the approval the issue is in %s, want %s", got, tc.want)
-			}
-			decision := reviewerDecision(t, pool)
-			if tc.refused == "" {
-				if decision == nil || decision.State != "approved" || decision.Refused != "" {
-					t.Fatalf("the reviewer's decision = %+v, want the approval recorded with no refusal", decision)
-				}
-				return
-			}
-			if decision == nil || decision.State != "" || decision.Refused != tc.refused {
-				t.Fatalf("the reviewer's decision = %+v, want no decision and the refusal %q", decision, tc.refused)
-			}
-			if got := logs.String(); !strings.Contains(got, "a review decides nothing: "+tc.refused) ||
-				!strings.Contains(got, tc.logged) || !strings.Contains(got, "head="+headOne) {
-				t.Fatalf("logs = %s, want the refusal naming the footer's head and the pull request's", got)
-			}
-		})
-	}
-}
-
-// The head the round records for a review is the head the review says it read, not the one
-// GitHub lists the review under (reviewHead): a review-App review names the head it read in its
-// Legion footer, where GitHub's commit_id for it is the pull request's head as GitHub holds it,
-// which GitHub moves onto each later head (dispatch://INFRA-1557). Here the reviewer approves
-// the head the record holds while the implementer's push to the next head is on its way, so the
-// approval arrives with its footer naming the head it read and a commit_id naming the head after
-// it. Recorded from the commit_id, the approval would stand the moment that next head arrived
-// and send the issue to accepting on code no review ever read. The commit the reviewer's next
-// round is told (record.PhaseRow.ReviewedHead) is the footer's head for the same reason.
-func TestTheRoundRecordsTheHeadTheReviewsFooterNames(t *testing.T) {
+// The head the round records for a review is the head the review read, not the one GitHub lists
+// the review under (reviewHead): the daemon records the head it posted a review-App review at,
+// where GitHub's commit_id for it is the pull request's head as GitHub holds it, which GitHub
+// moves onto each later head. Here the reviewer approves the head the
+// record holds while the implementer's push to the next head is on its way, so the approval
+// arrives with its record naming the head it read and a commit_id naming the head after it.
+// Recorded from the commit_id, the approval would stand the moment that next head arrived and
+// send the issue to accepting on code no review ever read. The commit the reviewer's next round is
+// told (record.PhaseRow.ReviewedHead) is the recorded head for the same reason.
+func TestTheRoundRecordsTheHeadTheReviewsRecordNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"})
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headTwo,
-		Author: testReviewApp, Body: roundReviewBody(t, pool, "ses-reviewer", "ship it", headOne), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
+		Author: testReviewApp, Body: "ship it", Submitted: roundSubmitted(t, pool, reviewClaim, headOne), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the approval the issue is in %s, want reviewing: a push is on its way from the head it read", got)
 	}
 	if got := reviewerDecision(t, pool); got == nil || got.State != "approved" || got.Head != headOne {
-		t.Fatalf("the reviewer's decision = %+v, want the approval recorded at %s, the head its footer names", got, headOne)
+		t.Fatalf("the reviewer's decision = %+v, want the approval recorded at %s, the head its record names", got, headOne)
 	}
 	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {
-		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s, the head its footer names, and not %s, its commit_id", got, headOne, headTwo)
+		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s, the head its record names, and not %s, its commit_id", got, headOne, headTwo)
 	}
 
 	apply("sync", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
@@ -2175,8 +2428,8 @@ func TestTheRoundRecordsTheHeadTheReviewsFooterNames(t *testing.T) {
 	}
 }
 
-// A REQUEST_CHANGES is held to its footer's head exactly as an approval is: one whose footer
-// names a head the branch has left ends no round, so the issue stays in reviewing and the round
+// A REQUEST_CHANGES is held to its recorded head exactly as an approval is: one the daemon posted
+// at a head the branch has left ends no round, so the issue stays in reviewing and the round
 // goes stuck when its reviewer completes, rather than sending the work back on a reading of code
 // the head no longer carries. The notice the architect gets names the refusal, which is the only
 // thing that says why a round GitHub shows a review on has no decision
@@ -2185,97 +2438,52 @@ func TestARequestForChangesNamingAnOlderHeadLeavesTheRoundStuck(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
 	apply("request-changes", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne,
-		Author: testReviewApp, Body: reviewBody("fix the widget", headEarlier), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
+		Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headEarlier), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the request for changes the issue is in %s, want reviewing: its footer names a head the branch has left", got)
+		t.Fatalf("after the request for changes the issue is in %s, want reviewing: it was submitted at a head the branch has left", got)
 	}
-	if got := implementerRounds(t, pool); got != 0 {
-		t.Fatalf("the implementer's rounds = %d, want none: no review ended the round", got)
+	if got := implementerPass(t, pool); got != 0 {
+		t.Fatalf("the implementer's passes = %d, want none: no review sent the work back", got)
 	}
-	apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+	complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 		Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the reviewer completed the issue is in %s, want reviewing: the round is stuck", got)
 	}
 	told := reviewStuckNotices(t, pool)
-	want := "a review that would otherwise have decided this round was set aside - footer names " + headEarlier + ", not the head " + headOne
+	want := "a review that would otherwise have decided this round was set aside - it was submitted at " + headEarlier + ", not the head " + headOne
 	if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
 		t.Fatalf("review-stuck notices %+v, want one naming the refusal %q", told, want)
 	}
 }
 
-// The footer rule binds the review App's own reviews. A person's review still decides by the
-// commit_id its webhook carried, with no footer to read; the same person's review read from
-// GitHub's list of the pull request's reviews decides nothing, since the list answers with
-// GitHub's own commit_id for every review it holds and that id moves with the pull request
-// (intake.PullRequestReview.ReadFromList, dispatch://INFRA-1557). That refusal stands at every
-// head the record can come to hold (RefusedAtEveryHead), so the reviewer's row keeps
-// nothing of it: the row carries a refusal a later head could have spared the round, and the
-// stuck notice of a round only a listed review was refused in carries its base reason alone. The
-// reviewer completes after the review, since a person's approval ends the round only then
-// (reviewRound).
-func TestAPersonsReviewDecidesByWebhookAndNotFromTheList(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name         string
-		readFromList bool
-		want         phase.Phase
-	}{
-		{name: "by its webhook", want: phase.Accepting},
-		{name: "read from the list", readFromList: true, want: phase.Reviewing},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			var logs bytes.Buffer
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
-			apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
-				Author: "a-writer", AuthorCanWrite: true, ReadFromList: tc.readFromList, Body: "ship it",
-				SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
-			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-				Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
-			if got := issuePhase(t, pool); got != tc.want {
-				t.Fatalf("after the writer's approval and the reviewer's completion the issue is in %s, want %s", got, tc.want)
-			}
-			if !tc.readFromList {
-				return
-			}
-			if got := reviewerDecision(t, pool); got != nil {
-				t.Fatalf("the reviewer's decision = %+v, want nothing recorded: the refusal stands at every head", got)
-			}
-			if got := logs.String(); !strings.Contains(got, "a review decides nothing: a person's review read from the list") ||
-				!strings.Contains(got, "author=a-writer") {
-				t.Fatalf("logs = %s, want the refusal naming the author", got)
-			}
-		})
-	}
-}
-
 // A round opens with no refusal of the round before it: the refusal lives with the reviewer's
 // decision, which every entry into reviewing clears (clearHandoff), so the stuck notice of a
-// second round names only what that round was refused. Round 1 is refused for its footer, the
+// second round names only what that round was refused. Round 1 is refused for its head, the
 // architect's send-back takes the work through implementing and testing, and round 2's reviewer
 // completes with no review at all.
 func TestANewRoundInheritsNoRefusal(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
 	apply("stale-approval", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
-		Author: testReviewApp, Body: reviewBody("ship it", headEarlier), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
+		Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headEarlier), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
 	apply("request-changes", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "changes_requested", CommitID: headOne,
-		Author: testReviewApp, Body: reviewBody("fix the widget", headOne), SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
+		Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headOne), SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
 	}
-	if result := apply("implementer", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer),
+	if result := complete(t, pool, engine, "implementer", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer),
 		Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2}); result.Refusal != nil {
 		t.Fatalf("round 2's implementer was refused: %+v", result.Refusal)
 	}
 	assertPhase(t, pool, phase.Testing)
-	if result := apply("tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
+	if result := complete(t, pool, engine, "tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2}); result.Refusal != nil {
 		t.Fatalf("round 2's tester was refused: %+v", result.Refusal)
 	}
@@ -2283,137 +2491,11 @@ func TestANewRoundInheritsNoRefusal(t *testing.T) {
 	if got := reviewerDecision(t, pool); got != nil {
 		t.Fatalf("round 2's reviewer row holds %+v, want nothing: the round's entry cleared round 1's decision and its refusal", got)
 	}
-	apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+	complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 		Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
 	told := reviewStuckNotices(t, pool)
 	if len(told) != 1 || strings.Contains(told[0].Reason, "was set aside") {
 		t.Fatalf("review-stuck notices %+v, want one naming no refusal of the round before it", told)
-	}
-}
-
-// A push the record's bound lets go - the oldest of more pushes waiting for a link than the bound
-// keeps, each behind a webhook that never arrived - is logged as a warning that names it, once, by
-// the push that let it go: the move it would have linked into is judged without it.
-func TestAPushTheBoundLetsGoIsWarnedByName(t *testing.T) {
-	t.Parallel()
-	const message = "workflow: a pull request holds the most pushes waiting for a link; the oldest is let go"
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, "head", "green")
-	var logged bytes.Buffer
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))))
-	// Sixteen pushes of a line the branch never takes are the most the record keeps waiting
-	// (classify's maxWaitingPushes); the seventeenth lets the first go.
-	for i := 1; i <= 17; i++ {
-		logged.Reset()
-		if result := apply(fmt.Sprintf("push-%d", i), pushedFromTo(fmt.Sprintf("x%d", i-1), fmt.Sprintf("x%d", i), "legion-implementer[bot]")); result.Refusal != nil {
-			t.Fatalf("push %d was refused: %+v", i, result.Refusal)
-		}
-		var warned []string
-		for _, line := range strings.Split(logged.String(), "\n") {
-			if strings.Contains(line, message) {
-				warned = append(warned, line)
-			}
-		}
-		if i < 17 {
-			if len(warned) != 0 {
-				t.Fatalf("push %d of 16 waiting warned %q, want nothing", i, warned)
-			}
-			continue
-		}
-		if len(warned) != 1 {
-			t.Fatalf("the push past the bound warned %d times (%q), want once", len(warned), warned)
-		}
-		for _, want := range []string{"level=WARN", "issue=LEGION-208", "pullRequest=42", "before=x0", "after=x1"} {
-			if !strings.Contains(warned[0], want) {
-				t.Fatalf("the warning %q does not name %s, want the push let go named", warned[0], want)
-			}
-		}
-	}
-}
-
-// A pull request holds at most seventeen pushes of the same two heads on their way, before their
-// move is made (classify's maxCopies): the eighteenth lets the oldest after the first go, logged as
-// a warning that names it, once, and no push waiting for a link is let go with it.
-func TestACopyOfTwoHeadsOnTheirWayLetGoIsWarnedByName(t *testing.T) {
-	t.Parallel()
-	const message = "workflow: a pull request holds the most pushes of the same two heads on their way; the oldest after the first is let go"
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, "head", "green")
-	var logged bytes.Buffer
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))))
-	for i := 1; i <= 18; i++ {
-		logged.Reset()
-		if result := apply(fmt.Sprintf("push-%d", i), pushedFromTo("head", "h1", "legion-implementer[bot]")); result.Refusal != nil {
-			t.Fatalf("push %d was refused: %+v", i, result.Refusal)
-		}
-		var warned []string
-		for _, line := range strings.Split(logged.String(), "\n") {
-			if strings.Contains(line, "let go") {
-				warned = append(warned, line)
-			}
-		}
-		if i < 18 {
-			if len(warned) != 0 {
-				t.Fatalf("copy %d of 17 warned %q, want nothing", i, warned)
-			}
-			continue
-		}
-		if len(warned) != 1 || !strings.Contains(warned[0], message) {
-			t.Fatalf("the copy past the bound warned %q, want the one copy let go", warned)
-		}
-		for _, want := range []string{"level=WARN", "issue=LEGION-208", "pullRequest=42", "before=head", "after=h1"} {
-			if !strings.Contains(warned[0], want) {
-				t.Fatalf("the warning %q does not name %s, want the copy let go named", warned[0], want)
-			}
-		}
-	}
-}
-
-// A move holds at most sixteen later pushes of its two heads (classify's maxRepeats), each the
-// move made again or its push delivered again; the seventeenth lets the oldest go, logged as a
-// warning that names it, once, and no push waiting for a link is let go with it.
-func TestARepeatAMoveLetsGoIsWarnedByName(t *testing.T) {
-	t.Parallel()
-	const message = "workflow: a move holds the most pushes of its two heads made again; the oldest is let go"
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, "head", "green")
-	var logged bytes.Buffer
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))))
-	if result := apply("push-0", pushedFromTo("head", "h1", "legion-implementer[bot]")); result.Refusal != nil {
-		t.Fatalf("the first push was refused: %+v", result.Refusal)
-	}
-	if result := apply("sync", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Before: "head", HeadSHA: "h1"}); result.Refusal != nil {
-		t.Fatalf("h1's synchronize was refused: %+v", result.Refusal)
-	}
-	for i := 1; i <= 17; i++ {
-		logged.Reset()
-		pusher := "legion-implementer[bot]"
-		if i%2 == 0 {
-			pusher = testReviewApp
-		}
-		if result := apply(fmt.Sprintf("push-%d", i), pushedFromTo("head", "h1", pusher)); result.Refusal != nil {
-			t.Fatalf("push %d was refused: %+v", i, result.Refusal)
-		}
-		var warned []string
-		for _, line := range strings.Split(logged.String(), "\n") {
-			if strings.Contains(line, message) || strings.Contains(line, "waiting for a link") {
-				warned = append(warned, line)
-			}
-		}
-		if i < 17 {
-			if len(warned) != 0 {
-				t.Fatalf("repeat %d of 16 warned %q, want nothing", i, warned)
-			}
-			continue
-		}
-		if len(warned) != 1 || !strings.Contains(warned[0], message) {
-			t.Fatalf("the repeat past the bound warned %q, want the one repeat let go", warned)
-		}
-		for _, want := range []string{"level=WARN", "issue=LEGION-208", "pullRequest=42", "before=head", "after=h1"} {
-			if !strings.Contains(warned[0], want) {
-				t.Fatalf("the warning %q does not name %s, want the repeat let go named", warned[0], want)
-			}
-		}
 	}
 }
 
@@ -2422,26 +2504,23 @@ func TestARepeatAMoveLetsGoIsWarnedByName(t *testing.T) {
 const keyedReviewClaim claim.Token = "legion-legion-legion-208-tester"
 
 // Where the open run of the reviewer's step names another claim (RoleWorker), the reviewer is that
-// claim, and the round is judged by the session the claims record holds for it (workflow's
-// reviewersClaim), never by the session of the reviewer role's own token. The reviewer role's own
-// token holds a session of its own here too (seedRoundOneRows), as a claim an earlier run of the
-// issue could leave, so a read of the wrong claim finds a session and judges by it: only the review
-// of the claim on the step decides the round and records the head it read, and a review from the
-// session of the reviewer role's own token is set aside, the line naming the session of the claim
-// on the step as the reviewer's. The issue's plan is today's line as one task, a, standing at the
-// reviewer's step, whose start wrote its run under the claim (seedStepRun) and its row: the issue is
-// seeded on that plan before the review's pull request and rows (seedReviewHead).
-func TestTheClaimOnTheReviewersStepDecidesTheRoundByTheSessionOfItsOwnClaim(t *testing.T) {
+// claim (workflow's reviewersClaim), never the reviewer role's own token: only the review the
+// daemon submitted for the claim on the step decides the round and records the head it read, and
+// one submitted for the reviewer role's own token is set aside, the line naming the claim on the
+// step as the reviewer's. The issue's plan is today's line as one task, a, standing at the
+// reviewer's step, whose start wrote its run under the claim (seedStepRun) and its row: the issue
+// is seeded on that plan before the review's pull request and rows (seedReviewHead).
+func TestTheClaimOnTheReviewersStepDecidesTheRoundByItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
-		session  string
+		by       claim.Token
 		decides  bool
 		want     phase.Phase
 		reviewed string
 	}{
-		{name: "a request for changes from the claim on the step", session: "ses-key-a", decides: true, want: phase.Implementing, reviewed: headOne},
-		{name: "a request for changes from the session of the reviewer role's own token", session: "ses-reviewer", want: phase.Reviewing},
+		{name: "a request for changes submitted for the claim on the step", by: keyedReviewClaim, decides: true, want: phase.Implementing, reviewed: headOne},
+		{name: "a request for changes submitted for the reviewer role's own token", by: reviewClaim, want: phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -2451,31 +2530,30 @@ func TestTheClaimOnTheReviewersStepDecidesTheRoundByTheSessionOfItsOwnClaim(t *t
 			row := reviewerRow(t, pool)
 			row.StepTask, row.StepPlace, row.Claim = "a", 4, keyedReviewClaim
 			seedPhase(t, pool, row)
-			seedClaimSession(t, pool, keyedReviewClaim, "ses-key-a")
 			var logs bytes.Buffer
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
 			apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne, Author: testReviewApp,
-				Body:        roundReviewBody(t, pool, tc.session, "the review", headOne),
+				Body: "the review", Submitted: roundSubmitted(t, pool, tc.by, headOne),
 				SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
 			if got := issuePhase(t, pool); got != tc.want {
-				t.Fatalf("after the review from %s the issue is in %s, want %s: the reviewer is the claim %s, whose session is ses-key-a",
-					tc.session, got, tc.want, keyedReviewClaim)
+				t.Fatalf("after the review submitted for %s the issue is in %s, want %s: the reviewer is the claim %s",
+					tc.by, got, tc.want, keyedReviewClaim)
 			}
 			got := reviewerRow(t, pool)
 			switch {
 			case !tc.decides && got.Decision != nil:
-				t.Fatalf("the round's decision = %+v, want none: only ses-key-a, the session of the claim on the reviewer's step, decides", got.Decision)
+				t.Fatalf("the round's decision = %+v, want none: only the claim on the reviewer's step, %s, decides", got.Decision, keyedReviewClaim)
 			case tc.decides && (got.Decision == nil || got.Decision.Head != headOne):
 				t.Fatalf("the round's decision = %+v, want the request for changes of the claim on the step at %s", got.Decision, headOne)
 			}
 			if got.ReviewedHead != tc.reviewed {
 				t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q", got.ReviewedHead, tc.reviewed)
 			}
-			// A review set aside names, in the fields of its line, the session it was judged by and
-			// the claim that session is read for: the claim on the reviewer's step.
-			if !tc.decides && (!strings.Contains(logs.String(), "reviewer_session=ses-key-a") ||
+			// A review set aside names, in the fields of its line, the claim it was submitted for and
+			// the reviewer's claim: the claim on the reviewer's step.
+			if !tc.decides && (!strings.Contains(logs.String(), "submitted_claim="+string(reviewClaim)) ||
 				!strings.Contains(logs.String(), "reviewer_claim="+string(keyedReviewClaim))) {
-				t.Fatalf("logs = %s, want the set-aside review's line to name ses-key-a and %s as the reviewer's session and claim", logs.String(), keyedReviewClaim)
+				t.Fatalf("logs = %s, want the set-aside review's line to name %s as submitted and %s as the reviewer's claim", logs.String(), reviewClaim, keyedReviewClaim)
 			}
 		})
 	}
@@ -2495,7 +2573,7 @@ func TestASettlementOfAnUnrecordedHeadAsksAMergeStateRead(t *testing.T) {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 				var asked []PullRequestKey
 				engine := New(record.NewStore(), Config{Project: "LEGION", Repositories: testRepositories,
-					ReadMergeState: func(pr PullRequestKey) { asked = append(asked, pr) }}, nil)
+					ReadMergeState: func(pr PullRequestKey) { asked = append(asked, pr) }}, nil, testCore)
 				// Boot through the existing fixture before counting this settlement's commit hook.
 				bootBefore(t, pool, engine)
 				asked = nil

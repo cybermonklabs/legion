@@ -16,8 +16,9 @@ var ErrConvertedStore = errors.New("bus: the selection bucket says the cutover c
 
 // ErrMarkerUnread refuses, unsent, a consumer call of a client whose marker gate is shut
 // (GateOnMarker): no read of the selection bucket's cutover marker on the connection the call would
-// go out on has answered that the cutover did not convert the store. The listener answers a
-// registration it refuses so 503 consumer_error, naming the marker.
+// go out on has answered that the cutover did not convert the store. A registration reads the
+// marker itself first when it finds the gate shut (OpenMarker), and the listener answers one that
+// read does not admit 503 consumer_error, naming the marker.
 var ErrMarkerUnread = fmt.Errorf("bus: the cutover marker %s of the selection bucket %s has not been read on this NATS connection", consumernames.SentinelKey, consumernames.SessionBucket)
 
 // ErrMarkerRead marks ReadMarker's failed read of the selection bucket's cutover marker: the gate
@@ -26,22 +27,46 @@ var ErrMarkerUnread = fmt.Errorf("bus: the cutover marker %s of the selection bu
 // rebuild, when it is what stalls them.
 var ErrMarkerRead = fmt.Errorf("bus: read the cutover marker %s of the selection bucket %s before running fixed names", consumernames.SentinelKey, consumernames.SessionBucket)
 
-// markerGate is a client's gate on the selection bucket's cutover marker, in the fixed naming mode
-// (GateOnMarker). It is open only for the connection a read of the marker answered on: the client's
-// *nats.Conn and that connection's reconnect count when the read began. A reconnect in place counts
-// one more and a connection dialled to replace a closed one is another *nats.Conn, so every
-// disconnect shuts it, before nats.go runs any callback of the next connection.
 type markerGate struct {
-	mu sync.Mutex
-	// conn and reconnects name the connection the gate is open for; conn is nil while it is shut.
+	mu         sync.Mutex
 	conn       *nats.Conn
 	reconnects uint64
+	reading    *markerRead
 }
 
-// connectionNow is conn's reconnect count, and whether conn is connected. The status is read
-// first: nats.go counts a reconnect before it marks the connection connected, under the same lock,
-// so a count read after a connected status is the count of a connection that was up when the
-// status was read.
+type markerRead struct {
+	conn       *nats.Conn
+	reconnects uint64
+	done       chan struct{}
+	err        error
+}
+
+func (r *markerRead) sentOn(conn *nats.Conn) bool {
+	return conn != nil && r.conn == conn && conn.Stats().Reconnects == r.reconnects
+}
+
+type markerState int
+
+const (
+	markerOpen markerState = iota
+	markerShut
+	markerLeftShut
+)
+
+func (g *markerGate) stateOn(conn *nats.Conn, last *markerRead) markerState {
+	if g.admits(conn) == nil {
+		return markerOpen
+	}
+	if last == nil || !last.sentOn(conn) {
+		return markerShut
+	}
+	switch conn.Status() {
+	case nats.CONNECTED, nats.DRAINING_SUBS, nats.DRAINING_PUBS:
+		return markerLeftShut
+	}
+	return markerShut
+}
+
 func connectionNow(conn *nats.Conn) (uint64, bool) {
 	if conn == nil || conn.Status() != nats.CONNECTED {
 		return 0, false
@@ -49,8 +74,6 @@ func connectionNow(conn *nats.Conn) (uint64, bool) {
 	return conn.Stats().Reconnects, true
 }
 
-// openFor opens g for conn at reconnects when conn is still that connection, connected; a read
-// that a disconnect overtook opens nothing.
 func (g *markerGate) openFor(conn *nats.Conn, reconnects uint64) {
 	if now, ok := connectionNow(conn); !ok || now != reconnects {
 		return
@@ -60,14 +83,12 @@ func (g *markerGate) openFor(conn *nats.Conn, reconnects uint64) {
 	g.conn, g.reconnects = conn, reconnects
 }
 
-// shut shuts g: a disconnect hook (AddDisconnectHook).
 func (g *markerGate) shut() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.conn = nil
 }
 
-// admits is nil when g is open for conn as it is now, and ErrMarkerUnread otherwise.
 func (g *markerGate) admits(conn *nats.Conn) error {
 	g.mu.Lock()
 	open, reconnects := g.conn, g.reconnects
@@ -91,9 +112,10 @@ func (g *markerGate) admits(conn *nats.Conn) error {
 // connection: a read that answers no marker or one that is not done opens the gate; one that
 // answers done calls converted with ErrConvertedStore, on which the listener stops as it does at
 // its start, and leaves the gate shut; any other read fails the hook's run, which the client's
-// recovery runs again with backoff, and the gate stays shut meanwhile. So today's names never run
-// over a store the cutover converted while this process was cut off, nor over a marker it cannot
-// read. A second call does nothing.
+// recovery runs again with backoff, and the gate stays shut meanwhile. A caller that would rather
+// not wait for the hook reads the marker on the current connection itself (OpenMarker), which opens
+// the gate by the same rule. So today's names never run over a store the cutover converted while
+// this process was cut off, nor over a marker it cannot read. A second call does nothing.
 func (c *Client) GateOnMarker(converted func(error)) {
 	gate := &markerGate{}
 	if !c.marker.CompareAndSwap(nil, gate) {
@@ -156,13 +178,110 @@ func (c *Client) ReadMarker(ctx context.Context) error {
 // connection, and ErrMarkerUnread otherwise: the listener asks it before it creates, corrects or
 // binds its durable in the fixed mode.
 func (c *Client) MarkerUnread() error {
-	return c.markerUnreadOn(c.Connection())
-}
-
-// markerUnreadOn is MarkerUnread for a call about to go out on conn.
-func (c *Client) markerUnreadOn(conn *nats.Conn) error {
 	if gate := c.marker.Load(); gate != nil {
-		return gate.admits(conn)
+		return gate.admits(c.Connection())
 	}
 	return nil
+}
+
+func (c *Client) markerUnreadWithin(ctx context.Context, conn *nats.Conn) error {
+	gate := c.marker.Load()
+	if gate == nil {
+		return nil
+	}
+	err, answered := readWithin(ctx, func() error { return gate.admits(conn) })
+	if !answered {
+		return fmt.Errorf("%w: %w", ErrMarkerUnread, ctx.Err())
+	}
+	return err
+}
+
+// OpenMarker opens c's marker gate (GateOnMarker) for c's current connection, within ctx, for a
+// caller whose consumer calls would otherwise be refused with ErrMarkerUnread at once: a
+// registration that comes after a reconnect and before the reconnect hook's read of the marker
+// answered, or while the client's recovery waits to run a failed read again. It answers nil at once
+// when c has no gate. Otherwise it answers nil when the gate is open for that connection, and else
+// waits for the connection, a reconnect in progress included (ensureConnWithContext), and reads the
+// marker on it (ReadMarker), sharing the read another OpenMarker call has out, and answers nil once
+// a read has opened the gate for the connection. Only ReadMarker opens the gate, by the rule the
+// hook's read follows (markerGate.openFor), and each consumer call still asks the gate on the
+// connection it is about to go out on (requestConfirmedOn), so no call goes out on a connection that
+// no read of the marker on that very connection admitted.
+//
+// Every read of the gate's state on the connection waits for nats.go's connection lock, which a
+// reconnect's handshake holds for up to its connect timeout, past a registration's budget, so each
+// is made within ctx (readWithin, markerGate.stateOn), as the wait for the connection is
+// (ensureConnWithContext). A read the lock holds past ctx's end counts as the gate shut. So every
+// error OpenMarker answers wraps ErrMarkerUnread: with ctx's error at ctx's end, beside
+// ErrReconnecting when the wait for the connection is what ctx ended.
+//
+// A read that began on a connection the client has since replaced, or that a reconnect in place
+// overtook, opens nothing, and OpenMarker waits for the current connection and reads again on it.
+// A read on the current connection that leaves the gate shut answers ErrMarkerUnread wrapping that
+// read's error: a done marker (ErrConvertedStore), on which the reconnect hook's own read stops the
+// process, or a failed read (ErrMarkerRead). The read runs within its connection's life and the
+// selection store's own bound, as the hook's read does (runReconnectHooks), on a goroutine of its
+// own (sendMarkerRead) and not within one caller's ctx, so a caller whose ctx ends first leaves the
+// read to the callers still waiting.
+func (c *Client) OpenMarker(ctx context.Context) error {
+	gate := c.marker.Load()
+	if gate == nil {
+		return nil
+	}
+	var last *markerRead
+	for {
+		conn, waited := c.Connection(), last
+		state, answered := readWithin(ctx, func() markerState { return gate.stateOn(conn, waited) })
+		switch {
+		case !answered:
+			return fmt.Errorf("%w: %w", ErrMarkerUnread, ctx.Err())
+		case state == markerOpen:
+			return nil
+		case state == markerLeftShut:
+			if last.err != nil {
+				return fmt.Errorf("%w: %w", ErrMarkerUnread, last.err)
+			}
+			return ErrMarkerUnread
+		}
+		if err := c.ensureConnWithContext(ctx); err != nil {
+			return fmt.Errorf("%w: %w", ErrMarkerUnread, err)
+		}
+		last = gate.join(c)
+		select {
+		case <-last.done:
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", ErrMarkerUnread, ctx.Err())
+		}
+	}
+}
+
+func (g *markerGate) join(c *Client) *markerRead {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.reading == nil {
+		g.reading = &markerRead{done: make(chan struct{})}
+		go c.sendMarkerRead(g, g.reading)
+	}
+	return g.reading
+}
+
+func (c *Client) sendMarkerRead(g *markerGate, read *markerRead) {
+	read.conn = c.Connection()
+	if read.conn != nil {
+		read.reconnects = read.conn.Stats().Reconnects
+	}
+	ctx, cancel := c.whileConnected(read.conn)
+	read.err = c.ReadMarker(ctx)
+	cancel()
+	g.mu.Lock()
+	g.reading = nil
+	g.mu.Unlock()
+	close(read.done)
+}
+
+// OpenMarker is Client.OpenMarker of the session consumers' connection, which a registration asks
+// before its consumer calls (cmd/listener sessionDelivery.consumerFor). The fresh mode gives that
+// connection no marker gate (GateOnMarker), so there it answers nil at once.
+func (s *SessionConsumers) OpenMarker(ctx context.Context) error {
+	return s.client.OpenMarker(ctx)
 }

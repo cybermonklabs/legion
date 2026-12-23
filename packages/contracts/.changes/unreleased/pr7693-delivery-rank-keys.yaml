@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch_delivery_rank` accepts an issues array without a project to rank keys across
+  projects. Its strict schema refuses mixed forms: with a project, returned and starting
+  are required and issues is forbidden; without one, only issues is allowed in the body.
+time: 2026-12-09T06:13:20Z
+custom:
+    Issue: pr7693

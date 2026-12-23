@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The P0 bound routes are the controller's set_p0_bound and clear_p0_bound, the routes the `legion`
@@ -31,7 +32,7 @@ func newP0BoundHarness(t *testing.T, configured *int) *harness {
 	t.Helper()
 	h := newHarness(t)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testDispatchProject}, quiet)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testDispatchProject}, quiet, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 2, testDispatchProject, quiet)
 	admission.UseP0Bound(configured)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -65,6 +66,7 @@ func boundIs(bound *int, n int) bool {
 }
 
 func TestTheControllersP0BoundRoutesSetAndClearTheBoundTheNextPassReads(t *testing.T) {
+	t.Parallel()
 	h := newP0BoundHarness(t, new(3))
 	grant := h.controllerSession()
 
@@ -122,6 +124,7 @@ func TestTheControllersP0BoundRoutesSetAndClearTheBoundTheNextPassReads(t *testi
 // from what the real route answers, a set of 2 over legion.yaml's 3, a set of none after it, and
 // the clear after that, so the contract's schema and the plugin's tool read the daemon's own bytes.
 func TestP0BoundRouteGoldens(t *testing.T) {
+	t.Parallel()
 	h := newP0BoundHarness(t, new(3))
 	grant := h.controllerSession()
 	set := p0BoundAnswer(t, h, p0BoundRoute, ProjectP0BoundRequest{GrantID: grant, Bound: new(2), Reason: "the P0 issues outran the gateway"}, nil)
@@ -136,6 +139,7 @@ func TestP0BoundRouteGoldens(t *testing.T) {
 // The operator's route sets the bound under the operator's bearer, as `legion project set-p0-bound`
 // sends it, and the change is the operator's.
 func TestTheOperatorsP0BoundRouteSetsTheBoundAsTheOperator(t *testing.T) {
+	t.Parallel()
 	h := newP0BoundHarness(t, nil)
 	set := p0BoundAnswer(t, h, operatorP0BoundRoute, OperatorP0BoundRequest{Bound: new(2), Reason: "runaway"}, bearer)
 	if !boundIs(set.Bound, 2) || set.Configured != nil || set.Live == nil || set.Live.SetBy != (PauseActorView{Kind: "operator"}) {

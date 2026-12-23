@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // queueAskParts is docs.Ledger.QueueAskParts bound to this server's URL: the parts of the ask
@@ -113,16 +115,11 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 
 // readReferences is the read of one node's edges both versions of the references route make once
 // each has read its own query into query, ref and unknownKinds (parseReferencesQuery, and
-// listReferencesV2's): the node, every edge of it the query names, and the excerpts of the
-// mentions a document wrote, as getReferences describes them, each as caller's recorded actor may
-// see it. A document, or a block of one, of a project caller does not read now (hiddenDocumentRefs)
-// is answered before anything of it is read, as a document no row holds is answered
-// (missingReferencedDocument). Every other node of such a project - an issue, an ask, a comment, a
-// message, a block of an item, a finding - is answered as the same reference to a node no row
-// holds once its node, or for a block its item, is read (unreadNodeAnswer, itemBlockReferenceNode),
-// and an edge whose far node belongs to such a project is no edge of the answer (unreadProject).
-// caller's projects are read once for the request, whatever the reference names (withRequestViewer,
-// requestViewer), so whether that read runs says nothing of whether a record exists. It writes a
+// listReferencesV2's): the node, its edges and the document mention excerpts the caller may see.
+// An unreadable document or block of one answers as missing before its contents are read. Item
+// roots are checked against their actual file owner, and the list omits edges whose other end has
+// an unreadable project or document. The caller's viewer is resolved once for the request whether
+// or not the record exists (withRequestViewer, requestViewer). It writes a
 // refusal itself and answers false, so each route writes only what it answers.
 func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
@@ -133,16 +130,19 @@ func (s *server) readReferences(
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
 	}
-	hidden, err := s.hiddenDocumentRefs(r.Context(), []text.Ref{ref})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return graphReferencesRead{}, false
+	if address, namesDocument := documentAddressOf(ref); namesDocument {
+		hidden, err := unreadReferenceFile(r.Context(), s.deps.Store.Pool, viewer,
+			refs.ReferenceFileSource{Kind: "artifact", ID: address})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return graphReferencesRead{}, false
+		}
+		if hidden {
+			s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
+			return graphReferencesRead{}, false
+		}
 	}
-	if hidden != nil {
-		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
-		return graphReferencesRead{}, false
-	}
-	who := caller.Recorded()
+	who := caller
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
@@ -221,6 +221,17 @@ func (s *server) readReferences(
 		if unreadProject(viewer, node.Project) {
 			s.writeHandlerError(w, r, unreadNodeAnswer(query, ref))
 			return graphReferencesRead{}, false
+		}
+		if node.Kind == "ask" || node.Kind == "comment" {
+			hidden, err := unreadReferenceFile(r.Context(), s.deps.Store.Pool, viewer, referenceFileSource(node))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return graphReferencesRead{}, false
+			}
+			if hidden {
+				s.writeHandlerError(w, r, unreadNodeAnswer(query, ref))
+				return graphReferencesRead{}, false
+			}
 		}
 	}
 	// When this build knows none of the kinds the caller named, no edge is of them; refs.Edges
@@ -559,7 +570,7 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects}
 	// A prefix nothing carries is "" and no error, which this route leaves as written; so is one
 	// only an item of a project the caller does not read carries, which is then answered alike.
-	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
+	whole, err := wholeID(r.Context(), s.deps.Store.Pool, kind, scope, written, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return ref, false
@@ -698,83 +709,104 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// readQuestionMap is the question map of the source kind and id name, as getReferenceQuestions
-// describes it: the id resolved where it is written short, the document the source's text belongs
-// to, and that document's question blocks by block id. The source filter of GET /api/v2/asks
-// (listAsksV2) reads it once it has read kind and id off its own query; it answers no validator.
-// The map is read from the document's latest version, so a document its delete marked is refused
-// 410 ARTIFACT_DELETED, as every read of its text is, by artifactDeletedError over the mark the
-// map's own statement reads (refs.QuestionMapMeta's DeletedAt and DeletedBy), so the refusal costs
-// no statement of its own. Only a reader who may see the document is refused: the refusal names
-// it and says who deleted it and when, so a reader who may not see it is answered as for any
-// document hidden from them, deleted or not (questionMapTag), as an id no row holds is answered,
-// with no question. A document of a project caller does not read now (viewerReads) is answered as
-// one no row holds too: read by its id, a map with no question and no validator, and read through a
-// source of another kind, the 404 of a source on no document. caller is the request's credential as
-// optionalActor resolves it, whose recorded actor the map is read for and whose projects are read
-// once for the request (withRequestViewer). It writes a refusal itself and answers false.
-func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
-	answer, _, ok := s.readQuestionMapWithTag(w, requestWithViewer(r, caller), caller, kind, id, human)
-	return answer, ok
-}
-
-// readQuestionMapWithTag is readQuestionMap with the state a 200's ETag seals (questionMapTag):
-// nil for a read by an id prefix and for a map that carries no tag. The projects of the caller r
-// carries (requestViewer) decide the short id and the map's document both.
+// readQuestionMapWithTag is the question map of the source kind and id name, as
+// getReferenceQuestions describes it, with the state a 200's ETag seals (questionMapTag): nil for a
+// read by an id prefix and for a map that carries no tag. The id is resolved where it is written
+// short (questionSourceID), the map is read and held to the grants the caller holds where it is
+// read (readSourceQuestionMap), and answered or refused as answerQuestionMap says. caller is the
+// request's credential as optionalActor resolves it, whose recorded actor the map is read for. It
+// writes a refusal itself and answers false.
 func (s *server) readQuestionMapWithTag(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
 ) (referenceQuestions, *questionMapTagState, bool) {
-	ctx := r.Context()
-	who := caller.Recorded()
 	isPrefix := mentions.IsIDPrefix(id)
-	if isPrefix {
-		// A prefix nothing carries is left as written, and the read below answers this route's
-		// own 404 for a source whose text belongs to no document.
-		projects, err := s.requestViewer(ctx)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
-		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
-		if err != nil {
-			s.writeIDPrefixError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
-		if whole != "" {
-			id = whole
-		}
+	id, ok := s.questionSourceID(w, r, caller, kind, id, human)
+	if !ok {
+		return referenceQuestions{}, nil, false
 	}
-	scope, mapMeta, err := s.readSourceQuestionMap(ctx, who, kind, id)
+	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller.Recorded(), kind, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, nil, false
 	}
-	if mapMeta.ProjectKey != "" {
-		projects, err := s.requestViewer(ctx)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
-		if !viewerReads(projects, mapMeta.ProjectKey) {
-			mapMeta = refs.QuestionMapMeta{}
-			if kind != "artifact" {
-				scope.Document = ""
-			}
-		}
-	}
-	if scope.Document == "" {
-		s.writeHandlerError(w, r, errorf(apicode.NotFound,
-			"the text of %s %s belongs to no document", kind, id))
+	answer, err := answerQuestionMap(kind, id, scope, mapMeta)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, nil, false
 	}
-	// The refusal names the document and its delete, so a document the reader may not see is not
-	// refused: it answers as any document hidden from them does (questionMapTag).
+	if isPrefix {
+		return answer, nil, true
+	}
+	return answer, questionMapTag(kind, scope, mapMeta), true
+}
+
+// questionSourceID is id, the id of a source of kind kind, written whole: an id written short
+// (mentions.IsIDPrefix) is resolved among the sources of its kind the caller sees, by the projects
+// of the request's read of what its caller sees (requestViewer), as the prefix layer resolves an id
+// in a path (resolveIDPrefixes), and a prefix nothing carries is left as written, so the map's read
+// answers the 404 of a source whose text belongs to no document. It reads on the pool, so a caller
+// calls it before it opens the snapshot it reads the map in: the pool gives a caller holding a
+// connection no second one. A short id that names a source of a project the caller lost since that
+// read names no map the caller is answered: the map is held to the grants read where the map is
+// read (readSourceQuestionMap). caller is the request's credential as
+// optionalActor resolves it. A prefix two sources carry, and a database that could not be read,
+// are refused here (writeIDPrefixError), and it answers false.
+func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
+	if !mentions.IsIDPrefix(id) {
+		return id, true
+	}
+	r = requestWithViewer(r, caller)
+	projects, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return "", false
+	}
+	whole, err := wholeID(r.Context(), s.deps.Store.Pool, kind, refs.Scope{}, id, caller.Recorded(),
+		refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
+	if err != nil {
+		s.writeIDPrefixError(w, r, err)
+		return "", false
+	}
+	if whole == "" {
+		return id, true
+	}
+	return whole, true
+}
+
+// readQuestionMap is the question map of the source kind and id name, its id written whole
+// and read on q, a read-only repeatable-read snapshot its caller holds, for who,
+// and held to viewer, the grants of the caller read in that same snapshot (sourceQuestionMapIn),
+// then answered or refused as answerQuestionMap says. The source filter of GET /api/v2/asks
+// (listAsksV2) reads the source ID, map, viewer, and asks in one snapshot and
+// answers no validator. A refusal is its error, the 404 of a source on no document or the 410 of
+// a deleted document, for its caller to write.
+func (s *server) readQuestionMap(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string) (referenceQuestions, error) {
+	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, q, viewer, who, kind, id)
+	if err != nil {
+		return referenceQuestions{}, err
+	}
+	return answerQuestionMap(kind, id, scope, mapMeta)
+}
+
+// answerQuestionMap is the answer for the map mapMeta of scope's document, read for the source of
+// kind kind and id id and held to the caller's grants (holdQuestionMapTo): the 404 of a source
+// whose text belongs to no document where scope names none, and otherwise the document and the
+// ask each of its question blocks declares, in block order. The map is read from the document's
+// latest version, so a document its delete marked is refused 410 ARTIFACT_DELETED, as every read
+// of its text is, by artifactDeletedError over the mark the map's own statement reads
+// (refs.QuestionMapMeta's DeletedAt and DeletedBy), so the refusal costs no statement of its own.
+// Only a reader who may see the document is refused: the refusal names it and says who deleted it
+// and when, so a reader who may not see it is answered as for any document hidden from them,
+// deleted or not (questionMapTag), as an id no row holds is answered, with no question.
+func answerQuestionMap(kind, id string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) (referenceQuestions, error) {
+	if scope.Document == "" {
+		return referenceQuestions{}, errorf(apicode.NotFound, "the text of %s %s belongs to no document", kind, id)
+	}
 	if mapMeta.Visible {
 		if err := artifactDeletedError(model.Artifact{
 			Slug: mapMeta.Slug, Name: mapMeta.Name, DeletedAt: mapMeta.DeletedAt, DeletedBy: mapMeta.DeletedBy,
 		}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
+			return referenceQuestions{}, err
 		}
 	}
 	answer := referenceQuestions{Document: scope.Document, Questions: make([]referenceQuestion, 0, len(mapMeta.Questions))}
@@ -786,39 +818,64 @@ func (s *server) readQuestionMapWithTag(
 	slices.SortFunc(answer.Questions, func(left, right referenceQuestion) int {
 		return strings.Compare(left.BlockID, right.BlockID)
 	})
-	if isPrefix {
-		return answer, nil, true
-	}
-	return answer, questionMapTag(kind, scope, mapMeta), true
+	return answer, nil
 }
 
-// readSourceQuestionMap reads the scope of the source kind and id name (refs.ScopeOf) and the
-// question map of its document (refs.QuestionMap, then refs.QuestionMapCopies where the map holds
-// a copy), every statement a tag's revisions and the body are read from in one snapshot. Its
-// scope's Document is "" only for an ask, comment or message source whose text belongs to no
-// document the caller may see (refs.ScopeOf), and for a kind=artifact id that is no whole uuid; a
-// whole-uuid kind=artifact keeps its own id as Document even when the document is missing or hidden
-// from the caller, and questionMapTag then returns nil so it answers 200 with [] and no ETag.
+// holdQuestionMapTo is scope and mapMeta, the map of scope's document read for a source of kind
+// kind, held to viewer, the grants of the caller it is read for: a document of a project viewer
+// does not read (viewerReads) is answered as one no row holds, read by its id a map with no
+// question and no validator, and read through a source of another kind the 404 of a source on no
+// document. A document of no project is left as it is read.
+func holdQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) (refs.ScopeMeta, refs.QuestionMapMeta) {
+	if mapMeta.ProjectKey == "" || viewerReads(viewer, mapMeta.ProjectKey) {
+		return scope, mapMeta
+	}
+	if kind != "artifact" {
+		scope.Document = ""
+	}
+	return scope, refs.QuestionMapMeta{}
+}
+
+// readSourceQuestionMap reads the scope of the source kind and id name and the question map of
+// its document, held to the caller's grants (sourceQuestionMapIn), for GET
+// /api/v1/references/questions. Its scope's Document is "" only for an ask, comment or message
+// source whose text belongs to no document the caller may see (refs.ScopeOf, holdQuestionMapTo),
+// and for a kind=artifact id that is no whole uuid; a whole-uuid kind=artifact keeps its own id as
+// Document even when the document is missing or hidden from the caller, and questionMapTag then
+// returns nil so it answers 200 with [] and no ETag.
 //
 // A document is its own scope, and its map's own statement is sent on the pool alone: a map that
-// holds no copy is read in that one statement, with no transaction. A map that holds one is read
-// again, both statements in one read-only repeatable-read transaction, since the copy's ask is
-// read in a statement of its own. Any other source reads its scope and its map, and their copies,
-// in one such transaction.
+// holds no copy is read in that one statement, with no transaction, and held to the request's read
+// of what its caller sees (requestViewer), as every row a handler reads on the pool is. A map that
+// holds one is read again, both statements in one read-only repeatable-read transaction, since the
+// copy's ask is read in a statement of its own. Any other source reads its scope and its map, and
+// their copies, in one such transaction. A transaction reads the caller's grants first, in its own
+// snapshot (snapshotViewerOf), and holds the map to them: a caller who lost the document's project
+// after the sight gate's read, which judged the request before the snapshot opened, is answered as
+// for a document of a project it never read, whatever the snapshot holds of it.
 func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
-	hooks := s.questionMapHooks
-	var scope refs.ScopeMeta
 	if kind == "artifact" {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
 		}
-		scope.Document = parsed.String()
+		scope := refs.ScopeMeta{Document: parsed.String()}
 		mapMeta, err := refs.QuestionMap(ctx, s.deps.Store.Pool, who, scope.Document, s.questionBlocksCache)
-		if err != nil || !mapMeta.HasPendingCopies() {
-			return scope, mapMeta, err
+		if err != nil {
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
-		if hooks != nil && hooks.beforeCopySnapshot != nil {
+		if !mapMeta.HasPendingCopies() {
+			if mapMeta.ProjectKey == "" {
+				return scope, mapMeta, nil
+			}
+			viewer, err := s.requestViewer(ctx)
+			if err != nil {
+				return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+			}
+			scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
+			return scope, mapMeta, nil
+		}
+		if hooks := s.questionMapHooks; hooks != nil && hooks.beforeCopySnapshot != nil {
 			hooks.beforeCopySnapshot()
 		}
 	}
@@ -827,15 +884,43 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if kind != "artifact" {
-		if scope, err = refs.ScopeOf(ctx, tx, who, kind, id); err != nil || scope.Document == "" {
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+	}
+	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id)
+	if err != nil {
+		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+	}
+	return scope, mapMeta, tx.Commit(ctx)
+}
+
+// sourceQuestionMapIn reads, on q, a read-only repeatable-read transaction, the scope of the
+// source kind and id name (refs.ScopeOf; a kind=artifact source is its own scope, and an id of it
+// that is no whole uuid names none) and the question map of its document (refs.QuestionMap, then
+// refs.QuestionMapCopies where the map holds a copy), every statement a tag's revisions and the
+// body are read from in that one snapshot, and holds the map to viewer (holdQuestionMapTo), the
+// grants of the caller read in the same snapshot, so no row the snapshot reads of a project the
+// caller no longer reads is answered.
+func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+	hooks := s.questionMapHooks
+	var scope refs.ScopeMeta
+	if kind == "artifact" {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
+		}
+		scope.Document = parsed.String()
+	} else {
+		var err error
+		if scope, err = refs.ScopeOf(ctx, q, who, kind, id); err != nil || scope.Document == "" {
 			return scope, refs.QuestionMapMeta{}, err
 		}
 		if hooks != nil && hooks.afterScope != nil {
 			hooks.afterScope()
 		}
 	}
-	mapMeta, err := refs.QuestionMap(ctx, tx, who, scope.Document, s.questionBlocksCache)
+	mapMeta, err := refs.QuestionMap(ctx, q, who, scope.Document, s.questionBlocksCache)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
@@ -843,11 +928,12 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 		if hooks != nil && hooks.beforeCopy != nil {
 			hooks.beforeCopy()
 		}
-		if mapMeta, err = refs.QuestionMapCopies(ctx, tx, who, mapMeta); err != nil {
+		if mapMeta, err = refs.QuestionMapCopies(ctx, q, who, mapMeta); err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
 	}
-	return scope, mapMeta, tx.Commit(ctx)
+	scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
+	return scope, mapMeta, nil
 }
 
 // questionMapTag is the state the ETag of a 200 seals for the map mapMeta of scope's document,
@@ -884,17 +970,14 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 // first read after boot or a Reset would answer H = 0, and each later read stop at the previous
 // read's observation, however old. Await takes longer than an observation or two only while an
 // event write of this database holds the horizon back; past referencesSinceWait, with the request
-// still live, the read takes the horizon as an observation started after that finds it
-// (Horizon.Safe), and a mention above it waits for a later read. A
-// request that ends first answers Await's error.
+// still live, the read takes the horizon as an observation started after that finds it, and a
+// mention above it waits for a later read (Horizon.AwaitWithin). Either way the read answers only
+// once the persist write of each observation it started has ended, the one started before
+// referencesSinceWait passed included. A request that ends first answers its own cancellation.
 func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
-	safe, err := s.horizon().Await(wait)
-	cancel()
-	if err == nil || ctx.Err() != nil {
-		return safe, err
-	}
-	return s.horizon().Safe(ctx)
+	defer cancel()
+	return s.horizon().AwaitWithin(ctx, wait)
 }
 
 // blockReferenceNode is the block node ref names (query addresses it), with its whole current
@@ -920,6 +1003,10 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // any, from the record the index holds of the version it pins: a pin at the owed version itself,
 // which the index has not recorded, is its 404 of a version with no record of its blocks until an
 // index pass records that version.
+//
+// It reads the document first (documentAtAddress), before it reads a block's text or its pin, so
+// a document the caller (who) may not see, or that no row stands for at its address, answers its
+// 404 ahead of every pinned-block answer above.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -999,19 +1086,22 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 
 // owedBlockText is the whole text of block blockID of the document artifactID at version, the
 // version its block index owes, and held false where that version does not hold the block: the
-// block's text in the version's stored markdown (artifact_versions.markdown), cut as the block
-// index cuts a version's stored markdown. The server parses each version once for its process and
-// holds the versions it read last (refs.VersionTexts), so the first read of each owed version
-// pays the parse and a later one reads nothing.
+// block's text in the version's stored text, read through the accessor (versions.Text) and
+// admitted by the schema version it declares before the parse, cut as the block index cuts a
+// version's stored text. A file version, a version that declares a schema version this build does
+// not read and a version that does not read back hold no block, so blockWithText answers each 409
+// BLOCK_INDEX_OWED. The server parses each version once for its process and holds the versions it
+// read last (refs.VersionTexts), so the first read of each owed version pays the parse and a later
+// one reads nothing.
 //
 // The block-index reconciliation (docs' indexOwedDocument) indexes that version from the document
 // the server serves (docs.Service.TextWithBlocks): it skips the document while a settlement is
-// pending and the served document differs from the version, indexes the version's stored markdown
-// where the served document does not read or is empty, and otherwise indexes the served document,
-// differing from the version or not. This read answers the stored version alone: edits the served
-// document holds that no version holds yet answer nothing here, and where the served document
-// differs from the version with no settlement pending, the reconciliation records the served
-// document's text and this read the version's until it runs.
+// pending and the served document differs from the version, indexes the version's stored text
+// (versions.TextOf) where the served document does not read or is empty, and otherwise indexes
+// the served document, differing from the version or not. This read answers the stored version
+// alone: edits the served document holds that no version holds yet answer nothing here, and where
+// the served document differs from the version with no settlement pending, the reconciliation
+// records the served document's text and this read the version's until it runs.
 func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
 	return s.owedVersionTexts.BlockText(ctx, s.deps.Store.Pool, artifactID, version, blockID)
 }
@@ -1180,6 +1270,13 @@ func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, vi
 		return model.GraphNode{}, err
 	}
 	if !found || unreadProject(viewer, item.Project) {
+		return model.GraphNode{}, errorf(apicode.NotFound, "no %s %s", ref.Item, ref.ID)
+	}
+	hidden, err := unreadReferenceFile(ctx, pool, viewer, referenceFileSource(item))
+	if err != nil {
+		return model.GraphNode{}, err
+	}
+	if hidden {
 		return model.GraphNode{}, errorf(apicode.NotFound, "no %s %s", ref.Item, ref.ID)
 	}
 	node, current, err := refs.Node(ctx, pool, who, query.Kind, query.ID, true)
@@ -1411,12 +1508,9 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 	return query, ref, unknownKinds, nil
 }
 
-// inReferencesListRead is getReferences's list: query's edges, each with what its excerpt was cut
-// from (refs.Edges), less each whose far node belongs to a project viewer does not read
-// (unreadProject), with, on an inbound read, the excerpts stored on the document mentions
-// among them (documentMentionExcerpts), and, for a caller given trees, the whole texts of the
-// document blocks whose stored cuts may need one to draw their task-form comments
-// (graphExcerptBlockTexts), all read in a read transaction of its own whose first statement sets
+// inReferencesListRead reads the edges and drops an edge if the other end's project or file is
+// unreadable. It loads document mention excerpts and any whole block text needed to draw task-form
+// comments for the remaining edges, in a read transaction whose first statement sets
 // jit off (inJITOffRead). Nothing of the read is parsed inside it: the excerpts' comments are
 // decided once it is over (graphExcerptsHidden).
 //
@@ -1424,11 +1518,11 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 // than running it: with JIT on, which compiled 451 functions for each call, it took 136.5 ms a
 // call, and with JIT off 21.6 to 27.8 ms (the root's c-read-cost). Production's
 // database is Cloud SQL, which runs no JIT, so the setting makes the read on a deployment with its
-// own Postgres what it is in production. No statement of this read carries a tag, so the setting
-// carries none either. The read has no budget: referencesClosureBound is the closure's alone, and
-// the statement of whole texts, the read's last, runs under a statement_timeout of its own
-// (graphExcerptTextsTimeout). TestTheReferencesListReadRunsWithJITOff holds the route's read to
-// it on a session that starts at jit = on.
+// own Postgres what it is in production. Its statement over graph_edges opens with `select` and
+// then refs.EdgesTag; the setting carries no tag. The read has no budget: referencesClosureBound is
+// the closure's alone, and the statement of whole texts, the read's last, runs under a
+// statement_timeout of its own (graphExcerptTextsTimeout). TestTheReferencesListReadRunsWithJITOff
+// holds the route's read to it on a session that starts at jit = on.
 func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, viewer model.Viewer, query refs.Query, trees bool) (graphEdgeList, error) {
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
@@ -1437,6 +1531,26 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, view
 			return err
 		}
 		list.edges = slices.DeleteFunc(list.edges, func(edge refs.Edge) bool { return unreadProject(viewer, edge.Node.Project) })
+		if !viewerSeesEveryRow(viewer) {
+			var files map[refs.ReferenceFileSource]struct{}
+			for _, edge := range list.edges {
+				if source := referenceFileSource(edge.Node); source.Kind != "" {
+					if files == nil {
+						files = make(map[refs.ReferenceFileSource]struct{})
+					}
+					files[source] = struct{}{}
+				}
+			}
+			hidden, err := refs.HiddenReferenceFiles(ctx, tx, viewer, files, "")
+			if err != nil {
+				return err
+			}
+			if len(hidden) != 0 {
+				list.edges = slices.DeleteFunc(list.edges, func(edge refs.Edge) bool {
+					return hidden[referenceFileSource(edge.Node)]
+				})
+			}
+		}
 		if query.Direction == "in" {
 			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err
@@ -1499,7 +1613,12 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy})
+	answer := artifactReferencesRead{
+		Outgoing:     seenOutgoing(r.Context(), outgoing),
+		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
+	}
+	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // referencesETag is an issue references answer's validator: a hash of the answer's own bytes.
@@ -1533,6 +1652,36 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 	return s.listETag(hash, trees)
 }
 
+// artifactsByRefKeyStatement is loadArtifactsByRefKey's read of the documents $1 names, each
+// with its delete mark and with the version rows join gives it as v, whose columns are selected
+// by columns, in versionColumns' order.
+func artifactsByRefKeyStatement(columns, join string) string {
+	return `
+		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
+		       a.created_by, a.created_at, ad.deleted_at, ad.deleted_by,
+		       ` + columns + `
+		from artifacts a
+		` + join + `
+		left join artifact_deletions ad on ad.artifact_id = a.id
+		where a.ref_key = any($1)
+		order by a.ref_key, v.number
+	`
+}
+
+// The two reads of loadArtifactsByRefKey, built once: every version of each document, and its
+// latest version alone. The latest is a lateral over artifact_versions that names each column
+// versionColumns reads, its size as versionColumns computes it (versions.SizeOf), so the select
+// over it reads those columns by name.
+var (
+	artifactsByRefKeyQuery       = artifactsByRefKeyStatement(versionColumns, `join artifact_versions v on v.artifact_id = a.id`)
+	latestArtifactsByRefKeyQuery = artifactsByRefKeyStatement(
+		`v.number, v.named, v.summary, v.authors, v.created_at, v.size, v.mime, v.sha256`,
+		`join lateral (
+			select v.number, v.named, v.summary, v.authors, v.created_at, `+versions.SizeOf("v")+` as size, v.mime, v.sha256
+			from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
+		) v on true`)
+)
+
 // loadArtifactsByRefKey reads the documents refKeys name, each with every version in number
 // order, or with latestOnly only its latest version. A document with no version is absent. A
 // document its delete marked is read with its mark (DeletedAt, DeletedBy), as its graph node
@@ -1542,22 +1691,11 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	if len(refKeys) == 0 {
 		return artifacts, nil
 	}
-	versions := `join artifact_versions v on v.artifact_id = a.id`
+	query := artifactsByRefKeyQuery
 	if latestOnly {
-		versions = `join lateral (
-			select * from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
-		) v on true`
+		query = latestArtifactsByRefKeyQuery
 	}
-	rows, err := q.Query(ctx, `
-		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, ad.deleted_at, ad.deleted_by,
-		       `+versionColumns+`
-		from artifacts a
-		`+versions+`
-		left join artifact_deletions ad on ad.artifact_id = a.id
-		where a.ref_key = any($1)
-		order by a.ref_key, v.number
-	`, refKeys)
+	rows, err := q.Query(ctx, query, refKeys)
 	if err != nil {
 		return nil, err
 	}

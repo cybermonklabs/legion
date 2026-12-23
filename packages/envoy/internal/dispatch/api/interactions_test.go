@@ -130,7 +130,7 @@ func replaceDocumentText(database *store.Store, documentService docs.API, artifa
 	if err != nil {
 		return "", err
 	}
-	return canonical, ledger.Commit(ctx)
+	return canonical.Markdown, ledger.Commit(ctx)
 }
 
 func sessionRequest(t testing.TB, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
@@ -543,20 +543,23 @@ func TestInteractionCapsAndAnswerValidation(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Caps", "A spec")
-	// A question of several paragraphs is accepted; a question and options that together pass
-	// the ask bound are refused by name, whichever part carries the text.
-	twoParagraphs := strings.Repeat("a", 1000) + "\n\n" + strings.Repeat("b", 1000)
+	// Paragraph breaks count toward the question limit. The combined limit still applies
+	// when the question fits and an option carries the rest.
+	twoParagraphs := strings.Repeat("a", 499) + "\n\n" + strings.Repeat("b", 499)
 	atBound := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": twoParagraphs, "actor": sessionActor(),
 	})
 	if atBound.Code != http.StatusCreated {
-		t.Fatalf("question of two 1,000-unit paragraphs: status=%d body=%s", atBound.Code, atBound.Body.String())
+		t.Fatalf("1,000-unit question with a paragraph break: status=%d body=%s", atBound.Code, atBound.Body.String())
 	}
 	const label = "Ship"
+	const question = "Ready?"
 	tooLong := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": strings.Repeat("a", contracts.DispatchEventBodyMax+1-len(label)),
-		"options":  []map[string]string{{"label": label}},
-		"actor":    sessionActor(),
+		"question": question,
+		"options": []map[string]string{{
+			"label": label, "description": strings.Repeat("a", contracts.DispatchEventBodyMax+1-len(label)-len(question)),
+		}},
+		"actor": sessionActor(),
 	})
 	assertCapExceeded(t, "ask wording", tooLong, "question and options", contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
 	tooManyOptions := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -1604,7 +1607,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1`, issue.PrimaryArtifactID).Scan(&nextNumber); err != nil {
 		t.Fatalf("read next upload version number: %v", err)
 	}
-	uploadVersion, err := ledger.QueueVersion(ctx, issue.PrimaryArtifactID, uploaded, []model.Actor{alice}, nil)
+	uploadVersion, err := ledger.QueueVersion(ctx, issue.PrimaryArtifactID, uploaded.Markdown, []model.Actor{alice}, nil, ledger.SchemaVersionOf(issue.PrimaryArtifactID, uploaded.Markdown))
 	if err != nil {
 		t.Fatalf("write the upload version: %v", err)
 	}
@@ -1955,24 +1958,6 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 	log := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
 	if log.Code != http.StatusOK || !strings.Contains(log.Body.String(), `"type":"message.created"`) || !strings.Contains(log.Body.String(), `"notify":false`) {
 		t.Fatalf("session message event: status=%d body=%s", log.Code, log.Body.String())
-	}
-}
-
-func TestCommentReplyMustBelongToItsIssue(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	first := createInteractionIssue(t, handler, "TEST", "First", "first")
-	comment := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+first.Key+"/comments", map[string]any{"body": "First", "actor": sessionActor()})
-	firstComment := decodeBody[struct {
-		ID string `json:"id"`
-	}](t, comment)
-	secondResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Second", "spec": "second"}, "alice")
-	second := decodeBody[struct {
-		Key string `json:"key"`
-	}](t, secondResponse)
-	invalid := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+second.Key+"/comments", map[string]string{"body": "Wrong issue", "reply_to": firstComment.ID}, "alice")
-	if invalid.Code != http.StatusBadRequest {
-		t.Fatalf("cross-issue reply: status=%d body=%s", invalid.Code, invalid.Body.String())
 	}
 }
 

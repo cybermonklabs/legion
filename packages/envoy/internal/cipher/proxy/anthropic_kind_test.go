@@ -177,7 +177,7 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 	file := policytest.KindsFileOf(anthropicKindJSON, `{"name": "`+secretN.name+`", "allow": `+adminRowsJSON+`}`)
 	local := memory.New(secretN.stored(), secretK.stored())
 	k.machine = &requests.Machine{
-		Store: k.st, Policy: policytest.ProfiledCurrent(t, local, file), Secrets: local,
+		Store: k.st, Policy: policytest.BoundProfiled(t, local, k.st, file), Secrets: local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
 		Replay: (&enroll.Service{Store: k.st}).Replay,
 		Minters: map[string]requests.Minter{policy.TypeAnthropicFederation: (&secrets.AnthropicFederation{
@@ -232,7 +232,11 @@ func (k *anthropicRig) grant(t *testing.T, name string) (grantID string, release
 	}); err != nil {
 		t.Fatalf("sign %s in to the approval page: %v", profileOperator, err)
 	}
-	decision, err := k.machine.ApplyPageDecision(t.Context(), *request.RecordID, true, page)
+	_, digest, err := k.machine.RecordScope(t.Context(), *request.RecordID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, err := k.machine.ApplyPageDecision(t.Context(), *request.RecordID, true, page, digest)
 	if err != nil || decision.GrantID == "" {
 		t.Fatalf("ApplyPageDecision(%s) = %+v, %v; want a grant", name, decision, err)
 	}
@@ -403,7 +407,7 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 	t.Run("a fresh grant whose exchange answers a token of 3601 seconds", func(t *testing.T) {
 		// The first grant ends, so the request after it is a grant of its own, which the proxy
 		// has read nothing of.
-		if err := k.machine.RevokeGrant(t.Context(), narrowedGrant, k.enrollmentID); err != nil {
+		if err := k.machine.RevokeGrant(t.Context(), narrowedGrant, k.enrollmentID, nil); err != nil {
 			t.Fatalf("RevokeGrant(%s): %v", narrowedGrant, err)
 		}
 		_, released, placeholder := k.grant(t, secretN.name)

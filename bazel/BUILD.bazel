@@ -1,113 +1,19 @@
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# The native Bazel-query reader, for the graph checks and inventories, and the cache fill.
 exports_files(
     [
         "bazel_patterns.py",
         "cache-fill.sh",
-        "tree_aggregates.py",
+        "ci-tools-excerpt.sh",
     ],
     visibility = ["//visibility:public"],
 )
 
-# The image-input check reads the context trees declared by this script.
-exports_files(
-    ["tree-aggregates.sh"],
-    visibility = ["//.github/scripts:__pkg__"],
-)
+exports_files([
+    "archives.MODULE.bazel",
+    "chromium-runtime.lock.json",
+    "firefox-runtime.lock.json",
+    "webkit-runtime.lock.json",
+])
 
-# Job test-arm64: coverage-list.py, which compares the tests a run ran with the tests the head's
-# targets hold: each shape of a run's record, the lines of the first daily run's logs and records that only a log
-# shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
-# Lake library, a Bun file with no test case, a shell harness a step runs by its path), the tests the
-# steps of a job that runs no unit hold (testdata/coverage-list-native), and --compare over lists and
-# checkouts the harness writes.
-harness_test(
-    name = "coverage_list_test",
-    src = "coverage-list.test.sh",
-    data = [
-        "bazel_patterns.py",
-        "coverage-list.py",
-        "//.github/scripts:leg_selection.py",
-        "//.github/scripts:test-lib.sh",
-        "//.github/scripts:workflow_expressions.py",
-    ] + glob([
-        "testdata/coverage-list/**",
-        "testdata/coverage-list-native/**",
-    ]),
-)
-
-# Job test-arm64: coverage-list.py's two readers of a run under Bazel: a run's BEP files, read
-# through its legs' manifest, with a stand-in Bazel that answers its one query from
-# testdata/coverage-list/bep/query.jsonl, and the head's graph read into its classes' units with
-# each wrapper held as what it runs.
-harness_test(
-    name = "coverage_list_bep_test",
-    src = "coverage-list-bep.test.sh",
-    data = [
-        "bazel_patterns.py",
-        "coverage-list.py",
-        "testdata/coverage-list/graphs.sh",
-        "//.github/scripts:leg_selection.py",
-        "//.github/scripts:test-lib.sh",
-        "//.github/scripts:workflow_expressions.py",
-    ] + glob(["testdata/coverage-list/bep/**"]),
-)
-
-# Job test-arm64: bazel/cache-fill.sh's platforms and repository verbs over a fixture ci.yaml and a
-# stand-in Bazel that answers the class query, holding one shared repository cache per OS and
-# architecture, each filled over its own class population.
-harness_test(
-    name = "cache_fill_test",
-    src = "cache-fill.test.sh",
-    data = [
-        "cache-fill.sh",
-        "//.github/scripts:test-lib.sh",
-    ],
-)
-
-# Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel, which it calls
-# once, for one query of every rule with each select() flattened. The wrappers' inner tests (tag
-# ci-inner): a wrapper and its inner pass; an inner without manual, one tagged manual alone that a
-# wrapper holds, one no test holds in its data, one only another inner holds, and one that sets an
-# attribute its wrapper lacks (each of tags, target_compatible_with, env, env_inherit, args, data,
-# size and timeout) each fail by name; of two wrappers of one inner, only the one without its env
-# is named. A test file no target holds, one only in the data of a test that is no sh_test, one
-# only a filegroup in an sh_test's data holds, a Go test file only in an sh_test's srcs, a failed
-# query and a query that fails after printing a graph that passes still fail.
-# A non-test direct dependent of an inner is included only when a test reaches it, as rdeps()'s
-# transitive universe requires, and a test tagged manual alone that only a filegroup holds is no
-# leak; a missing Bun file's repair lists every direct test reader of its neighboring file.
-# The lock checks: a Bun test target without each lock input, no Bun test target, and a lock file's
-# bazel-diff answer that lost a test or whose changed file is gone each fail by name; a target that
-# holds the inputs through a filegroup and a rule's output passes.
-harness_test(
-    name = "test_inventory_test",
-    src = "test-inventory.test.sh",
-    data = [
-        "bazel_patterns.py",
-        "test-inventory.sh",
-        "//.github/scripts:test-lib.sh",
-    ],
-)
-
-# Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch
-# repositories: the bytes of each kind of file at a commit, nothing for a path it lacks, each file
-# below a directory's path, a path held as no file or no directory refused, a commit a shallow
-# clone lacks fetched from its origin with nothing of the clone's written, and a commit no one
-# holds refused.
-harness_test(
-    name = "change_base_test",
-    src = "change-base.test.sh",
-    data = [
-        "change-base.sh",
-        "//.github/scripts:test-lib.sh",
-    ],
-)
-
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+all_files()

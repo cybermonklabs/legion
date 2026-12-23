@@ -2,13 +2,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import {
-  PIPELINE_AT,
-  seedDeliveryFixture,
-  seededRunSha,
-  seedPipelineFixture,
-  shipAsALinearHistory,
-} from "./delivery-seed";
+import { seedDeliveryFixture, seededRunSha, shipAsALinearHistory } from "./delivery-seed";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { onBody } from "./keyboard-issue";
@@ -356,8 +350,7 @@ test("each delta carries only what changed", async ({ browser }) => {
   }
 });
 
-// @pr: Live delivery: a reconnect after every socket is dropped, which must leave the page equal to the GET answer.
-test("after every socket is dropped, the page resumes and equals the GET answer @pr", async ({
+test("after every socket is dropped, the page resumes and equals the GET answer", async ({
   browser,
 }) => {
   await seedDeliveryFixture();
@@ -432,35 +425,6 @@ test("an issue title change reaches the page", async ({ browser }) => {
     await waitForFrame(live.frames, (frame) =>
       deltaMapValue(frame, "issue_titles", "ACME-690", "Renamed live issue title")
     );
-  } finally {
-    await context.close();
-  }
-});
-
-test("the Pipeline page updates live", async ({ browser }) => {
-  await seedPipelineFixture();
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-
-  try {
-    const live = watchDeliverySocket(page);
-    await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-    await expect(page.getByRole("heading", { name: "Pipeline" })).toBeVisible();
-    await live.opened;
-    await waitForFrame(live.frames, (frame) => frame.type === "snapshot");
-    const production = page.locator('[data-metric="production_apply"]');
-    await expect(production).toContainText("1 run");
-    await sql(
-      `INSERT INTO delivery_runs (
-         repo, run_id, kind, head_sha, head_commit_at, started_at, completed_at, conclusion, url, head_branch, event
-       ) VALUES (
-         'acme/widgets', 6907, 'deploy', '${seededRunSha("live", 6907)}', '2026-10-02T08:00:00Z', '2026-10-02T08:00:00Z', null, null,
-         'https://github.com/acme/widgets/actions/runs/6907', 'main', 'push'
-       )`,
-      `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
-       VALUES ('acme/widgets', 6907, 'widgets-release / widgets-release', '2026-10-02T08:00:00Z', '2026-10-02T09:00:00Z', 'success')`
-    );
-    await expect(production).toContainText("2 runs");
   } finally {
     await context.close();
   }

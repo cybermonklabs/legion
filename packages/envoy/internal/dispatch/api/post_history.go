@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -36,10 +37,17 @@ import (
 // anywhere, this one included. id is the row's own identity, which /api/v1 never answers and
 // /api/v2 answers beside edited_at as the position of a post's corrections (postCorrectionV2):
 // edited_at is clock_timestamp(), unique per post in no constraint, and the id breaks a tie.
+//
+// BodyTree is the ProseMirror tree Body is shown as, read in the body mode a comment's and a
+// message's body is read in (pmdoc.DisplayBody, displayTreeReader.body), present only for a
+// caller that sent `Dispatch-Trees: 1` and only for a body that is not empty. It stands on this
+// entry rather than on a read shape of its own because no event payload carries a kept body:
+// this entry is the history reads' alone.
 type postHistoryEntry struct {
-	Body     string      `json:"body"`
-	EditedBy model.Actor `json:"edited_by"`
-	EditedAt time.Time   `json:"edited_at"`
+	Body     string                   `json:"body"`
+	BodyTree displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	EditedBy model.Actor              `json:"edited_by"`
+	EditedAt time.Time                `json:"edited_at"`
 	id       int64
 }
 
@@ -104,8 +112,7 @@ func queuePostBodyHistory(ledger *docs.Ledger, kind refs.ItemKind, itemID, body 
 // (contracts.DeletedPostDeliveryError, one literal with the dashboard's). It says that the post's
 // delete ended the attempt and nothing about whether a frame reached the session: a sender whose
 // claim the delete settled after its frame left (queueDeletedPostSettlement) never learns which,
-// and one that learns it before its send sends nothing (deliverResolvedCommentMention,
-// deliverMessageResuming).
+// and one that learns it before its send sends nothing (relayIntent, which settles it refused).
 const deletedPostDeliveryError = contracts.DeletedPostDeliveryError
 
 // deleteContendedRetryAfter is the Retry-After, in whole seconds, that a delete's 409
@@ -146,9 +153,9 @@ var errDeleteContended error = &apiError{
 // only a tick after the delete commits, so it leaves out a post whose row stamps the delete
 // (searchBM25OwnerFilter), and the deleted post stops matching a keyword search as the delete
 // commits. Each form of that update is one literal statement, so every column it sets is read
-// where it is written (api's TestNoProjectionRowIsWrittenWithoutTheStore): none
-// is a column a tuple of the store projects, since the anchor's quote key keeps the artifact its
-// anchored_to tuple names, so the clear writes no node and no tuple. (A delete that rejects a
+// where it is written (the code-rule analyzer projectionwrites): none is a column a tuple of the
+// store projects, since the anchor's quote key keeps the artifact its anchored_to tuple names, so
+// the clear writes no node and no tuple. (A delete that rejects a
 // pending insert suggestion also settles the document's version in its transaction, which writes
 // the document's block nodes and tuples: comment_delete.go.) The post's embedding
 // windows go in this transaction too (refs.TombstoneItem): the cleared body splits into no block,
@@ -216,8 +223,8 @@ func (s *server) clearDeletedPostBody(
 // named by its key and carries every column the delete's receipts and answer state that a writer
 // holding no owner lock moves on a pending row. That writer is the attempt's own sender, under
 // the claim it holds: a comment's records, before its send, the resolution it sends with
-// (recordCommentDeliveryResolution: delivery, session_id, resolve_error), and a message's renews
-// its pin before another try (renewMessageDeliveryClaim: session_id).
+// (recordCommentIntentResolution: delivery, session_id, resolve_error), and a message's renews
+// its pin before another try (renewMessageIntentClaimTx: session_id).
 //
 // table is the post's attempts table and owner the column naming the post in it. matches is the
 // SQL that is true of an attempt row d the read found as it stands now, over the arrays args
@@ -281,14 +288,14 @@ func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
 // one still waiting would send the text after the delete, so it is settled here rather than left
 // to the delivery sweep. claimed_at moves with the settle, as every other settle of an attempt
 // moves it. That move tells a sender still holding the old claim that the row is no longer its own
-// only in a statement that matches the claim exactly (claimed_at = the claim it holds:
-// recordCommentDeliveryResolution, holdCommentDeliveryClaim, the first statement of
-// settleDeliveryAttempt, holdMessageDeliveryClaim). A statement that matches it by
-// model.DeliveryClaimSinceSQL counts this settle's claimed_at = now() as that sender's own claim
-// whenever it lands less than a lease after the claim held, so each such statement leaves the
-// settled row alone only because it also requires the attempt pending: state = 'pending' in
-// standDown, supersedeCommentDelivery and rereadMentionClaims, and the state it reads in
-// claimCommentDeliveryAttempt's read of its bound attempt.
+// only in a statement that matches the claim exactly (claimed_at = the claim it holds: the first
+// statement of settleDeliveryAttempt). A statement that matches it by model.DeliveryClaimSinceSQL
+// counts this settle's claimed_at = now() as that sender's own claim whenever it lands less than a
+// lease after the claim held, and a relay's statement on its intent's attempt matches the
+// intent's claim, not claimed_at (intentClaimHeldHere: recordCommentIntentResolution,
+// renewMessageIntentClaimTx), so each such statement leaves the settled row alone only because it
+// also requires the attempt pending: state = 'pending' in supersedeCommentDelivery and in the
+// relay's.
 //
 // The caller read the post's attempts in its read phase, under the post's owner lock, and builds
 // the receipt each settle owes from the pending ones (deliveryOutcome), queued after this
@@ -351,6 +358,9 @@ func (s *server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
 
 // writePostHistory answers the /api/v1 history read of the post the path's {id} names: one page of
 // contracts.PostHistoryPageLimit kept bodies, newest first, below ?before= where it names one.
+// Each kept body carries its display tree for a caller that sent the header and for no other,
+// read in the body mode every body is read in (displayTreeReader.body): a kept body is the body
+// the post showed before the write that replaced it, so it draws as that post drew it.
 func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
 	before, err := parseOptionalRFC3339(r.URL.Query(), "before", time.Time{})
 	if err != nil {
@@ -366,6 +376,11 @@ func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind r
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range read.Entries {
+		reader.body(&read.Entries[index].BodyTree, read.Entries[index].Body)
+	}
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, read)
 }
 

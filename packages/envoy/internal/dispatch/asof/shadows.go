@@ -29,7 +29,6 @@ var shadows = [...]shadow{
 	{Table: "issue_components", Definition: issueComponentsShadow},
 	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow},
-	{Table: "project_rank_orders", Definition: projectRankOrdersShadow},
 	{Table: "asks", Definition: asksShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
 	{Table: "comments", Definition: commentsShadow},
@@ -369,11 +368,14 @@ var MachineryTables = map[string]string{
 		"it stands now. It holds no Dispatch content.",
 }
 
-// CutReadTables are the tables that a past-time read reads with no shadow, under a predicate of
-// its own that holds the read to the cut. Each value is that predicate. The relation inventory
-// test of the shadows admits these tables with no shadow; each read of one of them at a cut
-// must apply its predicate.
+// CutReadTables records why a read at a cut may use a table with no shadow. Content must
+// still be restricted to the cut. Access predicates use present grants so an earlier cut
+// cannot restore the right to read content.
 var CutReadTables = map[string]string{
+	"access_group_members": "Only current group membership, for project authorization at the cut.",
+	"artifact_version_forms": "Only the form rows of the versions that the artifact_versions shadow gives at the cut, each read by its version's id: " +
+		"a version's form row is written in the statement that writes the version, and a later write that turns a version into a delta " +
+		"changes no version's text.",
 	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
 		"an answer leaves out the part ids of every ask (reason P, api's leaveOutAskParts), " +
@@ -382,8 +384,8 @@ var CutReadTables = map[string]string{
 	"comment_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a comment deleted at any time, whose blocks read removed with no text as the comment reads deleted at the cut: " +
 		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
-	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut: " +
-		"the transaction that creates a comment writes its mentions, and no write changes them after it.",
+	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
+		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
 	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
 		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
@@ -400,6 +402,8 @@ var CutReadTables = map[string]string{
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
 		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
 		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",
+	"people":         "Only current membership status, for project authorization at the cut.",
+	"project_access": "Only current project grants, for project authorization at the cut.",
 	"post_body_history": "Only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +
 		"of the post after the cut replaced, for an event at or after the time schema_migrations records for 20261110224508: " +
 		"the row of the post, in edited_at and id order, after as many rows as the post has such events at the cut at or after that time. " +

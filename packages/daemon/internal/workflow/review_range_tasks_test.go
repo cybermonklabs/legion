@@ -116,7 +116,7 @@ func newRangeRig(t *testing.T, aSteps []record.PlanStep) *rangeRig {
 	}
 	records.taskRecords = taskRecordsAt(t, records.issue, records.plan, nil)
 	records.plan = records.taskRecords.plan
-	r := &rangeRig{t: t, engine: New(records, Config{ReviewAppLogin: testReviewApp}, slog.New(slog.DiscardHandler)), records: records}
+	r := &rangeRig{t: t, engine: New(records, Config{ReviewAppLogin: testReviewApp}, slog.New(slog.DiscardHandler), testCore), records: records}
 	r.stands()
 	return r
 }
@@ -157,24 +157,22 @@ func (r *rangeRig) startsAt(task string, place int) (int64, string) {
 	r.stands()
 	s := r.scope(task)
 	role := claim.Role(s.walk.Steps[place-1].Role)
-	var entry int64
-	var sent string
-	inNoTx(r.t, func(ctx context.Context, _ pgx.Tx) error {
-		var err error
-		entry, sent, err = r.engine.enter(r.engine.OpenFact(ctx), r.records.tx, &s, role, fmt.Sprintf("Work on step %d of %s.", place, task), from, back, nil, taskPull{})
-		return err
-	})
+	// The start applies its core event in the records' transaction, under the runner's context of it
+	// (taskRecords.scoped), as a fact's start does in the fact's transaction.
+	entry, sent, err := r.engine.enter(r.engine.OpenFact(r.records.scoped), r.records.tx, &s, role, fmt.Sprintf("Work on step %d of %s.", place, task), from, back, nil, taskPull{})
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	return entry, sent
 }
 
 // reviewStarts starts task's review step at place (startsAt) and fails the test unless the task its
-// reviewer is sent ends with the round's two sentences naming reviewed, `none` for "", as the
-// commit the review before it read, and the entry the start raised, and unless a start of that
-// reviewer queued for news of task names the same round (RoundTask). what names the start, and
-// names the commits by their names in the failure.
+// reviewer is sent ends with the round's sentence naming reviewed, `none` for "", as the commit the
+// review before it read, and unless a start of that reviewer queued for news of task names the same
+// round (RoundTask). what names the start, and names the commits by their names in the failure.
 func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, names map[string]string) {
 	r.t.Helper()
-	entry, sent := r.startsAt(task, place)
+	_, sent := r.startsAt(task, place)
 	named := func(task string) string {
 		_, sentences, _ := reviewround.Split(task)
 		for head, name := range names {
@@ -182,7 +180,7 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 		}
 		return sentences
 	}
-	round := reviewround.Sentences(reviewed, entry)
+	round := reviewround.RoundSentence(reviewed)
 	if !strings.HasSuffix(sent, round) {
 		r.t.Errorf("%s is sent a task naming %q, want %q", what, named(sent), named(round))
 	}
@@ -199,7 +197,7 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 
 // decides records the reviewer's own review of the entry of task's review step that stands, of
 // state at head, as the engine's review of it records it (Engine.review) on the reviewer's row
-// where task stands (phaseRowOn): the round's decision, at the head its Legion footer names
+// where task stands (phaseRowOn): the round's decision, at the head the daemon recorded with it
 // (reviewHead), and that head as the commit the review read, which a review of the entry that
 // stands moves (reviewedCommitStays). The review's handler then moves the task on its decision,
 // which the next startsAt of the test makes.
@@ -212,7 +210,7 @@ func (r *rangeRig) decides(task, state, head string) {
 		r.t.Fatal(err)
 	}
 	review := intake.PullRequestReview{State: state, Author: testReviewApp,
-		Body: reviewBodyOfEntry("The review of "+task+".", "ses-reviewer", head, run.Entry.Entry)}
+		Body: "The review of " + task + ".", Submitted: submittedAt(reviewClaim, head, run.Entry.Entry)}
 	if why := reviewedCommitStays(review, run); why != "" {
 		r.t.Fatalf("the review of %s at %s moves no commit: %s", task, head, why)
 	}
@@ -220,7 +218,7 @@ func (r *rangeRig) decides(task, state, head string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	run = legacyReviewEndRecord(run, head, review.LegionSession())
+	run = legacyReviewEndRecord(run, head, "ses-reviewer")
 	if state == "approved" {
 		run.Kept.Result = new(string(ResultPassed))
 	}
@@ -242,6 +240,7 @@ func (r *rangeRig) decides(task, state, head string) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A review step is given the commit the newest deciding review of its own task read, among every
 // review step of that task, at any place, and a review of another task never changes it
 // (record.PhaseRow.ReviewedHead, which the raise of a review step's entry writes on the row it

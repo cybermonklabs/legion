@@ -45,10 +45,12 @@ COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
+COPY scripts/package.json scripts/package.json
 # What this stage installs, because the SPA build and the contract codegen that follow read no
-# more: packages/dispatch, packages/contracts, packages/proof-editor, and the root workspace,
-# which supplies what scripts/third-party-notices.ts imports (that script is imported by
-# packages/dispatch/web/vite.config.ts). Every manifest is still copied above: the lockfile
+# more: packages/dispatch, packages/contracts, packages/proof-editor, the root workspace and the
+# scripts workspace, which together supply what scripts/third-party-notices.ts imports (that script
+# is imported by packages/dispatch/web/vite.config.ts): zod from scripts/package.json, the spdx
+# packages from the root's. Every manifest is still copied above: the lockfile
 # resolves against all of them. packages/design, a workspace dependency of packages/dispatch, is
 # linked with no filter of its own: the SPA reads only its theme stylesheet, which imports
 # nothing. Each pattern begins with ./ because Bun reads a pattern without one as a package name,
@@ -67,14 +69,17 @@ RUN bun install --frozen-lockfile --ignore-scripts \
     --filter './' \
     --filter './packages/dispatch' \
     --filter './packages/contracts' \
-    --filter './packages/proof-editor'
+    --filter './packages/proof-editor' \
+    --filter './scripts'
 
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
 # The SPA's stylesheet imports the design language's theme (packages/dispatch/web/src/styles.css,
-# `@import "@legion/design/theme.css"`).
-COPY packages/design packages/design
+# `@import "@legion/design/theme.css"`), the one file of packages/design the build reads; the
+# manifest that resolves the name is copied above. The rest of the package, its checks and its
+# consumer page, is no input of this image.
+COPY packages/design/src/theme.css packages/design/src/theme.css
 # The SPA compiles in the document schema manifest the server embeds (web/src/features/doc/schema.ts).
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).
@@ -84,7 +89,12 @@ COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts
 RUN bun run gen:go
 WORKDIR /repo/packages/dispatch
-RUN bun run build:web
+# The test build's switch (packages/dispatch/web/vite.config.ts#__DISPATCH_TEST_HOOKS__): only the
+# acceptance image (deploy/compose/dispatch.acceptance.compose.yml) is built with
+# DISPATCH_TEST_HOOKS=1, so it carries the browser suite's test hooks; every other image is built
+# without it and drops them.
+ARG DISPATCH_TEST_HOOKS=
+RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
@@ -110,19 +120,27 @@ COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 RUN go mod download
+# Downloading all of infra's requirements would fetch Pulumi SDKs envoy-infra never compiles.
+# Its build and notices below fetch only the dependencies its packages import.
 
 # The whole module, so a binary that imports a new package of it builds here with no edit to this
-# file, as the worker image's `COPY packages/envoy packages/envoy` builds agent-secrets. The root
-# .dockerignore leaves out what no image compiles: test files, internal/integration,
-# internal/smoke, deploy, infra (the envoy-infra module) and the changelog fragments.
+# file, as the worker image's `COPY packages/envoy packages/envoy` builds agent-secrets. This
+# Dockerfile's own ignore file, Dockerfile.dockerignore beside it, which BuildKit reads in place of
+# the root .dockerignore, leaves out what no image compiles: test files, internal/integration,
+# internal/smoke, deploy, the changelog fragments, and of infra (the envoy-infra module) all but
+# its module files and Go sources.
 COPY packages/envoy ./
+# A module-mode build of infra applies none of the Envoy module's replaces, and its `go list -m`
+# names only infra, so the notices step would treat the Envoy module as third-party code. This
+# workspace of the two, in infra alone, leaves the other five binaries on packages/envoy's go.mod.
+RUN cd infra && go work init . ..
 # The Go contracts files are generated from packages/contracts/schemas; never
 # trust the copy checked into the tree over a fresh regeneration.
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
-# the Go modules the four binaries below compile in (with the build's CGO_ENABLED and the image's
+# the Go modules the six binaries below compile in (with the build's CGO_ENABLED and the image's
 # own GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships,
 # and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
 # (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
@@ -130,22 +148,24 @@ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listen
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
-      ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher \
+      ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs \
+    && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra) \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
-      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker and agent-secrets" /tmp/go-notices \
+      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker, agent-secrets and event-jobs" /tmp/go-notices \
+      "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
       "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
       "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
 
 # The legion commit this image is built from, which envoy-dispatch's /healthz reports as
 # `commit` and envoy-broker's Dispatch reads name in their User-Agent, and which every binary below
-# that connects to NATS names after its connection's name (internal/buildversion's commit;
-# legacy-subjects-gate.sh reads it from the hub's census of connections). The release workflow
-# passes its own github.sha, for the image it publishes and for the smoke image it tests first.
-# Left empty — a local compose or hand build, and CI's smoke image (//packages/envoy:smoke_image),
-# which publishes nothing to match — envoy-dispatch reports null, envoy-broker names `(devel)`,
-# and no connection names a build; anything else must be a full commit sha, so no placeholder is
-# ever reported as a commit.
+# that connects to NATS, envoy-infra among them, names after its connection's name
+# (internal/buildversion's commit; legacy-subjects-gate.sh reads it from the hub's census of
+# connections). The release workflow passes its own github.sha, for the image it publishes and for
+# the smoke image it tests first. Left empty — a local compose or hand build, and CI's smoke image
+# (//packages/envoy:smoke_image), which publishes nothing to match — envoy-dispatch reports null,
+# envoy-broker names `(devel)`, and no connection names a build; anything else must be a full
+# commit sha, so no placeholder is ever reported as a commit.
 ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
@@ -158,7 +178,27 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher
+    go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -ldflags "$build" -o /out/event-jobs ./cmd/event-jobs \
+    && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -ldflags "$build" -o /out/envoy-infra ./cmd/envoy-infra
+
+# The Dispatch server of the acceptance run (deploy/compose/dispatch.acceptance.compose.yml, whose
+# build.target names this stage, and which starts it with DISPATCH_TEST_* settings): ./cmd/dispatch
+# built as the step above builds envoy-dispatch, with -tags testhooks. It serves the web app the
+# release image serves, from the same path. The release stage
+# below copies nothing from this stage, and a build with no --target builds only the last stage and
+# the stages it copies from, so no release image holds this server.
+FROM build AS dispatchd-test
+ARG LEGION_COMMIT=
+RUN build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -tags testhooks -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/dispatchd-test ./cmd/dispatch \
+    && mkdir -p /home/envoy/.local/share/dispatch
+COPY --from=web /repo/packages/dispatch/web/dist /srv/dispatch-web
+ENV DISPATCH_WEB_DIST=/srv/dispatch-web
+ENTRYPOINT ["/out/dispatchd-test"]
 
 # Minimal runtime — static binary, no shell needed.
 # curl is included for HEALTHCHECK and operational debugging.
@@ -167,7 +207,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dca
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/* \
     && groupadd -r envoy && useradd -r -g envoy envoy \
     && mkdir -p /home/envoy/.local/share/dispatch \
     && chown -R envoy:envoy /home/envoy
@@ -176,6 +216,10 @@ COPY --from=build /out/envoy-listener /usr/local/bin/envoy-listener
 COPY --from=build /out/envoy-dispatch /usr/local/bin/envoy-dispatch
 COPY --from=build /out/envoy-broker /usr/local/bin/envoy-broker
 COPY --from=build /out/agent-secrets /usr/local/bin/agent-secrets
+# envoy-infra, the operator's command (`envoy-infra buckets create` among it), at a fixed path, so
+# a Job runs it from this image with `command: [envoy-infra, ...]` in place of the ENTRYPOINT.
+COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra
+COPY --from=build /out/event-jobs /usr/local/bin/event-jobs
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
 # The Amazon RDS CA bundle, for a secrets broker that signs in to an RDS database by IAM token to
@@ -183,6 +227,9 @@ COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispat
 # crypto/x509 reads the system roots from (/etc/ssl/certs among them), so no binary here trusts an
 # RDS CA for any other connection; the smoke test (internal/smoke/rdsbundle_test.go) checks both.
 COPY packages/envoy/docker/rds-global-bundle.pem /etc/ssl/rds/global-bundle.pem
+# The event store reader's configuration (internal/dispatch/telemetry/REFERENCE.md), which the
+# deployment's Redpanda Connect runs, so the reader and the schema ship from one commit.
+COPY packages/envoy/internal/dispatch/telemetry/reader/redpanda-connect.yaml /usr/local/share/legion/telemetry/redpanda-connect.yaml
 
 # The same commit envoy-dispatch reports on /healthz, as the image's own label. Its presence is how
 # a deploy check knows the pinned image serves /healthz's commit and schema_version (the

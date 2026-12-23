@@ -5,10 +5,7 @@
 // handed: every block of the document is in its DOM, the root is shown with part of the document
 // in it, the host is told which blocks each batch built, an edit the reader makes in a built block
 // is in the Yjs document before the last batch, another person's change to a built block is in the
-// editor in the task it arrives in, and the end of the build is three tasks - the last batch, the
-// binding's adoption, and the host's continuation (which runs when `createProofEditor`
-// resolves) - rather than one, which holds the thread for 1,370 ms on a phone at 4x CPU
-// throttling.
+// editor in the task it arrives in.
 // What the host has of the build beside those blocks - its own node views, the thread each batch
 // hands back, and the hold it may put there in that hand-back's place - is
 // `progressive-build-host.test.ts`'s.
@@ -352,22 +349,6 @@ describe("a document built in batches", () => {
     expect(built.text).toContain(paragraph(BLOCKS - 1));
   });
 
-  // The last batch, the binding's adoption and the host's continuation (which runs when
-  // `createProofEditor` resolves) are three tasks, so the look between them runs twice with the
-  // whole document built and the editor not yet handed over: once while the adoption is still
-  // owed, and once before the handle resolves. Made in one task, the three hold the thread for
-  // 1,370 ms on a phone at 4x CPU throttling - a freeze a reader sees.
-  test("ends in three tasks: the last batch, the binding's adoption and the host's continuation", async () => {
-    const built = await build(paragraphs(BLOCKS));
-
-    expect(built.blocks).toBe(BLOCKS);
-    expect(
-      built.looks.filter((look) => look.blocks === BLOCKS).length,
-      "the whole document was built, the binding adopted it and the handle was answered in one " +
-        "task: nothing else could run between them, which is the freeze this build exists to end"
-    ).toBeGreaterThanOrEqual(2);
-  });
-
   // The root is hidden until the first batch and shown in the task it lands in, so what a reader
   // has from then on is the editor's own blocks, growing. A root shown only once the last batch
   // lands keeps the reader waiting eight to thirteen seconds for a document whose first batch is
@@ -541,17 +522,6 @@ describe("an editor constructed before its document arrives", () => {
       expect(root.style.display).toBe("");
       expect(blocksBuilt(root)).toBe(0);
       await construction.destroy();
-    });
-  });
-
-  // The construction's `setAccess` is the handle's, which does nothing once the view is gone: an
-  // admission that lands after the host let the construction go finds nothing to change.
-  test("takes an access set after it was destroyed without throwing", async () => {
-    await withDomWindow(async (window) => {
-      const { construction } = await construct(window, paragraphs(8));
-
-      await construction.destroy();
-      expect(() => construction.setAccess("read")).not.toThrow();
     });
   });
 

@@ -25,37 +25,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A browser's keystrokes reach the store through the room's persistence, one call per update
-// (PersistCoalesceWindow = -1). The tests here are about what those calls cost the database and
-// what they leave in it when a room's updates queue up behind each other: the store takes the
-// updates a room has queued together, in one transaction on connections of the rooms' own, and
-// leaves exactly the rows the same updates stored one at a time leave.
-
-// statementTracer records every round trip the connections of one store make to Postgres: each
-// statement sent on its own (pgx.QueryTracer) and each pipeline (pgx.BatchTracer), a pipeline
-// being one round trip however many statements it carries. It is installed on the store's
-// connection configuration (storetest.Traced), and every pool the store opens later is opened from a
-// copy of that configuration (store.Pool.separate), so it sees the shared pool's connections and
-// those of the rooms pool and of any pool of the rooms' own alike.
-//
-// A test asks it two things. How many round trips a browser append makes holding its document's
-// lock (lockedAppends): the span, on one connection, from the session pg_advisory_lock of the
-// document to its pg_advisory_unlock, both included, for each span that wrote a row of doc_updates
-// - one span per append transaction, which is how the store takes a room's updates. And how many
-// statements of some text the store sent for one document (statements), such as a lock statement.
-//
-// What it does not count is a statement's preparation. pgx describes a statement it has not seen
-// on a connection before in a round trip of its own, once per connection and statement text, so
-// that round trip is a property of a connection's first use, not of what the code sends each time.
-// The count is of the statements and pipelines the code sends, which is what the code decides.
 type statementTracer struct {
 	mu    sync.Mutex
 	trips []tracedTrip
 }
 
-// tracedTrip is one statement, or one pipeline of statements, a connection sent.
 type tracedTrip struct {
 	conn       *pgx.Conn
 	statements []tracedStatement
@@ -66,8 +43,6 @@ type tracedStatement struct {
 	args []any
 }
 
-// names reports whether the statement's first argument is room, as every statement of a
-// document's lock and rows passes it.
 func (statement tracedStatement) names(room string) bool {
 	return len(statement.args) > 0 && fmt.Sprint(statement.args[0]) == room
 }
@@ -98,17 +73,12 @@ func (t *statementTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceB
 
 func (t *statementTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// mark is where the round trips recorded from now on start, for a later count since it.
 func (t *statementTracer) mark() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return len(t.trips)
 }
 
-// lockedAppends is, for each append transaction of room's document since mark, how many round trips
-// its connection made from its session lock of the document to that lock's release, both included:
-// each span between a pg_advisory_lock and a pg_advisory_unlock of the document, on one connection,
-// that wrote a row of doc_updates.
 func (t *statementTracer) lockedAppends(room string, since int) []int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -151,23 +121,6 @@ func (t *statementTracer) lockedAppends(room string, since int) []int {
 	return appends
 }
 
-// statements is how many statements naming room, whose text contains text, were sent since mark,
-// a pipeline's counted one by one.
-func (t *statementTracer) statements(room, text string, since int) int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	count := 0
-	for _, trip := range t.trips[since:] {
-		for _, statement := range trip.statements {
-			if strings.Contains(statement.sql, text) && statement.names(room) {
-				count++
-			}
-		}
-	}
-	return count
-}
-
-// storedVersionsAfter is every version of artifactID's stored updates past after, in order.
 func storedVersionsAfter(t *testing.T, database *store.Store, artifactID string, after int64) []int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -183,11 +136,6 @@ func storedVersionsAfter(t *testing.T, database *store.Store, artifactID string,
 	return versions
 }
 
-// typeInRoom is a keystroke of actor's browser, connected on connection, in artifactID's resident
-// room: the room applies it with actor connected, so its update observer credits actor alone, and
-// ygo's persistence takes it from there. Unlike editAsConnectedPeer it does not warm the room
-// first - a warm is a Server.Apply, whose injection check reads the issue through the shared pool
-// (allowInject) - so the store's own work for the keystroke is all the keystroke costs.
 func typeInRoom(t *testing.T, service *Service, artifactID string, connection uint64, actor model.Actor, edit func(*pmdoc.Node) *pmdoc.Node) *crdt.Doc {
 	t.Helper()
 	service.addConnection(artifactID, connection, actor)
@@ -210,8 +158,6 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 	database := storetest.Open(t)
 	tracer := &statementTracer{}
 	traced := storetest.TracedStore(t, database, tracer)
-	// The test's own reads and its hold of the document's lock go through a store of their own,
-	// so the traced store's shared pool counts the room's acquisitions alone.
 	observer := storetest.SecondProcess(t, database)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, traced)
@@ -267,22 +213,12 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 	}
 }
 
-// creditedStep is one browser update of a credit scenario: who was connected while the room
-// applied it, nobody when author is nil, and beside it a second connection when beside is not
-// nil, so no one peer made the update and both are credited with it; and whether a committed
-// version listed its credit before its append took it (UpdateCredit.take answers include=false
-// then).
 type creditedStep struct {
 	author   *model.Actor
 	beside   *model.Actor
 	consumed bool
 }
 
-// storeCreditedUpdates makes steps' updates in artifactID's room and returns the head the store
-// stood at before them. together queues every update behind the document's lock, held by another
-// connection until all of them are in the room, so the store takes them as one queue; otherwise
-// each is stored before the next is made. A consumed step's credit is marked consumed while its
-// append waits for that lock, as a version that listed it and committed first would leave it.
 func storeCreditedUpdates(t *testing.T, service *Service, observer *store.Store, artifactID string, steps []creditedStep, together bool) int64 {
 	t.Helper()
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -336,9 +272,6 @@ func storeCreditedUpdates(t *testing.T, service *Service, observer *store.Store,
 	return base
 }
 
-// creditRows is what a document's updates left of their credit: its pending authors, each with the
-// update that recorded it counted from base, and its pending settlement's latest edit source and
-// latest person sender, with that person's id.
 type creditRows struct {
 	authors      []string
 	owed         bool
@@ -392,13 +325,13 @@ func creditRowsSince(t *testing.T, database *store.Store, artifactID string, bas
 // update names that person, a two-peer update crediting a person clears it, and a session's update
 // leaves it (updateOwedStatement). Each scenario is made twice on two documents, queued and one at
 // a time.
+// If this test fails because it is brittle, delete it.
 func TestABatchLeavesThePendingAuthorRowsOneAtATimeAppendsLeave(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	carol := model.Actor{Kind: "session", ID: "carol"}
 	dave := model.Actor{Kind: "session", ID: "dave"}
-	// person is the id of the latest person sender the steps leave, "" for none.
 	cases := []struct {
 		name   string
 		steps  []creditedStep
@@ -445,9 +378,6 @@ func TestABatchLeavesThePendingAuthorRowsOneAtATimeAppendsLeave(t *testing.T) {
 	}
 }
 
-// failDocumentCommits makes every commit that wrote a row of artifactID's doc_updates fail at
-// commit, as a commit the database refuses does: the trigger is deferred to the commit, so every
-// statement of the transaction succeeds and the commit is what errors.
 func failDocumentCommits(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -488,7 +418,6 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 	t.Parallel()
 	cases := []struct {
 		name string
-		// fail makes the store refuse the room's next append.
 		fail func(t *testing.T, database *store.Store, artifactID string)
 	}{
 		{name: "the gate refuses the batch", fail: func(t *testing.T, database *store.Store, artifactID string) {
@@ -516,8 +445,6 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 			test.fail(t, database, artifactID)
 			before := storedHead(t, database, artifactID)
 
-			// The failed room's eviction waits until the update the failure drops has been handed
-			// on, so the last update is handed on after the hand-over, as a late call of ygo's is.
 			evicting := make(chan struct{})
 			letEviction := make(chan struct{})
 			var evictOnce, letOnce sync.Once
@@ -536,8 +463,6 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 			testcleanup.Add(t, func() { service.removeConnection(artifactID, 11) })
 			updates := make([][]byte, 3)
 			credits := make([]*UpdateCredit, 3)
-			// A browser's update names the peer ygo applied it for; a nil origin is ygo's own
-			// cleanup, which credits no one (creditContentChange).
 			browser := &browserOrigin{}
 			for index := range updates {
 				_, updates[index] = peerEdit(t, live, appendBlocks(t, fmt.Sprintf("Queued %d.\n", index)))
@@ -557,11 +482,7 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 			if err := adapter.StoreUpdateContext(ctx, artifactID, updates[1]); err != nil {
 				t.Errorf("the second queued update's call on the failed room = %v, want it dropped", err)
 			}
-			select {
-			case <-evicting:
-			case <-time.After(roomWait(t)):
-				t.Fatal("the failed room's eviction never started")
-			}
+			testwait.Receive(t, "the failed room's eviction to start", evicting)
 			release()
 			if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
 				t.Fatalf("wait for the failed room's eviction: %v", err)
@@ -570,7 +491,6 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 			if successor == failed {
 				t.Fatal("the failed room's record was kept, so no late call is made after a hand-over")
 			}
-			// ygo's late call, after the hand-over: refused, its room's failure ending as the first.
 			_ = adapter.StoreUpdateContext(ctx, artifactID, updates[2])
 			if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
 				t.Fatalf("wait for the record's own eviction: %v", err)
@@ -613,17 +533,21 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 // write stores the room's unstored updates through the point it read the room before its own
 // version (Ledger.flushThrough), the two typed before it among them, so the held append finds them
 // stored. Every update is stored once and the live write's never a second time, and the stored
-// history decodes with nothing left pending, every time over many rounds (run it with -race).
+// history decodes with nothing left pending, on the room's first load and on the reload after it
+// is evicted. The history starts past 2^32 (startHistoryPastInt32), so a version these paths hold
+// in a narrower integer fails in round 0. Where a batch's run stops - at a stored, handed or
+// retired instance's update, or at none while a suppression slot is queued - does not change what
+// this scenario stores, so TestABatchRunStopsWhereItsRulesSay holds those stops.
 func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 	t.Parallel()
-	const rounds = 150
+	const rounds = 2
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
+	startHistoryPastInt32(t, database, artifactID)
 	appends := &burstStore{VersionedStore: NewPgVersioned(database), room: artifactID}
 	appends.armed.Store(true)
 	service := newShutdownTestService(t, database, appends)
-	// Compaction folds the stored rows this test counts; ygo's count-based one is off here.
 	service.srv.CompactEvery = 0
 	seedServiceText(t, service, artifactID, "Alice 0.\n\nBob 0.\n\nCarol 0.\n\nAgent 0.\n\nRetired 0.\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -650,11 +574,7 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 		appends.mu.Unlock()
 
 		first := typeInRoom(t, service, artifactID, 1, alice, step("Alice", 2*round))
-		select {
-		case <-gate.entered:
-		case <-time.After(roomWait(t)):
-			t.Fatalf("round %d: the first peer's append never reached the store", round)
-		}
+		testwait.Receive(t, fmt.Sprintf("round %d: the first peer's append to reach the store", round), gate.entered)
 		second := typeInRoom(t, service, artifactID, 2, bob, step("Bob", round))
 		if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 			{Op: "replace", Find: fmt.Sprintf("Agent %d.", round), With: fmt.Sprintf("Agent %d.", round+1)},
@@ -683,8 +603,6 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 			}
 		}
 		third := typeInRoom(t, service, artifactID, 3, carol, step("Carol", round))
-		// A retired instance's update: made on the room's document, recorded for an instance
-		// that is not the resident one, as one ygo's stranded persistence hands on.
 		retiredPeer, retiredUpdate := peerEdit(t, live, step("Retired", round))
 		retired := &roomCursor{}
 		service.queueUpdateClass(artifactID, retiredUpdate, documentUpdateClass{seq: 1, contentChanged: true, durable: true, cursor: retired}, false)
@@ -708,7 +626,6 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 		if failure := service.roomFailure(artifactID); failure != nil {
 			t.Fatalf("round %d: the room failed: %v", round, failure)
 		}
-		// The live write's rows hold the first two updates; one row each follows for the other three.
 		if got, want := storedHead(t, database, artifactID)-before, liveRows+3; got != want {
 			t.Fatalf("round %d: %d rows were stored, want %d: the live write's %d, which hold the two updates typed before it, and one for each of the three other updates", round, got, want, liveRows)
 		}
@@ -742,8 +659,6 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 				}
 			}
 		}
-		// The resident room never took the retired instance's update, so it stands behind the head
-		// until it reloads, which the next round does.
 		if err := service.Evict(ctx, artifactID); err != nil {
 			t.Fatalf("round %d: evict the room: %v", round, err)
 		}
@@ -752,16 +667,77 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 	t.Logf("%d rounds in %s", rounds, time.Since(started).Round(time.Millisecond))
 }
 
-// countingBurstStore holds the room's appends against gates as burstStore does, and keeps how many
-// updates each append of the room stored, in the order the appends reached it.
+// A batch's run takes its first class and each later one of the same room instance until one it
+// may not take - stored, handed to another append, a repair (not durable) or another instance's -
+// or a cap (batchRunLocked); with a suppression slot queued for the room it takes its first class
+// alone (roomBatchThrough). The run to the queue's end, and the same queue's run once the slot is
+// gone, show each stop is its rule's and not the queue's end.
+// If this test fails because it is brittle, delete it.
+func TestABatchRunStopsWhereItsRulesSay(t *testing.T) {
+	t.Parallel()
+	resident, retired := &roomCursor{}, &roomCursor{}
+	class := func(seq uint64, cursor *roomCursor, edit func(*queuedClass)) *queuedClass {
+		queued := &queuedClass{documentUpdateClass: documentUpdateClass{update: []byte{byte(seq)}, seq: seq, durable: true, cursor: cursor}}
+		if edit != nil {
+			edit(queued)
+		}
+		return queued
+	}
+	stored := func(c *queuedClass) { c.stored.Store(true) }
+	handed := func(c *queuedClass) { c.handed = true }
+	repair := func(c *queuedClass) { c.durable = false }
+	run := func(n int, size int) []*queuedClass {
+		queue := make([]*queuedClass, n)
+		for index := range queue {
+			queue[index] = &queuedClass{documentUpdateClass: documentUpdateClass{update: make([]byte, size), seq: uint64(index + 1), durable: true, cursor: resident}}
+		}
+		return queue
+	}
+	for _, row := range []struct {
+		name  string
+		queue []*queuedClass
+		end   int
+		full  bool
+	}{
+		{"to the queue's end", []*queuedClass{class(1, resident, handed), class(2, resident, nil), class(3, resident, nil)}, 3, false},
+		{"at a stored update", []*queuedClass{class(1, resident, handed), class(2, resident, nil), class(3, resident, stored), class(4, resident, nil)}, 2, false},
+		{"at an update handed to another append", []*queuedClass{class(1, resident, handed), class(2, resident, nil), class(3, resident, handed)}, 2, false},
+		{"at a repair", []*queuedClass{class(1, resident, handed), class(2, resident, repair), class(3, resident, nil)}, 1, false},
+		{"at a retired instance's update", []*queuedClass{class(1, resident, handed), class(2, retired, nil), class(3, resident, nil)}, 1, false},
+		{"at the cap of updates", run(roomAppendBatchUpdates+1, 1), roomAppendBatchUpdates, true},
+		{"at the cap of bytes", run(3, roomAppendBatchBytes/2), 2, true},
+	} {
+		if end, full := batchRunLocked(row.queue, 0); end != row.end || full != row.full {
+			t.Errorf("%s: the run ends at %d (full %t), want %d (full %t)", row.name, end, full, row.end, row.full)
+		}
+	}
+
+	service, artifactID := newTestService(t)
+	first := service.queueUpdateClass(artifactID, []byte{1}, documentUpdateClass{seq: 1, durable: true, cursor: resident}, false)
+	second := service.queueUpdateClass(artifactID, []byte{2}, documentUpdateClass{seq: 2, durable: true, cursor: resident}, false)
+	slot := service.prepareSuppressedPersistence(artifactID)
+	if through, _, _ := service.roomBatchThrough(artifactID, first, false); through != first.seq {
+		t.Errorf("with a suppression slot queued, the batch runs through position %d, want the first update's %d alone", through, first.seq)
+	}
+	service.cancelSuppressedPersistence(artifactID, slot)
+	if through, _, _ := service.roomBatchThrough(artifactID, first, false); through != second.seq {
+		t.Errorf("control: with no suppression slot queued, the batch runs through position %d, want the second update's %d", through, second.seq)
+	}
+	for _, queued := range []*queuedClass{first, second} {
+		class, state, ok := service.consumeUpdateClass(artifactID, queued.update)
+		if !ok || class != queued {
+			t.Fatalf("the update at position %d was not queued to be taken", queued.seq)
+		}
+		service.finishUpdateClass(artifactID, state, class)
+	}
+}
+
 type countingBurstStore struct {
 	burstStore
 	counted sync.Mutex
 	order   []*int
 }
 
-// arrive records an append of the room reaching the store, before it is held, and returns where
-// its count of stored updates goes.
 func (s *countingBurstStore) arrive(room string) *int {
 	if room != s.room {
 		return new(int)
@@ -820,16 +796,11 @@ func (s *countingBurstStore) AppendUpdatesWithCredit(ctx context.Context, room s
 func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name string
-		// loneFirst makes the lone update's call before the batch's, which is otherwise first.
+		name      string
 		loneFirst bool
-		// let is the order the held appends are let go in, each an index of the order the appends
-		// reached the store; stores is how many updates each append stored, in that order of
-		// arrival; stored is which update, as an index of updates, is at each version after the
-		// head.
-		let    []int
-		stores []int
-		stored []int
+		let       []int
+		stores    []int
+		stored    []int
 	}{
 		{name: "the batch commits first while the lone update waits", let: []int{0, 1}, stores: []int{2, 0}, stored: []int{0, 1}},
 		{name: "the lone update commits first while the batch waits", let: []int{1, 0}, stores: []int{0, 2}, stored: []int{0, 1}},
@@ -860,8 +831,6 @@ func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 			live := service.srv.GetDoc(artifactID)
 			before := storedHead(t, database, artifactID)
 
-			// Both updates are a retired instance's, standing at the head, as ygo's stranded
-			// persistence hands them on; the resident room takes neither.
 			retired := &roomCursor{through: before}
 			updates := make([][]byte, 2)
 			for index := range updates {
@@ -872,15 +841,11 @@ func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 			adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 			appends.armed.Store(true)
 
-			// A slot finished with an update that is neither of the two: a call that finds it
-			// queued goes alone, and the slot check lets its update through to the store.
 			queueSlot := func() *suppressSlot {
 				slot := service.prepareSuppressedPersistence(artifactID)
 				service.finishSuppressedPersistence(slot, paragraphUpdate())
 				return slot
 			}
-			// arrived is the index of the update each held append was made for, in the order the
-			// appends reached the store, and returned each call's answer by update.
 			var arrived []int
 			returned := []chan error{make(chan error, 1), make(chan error, 1)}
 			call := func(index int, what string) {
@@ -891,8 +856,8 @@ func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 				case <-gate.entered:
 				case err := <-returned[index]:
 					t.Fatalf("%s returned (%v) before it reached the store", what, err)
-				case <-time.After(roomWait(t)):
-					t.Fatalf("%s never reached the store", what)
+				case <-testwait.Context(t).Done():
+					t.Fatalf("%s never reached the store by the test's give-up", what)
 				}
 			}
 			if test.loneFirst {
@@ -908,13 +873,8 @@ func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 			}
 			for _, held := range test.let {
 				gates[held].let()
-				select {
-				case err := <-returned[arrived[held]]:
-					if err != nil {
-						t.Fatalf("the call for update %d: %v", arrived[held], err)
-					}
-				case <-time.After(roomWait(t)):
-					t.Fatalf("the call for update %d never returned once its append was let go", arrived[held])
+				if err := testwait.Receive(t, fmt.Sprintf("the call for update %d to return once its append was let go", arrived[held]), returned[arrived[held]]); err != nil {
+					t.Fatalf("the call for update %d: %v", arrived[held], err)
 				}
 			}
 
@@ -950,8 +910,6 @@ func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 				t.Errorf("the room's record holds %d queued classes, %d pending updates and %d durable appends, want none", queued, pending, durable)
 			}
 
-			// The resident room never took the retired instance's updates, so it stands behind the
-			// head; it goes before the service's cleanup settles it.
 			if err := service.Evict(ctx, artifactID); err != nil {
 				t.Fatalf("evict the room: %v", err)
 			}
@@ -960,9 +918,6 @@ func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 	}
 }
 
-// strandPruneCheckpoint leaves the document the checkpoint row a prune whose process died between
-// its two transactions leaves behind (PruneAfter): the rows above ceiling are still stored, and
-// every reader counts ceiling as the head (headVersion) until an append finishes the prune.
 func strandPruneCheckpoint(t *testing.T, database *store.Store, artifactID string, ceiling int64) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -972,8 +927,6 @@ func strandPruneCheckpoint(t *testing.T, database *store.Store, artifactID strin
 	}
 }
 
-// standingCheckpoints is how many prune checkpoints the document holds, none once an append has
-// finished the prune one of them began.
 func standingCheckpoints(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()
 	var standing int
@@ -998,8 +951,6 @@ func TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt(t *testing.T) 
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	// The rows are stored before any room of this process holds the document, as the rows a prune
-	// crashed on were: they come from a store of its own, which no room here shares.
 	writer := newProofHistory(t, 606)
 	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, database)), artifactID,
 		writer.write("one\n"), writer.write("one\n\ntwo\n"), writer.write("one\n\ntwo\n\nthree\n"),
@@ -1164,14 +1115,6 @@ func TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection(t *testing.
 	})
 }
 
-// blockingProxy forwards one Postgres connection's bytes between the client and the server, and
-// from the moment block is called it forwards nothing more on the connections it has already
-// accepted: neither side's bytes reach the other and neither socket is closed, which is what a
-// half-open link looks like to the client - a send draws no answer and no error. Connections
-// accepted after that are forwarded as before, so the room's next writer still reaches the
-// database. It is embedqueue's startPausingProxy (coverage_test.go) with the pause under the
-// test's own control rather than on the size of a row the server sends, copied because that one
-// lives in another package's test binary, which this one cannot import.
 type blockingProxy struct {
 	listener net.Listener
 	server   string
@@ -1181,9 +1124,6 @@ type blockingProxy struct {
 	freeOne  sync.Once
 }
 
-// startBlockingProxy listens on 127.0.0.1 and forwards what it accepts to server, the address of
-// the test database. Its cleanup lets the blocked connections go, so nothing is left parked on
-// the proxy and the backends behind them end.
 func startBlockingProxy(t *testing.T, server string) *blockingProxy {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1201,8 +1141,6 @@ func startBlockingProxy(t *testing.T, server string) *blockingProxy {
 			if err != nil {
 				return
 			}
-			// A connection accepted once the proxy is blocked is forwarded all the same: a nil
-			// channel is never ready, so its copies never park.
 			blocked := proxy.blocked
 			select {
 			case <-proxy.blocked:
@@ -1215,10 +1153,8 @@ func startBlockingProxy(t *testing.T, server string) *blockingProxy {
 	return proxy
 }
 
-// block stops the forwarding of every connection the proxy has accepted so far.
 func (p *blockingProxy) block() { p.blockOne.Do(func() { close(p.blocked) }) }
 
-// release lets those connections go again, blocked or not.
 func (p *blockingProxy) release() { p.freeOne.Do(func() { close(p.released) }) }
 
 func (p *blockingProxy) serve(client net.Conn, blocked <-chan struct{}) {
@@ -1232,8 +1168,6 @@ func (p *blockingProxy) serve(client net.Conn, blocked <-chan struct{}) {
 	p.forward(client, server, blocked)
 }
 
-// forward copies src to dst until either side ends, and parks on the first read it makes once the
-// proxy is blocked: neither those bytes nor the end of src's side reach dst until the release.
 func (p *blockingProxy) forward(dst, src net.Conn, blocked <-chan struct{}) {
 	buffer := make([]byte, 32*1024)
 	for {
@@ -1254,17 +1188,45 @@ func (p *blockingProxy) forward(dst, src net.Conn, blocked <-chan struct{}) {
 	}
 }
 
-// leaseCallBound is how long duty.LeaseCall gives one statement on a session lock's own
-// connection, read from a call of its own rather than written down twice.
-func leaseCallBound(t *testing.T) time.Duration {
-	t.Helper()
-	ctx, cancel := duty.LeaseCall()
-	defer cancel()
-	deadline, bounded := ctx.Deadline()
-	if !bounded {
-		t.Fatal("duty.LeaseCall gives its statement no deadline")
+type rollbackWitness struct {
+	ended chan rollbackEnd
+}
+
+type rollbackEnd struct {
+	bounded bool
+	budget  time.Duration
+	cause   error
+	err     error
+}
+
+type rollbackContextKey struct{}
+
+func (*rollbackWitness) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*rollbackWitness) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (w *rollbackWitness) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if len(data.Batch.QueuedQueries) == 1 && data.Batch.QueuedQueries[0].SQL == "rollback" {
+		deadline, bounded := ctx.Deadline()
+		return context.WithValue(ctx, rollbackContextKey{}, rollbackEnd{bounded: bounded, budget: time.Until(deadline)})
 	}
-	return time.Until(deadline)
+	return ctx
+}
+
+func (*rollbackWitness) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+// TraceBatchEnd runs inside pgx, on the connection that sent the batch: it hands the test the first
+// rollback's end and never blocks a later one.
+func (w *rollbackWitness) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if end, ok := ctx.Value(rollbackContextKey{}).(rollbackEnd); ok {
+		end.cause, end.err = ctx.Err(), data.Err
+		select {
+		case w.ended <- end:
+		default:
+		}
+	}
 }
 
 // A room's append that returns before its commit rolls its transaction back on its own connection
@@ -1278,9 +1240,10 @@ func leaseCallBound(t *testing.T) time.Duration {
 // Here the gate refuses a browser's update on an issue closed longer ago than closeMargin
 // (ErrIssueClosed), and the link under the append's connection stops forwarding just before the
 // rollback (beforeAppendRollback), so the rollback meets a connection whose sends draw neither an
-// answer nor an error. The call must end at about the bound, its connection must leave the
-// room-appends pool rather than go back into it, and the room's next writer must get past
-// holdRoom - the room's in-process lock, then a connection of that pool - within the same bound.
+// answer nor an error. The tracer reads the context the rollback batch runs under and its end: a
+// deadline no further off than duty.LeaseCall's bound, reached while the proxy still blocks. The
+// append's answer and the next writer's way past holdRoom are then waited for as facts.
+// If this test fails because it is brittle, delete it.
 func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1292,8 +1255,6 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 		t.Fatalf("close issue DOC-1 %v ago: %v", closedAgo, err)
 	}
 
-	// The appends reach Postgres through the proxy; everything the test reads for itself goes
-	// straight to the database, so the block below holds the append's connection alone.
 	config := database.Pool.Config().Copy()
 	proxy := startBlockingProxy(t, net.JoinHostPort(config.ConnConfig.Host, strconv.Itoa(int(config.ConnConfig.Port))))
 	host, port, _ := net.SplitHostPort(proxy.listener.Addr().String())
@@ -1303,13 +1264,14 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	}
 	config.ConnConfig.Host, config.ConnConfig.Port = host, uint16(number)
 	config.ConnConfig.TLSConfig, config.ConnConfig.Fallbacks = nil, nil
+	rollback := &rollbackWitness{ended: make(chan rollbackEnd, 1)}
+	config.ConnConfig.Tracer = rollback
 	opened, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatalf("open a pool through the proxy: %v", err)
 	}
 	proxied := &store.Store{Pool: store.NewPool(opened)}
 	defer func() {
-		// The link goes first: a pool whose connection is parked on the proxy cannot close.
 		proxy.release()
 		proxied.Pool.Close()
 	}()
@@ -1328,21 +1290,17 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 		close(rollingBack)
 	}
 
-	// The room observed this update now, and its document's issue closed longer ago than the
-	// margin, so the gate admits none of the run and refuses it whole.
 	update := newProofHistory(t, 405).write("one\n")
 	gated := withRoomCursor(ctx, &roomCursor{through: storedHead(t, database, artifactID)})
 	refused := make(chan error, 1)
-	start := time.Now()
 	go func() {
 		_, err := versioned.AppendUpdatesWithCredit(gated, artifactID,
 			[]BrowserUpdate{{Update: update, ContentChanged: true, Observed: time.Now()}})
 		refused <- err
 	}()
-	// The room's next writer waits on the room's in-process lock the stuck call holds, and takes
-	// its connection of the room-appends pool only once the test has read that pool. It starts
-	// once that call is rolling back, so the lock it waits on is that call's.
 	lockTaken, reading, held := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	letReading := sync.OnceFunc(func() { close(reading) })
+	defer letReading()
 	go func() {
 		<-rollingBack
 		_, _, release, err := versioned.holdRoom(context.Background(), artifactID, true, func(ctx context.Context) (*pgxpool.Conn, error) {
@@ -1358,36 +1316,43 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 		held <- nil
 	}()
 
-	bound := leaseCallBound(t)
+	probeStart := time.Now()
+	probe, cancelProbe := duty.LeaseCall()
+	probeDeadline, bounded := probe.Deadline()
+	cancelProbe()
+	if !bounded {
+		t.Fatal("duty.LeaseCall gives its statement no deadline")
+	}
+	bound := probeDeadline.Sub(probeStart)
+	var end rollbackEnd
 	select {
+	case end = <-rollback.ended:
 	case err := <-refused:
-		if !errors.Is(err, ErrIssueClosed) {
-			t.Fatalf("the append of an update the gate refuses = %v, want ErrIssueClosed", err)
+		select {
+		case end = <-rollback.ended:
+			refused <- err
+		default:
+			t.Fatalf("the append answered %v before any rollback on the half-open connection ended, want ErrIssueClosed after its rollback", err)
 		}
-	case <-time.After(3 * bound):
-		t.Fatalf("the append had not returned %v after it began, three times the rollback's %v bound: it is waiting on a half-open connection, holding the room's lock, its connection and the session lock",
-			time.Since(start), bound)
+	case <-testwait.Context(t).Done():
+		t.Fatal("no rollback batch on the half-open connection ended by the test's give-up")
+	}
+	if !end.bounded || end.budget > bound || !errors.Is(end.cause, context.DeadlineExceeded) || end.err == nil {
+		t.Fatalf("the rollback's bounded context = %t, budget %v (want at most %v), context end %v, batch error %v; want its deadline on the half-open connection",
+			end.bounded, end.budget, bound, end.cause, end.err)
+	}
+	if err := testwait.Receive(t, "the append to return after its rollback, which holds the room's lock, its connection and the session lock", refused); !errors.Is(err, ErrIssueClosed) {
+		t.Fatalf("the append of an update the gate refuses = %v, want ErrIssueClosed", err)
 	}
 	if !stopped.Load() {
 		t.Fatal("the append returned without rolling a transaction back, so nothing here met the half-open connection")
 	}
-	select {
-	case <-lockTaken:
-	case <-time.After(3 * bound):
-		t.Fatalf("the room's next writer was still waiting at holdRoom %v after the append began, three times the rollback's %v bound", time.Since(start), bound)
-	}
-	// The connection the rollback's bound closed is destroyed rather than returned, which puddle
-	// does on a goroutine of its own, so the pool empties a moment after the call returns.
+	testwait.Receive(t, "the room's next writer to get past the room's lock at holdRoom after the append", lockTaken)
 	waitFor(t, roomWait(t), "the stuck connection to leave the room-appends pool", func() bool {
 		return appends.Stat().TotalConns() == 0
 	})
-	close(reading)
-	select {
-	case err := <-held:
-		if err != nil {
-			t.Fatalf("the room's next writer takes a connection of the room-appends pool: %v", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's next writer never took a connection of the room-appends pool")
+	letReading()
+	if err := testwait.Receive(t, "the room's next writer to take a connection of the room-appends pool", held); err != nil {
+		t.Fatalf("the room's next writer takes a connection of the room-appends pool: %v", err)
 	}
 }

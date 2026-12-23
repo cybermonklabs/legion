@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -53,11 +54,6 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	if got := strings.TrimSpace(stdout.String()); got != "enrollment-of-the-pod" {
 		t.Fatalf("stdout = %q, want the enrollment id alone", stdout.String())
 	}
-	// The key directory is part of the command because renew reads AGENT_SECRETS_KEY_DIR and
-	// never --out. Only the shape of the line is read here, never the paths in it: both are
-	// shell-quoted, so a temporary directory holding a space or an apostrophe is correctly
-	// printed unlike itself. pod_renew_command_test.go runs the printed line from exactly such
-	// a directory, which is what proves it names the right one.
 	for _, want := range []string{"keep this lease alive with: AGENT_SECRETS_KEY_DIR=", "agent-secrets renew --pod-token-file "} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Fatalf("stderr %q does not name the next command's %q", stderr.String(), want)
@@ -73,9 +69,6 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	if got[0].body["token"] != token {
 		t.Fatalf("token login sent %q, want the projected token", got[0].body["token"])
 	}
-	// The signed request object is what the real broker verifies and reads --service from, so it
-	// is verified here rather than merely counted (record.VerifyRequestObject, as main_test.go's
-	// fake broker does for a secret request).
 	login, err := record.VerifyRequestObject(got[0].body["request"], broker.URL, time.Minute, time.Now())
 	if err != nil {
 		t.Fatalf("record.VerifyRequestObject(the pod's login request): %v", err)
@@ -102,9 +95,6 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	if enrol.body["pod_token"] != token {
 		t.Fatalf("enrollment pod_token = %q, want the projected token", enrol.body["pod_token"])
 	}
-	// The thumbprint must be the key.pem this run wrote, and the enrollment must be signed by the
-	// login's own key, not by the session key: a broker with the real verifier refuses either
-	// mistake, so both are checked here with that verifier.
 	sessionKey, err := loadKey(filepath.Join(out, keyFile), outKeyFile)
 	if err != nil {
 		t.Fatalf("read the session key the run wrote: %v", err)
@@ -179,14 +169,38 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	if renew.body["pod_token"] != token {
 		t.Fatalf("renewal pod_token = %q, want the projected token", renew.body["pod_token"])
 	}
-	// The renewal is the session key's own proof, naming the enrollment; the launcher key signs
-	// nothing after the enrollment.
 	renewal, err := verifier.Verify(context.Background(), renew.proof, http.MethodPost, broker.URL+"/v1/enrollments/enrollment-of-the-pod/renew", time.Now())
 	if err != nil {
 		t.Fatalf("verify the renewal's session proof: %v", err)
 	}
 	if renewal.EnrollmentID != "enrollment-of-the-pod" {
 		t.Fatalf("the renewal's proof names enrollment %q, want the one it holds", renewal.EnrollmentID)
+	}
+}
+
+// TestAPodWithNoServiceLogsInAsAPersonsPod: `enroll --pod` with no --service logs the pod in as a
+// person's pod, under the broker's podperson.LoginService, the one service of every person's pod,
+// in the login request the broker verifies, and enrols as any pod does.
+func TestAPodWithNoServiceLogsInAsAPersonsPod(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv below).
+	tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
+	broker, calls := servePodBroker(t, "enrollment-of-the-person-pod")
+	t.Setenv("AGENT_SECRETS_URL", broker.URL)
+	t.Setenv("AGENT_SECRETS_KEY_DIR", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := cmdEnroll([]string{"--pod", "--pod-token-file", tokenFile}, &stdout, &stderr); code != 0 {
+		t.Fatalf("enroll --pod with no --service: exit %d, stderr %q", code, stderr.String())
+	}
+	got := calls()
+	if len(got) != 2 || got[0].path != "/v1/launcher-credentials/token" {
+		t.Fatalf("broker calls = %+v, want the token login then the enrollment", got)
+	}
+	login, err := record.VerifyRequestObject(got[0].body["request"], broker.URL, time.Minute, time.Now())
+	if err != nil {
+		t.Fatalf("record.VerifyRequestObject(the pod's login request): %v", err)
+	}
+	if len(login.Details) != 1 || login.Details[0].Service != podperson.LoginService {
+		t.Fatalf("login request details = %+v, want one launcher_credential detail of the service %q", login.Details, podperson.LoginService)
 	}
 }
 
@@ -206,12 +220,9 @@ func TestPodUsageRefusals(t *testing.T) {
 		{"no mode at all", nil, nil, "--pod"},
 		{"no mode at all names the helper", nil, nil, "--helper is required"},
 		{"--pod with --helper", []string{"--pod", "--helper", "--service", testPodService}, nil, "mutually exclusive"},
-		{"--pod with no service", []string{"--pod", "--pod-token-file", tokenFile}, nil, "--service"},
 		{"--pod with no token file", []string{"--pod", "--service", testPodService, "--pod-token-file", ""}, nil, "--pod-token-file"},
 		{"--pod with no key dir", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile}, map[string]string{"AGENT_SECRETS_KEY_DIR": ""}, "--out"},
 		{"--pod with no broker URL", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile}, map[string]string{"AGENT_SECRETS_URL": ""}, brokerURLVar},
-		// --helper's three, each refused by name rather than silently ignored, as --helper
-		// itself is beside --pod.
 		{"--pod with --runtime-id", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--runtime-id", "pod-1"}, nil, "--runtime-id is --helper's"},
 		{"--pod with --thumbprint", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--thumbprint", "tp"}, nil, "--thumbprint is --helper's"},
 		{"--pod with --session-id", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--session-id", "s-1"}, nil, "--session-id is --helper's"},
@@ -429,7 +440,6 @@ func TestARefusedEnrolmentLeavesTheRefusalBesideTheKey(t *testing.T) {
 		t.Fatalf("%s holds the pod's token", enrollmentErrorFile)
 	}
 
-	// What a later call now says: the broker's refusal, not a missing file.
 	if _, _, err := buildSigner(io.Discard); err == nil ||
 		!strings.Contains(err.Error(), enrollmentErrorFile) || !strings.Contains(err.Error(), "POD_SELF_ENROLL_ONLY") {
 		t.Fatalf("a later call after a refused enrolment = %v; want it to name %s and what the broker said", err, enrollmentErrorFile)
@@ -490,8 +500,6 @@ func TestTwoRunsOnOneDirectoryTakeTurns(t *testing.T) {
 	if id, err := readTrimmed(filepath.Join(out, enrollmentFile)); err != nil || id != "enrollment-of-the-pod" {
 		t.Fatalf("the enrollment file = %q (%v), want the one id", id, err)
 	}
-	// One key, so the enrollment every run got back is the one that key holds: the first run
-	// wrote it and the rest reused it rather than writing their own.
 	thumbprints := map[string]bool{}
 	for _, call := range calls() {
 		if call.path == "/v1/enrollments" {
@@ -567,8 +575,6 @@ func TestEnrollPodWaitsOutA503sRetryAfter(t *testing.T) {
 			if gap := asked[1].at.Sub(asked[0].at); gap < row.wait {
 				t.Fatalf("the run asked %s again %s after the 503 on its clock, want no sooner than %s", row.outage.path, gap, row.wait)
 			}
-			// A login's request object and a proof each carry their moment, which the broker
-			// takes only within its skew of now: the second try signs its own.
 			if asked[1].body["request"] == asked[0].body["request"] && asked[1].proof == asked[0].proof {
 				t.Fatalf("the run sent %s again with the first try's signed request object and proof", row.outage.path)
 			}
@@ -587,8 +593,6 @@ func TestEnrollPodWaitsOutA503sRetryAfter(t *testing.T) {
 		if code != 1 || stdout != "" {
 			t.Fatalf("enroll --pod through a broker answering 503 every time = exit %d, stdout %q, stderr %q; want exit 1 and no enrollment id", code, stdout, stderr)
 		}
-		// The logins at 0 s and 5 s and the enrolments from 10 s on are each asked again 5 s on,
-		// and the enrolment at 115 s is the last: a wait of 5 s from there ends at the budget.
 		tried := fake.Now().Sub(start)
 		if tried != podOutageBudget-5*time.Second || len(waits) != 23 {
 			t.Fatalf("the run waited %v and ended %s after it began on its clock, want 23 waits of 5 s, ending 5 s short of the %s budget", waits, tried, podOutageBudget)

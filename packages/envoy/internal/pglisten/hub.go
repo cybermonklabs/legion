@@ -11,26 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// Hub is a process's one shared LISTEN connection: a subsystem that learns of another process's
-// work through a NOTIFY channel registers that channel here, and one Listener carries every
-// channel registered. In envoy-dispatch the document rooms' room sync registers on it
-// (internal/dispatch/docs, RegisterRoomSync) and so does every change-driven background loop
-// cmd/dispatch starts - the embedding queue, the reference excerpts, the edit notices, the
-// suggestion outcomes and the delivery settings - each of which waits on a Wake. The delivery
-// hub, the event stream relay (internal/dispatch/api) and the events outbox
-// (internal/dispatch/outbox) still hold a Listener of their own each, since each starts and
-// stops that listener with its own run loop.
-// Every subsystem given a Listener of its own holds one more connection for the life of the
-// process, one fewer for everything else on the database; and the hub's connection is also what
-// other processes read to learn which processes are listening (the caller names it through Dial),
-// which only one connection per process can answer.
-//
-// Postgres does not replay a notification sent while nothing listened, so every Wake is signalled
-// and every OnConnected callback runs after each successful LISTEN, the first one included: a
-// subscriber catches up there what it missed while the hub had no connection (the redial backoff,
-// RedialBackoff). A subscriber therefore needs no timer of its own for an outage, and must not
-// gate its own start on the hub - a loop runs its boot pass whether or not the hub has connected
-// yet, and the signal after the first LISTEN costs it one more pass at most.
+// Hub multiplexes a process's registered channels on one Listener, so subsystems share one held
+// connection rather than taking one each, and the hub's connection serves as the process's
+// membership for other processes on the database. Callers register Wake to read their work on
+// their own goroutine or Handle to receive notification payloads. Postgres does not replay a
+// notification sent while nothing listened, so every Wake is signalled and every OnConnected
+// callback runs after each successful LISTEN, the first included.
+// A woken loop can run its first pass before LISTEN succeeds and keep using its due-time timers
+// while the connection is down.
 //
 // Every registration - Handle, Wake, OnConnected, OnDisconnected - happens before Run is called.
 // One made after Run has started panics: the channels a Listener names are fixed when it dials,
@@ -44,15 +32,8 @@ import (
 // every channel of the process, and a long enough wait holds off the ping that finds a half-open
 // connection. A handler with slow work queues it for a goroutine of its own.
 type Hub struct {
-	// Dial opens the connection the hub listens on. The caller names it - the connection is the
-	// process's membership, read by the other processes on the database - and owns its pool.
-	Dial func(ctx context.Context) (*pgx.Conn, error)
-	// Owner names the process's subsystem in the listener's one log line (Listener.Owner); empty
-	// is "dispatch".
+	Dial  func(ctx context.Context) (*pgx.Conn, error)
 	Owner string
-	// Clock is the Listener's Clock, the clock each of its waits runs on, the backoff before a
-	// redial among them. Nil, as every serving process leaves it, is clock.Real(). It is set
-	// before Run.
 	Clock clock.Clock
 
 	mu           sync.Mutex
@@ -62,12 +43,8 @@ type Hub struct {
 	wakes        map[string][]chan struct{}
 	connected    []func()
 	disconnected []func()
-	// established is whether a LISTEN stands on the current connection. Only Run's goroutine
-	// touches it.
-	established bool
+	established  bool
 
-	// listenIdle, pingTimeout and backoff are the Listener's; zero or nil is its default. A test
-	// of this package sets them before Run.
 	listenIdle, pingTimeout time.Duration
 	backoff                 func(attempt int) time.Duration
 }
@@ -126,7 +103,6 @@ func (h *Hub) OnDisconnected(callback func()) {
 	h.disconnected = append(h.disconnected, callback)
 }
 
-// register adds channel to the channels the hub LISTENs on, once; h.mu is held.
 func (h *Hub) register(method, channel string) {
 	h.refuseStarted(method)
 	if slices.Contains(h.channels, channel) {
@@ -135,7 +111,6 @@ func (h *Hub) register(method, channel string) {
 	h.channels = append(h.channels, channel)
 }
 
-// refuseStarted panics once Run has started; h.mu is held.
 func (h *Hub) refuseStarted(method string) {
 	if h.started {
 		panic("pglisten: Hub." + method + " called after Run started; register before Run")
@@ -167,9 +142,6 @@ func (h *Hub) Run(ctx context.Context) {
 		Clock:       h.Clock,
 		OnConnected: h.onConnected,
 		OnNotify:    h.onNotify,
-		// Listener asks for the backoff once per failure, on this goroutine, right after it has
-		// closed the connection that failed and before it waits to redial - which is the moment
-		// an established connection is lost.
 		Backoff: func(attempt int) time.Duration {
 			h.lost()
 			if h.backoff != nil {
@@ -203,7 +175,6 @@ func (h *Hub) onNotify(channel, payload string) {
 	}
 }
 
-// lost runs the OnDisconnected callbacks if a LISTEN stood on the connection just closed.
 func (h *Hub) lost() {
 	if !h.established {
 		return

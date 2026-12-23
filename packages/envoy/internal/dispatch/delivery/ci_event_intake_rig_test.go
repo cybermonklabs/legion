@@ -1,0 +1,492 @@
+package delivery
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const ciRigDurable = ciIntakeDurable
+
+var ciDurableFilters = contracts.DispatchCIFilterSubjects()
+
+type ciRigOptions struct {
+	ackWait       time.Duration
+	maxAckPending int
+	maxAge        time.Duration
+	duplicates    time.Duration
+	noDurable     bool
+}
+
+type ciRig struct {
+	t        *testing.T
+	url      string
+	admin    *natsgo.Conn
+	js       natsgo.JetStreamContext
+	pool     *store.Pool
+	options  ciRigOptions
+	tuning   *ciIntakeTuning
+	logs     *lockedBuffer
+	metrics  *metrics.Registry
+	registry *cievents.Registry
+	fetches  atomic.Int64
+	watches  atomic.Int64
+}
+
+func newCIRig(t *testing.T, registry *cievents.Registry, options ciRigOptions) *ciRig {
+	t.Helper()
+	r := &ciRig{t: t, url: testnats.URL(t), pool: storetest.Open(t).Pool, options: options, registry: registry,
+		metrics: metrics.New(), logs: &lockedBuffer{}}
+	r.admin = testnats.Connect(r.t, r.url)
+	js, err := r.admin.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	r.js = js
+	r.makeStream()
+	if !options.noDurable {
+		r.makeDurable()
+	}
+	r.tuning = newCIIntakeTuning()
+	r.tuning.fetchWait, r.tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
+	r.tuning.retryLaterDelay, r.tuning.failureBackoff = time.Second, 10*time.Millisecond
+	r.tuning.log = slog.New(slog.NewJSONHandler(r.logs, nil))
+	fetched := func(int) { r.fetches.Add(1) }
+	r.tuning.fetched.Store(&fetched)
+	watched := func() { r.watches.Add(1) }
+	r.tuning.watched.Store(&watched)
+	return r
+}
+
+func (r *ciRig) makeStream() {
+	r.t.Helper()
+	duplicates := 2 * time.Minute
+	if r.options.duplicates > 0 {
+		duplicates = r.options.duplicates
+	}
+	if r.options.maxAge > 0 {
+		duplicates = min(duplicates, r.options.maxAge)
+	}
+	config := bus.StreamConfig()
+	config.Retention, config.Replicas, config.Duplicates, config.MaxAge = natsgo.InterestPolicy, 1, duplicates, r.options.maxAge
+	if _, err := r.js.AddStream(&config); err != nil {
+		r.t.Fatalf("make %s: %v", bus.Stream, err)
+	}
+	var keeperFilters []string
+	for _, subject := range config.Subjects {
+		if subject != contracts.GithubTopicPrefix+">" {
+			keeperFilters = append(keeperFilters, subject)
+			continue
+		}
+		for _, kind := range contracts.GithubTopicKinds {
+			if kind != "ci" {
+				prefix := contracts.GithubTopicPrefix + "*.*." + kind
+				keeperFilters = append(keeperFilters, prefix, prefix+".>")
+			}
+		}
+	}
+	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: "keep-to-max-age", AckPolicy: natsgo.AckExplicitPolicy,
+		DeliverPolicy: natsgo.DeliverAllPolicy, MaxDeliver: -1, FilterSubjects: keeperFilters,
+	}); err != nil {
+		r.t.Fatalf("make retention keeper: %v", err)
+	}
+}
+
+const standInFilter = "notifications.github.>"
+
+func (r *ciRig) standIn() {
+	r.t.Helper()
+	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: "stand-in", AckPolicy: natsgo.AckExplicitPolicy, FilterSubject: standInFilter,
+	}); err != nil {
+		r.t.Fatalf("make stand-in: %v", err)
+	}
+}
+
+func (r *ciRig) makeDurable() {
+	r.t.Helper()
+	ackWait, maxAckPending := r.options.ackWait, r.options.maxAckPending
+	if ackWait == 0 {
+		ackWait = 2 * time.Minute
+	}
+	if maxAckPending == 0 {
+		maxAckPending = 1000
+	}
+	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: ciRigDurable, AckPolicy: natsgo.AckExplicitPolicy, AckWait: ackWait, MaxAckPending: maxAckPending,
+		MaxDeliver: -1, DeliverPolicy: natsgo.DeliverAllPolicy, FilterSubjects: ciDurableFilters,
+	}); err != nil {
+		r.t.Fatalf("make %s: %v", ciRigDurable, err)
+	}
+}
+
+func (r *ciRig) start() (*CIIntake, func()) {
+	r.t.Helper()
+	return r.startWith(r.registry, r.metrics)
+}
+
+func (r *ciRig) startWith(registry *cievents.Registry, met *metrics.Registry) (*CIIntake, func()) {
+	r.t.Helper()
+	client, err := bus.Connect([]string{r.url}, bus.WithName(ciIntakeConnectionName))
+	if err != nil {
+		r.t.Fatalf("connect the CI intake: %v", err)
+	}
+	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), registry, met)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		intake.Run(ctx)
+	}()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		testwait.Receive(r.t, "the CI intake to stop", done)
+		client.Close()
+	})
+	r.t.Cleanup(stop)
+	return intake, stop
+}
+
+func ciEnvelope(kind, delivery, body string) contracts.Envelope {
+	return contracts.Envelope{
+		EventID: "event-" + delivery, Source: "github", SourceEventID: delivery,
+		Topic: ciCopySubject(kind), DedupeKey: contracts.GithubCICopyDedupeKey(delivery),
+		IssuedAt: 1, PayloadSummary: kind, Payload: body, TraceID: "trace-" + delivery,
+	}
+}
+
+func ciCopySubject(kind string) string {
+	if kind == contracts.GithubCIRepair {
+		return contracts.GithubCIRepairSubject("octo-org", "octo-repo")
+	}
+	return contracts.GithubCICopySubject("octo-org", "octo-repo", kind, "completed")
+}
+
+func (r *ciRig) publish(item contracts.Envelope) uint64 {
+	r.t.Helper()
+	data, err := json.Marshal(item)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	msg := &natsgo.Msg{Subject: item.Topic, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{item.SourceEventID}}}
+	ack, err := r.js.PublishMsg(msg)
+	if err != nil {
+		r.t.Fatalf("publish %s: %v", item.Topic, err)
+	}
+	return ack.Sequence
+}
+
+func (r *ciRig) publishDelivery(kind, delivery, body string) uint64 {
+	r.t.Helper()
+	return r.publish(ciEnvelope(kind, delivery, body))
+}
+
+func (r *ciRig) consumer() *natsgo.ConsumerInfo {
+	r.t.Helper()
+	info, err := r.js.ConsumerInfo(bus.Stream, ciRigDurable)
+	if err != nil {
+		r.t.Fatalf("read %s: %v", ciRigDurable, err)
+	}
+	return info
+}
+
+func (r *ciRig) awaitAckFloor(seq uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the durable's ack floor to reach %d", seq), func() (string, bool) {
+		info, err := r.js.ConsumerInfo(bus.Stream, ciRigDurable)
+		if errors.Is(err, natsgo.ErrConsumerNotFound) {
+			return "no durable yet", false
+		}
+		if err != nil {
+			r.t.Fatalf("read %s: %v", ciRigDurable, err)
+		}
+		return fmt.Sprintf("floor %d, ack pending %d, pending %d", info.AckFloor.Stream, info.NumAckPending, info.NumPending),
+			info.AckFloor.Stream >= seq && info.NumAckPending == 0
+	})
+}
+
+func (r *ciRig) awaitFetches(n int64) {
+	r.t.Helper()
+	want := r.fetches.Load() + n
+	testwait.Until(r.t, fmt.Sprintf("%d fetches", want), func() (int64, bool) {
+		got := r.fetches.Load()
+		return got, got >= want
+	})
+}
+
+type ciRigPosition struct {
+	epoch, lastApplied, fetched        int64
+	oldestOpen, fetchedAt, behindSince *time.Time
+}
+
+func (r *ciRig) position() (ciRigPosition, bool) {
+	r.t.Helper()
+	var p ciRigPosition
+	err := r.pool.QueryRow(context.Background(), `select coalesce(stream_epoch, 0), last_applied_seq, coalesce(fetched_seq, 0),
+			oldest_open_published_at, fetched_published_at, behind_since
+		from ci_event_positions where durable = $1 and worker = 0`, ciRigDurable).
+		Scan(&p.epoch, &p.lastApplied, &p.fetched, &p.oldestOpen, &p.fetchedAt, &p.behindSince)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, false
+	}
+	if err != nil {
+		r.t.Fatalf("read the position: %v", err)
+	}
+	return p, true
+}
+
+func (r *ciRig) awaitApplied(seq uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the position to reach %d", seq), func() (ciRigPosition, bool) {
+		p, ok := r.position()
+		return p, ok && p.lastApplied >= int64(seq)
+	})
+}
+
+func (r *ciRig) awaitBound() {
+	r.t.Helper()
+	testwait.Until(r.t, "the intake to store a position at its bind", func() (ciRigPosition, bool) {
+		return r.position()
+	})
+}
+
+type ciParked struct {
+	kind, reason, errText, payload, delivery string
+	attempts                                 int
+	notBefore                                time.Time
+}
+
+func (r *ciRig) parked(epoch int64, seq uint64) (ciParked, bool) {
+	r.t.Helper()
+	var row ciParked
+	err := r.pool.QueryRow(context.Background(), `select kind, reason, error, payload, delivery, attempts, not_before
+		from ci_event_parked where stream_epoch = $1 and stream_seq = $2`, epoch, int64(seq)).
+		Scan(&row.kind, &row.reason, &row.errText, &row.payload, &row.delivery, &row.attempts, &row.notBefore)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return row, false
+	}
+	if err != nil {
+		r.t.Fatalf("read the parked row at %d:%d: %v", epoch, seq, err)
+	}
+	return row, true
+}
+
+func (r *ciRig) parkedCount(reason string) int {
+	r.t.Helper()
+	var n int
+	if err := r.pool.QueryRow(context.Background(), `select count(*) from ci_event_parked where $1 = '' or reason = $1`, reason).
+		Scan(&n); err != nil {
+		r.t.Fatal(err)
+	}
+	return n
+}
+
+func (r *ciRig) streamEpoch() int64 {
+	r.t.Helper()
+	info, err := r.js.StreamInfo(bus.Stream)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return bus.StreamEpoch(info.Created)
+}
+
+func (r *ciRig) logged(message string) []map[string]any {
+	var found []map[string]any
+	for _, record := range loggedRecords(r.logs) {
+		if record["msg"] == message {
+			found = append(found, record)
+		}
+	}
+	return found
+}
+
+func (r *ciRig) metric(name string) string {
+	return string(r.metrics.Text(name))
+}
+
+func (r *ciRig) metricValue(name string, with ...string) string {
+	for _, line := range strings.Split(r.metric(name), "\n") {
+		if strings.HasPrefix(line, "#") || !strings.HasPrefix(line, name) {
+			continue
+		}
+		matches := true
+		for _, label := range with {
+			matches = matches && strings.Contains(line, label)
+		}
+		if fields := strings.Fields(line); matches && len(fields) == 2 {
+			return fields[1]
+		}
+	}
+	return ""
+}
+
+type recordingCI struct {
+	mu       sync.Mutex
+	messages []cievents.Message
+}
+
+func (c *recordingCI) add(msg cievents.Message) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.messages = append(c.messages, msg)
+}
+
+func (c *recordingCI) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.messages)
+}
+
+func (c *recordingCI) all() []cievents.Message {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]cievents.Message(nil), c.messages...)
+}
+
+func ciHandler(kind, effect string, calls *recordingCI, answer func(context.Context, pgx.Tx, cievents.Message) error) cievents.Handler {
+	return cievents.Handler{Kind: kind, Effect: effect, Version: 1,
+		Apply: func(ctx context.Context, tx pgx.Tx, msg cievents.Message) (cievents.Applied, error) {
+			calls.add(msg)
+			if answer == nil {
+				return cievents.Applied{}, nil
+			}
+			return cievents.Applied{}, answer(ctx, tx, msg)
+		}}
+}
+
+const ciTestKind = contracts.GithubCheckRun
+
+func (r *ciRig) rowsTable() {
+	r.t.Helper()
+	if _, err := r.pool.Exec(context.Background(), `create table ci_rig_rows (delivery text not null, stream_epoch bigint not null,
+		stream_seq bigint not null, published_at timestamptz not null, txid bigint not null default txid_current())`); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func writeRow(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+	_, err := tx.Exec(ctx, `insert into ci_rig_rows (delivery, stream_epoch, stream_seq, published_at) values ($1, $2, $3, $4)`,
+		msg.ID, msg.StreamEpoch, int64(msg.StreamSeq), msg.PublishedAt)
+	return err
+}
+
+type rigRow struct {
+	delivery    string
+	epoch       int64
+	seq         int64
+	publishedAt time.Time
+	txid        int64
+}
+
+func (r *ciRig) rows() []rigRow {
+	r.t.Helper()
+	rows, err := r.pool.Query(context.Background(), `select delivery, stream_epoch, stream_seq, published_at, txid from ci_rig_rows order by ctid`)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []rigRow
+	for rows.Next() {
+		var row rigRow
+		if err := rows.Scan(&row.delivery, &row.epoch, &row.seq, &row.publishedAt, &row.txid); err != nil {
+			r.t.Fatal(err)
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+func (r *ciRig) insertParked(kind string, item contracts.Envelope, epoch int64, seq uint64, published time.Time) {
+	r.t.Helper()
+	data, err := json.Marshal(item)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(context.Background(), `insert into ci_event_parked
+			(stream_epoch, stream_seq, kind, subject, delivery, reason, payload, published_at)
+		values ($1, $2, $3, $4, $5, 'no_handler', $6, $7)`,
+		epoch, int64(seq), kind, item.Topic, item.SourceEventID, string(data), published); err != nil {
+		r.t.Fatalf("park a row at %d:%d: %v", epoch, seq, err)
+	}
+}
+
+func (r *ciRig) publishWithID(item contracts.Envelope, msgID string) uint64 {
+	r.t.Helper()
+	data, err := json.Marshal(item)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	ack, err := r.js.PublishMsg(&natsgo.Msg{Subject: item.Topic, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{msgID}}})
+	if err != nil {
+		r.t.Fatalf("publish %s under %s: %v", item.Topic, msgID, err)
+	}
+	return ack.Sequence
+}
+
+func (r *ciRig) republish(item contracts.Envelope) uint64 {
+	r.t.Helper()
+	if r.options.duplicates == 0 {
+		r.t.Fatal("republish waits out the stream's duplicate window, so the rig needs a short duplicates option")
+	}
+	testwait.Span(r.t, r.options.duplicates+500*time.Millisecond, "the stream's duplicate window to pass")
+	return r.publish(item)
+}
+
+func (r *ciRig) gapRows() []ciGap {
+	r.t.Helper()
+	rows, err := r.pool.Query(context.Background(), `select stream_epoch, first_seq, last_seq, gap_from, gap_to from ci_event_gaps
+		order by stream_epoch, first_seq`)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer rows.Close()
+	var gaps []ciGap
+	for rows.Next() {
+		var gap ciGap
+		var first, last int64
+		if err := rows.Scan(&gap.epoch, &first, &last, &gap.from, &gap.to); err != nil {
+			r.t.Fatal(err)
+		}
+		gap.firstSeq, gap.lastSeq = uint64(first), uint64(last)
+		gaps = append(gaps, gap)
+	}
+	return gaps
+}
+
+func (r *ciRig) blockCommits(failWith error) (release func(), reached func() int64) {
+	gate := make(chan struct{})
+	var count atomic.Int64
+	var once sync.Once
+	hook := func() error {
+		select {
+		case <-gate:
+			return nil
+		default:
+		}
+		count.Add(1)
+		<-gate
+		return failWith
+	}
+	r.tuning.beforeCommit.Store(&hook)
+	return func() { once.Do(func() { close(gate) }) }, count.Load
+}

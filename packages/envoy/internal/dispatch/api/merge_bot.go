@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,18 +58,23 @@ type mergeBotShadowV2 struct {
 }
 
 // mergeBotGroupV2 is one mergebot.Group: the group the bot chose at one pass of the merge window.
-// Waits is why the group, once its staging passes, does not land yet: ruleset_not_cut_over while
-// the rules GitHub applies to the default branch do not require merge-bot from the bot's App or
-// still hold a merge_queue rule; null where nothing holds it back.
+// Judgement is the database-issued number of the pass that judged it (mergebot.Group.Judgement):
+// Dispatch orders a day's groups by it, then by pass_at and id (DayGroups), and so does the latest
+// group at or before a time (GroupAtOrBefore). A recheck of the same judgement that changed the
+// group has its judgement and a later pass_at. Waits is why the group, once its staging passes,
+// does not land yet:
+// ruleset_not_cut_over while the rules GitHub applies to the default branch do not require
+// merge-bot from the bot's App or still hold a merge_queue rule; null where nothing holds it back.
 type mergeBotGroupV2 struct {
-	ID      string              `json:"id"`
-	PassAt  time.Time           `json:"pass_at"`
-	BaseSHA string              `json:"base_sha"`
-	Members []mergeBotMemberV2  `json:"members" nullable:"false"`
-	Size    int                 `json:"size"`
-	LeftOut []mergeBotLeftOutV2 `json:"left_out" nullable:"false"`
-	Mode    string              `json:"mode"`
-	Waits   *string             `json:"waits" enum:"ruleset_not_cut_over"`
+	ID        string              `json:"id"`
+	PassAt    time.Time           `json:"pass_at"`
+	Judgement int64               `json:"judgement"`
+	BaseSHA   string              `json:"base_sha"`
+	Members   []mergeBotMemberV2  `json:"members" nullable:"false"`
+	Size      int                 `json:"size"`
+	LeftOut   []mergeBotLeftOutV2 `json:"left_out" nullable:"false"`
+	Mode      string              `json:"mode"`
+	Waits     *string             `json:"waits" enum:"ruleset_not_cut_over"`
 }
 
 // mergeBotMemberV2 is one mergebot.Member: a pull request of a group, at the head the group holds
@@ -79,30 +85,51 @@ type mergeBotMemberV2 struct {
 	Rank   mergeBotRankV2 `json:"rank"`
 }
 
-// mergeBotRankV2 is a member's delivery rank (mergewindow.DeliveryRank): known is false where its
-// issue could not be read, and unread then says what was not read; has_issue is false for a pull
-// request with no Dispatch issue; resolved_priority is the priority the issue resolves to, which
-// the rank orders by, null for none.
+// mergeBotRankV2 is the delivery rank (mergewindow.DeliveryRank) of a member or a left-out pull
+// request. known is false where the issue could not be read, and unread says what was not read.
+// has_issue is false for a pull request with no Dispatch issue. resolved_priority and board_rank
+// retain issue metadata. ranked holds the ordering inputs for mergewindow.CompareRank, or null
+// if there is no issue, the inputs were not read or recorded, or the caller cannot see them.
 type mergeBotRankV2 struct {
-	Known            bool   `json:"known"`
-	Unread           string `json:"unread"`
-	HasIssue         bool   `json:"has_issue"`
-	IssueKey         string `json:"issue_key"`
-	Project          string `json:"project"`
-	ResolvedPriority *int   `json:"resolved_priority"`
-	BoardRank        string `json:"board_rank"`
+	Known            bool              `json:"known"`
+	Unread           string            `json:"unread"`
+	HasIssue         bool              `json:"has_issue"`
+	IssueKey         string            `json:"issue_key"`
+	Project          string            `json:"project"`
+	ResolvedPriority *int              `json:"resolved_priority"`
+	BoardRank        string            `json:"board_rank"`
+	Ranked           *mergeBotRankedV2 `json:"ranked"`
 }
 
-// mergeBotLeftOutV2 is one omitted pull request, its judged head, and its reason code. Check is
-// the failed check for check_not_passed, Behind the lower pull request for waits_for_layer, and
-// Fact the unread fact for fact_not_read. Check is empty when the caller cannot see the issue.
+// mergeBotRankedV2 is a rank's ordering inputs (deliveryrank.Ranked): the issue's own rank and its
+// effective rank, the highest of its own and each rank it inherits.
+type mergeBotRankedV2 struct {
+	Own       mergeBotRankBaseV2 `json:"own"`
+	Effective mergeBotRankBaseV2 `json:"effective"`
+}
+
+// mergeBotRankBaseV2 is one issue's own rank (deliveryrank.Base): its key, its project, its board
+// rank and its creation time, which order it in that sequence.
+type mergeBotRankBaseV2 struct {
+	Issue     string    `json:"issue"`
+	Project   string    `json:"project"`
+	Board     string    `json:"board"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// mergeBotLeftOutV2 is one omitted pull request, its judged head, its delivery rank, and its
+// reason code. On a stack_not_proven row, OwnReadiness gives ready or the layer's readiness reason.
+// Check names a failed check and is empty when the caller cannot see the issue. Behind names a
+// lower pull request and Fact names an unread fact.
 type mergeBotLeftOutV2 struct {
-	Number int    `json:"number"`
-	Head   string `json:"head"`
-	Reason string `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stack_not_proven,waits_for_cap,not_judged,fact_not_read,left_staging"`
-	Check  string `json:"check"`
-	Behind int    `json:"behind"`
-	Fact   string `json:"fact"`
+	Number       int            `json:"number"`
+	Head         string         `json:"head"`
+	Rank         mergeBotRankV2 `json:"rank"`
+	Reason       string         `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,dispatch_claim_unknown_issue,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stack_not_proven,waits_for_cap,not_judged,fact_not_read,left_staging"`
+	Check        string         `json:"check"`
+	Behind       int            `json:"behind"`
+	Fact         string         `json:"fact"`
+	OwnReadiness string         `json:"own_readiness,omitempty"`
 }
 
 // mergeBotQueueReadV2 is one mergebot.QueueRead: a read of the merge queue, begun at read_at, with
@@ -152,7 +179,11 @@ var mergeBotDayRefusals = []apicode.Refusal{
 // YYYY-MM-DD, as the start of that day. A repo GitHub allows no such name for is 400
 // INVALID_REPOSITORY and a day that is no date 400 INVALID_QUERY, written to w, and ok is false.
 func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, ok bool) {
-	query := v2Query[mergeBotDayQuery](r)
+	return parseMergeBotDayQuery(w, r, v2Query[mergeBotDayQuery](r))
+}
+
+// parseMergeBotDayQuery is parseMergeBotDay of a route whose query embeds mergeBotDayQuery.
+func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
 	owner, name, err := parseSourceRepo(query.Repo)
 	if err != nil {
 		writeError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
@@ -167,7 +198,7 @@ func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day 
 }
 
 // mergeBotGroupV2Of answers one group to viewer. An invisible issue retains the pull request's
-// number and judged head but redacts the omitted row's check and the member's rank details.
+// number and judged head but redacts the omitted row's check and each rank's details.
 func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV2 {
 	members := make([]mergeBotMemberV2, 0, len(group.Members))
 	for _, member := range group.Members {
@@ -175,7 +206,8 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
-		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact}
+		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Rank, viewer),
+			Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact, OwnReadiness: left.OwnReadiness}
 		if mergeBotSees(viewer, left.Rank) {
 			answer.Check = left.Check
 		}
@@ -186,22 +218,41 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 		waits = new(string(group.Waits))
 	}
 	return mergeBotGroupV2{
-		ID: group.ID.String(), PassAt: group.PassAt.UTC(), BaseSHA: group.BaseSHA, Members: members, Size: group.Size,
-		LeftOut: leftOut, Mode: group.Mode, Waits: waits,
+		ID: group.ID.String(), PassAt: group.PassAt.UTC(), Judgement: group.Judgement, BaseSHA: group.BaseSHA, Members: members,
+		Size: group.Size, LeftOut: leftOut, Mode: group.Mode, Waits: waits,
 	}
 }
 
 // mergeBotMemberV2Of preserves the public head and redacts ranks of unseen projects.
 func mergeBotMemberV2Of(member mergebot.Member, viewer model.Viewer) mergeBotMemberV2 {
-	rank := member.Rank
-	answer := mergeBotRankV2{Known: rank.Known, HasIssue: rank.HasIssue}
-	if mergeBotSees(viewer, rank) {
-		answer = mergeBotRankV2{
-			Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
-			Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
-		}
+	return mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: mergeBotRankV2Of(member.Rank, viewer)}
+}
+
+// mergeBotRankV2Of answers rank to viewer only where the issue is visible (mergeBotSees).
+// Only whether the rank is known and whether the pull request has an issue are always visible.
+func mergeBotRankV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) mergeBotRankV2 {
+	if !mergeBotSees(viewer, rank) {
+		return mergeBotRankV2{Known: rank.Known, HasIssue: rank.HasIssue}
 	}
-	return mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: answer}
+	return mergeBotRankV2{
+		Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
+		Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
+		Ranked: mergeBotRankedV2Of(rank, viewer),
+	}
+}
+
+// mergeBotRankedV2Of is rank's ordering inputs as viewer may read them: none for a rank with no
+// issue, not read, or recorded with none, and none where viewer does not see the project of the
+// issue that lends the effective rank, since its key and board rank are that issue's.
+func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mergeBotRankedV2 {
+	own, effective := rank.Ranked.Own, rank.Ranked.Effective
+	if !rank.Known || !rank.HasIssue || own.Issue == "" || effective.Issue == "" || !viewerReads(viewer, effective.Project) {
+		return nil
+	}
+	base := func(b deliveryrank.Base) mergeBotRankBaseV2 {
+		return mergeBotRankBaseV2{Issue: b.Issue, Project: b.Project, Board: b.Board, CreatedAt: b.CreatedAt.UTC()}
+	}
+	return &mergeBotRankedV2{Own: base(own), Effective: base(effective)}
 }
 
 // mergeBotSees reports whether viewer may read what rank names of a pull request's issue: a rank

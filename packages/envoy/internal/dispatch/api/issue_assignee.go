@@ -20,28 +20,28 @@ import (
 // unassigned is true. A string → its canonical email, which must name a person who has signed in
 // (400 ASSIGNEE_NOT_ALLOWED otherwise). Anything else → 400 INVALID_ISSUE.
 func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage) (assignee *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var login string
-	if err := json.Unmarshal(raw, &login); err != nil {
-		return nil, true, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
-	}
-	canonical, err := s.allowedLogin(ctx, login)
-	if err != nil {
-		return nil, true, err
-	}
-	return &canonical, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var login string
+		if err := json.Unmarshal(raw, &login); err != nil {
+			return nil, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
+		}
+		canonical, err := s.allowedLogin(ctx, login)
+		if err != nil {
+			return nil, err
+		}
+		return &canonical, nil
+	})
 }
 
 // allowedLogin canonicalises login, a login the caller named, and checks that it names a person
 // who has signed in. Its refusal quotes login back to the caller, whose own input it is.
 func (s *server) allowedLogin(ctx context.Context, login string) (string, error) {
+	return allowedLoginIn(ctx, s.deps.Store.Pool, login)
+}
+
+func allowedLoginIn(ctx context.Context, q queryer, login string) (string, error) {
 	canonical := model.CanonicalLogin(login)
-	known, err := s.signedIn(ctx, canonical)
+	known, err := signedIn(ctx, q, canonical)
 	if err != nil {
 		return "", err
 	}
@@ -51,28 +51,14 @@ func (s *server) allowedLogin(ctx context.Context, login string) (string, error)
 	return canonical, nil
 }
 
-// allowedActingPerson is allowedLogin for person, the canonical login the request's credential
-// acts for (actorPerson) rather than one the caller typed. Its refusal names no login: the value
-// is the request's own identity, not the caller's input.
-func (s *server) allowedActingPerson(ctx context.Context, person string) (string, error) {
-	known, err := s.signedIn(ctx, person)
-	if err != nil {
-		return "", err
-	}
-	if !known {
-		return "", errorf(apicode.AssigneeNotAllowed, "the person this credential acts for has not signed in to Dispatch")
-	}
-	return person, nil
-}
-
 // signedIn reports whether canonical, a canonical login, names a person who has signed in; a blank
 // one names nobody. Its error names no login.
-func (s *server) signedIn(ctx context.Context, canonical string) (bool, error) {
+func signedIn(ctx context.Context, q queryer, canonical string) (bool, error) {
 	if canonical == "" {
 		return false, nil
 	}
 	var known bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
+	if err := q.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
 		return false, fmt.Errorf("read whether a person has signed in: %w", err)
 	}
 	return known, nil
@@ -202,6 +188,8 @@ type whoamiUser struct {
 	Kind   string   `json:"kind" enum:"user"`
 	Login  string   `json:"login"`
 	Scopes []string `json:"scopes"`
+	// MemberKind is the person's member kind (memberKindOf), absent where it was not resolved.
+	MemberKind *string `json:"member_kind,omitempty" enum:"full,restricted" description:"full: the person sees every public project and the private projects whose lists name them. restricted: they see only the projects whose lists name them. Absent from a Dispatch older than the field."`
 	// Origins is the server's origins as GET /auth/whoami names them (Deps.WhoamiOrigins), absent
 	// where it names none.
 	Origins []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
@@ -231,6 +219,9 @@ type whoamiAgent struct {
 	Scopes  []string `json:"scopes"`
 	Service *string  `json:"service"`
 	Session *string  `json:"session"`
+	// MemberKind is the member kind of the person the credential acts for (memberKindOf), left out
+	// for a credential that acts for none.
+	MemberKind *string `json:"member_kind,omitempty" enum:"full,restricted" description:"The member kind of the person the credential acts for: full sees every public project and the private projects whose lists name them, restricted only the projects whose lists name them. Absent for a credential that acts for no person, and from a Dispatch older than the field."`
 	// ProjectScope is the project scope of an access token the secrets broker issued, as the
 	// broker answered it and read as its base word (model.Credential.ProjectScope): `named` for a
 	// token an operator's or a job's entry mapped to its project, and for an account entry's token
@@ -287,10 +278,16 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	memberKind := memberKindOf(viewer, resolved)
 	scopes := whoamiScopes(actor.Credential)
 	origins := s.deps.WhoamiOrigins
 	if human {
-		WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes, Origins: origins})
+		WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes, MemberKind: memberKind, Origins: origins})
 		return
 	}
 	var owner *string
@@ -318,6 +315,7 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 		Scopes:         scopes,
 		Service:        actor.Service,
 		Session:        session,
+		MemberKind:     memberKind,
 		ProjectScope:   projectScope,
 		SignInRequired: signInRequired,
 		Origins:        origins,
@@ -339,4 +337,14 @@ func whoamiScopes(credential *model.Credential) []string {
 		return []string{}
 	}
 	return credential.Scopes
+}
+
+func memberKindOf(viewer model.Viewer, resolved bool) *string {
+	switch {
+	case !resolved || viewer.Person == "":
+		return nil
+	case viewer.Restricted:
+		return new(string(model.MemberRestricted))
+	}
+	return new(string(model.MemberFull))
 }

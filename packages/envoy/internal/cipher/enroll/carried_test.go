@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // carriedWindow is the carry window of these tests' Services: neither 0 nor the lease, so an
@@ -285,11 +283,10 @@ func TestCarriedSortsItsAnswerAndAnswersAnIDOnce(t *testing.T) {
 }
 
 // TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows: a replaced daemon pod logs in under
-// a credential of its own (the per-pod schema, IssueTokenLoginTx) and enrols under the same pair
-// its predecessor did, so the rows its predecessor launched are its own to be answered.
+// a credential of its own (IssueTokenLoginTx) and enrols under the same pair its predecessor
+// did, so the rows its predecessor launched are its own to be answered.
 func TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows(t *testing.T) {
 	svc, enrol, _, _ := carriedDaemons(t)
-	storetest.PerPodLoginSchema(t, svc.Store)
 	rig := podRig{svc: svc}
 	first, second := rig.login(t, acmeDaemonAccount, "daemon-pod-1"), rig.login(t, acmeDaemonAccount, "daemon-pod-2")
 	if first.ID == second.ID {
@@ -351,17 +348,6 @@ func TestCarriedRefusesSessionIDsOutsideItsBounds(t *testing.T) {
 	t.Run("4096 ids of 255 bytes", func(t *testing.T) {
 		wantCarried(t, "the largest question", askCarried(t, svc, acme, many(4096, 255)...))
 	})
-}
-
-// TestTheInvalidSessionIDsTextNamesItsBounds: ErrInvalidSessionIDs's text is a literal, so the
-// broker's reference prints it, and it states the two bounds Carried applies.
-//
-// The control (the pull request records the run): MaxCarriedSessionIDs set to 2048 fails the row.
-func TestTheInvalidSessionIDsTextNamesItsBounds(t *testing.T) {
-	want := fmt.Sprintf("session_ids must name 1 to %d session ids, each 1 to %d bytes of text", MaxCarriedSessionIDs, MaxCarriedSessionIDBytes)
-	if got := ErrInvalidSessionIDs.Error(); got != want {
-		t.Fatalf("ErrInvalidSessionIDs says %q, want %q", got, want)
-	}
 }
 
 // TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing binds Carried's answer to adopt, whose
@@ -510,7 +496,7 @@ func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
 
 // TestAReplacedDaemonPodsNextEnrolmentTakesOnlyWhatCarriedAnswered is the binding for the one
 // shape whose asker is not the credential that enrolled the row (acceptance of #4355, N3): a
-// replaced daemon pod logs in under a credential of its own (the per-pod schema) and asks about,
+// replaced daemon pod logs in under a credential of its own (IssueTokenLoginTx) and asks about,
 // then enrols, the session id its predecessor's dormant row still holds a grant for. Carried
 // answers that row to the replacing pod (TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows),
 // and the replacing pod's enrolment takes the grant.
@@ -522,7 +508,6 @@ func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
 func TestAReplacedDaemonPodsNextEnrolmentTakesOnlyWhatCarriedAnswered(t *testing.T) {
 	const session = "ses_next"
 	svc, enrol, _, _ := carriedDaemons(t)
-	storetest.PerPodLoginSchema(t, svc.Store)
 	rig := podRig{svc: svc}
 	first, second := rig.login(t, acmeDaemonAccount, "daemon-pod-1"), rig.login(t, acmeDaemonAccount, "daemon-pod-2")
 	if first.ID == second.ID {

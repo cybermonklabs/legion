@@ -89,6 +89,8 @@ type selfResponse struct {
 	EnrollmentID string `json:"enrollment_id"`
 	// The session's live grants, soonest to expire first.
 	Grants []requests.Grant `json:"grants"`
+	// The enrollment's pending requests, oldest first.
+	PendingRequests []requests.PendingRequestSummary `json:"pending_requests"`
 	// "session" or "pod".
 	Kind string `json:"kind"`
 	// When the session's lease lapses unless it is renewed.
@@ -132,6 +134,9 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		Projects:   body.Projects,
 		Claim:      body.Claim,
 	})
+	if answered, _ := writePodPersonRefusal(w, err); answered {
+		return
+	}
 	switch {
 	case errors.Is(err, enroll.ErrUnauthenticated):
 		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
@@ -141,6 +146,9 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		return
 	case errors.Is(err, enroll.ErrInvalidClaim):
 		writeError(w, http.StatusBadRequest, "INVALID_CLAIM", err.Error())
+		return
+	case errors.Is(err, enroll.ErrSessionReserved):
+		writeError(w, http.StatusBadRequest, "SESSION_RESERVED", err.Error())
 		return
 	case errors.Is(err, enroll.ErrOperatorMismatch):
 		writeError(w, http.StatusForbidden, "OPERATOR_MISMATCH", err.Error())
@@ -451,6 +459,10 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	renewal, err := s.deps.Enroll.Renew(r.Context(), id, derefOr(body.PodToken, ""))
+	if answered, _ := writePodPersonRefusal(w, err); answered {
+		slog.Warn("broker: person's pod renewal refused", "enrollment", id, "reason", err.Error())
+		return
+	}
 	switch {
 	case errors.Is(err, enroll.ErrNotLive):
 		writeError(w, http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", "enrollment is not live")
@@ -500,22 +512,20 @@ func (s *server) readSelf(w http.ResponseWriter, r *http.Request, id string) {
 	if s.deps.beforeLiveGrants != nil {
 		s.deps.beforeLiveGrants(ctx, id)
 	}
-	grants, err := s.deps.Machine.LiveGrants(ctx, id)
+	grants, pending, err := s.deps.Machine.EnrollmentRequests(ctx, id)
 	if err != nil {
-		writeInternal(w, "read live grants", err)
+		writeInternal(w, "read enrollment requests and grants", err)
 		return
 	}
-	if grants == nil {
-		grants = []requests.Grant{}
-	}
 	writeJSON(w, http.StatusOK, selfResponse{
-		EnrollmentID:   enr.ID.String(),
-		Grants:         grants,
-		Kind:           enr.Kind,
-		LeaseExpiresAt: enr.LeaseExpires,
-		Operator:       enr.Operator,
-		Slot:           strPtr(enr.Slot),
-		Projects:       nonNilProjects(enr.Projects),
+		EnrollmentID:    enr.ID.String(),
+		Grants:          grants,
+		PendingRequests: pending,
+		Kind:            enr.Kind,
+		LeaseExpiresAt:  enr.LeaseExpires,
+		Operator:        enr.Operator,
+		Slot:            strPtr(enr.Slot),
+		Projects:        nonNilProjects(enr.Projects),
 	})
 }
 

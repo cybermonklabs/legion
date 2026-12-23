@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "projectionwrites",
+    srcs = ["projectionwrites.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/projectionwrites",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphcensus/censustest",
+        "//packages/envoy/internal/lint/internal/program",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "projectionwrites_test",
+    size = "small",
+    srcs = ["projectionwrites_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":projectionwrites"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

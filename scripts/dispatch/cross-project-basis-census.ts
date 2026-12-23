@@ -4,67 +4,47 @@ import { ISSUE_KEY_PATTERN } from "../../packages/contracts/src/dispatch-block-r
 import { PROJECT_KEY_PATTERN } from "../../packages/contracts/src/dispatch-tools";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DispatchClient } from "../../packages/envoy-client/src/dispatch-http";
+import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
 import {
   sessionConfigFile,
   sessionDispatchSettings,
 } from "../../packages/envoy-client/src/session-settings";
 import { fetchIssueEvents, get, ISSUE_CONCURRENCY } from "./ask-census.ts";
 
-/** The first line of the message the daemon posts on a root whose design gate step an ancestor's
- * approval opened: `basisOpenedLine` in `packages/daemon/internal/workflow/gate_basis.go`. */
-export const OPENED_LINE = "Design gate opened on an ancestor's approval.";
+const OPENED_LINE = "Design gate opened on an ancestor's approval.";
 
-/** The line of `basisOpenedMessage` that names the ancestor whose approval opened the step. Its
- * first spec reference is the root's own, so the ancestor is read from this line alone. */
 const ANCESTOR_LINE = /^- The ancestor is (\S+)\.$/;
 
-/** The page the event log is read in: the route's own maximum. */
 const EVENT_LOG_PAGE = 1000;
 
 type DispatchConfig = Pick<ActiveDispatchConfig, "url" | "credential">;
 
-/** An event's actor, or a review's. */
 interface LogActor {
   readonly kind: string;
   readonly id: string;
 }
 
-/**
- * The payload fields the census reads, by event type. A log spans releases, so each is optional
- * and checked before use.
- */
-export interface LogPayload {
-  /** issue.created, issue.updated and issue.closed carry the issue as the write left it. */
+interface LogPayload {
   readonly key?: string;
   readonly parent?: string | null;
   readonly status?: string;
   readonly primary_artifact_id?: string;
-  /** The ask an ask.* event carries, or the message a message.created carries. */
   readonly id?: string;
-  /** An ask's kind (`approval` for an approval request), or a review's (`person`). */
   readonly kind?: string;
-  /** The document an approval request names, at the version it names. */
   readonly approval?: { readonly artifact_id?: string; readonly version?: number };
   readonly answer?: { readonly selected?: readonly string[] } | null;
   readonly resolution?: { readonly kind?: string } | null;
-  /** The document of an artifact.version, artifact.approved or artifact.changes_requested. */
   readonly artifact_id?: string;
-  /** The version a review is of (a number), or the version an artifact.version wrote. */
   readonly version?: number | { readonly number?: number };
-  /** Who gave a review. */
   readonly actor?: LogActor;
-  /** The document an artifact.created made, with its versions. */
   readonly artifact?: {
     readonly id?: string;
     readonly versions?: readonly { readonly number?: number }[];
   };
-  /** A message's text. */
   readonly body?: string;
 }
 
-/** One event as `GET /api/v1/events/log` and `GET /api/v1/issues/{key}/events` serve it, and as a
- * saved log holds it, one to a line. */
-export interface LogEvent {
+interface LogEvent {
   readonly id: number;
   readonly seq?: number;
   readonly type: string;
@@ -74,84 +54,66 @@ export interface LogEvent {
   readonly payload: LogPayload;
 }
 
-/** An issue as its last issue.created, issue.updated or issue.closed left it. */
-export interface IssueFacts {
+interface IssueFacts {
   readonly parent: string | null;
   readonly status: string;
   readonly primary: string;
 }
 
-/** A document's newest review: a person's when `by` is a user. */
-export interface ReviewFacts {
+interface ReviewFacts {
   readonly state: "approved" | "changes_requested";
   readonly version: number;
   readonly by: string;
 }
 
-/** A document at one moment: its latest version, and its newest review. */
-export interface DocumentFacts {
+interface DocumentFacts {
   readonly latestVersion: number;
   readonly review: ReviewFacts | null;
 }
 
-/** A person's answer to an ask, as the log's last ask.answered of it holds it. */
-export interface AnswerFacts {
+interface AnswerFacts {
   readonly by: string;
   readonly selected: readonly string[];
   readonly at: string;
 }
 
-/** How an ask closed without an answer: retracted, resolved, withdrawn or declined. */
-export interface ResolutionFacts {
+interface ResolutionFacts {
   readonly kind: string;
   readonly at: string;
 }
 
-/** What the census reads besides the events it counts, as of a moment: the moment is an event id,
- * and each answer is what the events before it left. */
-export interface CensusLookups {
+interface CensusLookups {
   issueAt(key: string, before: number): IssueFacts | undefined;
   documentAt(artifactId: string, before: number): DocumentFacts;
   closingOf(askId: string): { answer: AnswerFacts | null; resolution: ResolutionFacts | null };
-  /** The id of the ask's first ask.opened, whatever window the census counts in: a later one
-   * restores the ask. */
   firstOpeningOf(askId: string): number | undefined;
 }
 
-/** A spec-approval ask on a root whose chain, read up to its first issue of another project, reaches
- * an issue whose spec held a person's approval of its latest version when the ask opened. */
-export interface CrossProjectAsk {
+interface CrossProjectAsk {
   readonly issue: string;
   readonly ask: string;
   readonly openedAt: string;
-  /** The version of the root's own spec the ask named. */
   readonly version: number | null;
   readonly ancestor: string;
-  /** The version of the ancestor's spec a person approved, its latest when the ask opened. */
   readonly ancestorVersion: number;
 }
 
-/** A message in basisOpenedMessage's format on an issue, naming the ancestor whose approval opened
- * the issue's step. */
-export interface GateOpening {
+interface GateOpening {
   readonly issue: string;
   readonly message: string;
   readonly createdAt: string;
   readonly ancestor: string;
 }
 
-/** A root and the ancestor of another project a reading names it with. */
-export interface Pair {
+interface Pair {
   readonly root: string;
   readonly ancestor: string;
 }
 
-/** One spec-approval ask on a pair's root, with the ancestor as it stood when the ask opened. */
-export interface PairAsk {
+interface PairAsk {
   readonly ask: string;
   readonly openedAt: string;
   readonly version: number | null;
-  /** Whether the ancestor was on the root's chain, read up to its first issue of another project. */
   readonly onChain: boolean;
   readonly ancestorLatestVersion: number;
   readonly ancestorReview: ReviewFacts | null;
@@ -159,34 +121,29 @@ export interface PairAsk {
   readonly resolution: ResolutionFacts | null;
 }
 
-/** A pair's root: each of its spec-approval asks, and each opening on it that names the ancestor. */
-export interface PairReading extends Pair {
+interface PairReading extends Pair {
   readonly asks: readonly PairAsk[];
   readonly openings: readonly GateOpening[];
 }
 
-/** What one run prints: the same in both output modes. */
-export interface CensusReport {
+interface CensusReport {
   readonly asks: readonly CrossProjectAsk[];
   readonly openings: readonly GateOpening[];
   readonly pairs: readonly PairReading[];
 }
 
-export interface CensusOptions {
+interface CensusOptions {
   readonly projects: readonly string[];
   readonly from?: string;
   readonly to?: string;
   readonly pairs: readonly Pair[];
 }
 
-/** What a run takes: a saved log, whose window `from` and `to` may narrow, or Dispatch's event log
- * over a window both name. */
 type RunOptions = CensusOptions & { readonly json: boolean } & (
     | { readonly eventsFile: string }
     | { readonly eventsFile?: undefined; readonly from: string; readonly to: string }
   );
 
-/** An issue on a chain that the lookups hold no issue event of before the moment read. */
 class UnreadIssue extends Error {
   constructor(
     readonly key: string,
@@ -196,24 +153,19 @@ class UnreadIssue extends Error {
   }
 }
 
-/** The project an issue key names: the key up to its dash, since a project key holds none. */
 function projectOf(key: string): string {
   if (!ISSUE_KEY_PATTERN.test(key)) throw new Error(`${key} is not an issue key`);
   return key.slice(0, key.indexOf("-"));
 }
 
-/** Whether the issue `key` is of another project than `project`: the census's one comparison of
- * projects, for an ask's chain and for an opening's ancestor alike. */
 function ofAnotherProject(key: string, project: string): boolean {
   return projectOf(key) !== project;
 }
 
-/** Whether `event` is on an issue of one of the projects the census names. */
 function onNamedProject(event: LogEvent, options: CensusOptions): boolean {
   return event.issue_key !== null && options.projects.includes(projectOf(event.issue_key));
 }
 
-/** An actor as the daemon names a decision's author: `<kind>:<id>`, empty for none. */
 function actorName(actor: LogActor | undefined): string {
   return actor === undefined ? "" : `${actor.kind}:${actor.id}`;
 }
@@ -224,7 +176,6 @@ function date(value: string, name: string): number {
   return parsed;
 }
 
-/** The last entry before `before` of entries in event order. */
 function lastBefore<T extends { readonly id: number }>(
   entries: readonly T[] | undefined,
   before: number
@@ -243,11 +194,7 @@ function pushTo<T>(map: Map<string, T[]>, key: string, value: T): void {
   else list.push(value);
 }
 
-/** The lookups the events themselves give: each issue's facts from its issue events, each
- * document's versions and reviews from its artifact events, and each ask's last answer or
- * resolution. A primary spec's first version is made with its issue and has no event of its own,
- * so a document stands at version 1 until an event names a later one. */
-export function eventLookups(events: readonly LogEvent[]): CensusLookups {
+function eventLookups(events: readonly LogEvent[]): CensusLookups {
   const issues = new Map<string, Array<{ id: number; facts: IssueFacts }>>();
   const versions = new Map<string, Array<{ id: number; version: number }>>();
   const reviews = new Map<string, Array<{ id: number; review: ReviewFacts }>>();
@@ -351,9 +298,6 @@ function known(lookups: CensusLookups, key: string, before: number): IssueFacts 
   return facts;
 }
 
-/** The version of a document a person approved, when the newest review is a person's approval of
- * its latest version; null otherwise. A person is an actor of kind user, as the daemon's basis
- * check reads one. */
 function personsApprovalOfLatest(document: DocumentFacts): number | null {
   const { review } = document;
   return review !== null &&
@@ -364,13 +308,9 @@ function personsApprovalOfLatest(document: DocumentFacts): number | null {
     : null;
 }
 
-/** An issue's chain at a moment, read up to its first issue of another project. */
 interface Chain {
-  /** Each ancestor read, nearest first: the first ancestor of another project last, when one is. */
   readonly ancestors: readonly string[];
-  /** The first ancestor of another project, where the read ends; null when the chain has none. */
   readonly other: string | null;
-  /** Whether every ancestor of the issue's own project below it is done: a root of its project. */
   readonly root: boolean;
 }
 
@@ -392,8 +332,6 @@ function chainAt(key: string, issue: IssueFacts, before: number, lookups: Census
   return { ancestors, other: null, root };
 }
 
-/** A spec-approval ask: an ask.opened of an approval request naming the primary document of the
- * issue it is on, with the issue as the events before it left it. */
 function specApprovalOpened(
   event: LogEvent,
   lookups: CensusLookups
@@ -426,11 +364,6 @@ function askRow(event: LogEvent, lookups: CensusLookups): CrossProjectAsk | unde
   };
 }
 
-/**
- * Each ask.opened among `events` that is its ask's first, by the whole history `lookups` read and
- * by `events` alike, in event order. Dispatch appends another ask.opened when it restores an ask,
- * so an ask first opened before the window and restored inside it is no new request.
- */
 function firstOpenings(events: readonly LogEvent[], lookups: CensusLookups): LogEvent[] {
   const seen = new Set<string>();
   return [...events]
@@ -443,22 +376,10 @@ function firstOpenings(events: readonly LogEvent[], lookups: CensusLookups): Log
     });
 }
 
-/**
- * Each spec-approval ask among `events` on a root whose chain, read up to its first issue of
- * another project, reaches an issue whose spec held a person's approval of its latest version when
- * the ask opened. A root is an issue whose every ancestor of its own project is done. `events` are
- * the asks counted, those of the named projects in the window; `lookups` read the chain, the
- * approvals and the ask's first opening as of each ask, and an issue on a chain that they hold
- * nothing of is refused.
- */
-export function crossProjectAsks(
-  events: readonly LogEvent[],
-  lookups: CensusLookups
-): CrossProjectAsk[] {
+function crossProjectAsks(events: readonly LogEvent[], lookups: CensusLookups): CrossProjectAsk[] {
   return firstOpenings(events, lookups).flatMap((event) => askRow(event, lookups) ?? []);
 }
 
-/** A message in basisOpenedMessage's format: its first line, and the ancestor its line names. */
 function openingOf(event: LogEvent): GateOpening | undefined {
   const { body, id } = event.payload;
   if (event.type !== "message.created" || event.issue_key === null) return undefined;
@@ -474,11 +395,7 @@ function openingOf(event: LogEvent): GateOpening | undefined {
   return undefined;
 }
 
-/**
- * Each message among `events` whose first line is exactly `OPENED_LINE` and whose line
- * `- The ancestor is KEY.` names an issue of another project than the one the message is on.
- */
-export function gateOpenings(events: readonly LogEvent[]): GateOpening[] {
+function gateOpenings(events: readonly LogEvent[]): GateOpening[] {
   return events.flatMap((event) => {
     const opening = openingOf(event);
     return opening !== undefined && ofAnotherProject(opening.ancestor, projectOf(opening.issue))
@@ -521,20 +438,13 @@ function inWindow(event: LogEvent, from: number, to: number): boolean {
   return at >= from && at < to;
 }
 
-/** The events of the window: every event at or after `from` and before `to`. */
 function windowOf(events: readonly LogEvent[], options: CensusOptions): LogEvent[] {
   const from = options.from === undefined ? -Infinity : date(options.from, "--from");
   const to = options.to === undefined ? Infinity : date(options.to, "--to");
   return events.filter((event) => inWindow(event, from, to));
 }
 
-/**
- * The census of `events`: the cross-project asks and the gate openings on the named projects'
- * issues in the window, and each pair's root, read with `lookups`, which are the events' own unless
- * the caller read more history than the window holds. An ask in the window counts only where it
- * first opened, as `lookups` read its whole history, so a restore in the window is no new request.
- */
-export function censusReport(
+function censusReport(
   events: readonly LogEvent[],
   options: CensusOptions,
   lookups: CensusLookups = eventLookups(events)
@@ -548,7 +458,6 @@ export function censusReport(
   };
 }
 
-/** A saved log: one event to a line, as the event log route serves each. */
 function parseEventsFile(text: string, path: string): LogEvent[] {
   return text.split("\n").flatMap((line, index) => {
     if (line.trim() === "") return [];
@@ -568,7 +477,6 @@ function parseEventsFile(text: string, path: string): LogEvent[] {
   });
 }
 
-/** The id of the first event the event log holds after `after`, or undefined when it holds none. */
 async function nextEventId(config: DispatchConfig, after: number): Promise<number | undefined> {
   const [next] = await get<LogEvent[]>(config, `/api/v1/events/log?after=${after}&limit=1`);
   if (next !== undefined && next.id <= after) {
@@ -577,14 +485,7 @@ async function nextEventId(config: DispatchConfig, after: number): Promise<numbe
   return next?.id;
 }
 
-/**
- * The id of the log's last event as the log stands when the read begins, or 0 for an empty log.
- * The route reads forward by id and takes no `before`, no order and no time, so a doubling and then
- * a halving search finds it, one event a read: whether an event lies after an id falls with the id
- * alone, whatever the events' times.
- */
 async function lastEventId(config: DispatchConfig): Promise<number> {
-  // `last` is an event's id and no event lies after `beyond`, so the log's last id is between them.
   let last = await nextEventId(config, 0);
   if (last === undefined) return 0;
   let beyond = last * 2;
@@ -602,14 +503,6 @@ async function lastEventId(config: DispatchConfig): Promise<number> {
   return last;
 }
 
-/**
- * Every event of the window: the whole event log, read a page at a time by id from its first event
- * through its last when the read began, with each event filtered by its time. Dispatch stamps an
- * event with its transaction's start, and a transaction that started earlier can append later
- * (`events.Broker.Append`), so ids and times are not in one order: no event's time says where the
- * window's other events lie. A page that comes back empty before that last event leaves events of
- * the log unread, so the read is refused rather than answered as the whole log.
- */
 async function readWindow(config: DispatchConfig, from: string, to: string): Promise<LogEvent[]> {
   const fromTime = date(from, "--from");
   const toTime = date(to, "--to");
@@ -633,8 +526,6 @@ async function readWindow(config: DispatchConfig, from: string, to: string): Pro
   return events;
 }
 
-/** Each issue's whole history, `ISSUE_CONCURRENCY` at a time, each through a client of its own, so
- * each issue's reads get the client's deadline to themselves. */
 async function readHistories(config: DispatchConfig, keys: readonly string[]): Promise<LogEvent[]> {
   const histories: LogEvent[][] = [];
   let next = 0;
@@ -649,10 +540,6 @@ async function readHistories(config: DispatchConfig, keys: readonly string[]): P
   return histories.flat();
 }
 
-/** The issues `lookups` hold nothing of that the census of `window` reads, each with the refusal
- * that names it: each step of the reading runs as the census runs it, ask by ask. A spec-approval
- * ask's own issue is among them until it is read, so its whole history, each ask.opened of the ask
- * included, is read before the census decides which opening is the ask's first. */
 function unreadIssues(
   window: readonly LogEvent[],
   options: CensusOptions,
@@ -678,12 +565,6 @@ function unreadIssues(
   return unread;
 }
 
-/**
- * The census of the window Dispatch's event log holds now. The asks and the openings are the
- * window's; the chains, the approvals they are read against and each ask's first opening are each
- * issue's whole history, so a parent set, an approval given or an ask opened before the window is
- * read as it stood.
- */
 async function liveCensus(
   config: DispatchConfig,
   options: CensusOptions & { readonly from: string; readonly to: string }
@@ -698,8 +579,6 @@ async function liveCensus(
     const unread = unreadIssues(window, options, eventLookups([...read.values()]));
     fresh = [...unread.keys()].filter((key) => !histories.has(key));
     if (fresh.length > 0) continue;
-    // An issue still unread is one whose whole history holds no issue event before the moment
-    // the reading needs it.
     if (unread.size > 0) throw new Error([...unread.values()].join("; "));
     break;
   }
@@ -767,14 +646,13 @@ function parseArguments(argv: readonly string[]): RunOptions {
   };
 }
 
-/** The resolved Dispatch of this session, as every command resolves it. */
 async function dispatchConfig(): Promise<DispatchConfig> {
   const { dispatch: resolution, warnings } = await sessionDispatchSettings(
     sessionConfigFile("command", process.env),
     process.env,
     { cwd: process.cwd() }
   );
-  for (const warning of warnings) console.error(`dispatch: ${warning}`);
+  for (const warning of warnings) console.error(formatDispatchWarning(warning));
   if (!resolution.enabled) {
     throw new Error(
       resolution.error === null
@@ -785,7 +663,6 @@ async function dispatchConfig(): Promise<DispatchConfig> {
   return resolution;
 }
 
-/** A pair's ask as one table row: its nested facts in words. */
 function printedPairAsk(ask: PairAsk): Record<string, string | number | boolean | null> {
   const review = ask.ancestorReview;
   return {
@@ -824,7 +701,6 @@ async function run(options: RunOptions): Promise<void> {
           parseEventsFile(await readFile(options.eventsFile, "utf8"), options.eventsFile),
           options
         );
-  // One object and nothing else on stdout under --json, so a program can read the whole of it.
   if (options.json) console.log(JSON.stringify(report));
   else printCensus(report);
 }

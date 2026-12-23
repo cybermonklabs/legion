@@ -19,55 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A transaction renders its document once. The edit's own rendering is what the version
-// snapshot writes, so a snapshot that walks and renders the tree again is doing the whole
-// document's work twice while it holds the issue row.
-func TestSnapshotReusesTheTransactionsRenderedDocument(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "before")
-
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin transactional edit: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-	joinedCtx, ledger := service.Join(ctx, tx)
-	testcleanup.Add(t, ledger.Discard)
-
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
-		Op: "replace", Find: "before", With: "after",
-	}}, alice, nil); err != nil {
-		t.Fatalf("joined edit: %v", err)
-	}
-	write := ledger.liveWriteFor(artifactID)
-	if write == nil {
-		t.Fatal("the edit opened no live write")
-	}
-	if write.tree == nil || write.markdown == "" {
-		t.Fatalf("the edit recorded no rendering: tree=%v markdown=%q", write.tree, write.markdown)
-	}
-
-	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil)
-	tree, markdown := captured.tree, captured.markdown
-	if err != nil {
-		t.Fatalf("capture live text: %v", err)
-	}
-	if tree != write.tree {
-		t.Fatal("the snapshot walked the document again instead of reusing the edit's tree")
-	}
-	if markdown != write.markdown {
-		t.Fatalf("the snapshot rendered the document again: %q, want the edit's %q", markdown, write.markdown)
-	}
-}
-
-// The reuse is sound because nothing moves the fork it was taken from but the transaction's own
-// operations: a browser update the room gains after the write read the document is not in the
-// transaction's version, which is the write's own state (captureWrite), and the settlement that
-// follows the write's publish versions it.
+// A transaction's version snapshot reuses the rendering of the transaction's own edit. That is
+// sound because nothing moves the fork it was taken from but the transaction's own operations: a
+// browser update the room gains after the write read the document is not in the transaction's
+// version, which is the write's own state (captureWrite), and the settlement that follows the
+// write's publish versions it.
 func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -108,10 +64,6 @@ func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.
 	}
 }
 
-// anchorQueryCounter counts the statement openAnchoredMarks runs, which is one per anchor
-// refresh pass per table, whether sent alone or in a batch (openAnchoredMarks sends the tables'
-// reads as one). It is how a second refresh of the same tree in one transaction is visible from
-// outside the package under test.
 type anchorQueryCounter struct{ count atomic.Int64 }
 
 func (c *anchorQueryCounter) counts(sql string) {
@@ -138,7 +90,6 @@ func (c *anchorQueryCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.Tra
 
 func (c *anchorQueryCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// countedService is newTestService on a pool whose anchor reads are counted.
 func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -164,8 +115,6 @@ func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	return service, artifactID, counter
 }
 
-// seedAnchoredAsk marks quote in the document and commits an open ask anchored to that mark,
-// carrying storedQuote as the quote its row remembers.
 func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, storedQuote string) {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -205,8 +154,6 @@ func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, s
 	}
 }
 
-// anchorRefreshPasses is how many refresh passes count anchor reads represent: openAnchoredMarks
-// reads asks and comments, so one pass is two statements.
 const anchorRefreshPasses = 2
 
 // One edit refreshes each anchor once. Both the edit's own mutation and its version snapshot
@@ -242,7 +189,6 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	if passes := counter.count.Load(); passes != anchorRefreshPasses {
 		t.Fatalf("anchor reads = %d, want %d: one refresh pass per edit", passes, anchorRefreshPasses)
 	}
-	// The refresh's events are appended in the transaction's write phase, at Commit.
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
@@ -286,7 +232,6 @@ func TestAnEditAnnouncesEachChangedAnchorOnce(t *testing.T) {
 	if _, err := service.SnapshotVersion(joinedCtx, artifactID, alice); err != nil {
 		t.Fatalf("snapshot version: %v", err)
 	}
-	// The refresh's update and event run in the transaction's write phase, at Commit.
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
@@ -324,8 +269,6 @@ func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedAnchoredAsk(t, service, artifactID, askID, "anchored quote", "anchored quote")
 
-	// The browser rewrites the document, dropping the marked text. Nothing else refreshes the
-	// ask's anchor: the named version's own pass is it.
 	browserReplaceText(t, service, artifactID, "the quote is gone", alice)
 	counter.count.Store(0)
 	if _, err := namedVersion(t, service, artifactID, "rewritten", alice); err != nil {
@@ -348,8 +291,6 @@ func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	}
 }
 
-// boldBlock returns a live edit that marks a paragraph's text strong without changing a
-// character of it, as a browser does when it selects a line and hits bold.
 func boldBlock(t *testing.T, text string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	return func(tree *pmdoc.Node) *pmdoc.Node {

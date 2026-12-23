@@ -124,8 +124,9 @@ type subArchitectLive struct {
 
 // TestEveryChildThatStartsRunsUnderItsOwnArchitectLive drives the seven steps of the proof
 // against one booted daemon.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryChildThatStartsRunsUnderItsOwnArchitectLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newSubArchitectLive(t)
 	r.step("release", r.releaseStep)
@@ -347,10 +348,10 @@ func (r *subArchitectLive) todoStep() {
 	r.catchUpNames(d, r.waitCatchUp(d, r.todoArchitect.launch), d)
 }
 
-// blocker: E, a person's todo under T, is held by its blocked_by link to B, which Legion does not
-// work and which stands in progress: E waits admitted with no architect, its why blocked on B.
-// Once a person closes B, E starts planning with an architect of its own, and T's architect is
-// told that it started because every issue it waited on, B, is done.
+// blockerStep holds E, a person's todo under T, on its blocked_by link to B, which Legion does
+// not work and which stands in progress. E waits admitted with no architect and names B as the
+// reason. Once a person closes B, E starts planning with its own architect and T's architect
+// receives a notice that E started and no longer waits on B.
 func (r *subArchitectLive) blockerStep() {
 	t := r.t
 	b, e := r.blocker, r.heldChild
@@ -377,7 +378,9 @@ func (r *subArchitectLive) blockerStep() {
 	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
 		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" starts planning under "+r.tree)
 	})
-	if want := fmt.Sprintf("%s starts planning under %s: every issue it waited on (%s) is done", e, r.tree, b); !strings.HasPrefix(told.Reason, want) {
+	want := fmt.Sprintf("%s starts planning under %s: it no longer waits on %s: "+
+		"each is done or has its required merges on the default branch.", e, r.tree, b)
+	if !strings.HasPrefix(told.Reason, want) {
 		t.Fatalf("%s's architect was told that %s started as %q, want it to begin %q", r.tree, e, told.Reason, want)
 	}
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)
@@ -456,25 +459,24 @@ func (r *subArchitectLive) failureStep() {
 	task = planner.awaitPrompt(1)
 	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
 	// A pass straddling the synthetic hour would count it as work and defer the next owed
-	// admission pass for two hours. The daemon's fact turn includes its pass-report hook.
+	// admission pass for two hours. The daemon's fact gate, held exclusive, covers its pass-report hook.
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	r.built.mu.Lock()
 	pool := r.built.store.Pool()
 	r.built.mu.Unlock()
-	release, err := pool.FactTurn(ctx)
+	release, err := pool.FactGate(ctx, true)
 	if err != nil {
-		t.Fatalf("take the daemon's fact turn before advancing its clock: %v", err)
+		t.Fatalf("take the daemon's fact gate before advancing its clock: %v", err)
 	}
 	r.clock.pass(subArchitectClockLag)
 	release()
 	r.note("advanced the daemon's clock by one hour to wall time; the next phase start can retry %s without clearing its failure history", architect)
-	handoff := r.board.handoff(c, "plan", planner.session)
 	mark = len(r.rt.Calls())
-	if status, failure := planner.complete("planned", handoff); status != http.StatusOK {
+	if status, failure := planner.complete("planned", handoffReport(c, planner.session, "plan")); status != http.StatusOK {
 		t.Fatalf("the planner's completion of %s = %d %s %s, want 200", c, status, failure.Code, failure.Error)
 	}
-	r.note("drove POST /legion/v1/handoff/complete of %s's planner naming its plan record %s: 200", c, handoff)
+	r.note("drove POST /legion/v1/handoff/complete of %s's planner with its plan report: 200", c)
 	r.waitFor(c+" in implementing", c, func(got api.Issue) bool { return got.Phase == phase.Implementing })
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
@@ -1008,13 +1010,13 @@ func (c *subArchitectSession) grant() string {
 	return granted.GrantID
 }
 
-// complete reports this role's completion of the phase it works, from the turn it is in, naming
-// version 1 of handoffID, a handoff record this claim's session wrote, as the `legion` tool's
-// handoff_complete does: the status and, for any answer but 200, the refusal.
-func (c *subArchitectSession) complete(summary, handoffID string) (int, api.Failure) {
+// complete reports this role's completion of the phase it works, from the turn it is in, carrying
+// report, the phase's handoff report, as the `legion` tool's handoff_complete does: the status and,
+// for any answer but 200, the refusal.
+func (c *subArchitectSession) complete(summary, report string) (int, api.Failure) {
 	c.r.t.Helper()
 	return c.r.answer(c.r.d.request(http.MethodPost, "/legion/v1/handoff/complete",
-		api.HandoffCompleteRequest{GrantID: c.grant(), Summary: summary, HandoffID: handoffID, HandoffVersion: 1}, false))
+		api.HandoffCompleteRequest{GrantID: c.grant(), Summary: summary, Report: report}, false))
 }
 
 // linkedDispatch is the run's Dispatch as the daemon reads it: the package's board (liveDispatch),

@@ -14,7 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -92,13 +94,13 @@ func seedStepStartPlan(t *testing.T, pool *store.Pool, records record.Store, at 
 			}
 		}
 		seeded.OwnState = record.IssueStateNone
-		return workflow.New(records, workflow.Config{Project: seeded.Project}, quietLogger()).WriteIssue(ctx, tx, seeded)
+		return workflow.New(records, workflow.Config{Project: seeded.Project}, quietLogger(), workflowtest.Core).WriteIssue(ctx, tx, seeded)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s at step %d: %v", stepStartKey, at, err)
 	}
 }
 
-// Every role the deployment defines runs as the phase step, so a start that names the phase alone
+// Every role outside Legion's six runs as the phase step, so a start that names the phase alone
 // does not say which step it is of. The linter's start of step 3 of `implementer checker linter`
 // was queued, under the transition's lock, while the task stood at step 3. It waited on its row's
 // backoff (an operator's suspension of the claim, or a pod built before the role); meanwhile a
@@ -138,6 +140,7 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 					},
 				},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 			}
 			read, err := runner.issue(ctx, stepStartKey)
 			if err != nil {
@@ -154,7 +157,7 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 			machine, found := sup.Machine(mustClaimToken(t, stepStartKey, stepStartLinter))
 			var pending string
 			if found {
-				machine.Wait()
+				testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
 				if p := machine.Claim().Pending; p != nil {
 					pending = p.Task
 				}
@@ -240,6 +243,7 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 					},
 				},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 			}
 			start := mustOutboxRow(t, stepStartKey, record.SuperviseRequest{Op: "start", Tree: stepStartKey, Role: stepStartLinter, Generation: 2, Phase: phase.Step,
 				Task: lintTask, Entry: 1}, time.Now())
@@ -249,7 +253,7 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 			if !found {
 				t.Fatalf("the linter's start (execute = %v) created no claim, want the claim it creates before its spawn", execErr)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
 			spawned := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
 			// What the started process then does: its agent comes up, and the task it was handed is
 			// sent or dropped under the machine's lock (StepStands).
@@ -264,7 +268,7 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 						t.Fatalf("bring the linter's agent up: handle %T: %v", ev, err)
 					}
 				}
-				machine.Wait()
+				testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
 			}
 			after := machine.Claim()
 			var pending string
@@ -315,7 +319,7 @@ func (r *promotionRig) start(t *testing.T, id int64, generation uint64) (*superv
 	t.Helper()
 	ctx := context.Background()
 	token := mustClaimToken(t, stepStartKey, claim.RoleImplementer)
-	machine, _, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: stepStartKey, Issue: stepStartKey,
+	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: stepStartKey, Issue: stepStartKey,
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
 		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
 	if err != nil {
@@ -328,12 +332,13 @@ func (r *promotionRig) start(t *testing.T, id int64, generation uint64) (*superv
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	start := mustOutboxRow(t, stepStartKey, record.SuperviseRequest{Op: "start", Tree: stepStartKey, Role: claim.RoleImplementer,
 		Generation: generation}, time.Now())
 	start.ID = id
 	execErr := runner.execute(ctx, start)
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	return machine, len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")), execErr
 }
 

@@ -22,11 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The item-writer census (item_writer_census_test.go) is a map of names: it catches a writer of a
-// comment, a message, an ask or one of their block-state rows that no entry names, and an entry
-// whose function no longer exists, and it reads no lock at all. This file is the other half. It
-// takes an item's owner lock in a transaction of its own and asks each writer on its table what
-// that lock does to it. A writer that takes the lock waits for it, having written nothing yet;
+// The item-writer census (itemwriters.ItemRowWriters, which the code-rule analyzer itemwriters
+// holds to the module's writers) is a map of names: it catches a writer of a comment, a message,
+// an ask or one of their block-state rows that no entry names, and an entry whose function no
+// longer writes one, and it reads no lock at all. This file is the other half. It takes an item's
+// owner lock in a transaction of its own and asks each writer on its table what that lock does to
+// it. A writer that takes the lock waits for it, having written nothing yet;
 // one that writes on the pool walks straight past the holder, and one that locks only on its way
 // out - every route writes its owner's event, and appending one takes that owner's lock - stops
 // at the lock with its insert or update already run and a transaction id already open, which is
@@ -38,13 +39,12 @@ import (
 // another reason into another test. Every writer the census names is placed: it is a row here, or
 // it is named in itemRowLockNoRow, this table's gap map, with why it has none. The gap map and
 // TestTheLockTablePlacesEveryWriterTheCensusNames, which holds the two lists to the census and to
-// each other, live beside the census (item_writer_census_test.go), since they read names alone; a
-// census entry added or renamed on one side alone reds there rather than leaving this table
-// quietly stale.
+// each other, live in item_writer_census_test.go, since they read names alone; a census entry
+// added or renamed on one side alone reds there rather than leaving this table quietly stale.
 //
 // Each row runs the writer on a store with one connection of its own, so the backend the wait
 // watches (storetest.WaitForQueuedBehind) is that writer's and no other: a document settlement or
-// a mention sender on the shared pool queues behind the same owner lock, and counting the
+// the relay's settle on its own pool queues behind the same owner lock, and counting the
 // backends behind it would pass a writer that never waited.
 //
 // A row may also hand the holder a write of its own to make before it lets the lock go
@@ -94,9 +94,9 @@ type itemRowLockCase struct {
 	// name is the subtest's name.
 	name string
 	// file and function are the writer this row drives, spelled as the census spells it
-	// (itemRowWriters): the path within the module, and the function within that file. They are
-	// read, not only printed - TestTheLockTablePlacesEveryWriterTheCensusNames looks the pair up
-	// in the census - so a writer renamed on one side alone reds there.
+	// (itemwriters.ItemRowWriters): the path within the module, and the function within that
+	// file. They are read, not only printed - TestTheLockTablePlacesEveryWriterTheCensusNames
+	// looks the pair up in the census - so a writer renamed on one side alone reds there.
 	file     string
 	function string
 	// ready stands up a server of this row's own, seeds what the writer needs and readies the
@@ -320,6 +320,7 @@ type itemRowFixture struct {
 	handler    http.Handler
 	database   *store.Store
 	deps       Deps
+	served     *server
 	issueKey   string
 	artifactID string
 }
@@ -328,12 +329,13 @@ type itemRowFixture struct {
 // under.
 func newItemRowFixture(t *testing.T, options testServerOptions, title, spec string) itemRowFixture {
 	t.Helper()
-	handler, database, deps := newTestServer(t, options)
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "LOCK", title, spec)
 	return itemRowFixture{
 		handler:    handler,
 		database:   database,
 		deps:       deps,
+		served:     served,
 		issueKey:   issue.Key,
 		artifactID: issue.PrimaryArtifactID,
 	}
@@ -561,6 +563,7 @@ func readyCommentReply(t *testing.T) lockedItemWrite {
 		"body":     "The session this mention names must answer.",
 		"mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	relaySeededIntents(t, fixture.served, fixture.database, comment.ID)
 	settledCommentDeliveries(t, fixture.database, comment.ID)
 	return fixture.routeWrite(t, "the reply comment it inserts",
 		func(handler http.Handler) *httptest.ResponseRecorder {
@@ -840,9 +843,11 @@ func sessionReplyWrite(
 	message := createIssueMessage(t, fixture.handler, fixture.issueKey, map[string]any{
 		"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	if len(message.Deliveries) != 1 || message.Deliveries[0].Attempt != 1 || message.Deliveries[0].State != "sent" {
-		t.Fatalf("the message this row is answered = %#v, want one attempt sent to the listener's session",
-			message.Deliveries)
+	// The create commits the attempt and its intent and sends nothing itself; the relay settles
+	// it here, with no outbox running beside the row's write (dispatch://INFRA-7343).
+	relaySeededIntents(t, fixture.served, fixture.database, message.ID)
+	if state := awaitAttemptSettled(t, fixture.database, message.ID, "", 1); state != "sent" {
+		t.Fatalf("the message this row is answered settled %s, want one attempt sent to the listener's session", state)
 	}
 	write := fixture.routeWrite(t, "the reply message it inserts",
 		func(handler http.Handler) *httptest.ResponseRecorder {

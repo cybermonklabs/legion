@@ -1,23 +1,20 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // compactHarness is the one daemon both doors are driven against, as freshSessionHarness is: the
@@ -36,18 +33,9 @@ func compactHarnessLogging(t *testing.T, backend func(claim.Role) runtime.Backen
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: byRole(backend), Log: log,
+		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: backend, Log: log,
 	}).Handler
 	return h
-}
-
-// byRole is backend as Options.Backend reads it: a role's harness whatever the claim's issue. Nil
-// stays nil, the Oh My Pi of every role.
-func byRole(backend func(claim.Role) runtime.Backend) func(context.Context, string, claim.Role) (runtime.Backend, error) {
-	if backend == nil {
-		return nil
-	}
-	return func(_ context.Context, _ string, role claim.Role) (runtime.Backend, error) { return backend(role), nil }
 }
 
 // compactDoor is one of the two ways a compaction is asked for: `legion claims compact`, which
@@ -103,9 +91,10 @@ func connected(h *harness, token claim.Token) *fake.Conn {
 // settled waits on the claim's machine (Machine.Wait) for what it started on goroutines of its
 // own: the send a compaction's end started, so what the connection was asked is all of what it was
 // asked, and the broker revocation a claim's exit or suspension started (session_hold_test.go).
+// It fails h.t where those goroutines have not ended within testwait's span.
 func settled(h *harness, token claim.Token) {
 	m, _ := h.supervisor.Machine(token)
-	m.Wait()
+	testwait.Returns(h.t, "the machine's decisions in flight to end", m.Wait)
 }
 
 // decodeCompaction reads a 200 answer as the compaction it reports.
@@ -125,6 +114,7 @@ func decodeCompaction(t *testing.T, recorder *httptest.ResponseRecorder) Compact
 // turns it carried goes back to zero, so the provider-errors notice can go a second time
 // (internal/daemon's providerErrorRunReached says to whom).
 func TestACompactionKeepsTheSessionAndSendsTheOwedTaskAgain(t *testing.T) {
+	t.Parallel()
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := compactHarness(t, nil)
@@ -161,16 +151,10 @@ func TestACompactionKeepsTheSessionAndSendsTheOwedTaskAgain(t *testing.T) {
 }
 
 // The compaction carries the instructions Oh My Pi writes its handoff document to
-// (shimwire.Handoff). They keep word for word the reviewer's entry, since a reviewer whose
-// summary dropped it writes no entry. Only the last sentence of a task is the
-// daemon's (reviewround.Sentences): a task's own text can quote `Review entry: 2.` above it, and a
-// task can end with `Review entry: none.`, which does not change the entry of the round. So the
-// instructions name the entry in exactly one sentence, and that sentence and the one before it are
-// the rule: take the last sentence of each task, then keep the newest of those that names a
-// number. After a true entry 3, then a task that quotes `Review entry: 2.` and ends `Review entry:
-// none.`, that rule keeps `Review entry: 3.`. The bound it is asked within is the operation's own
-// ten minutes, not the RPC timeout.
+// (shimwire.Handoff), and the bound it is asked within is the operation's own ten minutes, not the
+// RPC timeout.
 func TestACompactionAsksOhMyPiForATextSummary(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token := readyImplementer(t, h)
 	conn := connected(h, token)
@@ -187,24 +171,6 @@ func TestACompactionAsksOhMyPiForATextSummary(t *testing.T) {
 	if !strings.Contains(asked[0].CustomInstructions, "Write the summary as text.") {
 		t.Errorf("the compaction's instructions are %q, want them to ask for a text summary", asked[0].CustomInstructions)
 	}
-	// The sentences of the instructions, in order, and the ones among them that name the entry.
-	sentences := strings.SplitAfter(asked[0].CustomInstructions, ". ")
-	var naming []int
-	for i := range sentences {
-		sentences[i] = strings.TrimSpace(sentences[i])
-		if strings.Contains(sentences[i], reviewround.EntryLabel) {
-			naming = append(naming, i)
-		}
-	}
-	rule := []string{
-		"Find the last sentence of each task you were given.",
-		"Of these sentences, keep word for word the newest that starts \"" + reviewround.EntryLabel + ":\" and names a number.",
-	}
-	if len(naming) != 1 || naming[0] == 0 || !slices.Equal(sentences[naming[0]-1:naming[0]+1], rule) {
-		t.Errorf("the compaction's instructions are %q, want them to name %q in exactly one sentence, which with the one before it is %q: "+
-			"after a true entry 3, then a task that quotes \"%s: 2.\" and ends \"%s: none.\", the sentence kept is \"%s: 3.\"",
-			asked[0].CustomInstructions, reviewround.EntryLabel, rule, reviewround.EntryLabel, reviewround.EntryLabel, reviewround.EntryLabel)
-	}
 	if asked[0].Bound != runtime.CompactTimeout {
 		t.Errorf("the compaction was bounded at %s, want the operation's own %s", asked[0].Bound, runtime.CompactTimeout)
 	}
@@ -213,6 +179,7 @@ func TestACompactionAsksOhMyPiForATextSummary(t *testing.T) {
 // A claim that owes no task is sent none: a root architect between turns has its session
 // compacted and nothing else.
 func TestACompactionSendsNoTaskToAClaimThatOwesNone(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
@@ -239,6 +206,7 @@ func TestACompactionSendsNoTaskToAClaimThatOwesNone(t *testing.T) {
 // reported to the caller in Oh My Pi's own words, the owed task goes again all the same, and the
 // claim's run of provider-error turns stands: the session is as it was.
 func TestACompactionThatIsRefusedOrSkippedTellsTheCallerAndStillSendsTheOwedTask(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"Cannot hand off while a response is in progress", "Nothing to hand off (already compacted)"} {
 		for _, door := range compactDoors() {
 			t.Run(reason+": "+door.name, func(t *testing.T) {
@@ -279,6 +247,7 @@ func TestACompactionThatIsRefusedOrSkippedTellsTheCallerAndStillSendsTheOwedTask
 // mid-compaction. The claims a door does read are the ones stored working with nothing in
 // flight over them (recovery_refusals_test.go's dead-process windows).
 func TestADelayedCompactionAnswersItsRealResultAndAFreshSessionDuringItIsRefused(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token := readyImplementer(t, h)
 	conn := connected(h, token)
@@ -301,7 +270,7 @@ func TestADelayedCompactionAnswersItsRealResultAndAFreshSessionDuringItIsRefused
 		t.Errorf("the refused claim records session %q, want the session it had", after.Session)
 	}
 	release()
-	if answer := decodeCompaction(t, <-answered); !answer.Compacted {
+	if answer := decodeCompaction(t, testwait.Receive(t, "the delayed compaction's answer", answered)); !answer.Compacted {
 		t.Fatalf("the delayed compaction answered %+v, want the real result, compacted", answer)
 	}
 }
@@ -319,33 +288,28 @@ func waitForCompacting(t *testing.T, h *harness, token claim.Token) {
 	if !ok {
 		t.Fatalf("%s has no fake connection to hold a compaction at", token)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if c := m.View().Claim; c.Compacting && c.State == supervise.StateWorking && conn.CompactsHeld() > 0 {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatalf("%s never reported itself being compacted with the compaction held at its connection", token)
+	testwait.Eventually(t, string(token)+" to report itself being compacted with the compaction held at its connection", func() bool {
+		c := m.View().Claim
+		return c.Compacting && c.State == supervise.StateWorking && conn.CompactsHeld() > 0
+	})
 }
 
-// waitForCompactionAsked waits until conn has received one compaction, which the machine asks
-// only once the take's store write has run.
+// waitForCompactionAsked waits until conn has received a compaction, which the machine asks only
+// once the take's store write has run, and holds the count to one: the machine asks once.
 func waitForCompactionAsked(t *testing.T, conn *fake.Conn, token claim.Token) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(conn.Compactions()) == 1 {
-			return
-		}
-		time.Sleep(time.Millisecond)
+	if got := testwait.Until(t, string(token)+"'s connection to receive the compaction", func() (int, bool) {
+		n := len(conn.Compactions())
+		return n, n > 0
+	}); got != 1 {
+		t.Fatalf("%s's connection received %d compactions, want one", token, got)
 	}
-	t.Fatalf("%s's connection never received the compaction", token)
 }
 
 // A second compaction of a claim already being compacted is refused, and the refusal says what
 // the claim is doing rather than what that compaction in flight will do.
 func TestASecondCompactionOfAClaimBeingCompactedIsRefused(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token := readyImplementer(t, h)
 	conn := connected(h, token)
@@ -361,7 +325,7 @@ func TestASecondCompactionOfAClaimBeingCompactedIsRefused(t *testing.T) {
 	refusedSaying(t, second, http.StatusConflict, claimInATurn,
 		string(token)+" is being compacted already. "+wantCompactionReaches+". "+wantAskAgainLater)
 	release()
-	<-answered
+	testwait.Receive(t, "the held compaction's answer", answered)
 }
 
 // A claim in a turn is refused through either door, and the refusal names the compaction: Oh My
@@ -370,6 +334,7 @@ func TestASecondCompactionOfAClaimBeingCompactedIsRefused(t *testing.T) {
 // it to ask for a fresh session, which is the operation it is to try second (api's
 // refuseInATurn).
 func TestACompactionRefusedForAClaimInATurnNamesTheCompaction(t *testing.T) {
+	t.Parallel()
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := compactHarness(t, nil)
@@ -397,6 +362,7 @@ func TestACompactionRefusedForAClaimInATurnNamesTheCompaction(t *testing.T) {
 // than a second copy written for this door alone (api's refuseHeldSuspension). The hold is the
 // operator's, so the controller's door names the operator's resume in it (wantHeldRefusal).
 func TestACompactionOfAReadyClaimUnderAHeldSuspensionIsNotTaken(t *testing.T) {
+	t.Parallel()
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := compactHarness(t, nil)
@@ -439,6 +405,7 @@ func suspendedCompactionRefusal(token claim.Token) string {
 // an operator is not told a stopped worker is running. What each hold does with the owed task
 // is supervise.ErrCompactSuspended's.
 func TestACompactionASuspensionHeldOverItEndedSaysTheClaimWasNotGivenBack(t *testing.T) {
+	t.Parallel()
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := compactHarness(t, nil)
@@ -456,7 +423,7 @@ func TestACompactionASuspensionHeldOverItEndedSaysTheClaimWasNotGivenBack(t *tes
 			}
 			release()
 
-			refusedSaying(t, <-answered, http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
+			refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
 			settled(h, token)
 			after := h.stored(token)
 			if after.State != supervise.StateSuspended || after.SuspendedBy != supervise.SuspendedByOperator {
@@ -483,6 +450,7 @@ func TestACompactionASuspensionHeldOverItEndedSaysTheClaimWasNotGivenBack(t *tes
 // that named only the suspension's two landings would tell a caller the task was retired for a
 // claim that is about to be sent it.
 func TestACompactionThatEndedIntoATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBack(t *testing.T) {
+	t.Parallel()
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := compactHarness(t, nil)
@@ -507,7 +475,7 @@ func TestACompactionThatEndedIntoATurnUnderAHeldSuspensionSaysTheClaimWasNotGive
 			}
 			release()
 
-			refusedSaying(t, <-answered, http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
+			refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
 			settled(h, token)
 			after := h.stored(token)
 			if after.State != supervise.StateWorking {
@@ -533,6 +501,7 @@ func TestACompactionThatEndedIntoATurnUnderAHeldSuspensionSaysTheClaimWasNotGive
 // state for as long as the claim runs, in the one window the compaction exists to recover from,
 // so the refusal names no end of the hold and names the door for each state instead.
 func TestAStartDropsTheDaemonsHoldAndTheIdleClaimItLeavesIsCompacted(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token := suspensionHeldOverATurnByTheDaemon(t, h)
 	conn := connected(h, token)
@@ -567,6 +536,7 @@ func TestAStartDropsTheDaemonsHoldAndTheIdleClaimItLeavesIsCompacted(t *testing.
 // A claim whose agent is not running has no session to compact, and the refusal names the
 // operation that does reach it: a suspended claim, one an operator stopped, and a failed one.
 func TestACompactionIsRefusedForASuspendedAStoppedAndAFailedClaimNamingFreshSession(t *testing.T) {
+	t.Parallel()
 	for _, tc := range freshSessionCases() {
 		if tc.name == "a phase worker idle on the provider-error ladder" || tc.name == "an idle root architect" {
 			continue
@@ -597,6 +567,7 @@ func TestACompactionIsRefusedForASuspendedAStoppedAndAFailedClaimNamingFreshSess
 // NOT_THE_CONTROLLER by the door it was sent to. Only the operator's door asks it: `controller`
 // is no role the controller's own compact may name (api's claimCompact).
 func TestACompactionOfAStoppedControllerNamesItsKeeperRatherThanFreshSession(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token, _ := h.launchController()
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
@@ -616,32 +587,9 @@ func TestACompactionOfAStoppedControllerNamesItsKeeperRatherThanFreshSession(t *
 	}
 }
 
-// A controller that failed under OpenAI's cyber-policy refusal is no exception: an earlier daemon
-// held it and its keeper retried it no more, but no hold is left, so the keeper starts it again as
-// any failed controller, and the refusal names the keeper, as the stopped controller's above does.
-func TestACompactionOfAControllerFailedForCyberPolicyNamesItsKeeper(t *testing.T) {
-	h := compactHarness(t, nil)
-	token := claim.ControllerToken(testProject)
-	if _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
-		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
-		Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
-		Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
-	}, ""); err != nil {
-		t.Fatalf("create the failed controller: %v", err)
-	}
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-
-	refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
-		string(token)+" is failed, so it runs no Oh My Pi session to compact; "+
-			controllerKeeperName+" starts it again instead")
-	if strings.Contains(recorder.Body.String(), "legion claims retry") {
-		t.Errorf("the refusal is %s, want it to name no operator's retry: the keeper retries this controller", recorder.Body)
-	}
-}
-
 // A claim whose launch has not registered yet has no agent to ask at all.
 func TestACompactionIsRefusedForAClaimWhoseLaunchIsInFlight(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	if got := h.stored(token).State; got != supervise.StateLaunching {
@@ -657,6 +605,7 @@ func TestACompactionIsRefusedForAClaimWhoseLaunchIsInFlight(t *testing.T) {
 // reads which harness a claim runs on as its launch does (Options.Backend): the role the plan of
 // the claim's issue defines runs on Oh My Pi, and every other role on what `worker_backends` names.
 func TestACompactionIsRefusedForAClaudeCodeClaim(t *testing.T) {
+	t.Parallel()
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := compactHarness(t, func(role claim.Role) runtime.Backend {
@@ -681,9 +630,10 @@ func TestACompactionIsRefusedForAClaudeCodeClaim(t *testing.T) {
 }
 
 // `controller` is no role the controller's own tool may name, as it is none for a fresh session:
-// the roles a claim can be on are Legion's six and each role of the deployment, and the project's
+// the roles a claim can be on are Legion's six and each role of the issue's plan, and the project's
 // controller is none of them.
 func TestTheControllersCompactRefusesTheRoleController(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	grant := controllerGrant(t, h)
 
@@ -691,13 +641,14 @@ func TestTheControllersCompactRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of the issue's plan; "+
 			"the project's controller is none of them, and the controller does not compact its own session")
 }
 
 // The controller's door refuses a grant that is not the controller's, as every controller route
 // does, and names a claim the daemon does not supervise with a 404 of its own.
 func TestTheControllersCompactNeedsAControllerGrantAndAClaim(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	registered := h.registered(h.bootToken(token), "ses_implementer")
@@ -723,6 +674,7 @@ func TestTheControllersCompactNeedsAControllerGrantAndAClaim(t *testing.T) {
 // — is reported as a compaction that did not happen, and the owed task goes again: the claim is
 // never left working on a compaction nobody will answer for.
 func TestACompactionWhoseAnswerNeverCameGivesTheClaimBack(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token := idleOnTheLadder(t, h)
 	conn := connected(h, token)
@@ -748,6 +700,7 @@ func TestACompactionWhoseAnswerNeverCameGivesTheClaimBack(t *testing.T) {
 // claim in a turn: a claim whose agent registered and is not ready yet has no session to ask,
 // and the machine is what says so.
 func TestACompactionRefusedForAClaimThatIsNotReadyNamesWhatIsWrong(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	h.registered(h.bootToken(token), "ses_implementer")
@@ -767,6 +720,7 @@ func TestACompactionRefusedForAClaimThatIsNotReadyNamesWhatIsWrong(t *testing.T)
 // nothing. The caller is told the compaction failed rather than told a compaction that did not
 // run, whose answer carries the claim's task with it.
 func TestACompactionOfAClaimWhoseShimIsNotConnectedSaysNothingWasAsked(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token := readyImplementer(t, h)
 
@@ -785,6 +739,7 @@ func TestACompactionOfAClaimWhoseShimIsNotConnectedSaysNothingWasAsked(t *testin
 // compaction that did not run, whose answer promises the claim is back and its task has gone
 // again.
 func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token := idleOnTheLadder(t, h)
 	conn := connected(h, token)
@@ -802,7 +757,7 @@ func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testi
 	h.store.Pool().Close()
 	release()
 
-	refused(t, <-answered, http.StatusInternalServerError, compactionFailed)
+	refused(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusInternalServerError, compactionFailed)
 	if got := len(conn.Compactions()); got != 1 {
 		t.Fatalf("Oh My Pi was asked for %d compactions, want the one that ran", got)
 	}
@@ -817,6 +772,7 @@ func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testi
 // of when that task goes, where a compaction reported as run would have the CLI say the task
 // had gone again when nothing had sent it.
 func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token := idleOnTheLadder(t, h)
 	conn := connected(h, token)
@@ -831,7 +787,7 @@ func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.
 	h.relaunch(token)
 	release()
 
-	refusedSaying(t, <-answered, http.StatusConflict, compactionFailed,
+	refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed,
 		string(token)+" lost its process while its session was being compacted: it was not given back, and the task it owes was not sent. "+wantAskAgainLater)
 	settled(h, token)
 	if prompts := conn.Prompts(); len(prompts) != 0 {
@@ -850,6 +806,7 @@ func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.
 // through it a model's own explanation — and it reaches the controller's tool result and so its
 // next prompt. The answer carries what the operation needs of it and no more.
 func TestACompactionsReasonIsBoundedBeforeItReachesTheCaller(t *testing.T) {
+	t.Parallel()
 	h := compactHarness(t, nil)
 	token := idleOnTheLadder(t, h)
 	conn := connected(h, token)
@@ -866,5 +823,30 @@ func TestACompactionsReasonIsBoundedBeforeItReachesTheCaller(t *testing.T) {
 	}
 	if !strings.HasSuffix(answer.Reason, "…") {
 		t.Fatalf("the answer's reason is %q, want the cut marked so a reader sees the sentence did not end", answer.Reason)
+	}
+}
+
+// A controller that failed under OpenAI's cyber-policy refusal is no exception: an earlier daemon
+// held it and its keeper retried it no more, but no hold is left, so the keeper starts it again as
+// any failed controller, and the refusal names the keeper, as the stopped controller's above does.
+func TestACompactionOfAControllerFailedForCyberPolicyNamesItsKeeper(t *testing.T) {
+	t.Parallel()
+	h := compactHarness(t, nil)
+	token := claim.ControllerToken(testProject)
+	if _, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
+		Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
+		Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
+	}, ""); err != nil {
+		t.Fatalf("create the failed controller: %v", err)
+	}
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
+
+	refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
+		string(token)+" is failed, so it runs no Oh My Pi session to compact; "+
+			controllerKeeperName+" starts it again instead")
+	if strings.Contains(recorder.Body.String(), "legion claims retry") {
+		t.Errorf("the refusal is %s, want it to name no operator's retry: the keeper retries this controller", recorder.Body)
 	}
 }

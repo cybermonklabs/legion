@@ -18,31 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// One resumption pass arms at most settlementResumeBatch documents, closed and open issues'
-// together, and a document a pass armed waits behind every document no pass has armed yet
-// (resumeOwedSettlements): its row's tried_at says so in the database, so the order holds
-// whichever process runs the next pass. Each test seeds documents whose every settlement fails,
-// marked before all the others, in two ways: a settlement whose version write the test fails
-// (afterSettleVersionWrite), which retries and then fails its room, and a document outside the
-// Proof schema (the fixture of TestSettleSkipsVersionWhenTreeLeavesTheSchema), whose settlement
-// ends on ErrDocSchema with no retry and no failure counted. Neither commits, so both keep their
-// rows. The other documents must settle within the passes their count needs: their count over the
-// bound, rounded up, plus one. The failing counts are chosen for that bound: with N others, more
-// than 50 + (50 × ⌈N/50⌉ − N) failing documents would take enough of the passes that the others
-// miss it on a correct build. The tests run each pass at age 0 and wait until every settlement it
-// armed has ended before the next, so each pass meets every row free.
-
 const (
-	// owedBeforeThePass is the paragraph each seeded document's live text holds, which its store
-	// holds too (SeedText).
-	owedBeforeThePass = "Owed before the pass."
-	// versionedBeforeThePass is each seeded document's version 1. It is not the live text, so each
-	// settlement writes a version, and the one the test fails fails at that write.
+	owedBeforeThePass      = "Owed before the pass."
 	versionedBeforeThePass = "Versioned before the document was edited.\n"
 )
 
-// errEverySettlementFails is what afterSettleVersionWrite answers for a document whose every
-// settlement the test fails.
 var errEverySettlementFails = errors.New("the test fails every settlement of this document")
 
 // TestTheResumptionArmsNoMoreThanItsBoundInOnePass seeds, in the order of their pending rows, 5
@@ -58,6 +38,7 @@ var errEverySettlementFails = errors.New("the test fails every settlement of thi
 //
 // So the 120 others have all settled after ⌈120/50⌉ + 1 = 4 passes, and no pass arms more than 50.
 // The failing documents still owe a settlement at the end.
+// If this test fails because it is brittle, delete it.
 func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 	t.Parallel()
 	if settlementResumeBatch != 50 {
@@ -114,6 +95,7 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 // tried and the 40 others, since what pass 1 tried is in the rows, not in task A's memory. So the
 // 40 have all settled after ⌈40/50⌉ + 1 = 2 passes. Read from B's record of its passes, pass 2 ran
 // there, and A's record shows it armed nothing more.
+// If this test fails because it is brittle, delete it.
 func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T) {
 	t.Parallel()
 	if settlementResumeBatch != 50 {
@@ -121,7 +103,6 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 	}
 	pair := newProcessPair(t)
 	a, b := pair.taskA, pair.taskB
-	// Each pass a service runs is counted on its own hooks (countSettlementResumption).
 	a.hooks, b.hooks = newTestHooks(), newTestHooks()
 	schema := seedOwedDocuments(t, a, "DOC", "DOC-1", "outside-the-schema", 5)
 	for _, id := range schema {
@@ -161,8 +142,6 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 	requireStillFailing(t, pair.database, failing)
 }
 
-// boundedResumptionService is a document service with its test hooks on and an hour's settle
-// delay, on a database holding project CORE and its issues CORE-1 and CORE-2, both open.
 func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -189,10 +168,6 @@ func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 	return database, service
 }
 
-// seedOwedDocuments creates count documents of issueKey in project projectKey, named slug-1 to
-// slug-count, in one statement, each with version 1 reading versionedBeforeThePass; service then
-// seeds each one's live text, owedBeforeThePass, into the store (SeedText), which leaves it owing
-// a settlement that writes a version. It answers their ids.
 func seedOwedDocuments(t *testing.T, service *Service, projectKey, issueKey, slug string, count int) []string {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(), `
@@ -223,10 +198,6 @@ func seedOwedDocuments(t *testing.T, service *Service, projectKey, issueKey, slu
 	return ids
 }
 
-// leaveTheSchema has service's room of artifactID take an element the Proof schema does not hold
-// (InjectSchemaInvalidForTest), as TestSettleSkipsVersionWhenTreeLeavesTheSchema does, and waits
-// until the store holds it. Every settlement of the document then ends on ErrDocSchema and leaves
-// its row.
 func leaveTheSchema(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -239,9 +210,6 @@ func leaveTheSchema(t *testing.T, service *Service, artifactID string) {
 	}
 }
 
-// markOwedInOrder stamps the pending-settlement rows of ids an hour ago and a second apart, in
-// the order of ids, so the resumption meets the untried rows in that order. It fails unless each
-// of ids owes a settlement, no other document does, and no row has been tried.
 func markOwedInOrder(t *testing.T, database *store.Store, ids []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -267,9 +235,6 @@ func markOwedInOrder(t *testing.T, database *store.Store, ids []string) {
 	}
 }
 
-// failOnTheHook is an afterSettleVersionWrite that fails the version write of each document of
-// ids, so its settlement stops short and is retried until its room fails (retrySettleLocked), and
-// lets every other settlement go on.
 func failOnTheHook(ids []string) func(room string) error {
 	fails := make(map[string]bool, len(ids))
 	for _, id := range ids {
@@ -283,10 +248,6 @@ func failOnTheHook(ids []string) func(room string) error {
 	}
 }
 
-// resumptionPass runs one resumption pass on service for every row however young
-// (resumeOwedSettlements) and answers the documents of ids it armed, in the order of ids, read from
-// service's own record of its passes (countSettlementResumption). It fails unless the pass armed
-// each of them at most once.
 func resumptionPass(t *testing.T, service *Service, ids []string) []string {
 	t.Helper()
 	before := resumptionCounts(t, service, ids)
@@ -307,7 +268,6 @@ func resumptionPass(t *testing.T, service *Service, ids []string) []string {
 	return armed
 }
 
-// resumptionCounts is how many of service's resumption passes armed each document of ids.
 func resumptionCounts(t *testing.T, service *Service, ids []string) map[string]int {
 	t.Helper()
 	counts := make(map[string]int, len(ids))
@@ -318,10 +278,6 @@ func resumptionCounts(t *testing.T, service *Service, ids []string) map[string]i
 	return counts
 }
 
-// waitForSettlementsToEnd waits until no settlement of rooms is armed or running on service and
-// no room of them is failed and not yet evicted: each settlement a pass armed has ended, its
-// retries and its room's failure with it (retrySettleLocked, failRoomLocked), so the next pass
-// meets no row a settlement holds.
 func waitForSettlementsToEnd(t *testing.T, service *Service, rooms []string) {
 	t.Helper()
 	waitFor(t, roomWait(t), fmt.Sprintf("the %d settlements the pass armed to end", len(rooms)), func() bool {
@@ -329,8 +285,6 @@ func waitForSettlementsToEnd(t *testing.T, service *Service, rooms []string) {
 	})
 }
 
-// settlementUnderway is whether a settlement of room is armed or running on service, or its room
-// has failed and its eviction has not handed the room's record over yet (evictFailed).
 func settlementUnderway(service *Service, room string) bool {
 	state := service.lockExistingState(room)
 	if state == nil {
@@ -340,13 +294,6 @@ func settlementUnderway(service *Service, room string) bool {
 	return state.failed != nil || state.settling > 0 || service.isSettleTimerArmed(state.settle)
 }
 
-// closeIdleConnections closes each connection database's shared pool holds idle, which pgx keeps
-// for half an hour. A pass's settlements of one issue's documents queue on the issue's row
-// (lockArtifactOwner), each holding a connection of its process's shared pool, so one pass leaves
-// up to settlementResumeBatch of them idle. Two processes holding that many pass the 100
-// connections a default Postgres serves, which the test server is (cmd/dispatch/README.md sizes
-// the database for two processes), so the process that ran a pass gives them back before the
-// other runs the next.
 func closeIdleConnections(database *store.Store) {
 	ctx := context.Background()
 	for _, conn := range database.Pool.AcquireAllIdle(ctx) {
@@ -354,8 +301,6 @@ func closeIdleConnections(database *store.Store) {
 	}
 }
 
-// requireArmed fails unless pass armed exactly the documents of want, and names what it armed
-// instead by kind.
 func requireArmed(t *testing.T, pass string, armed, want []string, kinds map[string]string) {
 	t.Helper()
 	if len(armed) == 0 {
@@ -379,8 +324,6 @@ func requireArmed(t *testing.T, pass string, armed, want []string, kinds map[str
 	}
 }
 
-// unsettledDocuments is the documents of ids that still owe a settlement, or that have no version
-// past version 1 holding owedBeforeThePass.
 func unsettledDocuments(t *testing.T, database *store.Store, ids []string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -402,8 +345,6 @@ func unsettledDocuments(t *testing.T, database *store.Store, ids []string) []str
 	return left
 }
 
-// requireStillFailing fails unless each document of failing still owes a settlement and has no
-// version past version 1: its every settlement failed, as the test made it.
 func requireStillFailing(t *testing.T, database *store.Store, failing []string) {
 	t.Helper()
 	var owing int
@@ -419,7 +360,6 @@ func requireStillFailing(t *testing.T, database *store.Store, failing []string) 
 	}
 }
 
-// documentKinds names each document by the kind it was seeded as.
 func documentKinds(groups map[string][]string) map[string]string {
 	kinds := make(map[string]string)
 	for kind, ids := range groups {
@@ -430,8 +370,6 @@ func documentKinds(groups map[string][]string) map[string]string {
 	return kinds
 }
 
-// describeDocuments counts ids by kind, the kinds in alphabetical order: "45 failing at the
-// version write, 5 outside the schema". It is "none" for no document.
 func describeDocuments(ids []string, kinds map[string]string) string {
 	counts := make(map[string]int)
 	for _, id := range ids {

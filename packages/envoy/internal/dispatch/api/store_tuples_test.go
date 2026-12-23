@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestTheStoreHoldsNodesAndAppendedTuples is this half of the check
@@ -204,7 +205,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	// kind it resolves has an entry, and a kind the map does not declare is counted for nothing.
 	// The kinds are the registry's own list and not a list written here, so a kind the reader
 	// learns to resolve and the map never learns to count fails this loop the day it is added;
-	// the map's kinds are refstest's copy of its keys, which refs' own test holds to the map.
+	// the map's kinds come from refstest's copy of its keys.
 	// The reader resolves no node of a supertag or an attribute (keys of refs' registry with no
 	// loader), so the two are the registry's kinds no count is owed for.
 	counted := refstest.BacklinkKinds()
@@ -410,7 +411,7 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, won, written, err := refs.IndexBlocks(ctx, tx, artifactID, version, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+		_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, version, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}

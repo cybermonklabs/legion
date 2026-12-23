@@ -77,6 +77,7 @@ func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 // launching, so the spawn is refused as one of a launched claim and launches nothing. A route that
 // derived the role's own token would create and launch `…-tester`, a claim that runs no step.
 func TestAnOperatorsSpawnOfARoleReachesTheClaimOfItsStepsAgent(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the tree's architect = %d; body %s", recorder.Code, recorder.Body)
@@ -112,6 +113,7 @@ func TestAnOperatorsSpawnOfARoleReachesTheClaimOfItsStepsAgent(t *testing.T) {
 // it is launching, so the fresh session is refused naming it. A route that derived the role's own
 // token would answer that it supervises no claim `…-tester`.
 func TestTheControllersFreshSessionOfARoleNamesTheClaimOfItsStepsAgent(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	keyed, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	keyedTester(t, h, keyed)
@@ -167,6 +169,7 @@ func wantUntouched(t *testing.T, h *harness, want supervise.Claim) {
 // row's claim would spawn ACME's claim, rewriting its project, session and state (store's
 // AdmitClaim), and would tell the controller this daemon supervises no such claim.
 func TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim(t *testing.T) {
+	t.Parallel()
 	local, err := claim.NewToken(testProject, "ACME-7", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -266,6 +269,7 @@ func (p runsReadTwice) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string)
 // it, and a route that read the step again to word its answer would answer 500. The control is
 // the same spawn with nothing moving: it launches key a's agent as the tester.
 func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		moves bool
@@ -323,15 +327,16 @@ type afterCreatingClaim struct {
 	hook func()
 }
 
-func (s afterCreatingClaim) Create(ctx context.Context, c supervise.Claim, prompt string) (*supervise.Machine, bool, error) {
-	m, created, err := s.testSupervisor.Create(ctx, c, prompt)
+func (s afterCreatingClaim) Create(ctx context.Context, c supervise.Claim, prompt string) (*supervise.Machine, func(), bool, error) {
+	m, release, created, err := s.testSupervisor.Create(ctx, c, prompt)
 	if err == nil && created {
 		s.hook()
 	}
-	return m, created, err
+	return m, release, created, err
 }
 
 func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const route = "/legion/v1/operator/claims"
 	if got := h.operator(http.MethodPost, route, spawnBody()); got.Code != http.StatusCreated {
@@ -374,6 +379,7 @@ func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
 // is recorded. Refused by the workflow alone, after the route's read of GitHub, the completion
 // would leave that pull request recorded behind an answer that it changed nothing.
 func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	worker, err := claim.NewToken(testProject, "LEGION-208", claim.RolePlanner)
@@ -383,9 +389,9 @@ func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *test
 	runsStep(t, h, "LEGION-208", "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 1, worker, 2)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.writeHandoff("implement", 2)
+	written := implementer.report("implement", 2)
 
-	recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 2})
+	recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
 
 	if _, _, pr := handoffRecord(t, h, "LEGION-208"); pr != nil || len(github.serves()) != 0 {
 		t.Fatalf("the refused completion recorded the pull request %+v and asked GitHub for %v, want neither: %s works the implementer's step",
@@ -401,6 +407,7 @@ func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *test
 // is refused HANDOFF_NOT_THE_STEPS_WORKER, GitHub is asked nothing and no pull request is recorded.
 // A route that read the row's raw Claim would find no worker and record the pull request.
 func TestACompletionFromANumberedAgentOfAStepWithNoClaimRecordsNoPullRequest(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -410,7 +417,7 @@ func TestACompletionFromANumberedAgentOfAStepWithNoClaimRecordsNoPullRequest(t *
 		t.Fatal(err)
 	}
 	second := liveClaimOnRole(t, h, "LEGION-208", numbered, claim.RoleImplementer)
-	written := second.writeHandoff("implement", 2)
+	written := second.report("implement", 2)
 	run := seedEntryRun(t, h, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 2})
 	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer}
 	if _, stored, _ := handoffRecord(t, h, "LEGION-208"); stored != nil {
@@ -423,7 +430,7 @@ func TestACompletionFromANumberedAgentOfAStepWithNoClaimRecordsNoPullRequest(t *
 		t.Fatalf("seed the implementer's step of LEGION-208 with no claim: %v", err)
 	}
 
-	recorder := h.complete(HandoffCompleteRequest{GrantID: second.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 2})
+	recorder := h.complete(HandoffCompleteRequest{GrantID: second.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
 
 	if _, _, pr := handoffRecord(t, h, "LEGION-208"); pr != nil || len(github.serves()) != 0 {
 		t.Fatalf("the refused completion recorded the pull request %+v and asked GitHub for %v, want neither: the role's own claim works the implementer's step, not %s",

@@ -76,8 +76,9 @@ import (
 //     on past it holds its key a lease longer at most. Clients wait for this same shared limit.
 //   - The handler runs on a writer that keeps its answer (keyedAnswer). A 2xx, a 4xx and
 //     503 CHECK_STATES_UNSETTLED, a verdict rather than an outage (storedAnswer), are stored and
-//     the row finished in one statement. Other 5xx, a 401 (a session that lapsed mid-write), a 408,
-//     a 429 and a panic release the key, so the next attempt runs the handler again, unless the
+//     the row finished in one statement. Other 5xx, a 401 (a session that lapsed mid-write), a
+//     403 ISSUE_CREATE_SCOPE_REQUIRED (a grant the deployment can still turn on), a 408, a 429
+//     and a panic release the key, so the next attempt runs the handler again, unless the
 //     request committed a write (below) or its run kept its failure (keepKeyedFailure). A run that
 //     has done what a repeat must not do again and no commit records, a Define's model call, keeps
 //     a 5xx it answers from there as its key's answer, stored as a 4xx is. A repeat is answered
@@ -99,7 +100,8 @@ import (
 //     first request ended: the single-session send, the broadcast, an issue message and a comment,
 //     whose mentions deliver it. Their first answer shows deliveries the repeat must report as they
 //     stand now. A delivery a dead process owed is made once whether anyone asks again or not: the
-//     delivery sweep resumes it (resumeOwedDeliveries), and a repeat only sooner.
+//     outbox's relay sends the intent its write committed, or the one its adoption gives an
+//     attempt an older build left, and a repeat only reads it sooner.
 //   - An upload keeps its artifact id and version number in its recovery point. A repeat
 //     returns the kept answer byte for byte, or reads that version if the answer is unavailable.
 //   - A Define keeps its definition's id in its recovery point, bound in the transaction that
@@ -304,10 +306,10 @@ func keyedAnswerPost(stored []byte) string {
 // replayKeptMembers are the members of a write's first answer a replay keeps beside the resource
 // as it stands now: what the write's answer carried that a read of the resource does not - a
 // write's advice, a reply's ask_waiting_on, whether an accept's text was already gone from the
-// live document (lost), and whether a reply route posted nothing (duplicate). A recovery replay
+// live document (lost), whether a reply route posted nothing (duplicate), and which people the write reached. A recovery replay
 // keeps none of them from an answer a delete ended (answerHeldKey); a reread keeps them
 // from any, as none of a reread route's holds the text of a post.
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"}
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
 
 // writeRefreshed answers a keyed replay with fresh, the resource as it stands now, in the first
 // answer's shape: the replayKeptMembers stored holds and fresh does not kept, and nothing else of
@@ -355,11 +357,10 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 
 // keyedMethod reports whether register keys route. A route declared with NoRequestKey is never
 // keyed, whatever its method or version. Of the rest, register keys every write method of a route
-// the rules of /api/v2 bind (dispatch://INFRA-4071/spec R8), a POST, a PATCH, a PUT and a DELETE,
-// and a POST or a PATCH of every other route. On /api/v1 a PUT and a DELETE are idempotent already
-// and stay unkeyed, so no /api/v1 answer changes (R3); so do a test hook's and a row of the
-// INFRA-979 tree's at either version, which no rule of /api/v2 binds (apiRoute.v2Bound). A GET
-// writes nothing.
+// the rules of /api/v2 bind, a POST, a PATCH, a PUT and a DELETE, and a POST or a PATCH of every
+// other route. On /api/v1 a PUT and a DELETE are idempotent already and stay unkeyed, so no /api/v1
+// answer changes; so do a test hook's and a row marked OfINFRA979 at either version, which no rule
+// of /api/v2 binds (apiRoute.v2Bound). A GET writes nothing.
 //
 // The idempotency fingerprint holds the route's whole pattern (writeRequestFields), so one key sent
 // to a /api/v1 route and then to its /api/v2 route is two requests under one key, 422 KEY_REUSED.
@@ -377,9 +378,10 @@ func keyedMethod(route apiRoute) bool {
 }
 
 // answerHoldsSecret is every route whose answer carries a credential, by method and pattern. A key
-// never keeps such an answer: request_keys would hold the plaintext for a day where the route's own
-// table holds only its hash. The request is released as a 5xx's is, so a write it committed answers
-// a repeat with 409 KEY_COMMITTED - made, and not shown again - and one it did not runs again.
+// never keeps such an answer: request_keys would hold the plaintext for contracts.IdempotencyKeyTTL
+// where the route's own table holds only its hash. The request is released as a 5xx's is, so a
+// write it committed answers a repeat with 409 KEY_COMMITTED - made, and not shown again - and one
+// it did not runs again.
 var answerHoldsSecret = map[string]bool{
 	http.MethodPost + " /api/v1/me/agent-tokens": true,
 }
@@ -747,6 +749,8 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	switch {
 	case human:
 		return model.CanonicalLogin(actor.ID)
+	case actor.Credential != nil && actor.Credential.Delegated:
+		return "delegation:" + strconv.Quote(actor.Credential.Session) + ":" + strconv.Quote(actor.Credential.ActingSession)
 	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
 		return "ci-run:" + actor.Credential.CI.Repository + "#" + strconv.FormatInt(actor.Credential.CI.CheckRun, 10)
 	case actor.Owner != nil:
@@ -1589,7 +1593,7 @@ const answerEndedQuery = `
 // writes nothing to any key. It is ended when it holds:
 //
 //   - an object whose own id is a comment or a message that is deleted: the post itself, or a
-//     related-item check's hit standing for it with its snippet (model.WriteSuggestion), in a
+//     related-item check's hit standing for it with its snippet (displaymodel.WriteSuggestion), in a
 //     check of its own or in a write's advice;
 //   - a version, listed in its document's versions, that a delete renamed
 //     (artifact_versions.renamed_by_delete, renameAcceptedVersion): an accept named it after the
@@ -1722,16 +1726,29 @@ func storedStatus(status int, keepsFailure bool) bool {
 // states. That verdict is kept so a repeat under the key, which a client sends after its attempt
 // fell silent, is answered the refusal again and never writes the handoff once the states settle
 // later. The caller writes it again under a new key. Other 503s release the key unless the run kept
-// its failure.
+// its failure. A 403 ISSUE_CREATE_SCOPE_REQUIRED is no key's answer either: it wrote nothing, and
+// the grant it lacked can be turned on while the key is kept (a project's outage grant,
+// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS, or a credential's issue-create), so the next attempt under
+// the key, such as the Legion daemon's repeat of its outage join, runs the create again.
 func storedAnswer(status int, body []byte, keepsFailure bool) bool {
-	if storedStatus(status, keepsFailure) {
-		return true
+	switch status {
+	case http.StatusForbidden:
+		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
+	case http.StatusServiceUnavailable:
+		if !keepsFailure {
+			return keptRefusalCode(body) == contracts.CheckStatesUnsettled
+		}
 	}
-	if status != http.StatusServiceUnavailable {
-		return false
-	}
+	return storedStatus(status, keepsFailure)
+}
+
+// keptRefusalCode is the code of a refusal's kept body, and "" for a body that is no refusal.
+func keptRefusalCode(body []byte) string {
 	var refusal errorBody
-	return json.Unmarshal(body, &refusal) == nil && refusal.Code == contracts.CheckStatesUnsettled
+	if json.Unmarshal(body, &refusal) != nil {
+		return ""
+	}
+	return refusal.Code
 }
 
 // settleRequestKey records what claim's handler answered: a stored answer (storedAnswer) finishes
@@ -1823,7 +1840,7 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 //
 // Only a transaction the pool opens takes the step: a write a handler makes as a bare pool
 // statement commits on its own and marks nothing, so a keyed route writes inside s.begin, which
-// TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks holds every POST and PATCH route to.
+// the code-rule analyzer keyedwrite (internal/lint/keyedwrite) holds every keyed route to.
 func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if !running.Load() {
@@ -1886,7 +1903,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 // the point finished in the transaction that ends it, with the comment on the named issue where it
 // owes one (statusChangeRun.finish, markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the

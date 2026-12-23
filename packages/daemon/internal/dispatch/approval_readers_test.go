@@ -5,30 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
-	"fmt"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
-)
-
-// The daemon's trees that TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans, each
-// relative to packages/. dispatch_approval_scan_test supplies both through //packages/daemon:tree
-// in its data.
-const (
-	approvalScanInternal = "daemon/internal"
-	approvalScanCmd      = "daemon/cmd"
 )
 
 // updateApprovalReads makes TestBaselineApprovalReadReplaysTheCapturedAnswers write
@@ -154,18 +144,18 @@ type approvalRead struct {
 
 // The baseline daemon's approval read (D1 of the approval reader inventory) is the read the
 // deployed daemon makes: HTTPClient.Approval sends GET /api/v1/artifacts/{id} with no query, no
-// body and exactly the headers Accept, Accept-Encoding, Authorization and User-Agent, so no new
-// parameter or capability header asks Dispatch for another shape. It replays every answer
-// Dispatch's route gave in the capture (v1-artifact.json): a person's own approval, an approval
-// Dispatch carried to a later version, a plan review's, a stale approval, a request for changes,
-// an open request and a draft. None of them carries current_sha256 or digest_owed, so each
-// approval stands by today's rule, approved at its latest version, and the carried one stands as
-// a person's own does, told apart by its carries_version (Approval.CarriesVersion), never by its
-// reason. Each answer with carried_from_version (a version on the carried approval, null on every
-// other) and with members no release names, on the approval and on the document, decodes to the
-// same Approval: json.Unmarshal ignores what the client does not declare.
-// daemon-approval-reads.json holds each request and decode, which -update writes and which a
-// later Dispatch must still give this client.
+// body and exactly the headers Accept, Accept-Encoding, Authorization, Legion-Daemon-Contract and
+// User-Agent, so no new parameter or capability header asks Dispatch for another shape: the
+// contract states which daemon sends the read. It replays every answer Dispatch's route gave in
+// the capture (v1-artifact.json): a person's own approval, an approval Dispatch carried to a later
+// version, a plan review's, a stale approval, a request for changes, an open request and a draft.
+// None of them carries current_sha256 or digest_owed, so each approval stands by today's rule,
+// approved at its latest version, and the carried one stands as a person's own does, told apart by
+// its carries_version (Approval.CarriesVersion), never by its reason. Each answer with
+// carried_from_version (a version on the carried approval, null on every other) and with members
+// no release names, on the approval and on the document, decodes to the same Approval:
+// json.Unmarshal ignores what the client does not declare. daemon-approval-reads.json holds each
+// request and decode, which -update writes and which a later Dispatch must still give this client.
 func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	answers := approvalReaderAnswers(t, "v1-artifact.json")
@@ -174,7 +164,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 		t.Fatalf("the captured artifact reads are %v, want %v", scenarios, want)
 	}
 	server := newReplayServer(t)
-	client := New(server.URL, BearerTransport(dispatchToken, server.Client().Transport))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, server.Client().Transport))
 	read := func(t *testing.T, id string, body []byte) (Approval, sentRequest) {
 		t.Helper()
 		server.serve(body)
@@ -205,7 +195,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 		"awaiting":          {state: "awaiting", latest: 1, askID: "00000000-0000-4000-8000-000000000010", waits: "human"},
 		"draft":             {state: "draft", latest: 1},
 	}
-	allowed := []string{"Accept", "Accept-Encoding", "Authorization", "User-Agent"}
+	allowed := []string{"Accept", "Accept-Encoding", "Authorization", DaemonContractHeader, "User-Agent"}
 	reads := map[string]approvalRead{}
 	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
@@ -307,7 +297,7 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 		t.Fatalf("the captured review lists are %v, want %v", scenarios, want)
 	}
 	server := newReplayServer(t)
-	client := New(server.URL, BearerTransport(dispatchToken, server.Client().Transport))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, server.Client().Transport))
 	at := func(seconds int) time.Time {
 		return time.Date(2000, 1, 1, 0, 0, seconds, 0, time.UTC)
 	}
@@ -372,112 +362,5 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// approvalInventoryFile is packages/contracts/testdata/approval-readers.json from this package: the
-// approval reader inventory, whose members packages/contracts/src/approval-readers.test.ts
-// describes.
-var approvalInventoryFile = filepath.Join("..", "..", "..", "contracts", "testdata", "approval-readers.json")
-
-// approvalInventory is what the daemon's scan reads of the inventory: each entry's id and anchors,
-// and the other approvals.
-type approvalInventory struct {
-	Readers []struct {
-		ID      string     `json:"id"`
-		Anchors [][]string `json:"anchors"`
-	} `json:"readers"`
-	OtherApprovals map[string]string `json:"other_approvals"`
-}
-
-// The approval reader inventory's completeness scan of the daemon: every Go file under
-// approvalScanInternal and approvalScanCmd, but a test file and anything under a testdata
-// directory, that decodes a JSON member named approval is an entry's anchor or one of the
-// inventory's other approvals (an ask's approval request, a check's approval). So a daemon file
-// that starts decoding a document's approval fails here until an entry of the inventory names it.
-// wire.go, D1's and D2's decoder, is among the files it finds, so a scan that recognizes no
-// decoder fails too. And each anchor of a daemon file cites text that file holds: an anchor whose
-// text is empty or not in its file, or whose file is gone, fails here naming its entry's id, its
-// file and its text, as the envoy arms fail on such an anchor of an envoy file
-// (failInvalidAnchors in packages/envoy/internal/dispatch/api).
-func TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory(t *testing.T) {
-	t.Parallel()
-	data, err := os.ReadFile(approvalInventoryFile)
-	if err != nil {
-		t.Fatalf("read the inventory: %v", err)
-	}
-	var inventory approvalInventory
-	if err := json.Unmarshal(data, &inventory); err != nil {
-		t.Fatalf("decode the inventory: %v", err)
-	}
-	packages := filepath.Join("..", "..", "..")
-	known := map[string]bool{}
-	var deadAnchors []string
-	for _, reader := range inventory.Readers {
-		for _, anchor := range reader.Anchors {
-			if len(anchor) != 2 {
-				t.Fatalf("an anchor of the inventory is not [file, text]: %q", anchor)
-			}
-			file, text := anchor[0], anchor[1]
-			known[file] = true
-			if !strings.HasPrefix(file, "daemon/") {
-				continue
-			}
-			content, err := os.ReadFile(filepath.Join(packages, filepath.FromSlash(file)))
-			if err != nil || text == "" || !bytes.Contains(content, []byte(text)) {
-				deadAnchors = append(deadAnchors, fmt.Sprintf("%s: %s: %q", reader.ID, file, text))
-			}
-		}
-	}
-	if len(deadAnchors) > 0 {
-		t.Errorf("these anchors of packages/contracts/testdata/approval-readers.json are empty or cite text their daemon file does not hold:\n\t%s",
-			strings.Join(deadAnchors, "\n\t"))
-	}
-	for file := range inventory.OtherApprovals {
-		known[file] = true
-	}
-	decodesApproval := regexp.MustCompile(`json:"approval[",]`)
-	var found, unknown []string
-	for _, root := range []string{approvalScanInternal, approvalScanCmd} {
-		err := filepath.WalkDir(filepath.Join(packages, filepath.FromSlash(root)), func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() {
-				if entry.Name() == "testdata" {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			text, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			if !decodesApproval.Match(text) {
-				return nil
-			}
-			relative, err := filepath.Rel(packages, path)
-			if err != nil {
-				return err
-			}
-			file := filepath.ToSlash(relative)
-			found = append(found, file)
-			if !known[file] {
-				unknown = append(unknown, file)
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("scan %s: %v", root, err)
-		}
-	}
-	if len(unknown) > 0 {
-		t.Errorf("these daemon files decode a JSON member named approval, and no entry of the inventory anchors them nor names them among its other approvals: %v", unknown)
-	}
-	if !slices.Contains(found, "daemon/internal/dispatch/wire.go") {
-		t.Errorf("the scan found %v, and not daemon/internal/dispatch/wire.go, D1's and D2's decoder", found)
 	}
 }

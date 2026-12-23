@@ -9,33 +9,24 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { withBlock } from "../refs/block-reference";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { useReferenceLabel, useReferenceTarget } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
 
-/** The `block[]` attribute `name` of `block` as the pointers it holds; empty for a block that
- *  carries none and for a value the server would refuse, which no stored block holds. A pointer
- *  value is text; only a `minutes` attribute's value is a number. */
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
   const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
   return typeof value === "string" ? (parseBlockPointerValue(value) ?? []) : [];
 }
 
-/** A block a pointer names, drawn as its own words once the graph answers them and as the
- *  reference's short form until then; a pointer that names nothing shows as the text it is. The
- *  words are the label every link to a reference shows (`useReferenceLabel`), so an empty block
- *  never draws an empty link. A pointer is the block's address. Every block here is a
- *  document's - the task's own, and what its pointers name, which is never a block of a comment
- *  or a message (`parseBlockPointerValue`) - so no link here prints a post. */
 function BlockLink({ reference }: { reference: string }): ReactNode {
   const route = parseNodeReference(reference);
   const { text } = useReferenceLabel(route, useReferenceTarget(route, { text: false }), true);
   return <ReferenceLink label={text} reference={reference} />;
 }
 
-/** One side of a task's pointers: the requirements it serves, or the tasks it needs. */
 function Pointers({
   label,
   references,
@@ -57,7 +48,6 @@ function Pointers({
   );
 }
 
-/** One task of the plan: its own link, what it serves, what it needs, and what points at it. */
 function Task({ task }: { task: PlanTask }): ReactNode {
   return (
     <li className={`space-y-2 rounded-lg p-3 ${card}`} data-testid="plan-task">
@@ -69,9 +59,6 @@ function Task({ task }: { task: PlanTask }): ReactNode {
   );
 }
 
-/** One `plan_task` of the plan as the list draws it: its reference and its two pointer sets,
- *  each parsed once per read of the blocks rather than on every render of the tab, which stays
- *  mounted and re-renders on every live event of the issue. */
 interface PlanTask {
   readonly id: string;
   readonly reference: string;
@@ -79,9 +66,7 @@ interface PlanTask {
   readonly needs: readonly string[];
 }
 
-function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
-  // The same key the document's own block read uses, so a tab opened after the document is
-  // already answered.
+function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean }): ReactNode {
   const blocks = useQuery(artifactBlocksQuery(artifact.id));
   const data = blocks.data;
   const tasks = useMemo<readonly PlanTask[]>(() => {
@@ -123,7 +108,12 @@ function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
   if (tasks.length === 0) {
     return (
       <div data-testid="plan-no-tasks">
-        <EmptyState label="Plan tasks empty state" message="This plan marks no tasks." />
+        <EmptyState
+          elementTiming={markEmpty ? "issue-panel-empty" : undefined}
+          key={markEmpty ? "marked" : "unmarked"}
+          label="Plan tasks empty state"
+          message="This plan marks no tasks."
+        />
       </div>
     );
   }
@@ -137,24 +127,17 @@ function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
   );
 }
 
-/**
- * The issue's plan document whole - `children`, which the page renders - with the plan review's
- * approval beside it and, under it, each `plan_task` of the plan with the requirements it serves
- * and the tasks it needs. An issue with no plan document shows the command that makes one.
- */
 export function PlanTab({
   artifact,
   children,
+  documentHasWords,
   issueKey,
-}: {
-  artifact: Artifact | undefined;
-  children?: ReactNode;
-  issueKey: string;
-}): ReactNode {
+}: RoleDocumentTabProps): ReactNode {
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">
         <EmptyState
+          elementTiming="issue-panel-empty"
           action={
             <>
               <code>{`dispatch artifact --issue ${issueKey} --name plan.md`}</code>
@@ -174,7 +157,7 @@ export function PlanTab({
         <ApprovalChip artifact={artifact} />
       </div>
       {children}
-      <Tasks artifact={artifact} />
+      <Tasks artifact={artifact} markEmpty={documentHasWords === false} />
     </section>
   );
 }

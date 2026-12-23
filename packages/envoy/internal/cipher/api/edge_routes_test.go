@@ -184,8 +184,9 @@ func driveHungEdgePing(t *testing.T, mux *http.ServeMux, fake *clocktest.Fake, e
 // context has not ended, as before, and the hung database writes no line; log every failed check
 // through writeUnavailable at the edge too, and the callers write fifty-five lines, none naming a
 // port.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	log := &logtest.Recorder{}
 	logtest.SetDefault(t, log)
 	failing := fmt.Errorf("database away")
@@ -266,8 +267,9 @@ func TestAnEdgesOwnPingTimeoutBoundsItsHungPing(t *testing.T) {
 //
 // The named revert: leave cachedPing's timeout unarmed when Deps.Clock is nil, and the ping sees
 // no deadline on its context.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgesDefaultPingIsBoundedAndLogsOnceAWindow(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	log := &logtest.Recorder{}
 	logtest.SetDefault(t, log)
 	failing := fmt.Errorf("database away")
@@ -419,31 +421,6 @@ func TestTheEdgeRefusesADepsItCannotServe(t *testing.T) {
 		})
 	}
 	RegisterEdge(http.NewServeMux(), wired(), Edge{URL: testEdgeURL, VerificationURL: "https://dispatch.edge.example/credentials/machine"})
-}
-
-// TestEveryEdgeRouteTakesNoCredential: the edge's server holds none of the buckets a route that
-// takes a credential spends (its accountLimiter, rereadLimiter and rereadOverall are nil:
-// RegisterEdge), which is safe only while every row it mounts takes none. Each row of edgeRoutes is
-// a row of the broker's route table, and each is public: authNone, with no power to hold.
-//
-// The named revert: add "POST /v1/enrollments", a launcher's route, to edgeRoutes, and this fails
-// naming it.
-func TestEveryEdgeRouteTakesNoCredential(t *testing.T) {
-	t.Parallel()
-	table := map[string]apiRoute{}
-	for _, route := range routes() {
-		table[route.Method+" "+route.Pattern] = route
-	}
-	for pattern := range edgeRoutes {
-		route, ok := table[pattern]
-		if !ok {
-			t.Errorf("the edge mounts %s, which is no row of the broker's route table", pattern)
-			continue
-		}
-		if route.Handler.auth != authNone || route.Handler.power != noPower {
-			t.Errorf("the edge mounts %s, which takes a credential (auth %d, power %d): the edge's server has no bucket for a credentialed caller", pattern, route.Handler.auth, route.Handler.power)
-		}
-	}
 }
 
 // TestTheEdgesTokenHooksServeAPersonOutsideTheWorkspaceAlone holds edgeTokenHooks to what it

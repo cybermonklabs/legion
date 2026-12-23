@@ -64,9 +64,6 @@ func cmdGrantList(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets %s: %v\n", form, err)
 		return 1
 	}
-	// The source line goes to stderr, so the table on stdout stays one row per grant for a
-	// script. Every SECRETS cell names secrets of this one store, never another CLI's of the
-	// same name.
 	fmt.Fprintf(stderr, "Every row is a grant from %s.\n", c.source(ctx))
 	return 0
 }
@@ -135,15 +132,9 @@ func inSession(dir string) bool {
 	return answer.resp.OK || answer.resp.Code == helper.CodeNotEnrolled
 }
 
-// cmdGrantRevoke implements "grant revoke GRANT_ID". Inside a session it is the session's own
-// revoke, which `agent-secrets revoke` makes too (revokeAsSession): the broker ends only a grant
-// of the enrollment that signs and refuses any other NOT_YOURS, or answers it as an unknown grant
-// (NOT_FOUND) when it is a private project's grant the signing session does not name. So a session
-// ends the grant its use command was given, and so does every session that signs as the same broker
-// identity, such as each session of a person who ran `agent-secrets login`. Outside a session it is the
-// operator's revoke, as Dispatch's Live grants page does it: the operator's revoke of a grant a
-// session got automatically also withholds those secrets from that session, so it asks before it
-// gets them again. One run never tries both routes.
+// Inside a session, cmdGrantRevoke uses the same route as revoke. It must not fall back to
+// operator access when the session cannot revoke a grant. The operator route is for a shell
+// with no session and also withholds automatically granted secrets from the grant's session.
 func cmdGrantRevoke(args []string, stdout, stderr io.Writer) int {
 	const form = "grant revoke"
 	flagArgs, positional := splitArgs(args, nil)
@@ -155,7 +146,7 @@ func cmdGrantRevoke(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 	grantID := positional[0]
-	if inSession(keyDir()) {
+	if requestSessionID() != "" || inSession(keyDir()) {
 		return grantRevokeInSession(form, grantID, stdout, stderr)
 	}
 	base, signer, err := machineContext()
@@ -186,7 +177,7 @@ func grantRevokeInSession(form, grantID string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "revoked %s at %s\n", grantID, brokerSource(c.baseURL))
 		return 0
 	case errors.As(err, &broker) && broker.Code == "NOT_YOURS":
-		fmt.Fprintf(stderr, "%s: grant %s was given to another broker identity (enrollment) than the one this process signs as; its holder ends it, or its operator from their own shell (agent-secrets grant revoke %s), or its approver on Dispatch's Live grants page\n", prefix, grantID, grantID)
+		fmt.Fprintf(stderr, "%s: grant %s does not belong to this session; revoke it from the session that requested it, as its operator from their own shell (agent-secrets grant revoke %s), or as its approver on Dispatch's Live grants page\n", prefix, grantID, grantID)
 		return 1
 	default:
 		refuse(stderr, prefix, c.source(context.Background()), err)

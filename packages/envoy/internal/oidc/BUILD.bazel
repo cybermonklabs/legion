@@ -34,6 +34,7 @@ go_library(
 
 go_test(
     name = "oidc_test",
+    size = "small",  # keep
     srcs = [
         "boot_test.go",
         "clientcheck_test.go",
@@ -58,11 +59,12 @@ go_test(
         "workspace_fold_test.go",
         "workspace_test.go",
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":oidc"],
     race = "on",  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

@@ -20,17 +20,15 @@ go_library(
     ],
 )
 
-# testdata/mock_mcp_server: the MCP server the tests start, which cmdtest takes from
-# ENVOY_TEST_BINARIES.
 # keep
 go_binary(
     name = "mcpbridge_test_mock_server",
     srcs = ["testdata/mock_mcp_server/main.go"],
-    visibility = ["//packages/envoy:__pkg__"],
 )
 
 go_test(
     name = "mcpbridge_test",
+    size = "small",  # keep
     srcs = [
         "config_test.go",
         "envelope_test.go",
@@ -38,7 +36,7 @@ go_test(
         "mock_test.go",
         "server_test.go",
     ],
-    data = glob(["testdata/**"]) + [":mcpbridge_test_mock_server"],  # keep
+    data = [":mcpbridge_test_mock_server"],  # keep
     embed = [":mcpbridge"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "mock_mcp_server",
@@ -47,5 +45,8 @@ go_test(
             "path": "$(rlocationpath :mcpbridge_test_mock_server)",
         }],
     })},  # keep
-    deps = ["//packages/envoy/internal/cmdtest"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testwait",
+    ],
 )

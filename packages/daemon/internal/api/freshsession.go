@@ -133,6 +133,7 @@ func (s *server) claimFreshSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer target.release()
 	_, notRestarted, effect, ok := s.freshSession(w, target.request, target.machine, target.token, target.by)
 	if !ok {
 		return
@@ -347,6 +348,12 @@ func outcomeOf(started bool) freshOutcome {
 // not the project is paused.
 func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.SuspendSource) (status int, notRestarted string, effect freshOutcome, ok bool) {
+	// A fresh session stops the claim and starts it again, which the project release holds at
+	// both doors, before anything of the claim is read or asked, except at the agent door, whose
+	// read of an operator's hold (agentDoor) answers SUSPENDED_BY_OPERATOR first.
+	if s.releaseRefused(w, r, "fresh-session") {
+		return 0, "", freshStarted, false
+	}
 	c := m.Claim()
 	if c.Role == claim.RoleController {
 		// The keeper's resume is the rule's, which an operator's suspension holds against (the
@@ -552,7 +559,7 @@ func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error) 
 	var holds bool
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		holds, err = record.ReadLookHolds(ctx, s.records, tx, c.Issue, pending.CheckLook, pending.LookID)
+		holds, err = record.ReadLookHolds(ctx, s.records, tx, c.Issue, c.Role, pending.CheckLook, pending.LookID)
 		return err
 	})
 	return holds, err
@@ -870,8 +877,7 @@ func agentRunning(state supervise.ClaimState) bool {
 // the claim's process made at the request, never by the record (refuseWorkingClaim,
 // supervise.Machine.ReadProcess), so this names no more than the state that read is made of.
 // It stands beside agentRunning and startsAgain because the sentence the operation gives of
-// what it reaches is built from all three (freshSessionOp,
-// TestEachDoorNamesTheStatesItsOwnPredicatesReach).
+// what it reaches is built from all three (freshSessionOp).
 func storedWorking(state supervise.ClaimState) bool {
 	return state == supervise.StateWorking
 }

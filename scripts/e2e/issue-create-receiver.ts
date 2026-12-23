@@ -1,5 +1,3 @@
-// Credential and CLI half of issue_create_receiver_e2e_test.go. Credentials stay on stdin or
-// in private scratch. Stdout holds only structured evidence; no upstream diagnostic is printed.
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -31,15 +29,23 @@ const input = z
     registrarToken: z.string(),
     podEnrollment: z.string(),
     roleSubjectFile: z.string(),
+    controllerEnrollment: z.string(),
+    controllerSubjectFile: z.string(),
     setting: z.string().optional(),
+    scopeCase: z.string().optional(),
   })
   .parse(await Bun.stdin.json());
 const cli = join(input.root, "packages/envoy-client/bin/dispatch.ts");
 const secretFile = join(input.private, "secrets.json");
+const OTHER_PROJECT = "RCVO";
 const issueSchema = z.object({
   key: z.string(),
   title: z.string(),
   parent: z.string().nullable().optional(),
+  created_by: z
+    .object({ kind: z.string(), id: z.string(), proven: z.boolean().optional() })
+    .nullable()
+    .optional(),
 });
 const tokenSchema = z.object({ id: z.string(), name: z.string(), scopes: z.array(z.string()) });
 const objectSchema = z.object({
@@ -64,7 +70,8 @@ const wireSchema = z.object({
 type Wire = z.infer<typeof wireSchema>;
 type Env = Record<string, string>;
 const secrets = new Set<string>();
-if (process.argv[2] !== "seed") {
+const mode = process.argv[2];
+if (mode !== "seed" && mode !== "scope-seed") {
   for (const secret of z.array(z.string()).parse(JSON.parse(await readFile(secretFile, "utf8"))))
     secrets.add(secret);
 }
@@ -127,14 +134,40 @@ function personEnvironment(): Env {
     [DEVICE_LOGIN_FILE_VAR]: join(input.private, "person-login.json"),
   };
 }
-function roleEnvironment(): Env {
+type Pod = {
+  label: string;
+  session: string;
+  enrollment: string;
+  subjectFile: string;
+  keyDirectory: string;
+};
+const issuePod: Pod = {
+  label: "issue-pod",
+  session: "receiver-role",
+  enrollment: input.podEnrollment,
+  subjectFile: input.roleSubjectFile,
+  keyDirectory: "role-key",
+};
+const controllerPod: Pod = {
+  label: "controller",
+  session: "receiver-controller",
+  enrollment: input.controllerEnrollment,
+  subjectFile: input.controllerSubjectFile,
+  keyDirectory: "controller-key",
+};
+const replacementPod = {
+  ...controllerPod,
+  session: "receiver-controller-replacement",
+  keyDirectory: "replacement-key",
+};
+function podEnvironment(pod: Pod): Env {
   return {
-    ...environment("receiver-role"),
+    ...environment(pod.session),
     DISPATCH_TOKEN_BROKER: "1",
     [BROKER_URL_VAR]: input.broker,
     [IDENTITY_VAR]: IDENTITY_KUBERNETES,
-    [MACHINE_TOKEN_FILE_VAR]: input.roleSubjectFile,
-    [KEY_DIR_VAR]: join(input.private, "role-key"),
+    [MACHINE_TOKEN_FILE_VAR]: pod.subjectFile,
+    [KEY_DIR_VAR]: join(input.private, pod.keyDirectory),
     [PERSON_TRADE_VAR]: "off",
   };
 }
@@ -209,7 +242,12 @@ async function authenticated(
     body
   );
 }
-async function introspect(client: BrokerTokenClient, label: string, expected: string[]) {
+async function introspect(
+  client: BrokerTokenClient,
+  label: string,
+  expected: string[],
+  prerequisite = true
+) {
   const token = await client.token(AbortSignal.timeout(30_000));
   const response = await fetch(`${input.broker}/v1/oauth/introspect`, {
     method: "POST",
@@ -239,9 +277,14 @@ async function introspect(client: BrokerTokenClient, label: string, expected: st
     scopes,
     session: data.session,
   });
-  need(ok, `${label}-credential-prerequisite`);
+  if (prerequisite) need(ok, `${label}-credential-prerequisite`);
 }
-async function whoami(label: string, client?: BrokerTokenClient | string, expected?: string[]) {
+async function whoami(
+  label: string,
+  client?: BrokerTokenClient | string,
+  expected?: string[],
+  pod?: { project: string }
+) {
   const answer =
     client === undefined
       ? await browser("GET", "/api/v1/whoami")
@@ -253,34 +296,42 @@ async function whoami(label: string, client?: BrokerTokenClient | string, expect
       owner: z.string().nullable().optional(),
       scopes: z.array(z.string()),
       session: z.string().nullable().optional(),
+      project: z.string().nullable().optional(),
+      project_scope: z.string().nullable().optional(),
     })
     .parse(answer.data);
   const scopes = [...identity.scopes].sort();
   const samePerson = (identity.kind === "user" ? identity.login : identity.owner) === input.person;
   const exactScopes =
     expected === undefined || JSON.stringify(scopes) === JSON.stringify([...expected].sort());
-  const ok = answer.response.status === 200 && samePerson && exactScopes;
+  const ownProject = pod === undefined || identity.project === pod.project;
+  const ok = answer.response.status === 200 && samePerson && exactScopes && ownProject;
   record(`${label}-whoami`, ok, {
     status: answer.response.status,
     kind: identity.kind,
     person: identity.kind === "user" ? identity.login : identity.owner,
     scopes,
     session: identity.session,
+    project: identity.project,
+    project_scope: identity.project_scope,
   });
-  need(ok, `${label}-whoami-prerequisite`);
+  if (pod === undefined) need(ok, `${label}-whoami-prerequisite`);
 }
-async function listIssues() {
-  const { response, data } = await browser("GET", "/api/v1/issues?project=RCVR&limit=200");
+async function listIssues(project = "RCVR") {
+  const { response, data } = await browser("GET", `/api/v1/issues?project=${project}&limit=200`);
   const page = objectSchema.parse(data);
   need(
-    response.status === 200 && page.issues && page.total !== undefined && page.total <= 200,
+    response.status === 200 && page.issues && page.total === page.issues.length,
     "read-whole-issue-list-after-operation"
   );
-  return page.issues.map((issue) => ({
-    key: issue.key,
-    title: issue.title,
-    parent: issue.parent ?? null,
-  }));
+  return page.issues
+    .toSorted((a, b) => a.key.localeCompare(b.key))
+    .map((issue) => ({
+      key: issue.key,
+      title: issue.title,
+      parent: issue.parent ?? null,
+      actor: issue.created_by ?? null,
+    }));
 }
 async function unrelatedPublicProjectRead() {
   const { response, data } = await browser("GET", "/api/v1/projects");
@@ -308,8 +359,6 @@ async function cliCreates() {
 
 async function seed() {
   stage = "real-cli-sign-in";
-  // The Go fixture obtained the browser cookie through OIDC. The CLI gets its own consented
-  // credential: person+p0 alone, never the browser's implicitly complete model scope set.
   const login = await runCLI(
     [
       "login",
@@ -346,21 +395,34 @@ async function seed() {
   for (const value of [loginFile.key, loginFile.refresh_token, loginFile.access_token])
     if (value) await keepSecret(value);
   const person = await brokerClient(personEnvironment(), "receiver-person");
+  if (input.scopeCase) {
+    const minted = await browser("POST", "/api/v1/me/agent-tokens", {
+      name: "issue-create-only",
+      scopes: ["issue-create"],
+    });
+    const token = objectSchema.parse(minted.data);
+    need(minted.response.status === 201 && token.token, "real-api-mints-issue-create");
+    await keepSecret(token.token);
+    need(
+      JSON.stringify(token.scopes) === '["issue-create"]',
+      "real-api-mints-issue-create-without-person"
+    );
+    await writeFile(join(input.private, "issue-create-token"), token.token, { mode: 0o600 });
+  }
   await introspect(person, "person", ["person", "p0"]);
   await whoami("minting-browser");
   await whoami("consented-person", person, ["person", "p0"]);
 
   stage = "real-personal-token-mint";
-  // Mint as the same person's real OIDC browser session: the token API requires approve,
-  // which a consented Dispatch CLI sign-in intentionally cannot hold.
-  // All pre-migration rows are actual API mints, including a credential holding no scope.
-  for (const [name, scopes] of [
-    ["p0-only", ["p0"]],
-    ["person-only", ["person"]],
-    ["no-scopes", []],
-    ["person-approve", ["person", "approve"]],
-    ["all-old", ["person", "approve", "p0"]],
-  ] as const) {
+  for (const [name, scopes] of input.scopeCase
+    ? []
+    : ([
+        ["p0-only", ["p0"]],
+        ["person-only", ["person"]],
+        ["no-scopes", []],
+        ["person-approve", ["person", "approve"]],
+        ["all-old", ["person", "approve", "p0"]],
+      ] as const)) {
     const minted = await browser("POST", "/api/v1/me/agent-tokens", { name, scopes });
     const token = objectSchema.parse(minted.data);
     need(minted.response.status === 201 && token.token, `real-api-mint-${name}`);
@@ -383,6 +445,12 @@ async function seed() {
     default_assignee: input.person,
   });
   need(project.response.status === 201, "real-api-create-public-project");
+  const other = await browser("POST", "/api/v1/projects", {
+    key: OTHER_PROJECT,
+    name: "Receiver proof, another project",
+    default_assignee: input.person,
+  });
+  need(other.response.status === 201, "real-api-create-other-public-project");
   const parent = await browser("POST", "/api/v1/issues", {
     project: "RCVR",
     title: "Receiver proof parent",
@@ -404,12 +472,30 @@ async function seed() {
   await privateJSON("parent.json", { key: parentIssue.key });
 
   stage = "real-issue-pod-registration";
-  const roleDirectory = join(input.private, "role-key");
-  await mkdir(roleDirectory, { mode: 0o700 });
+  await registerPod(issuePod);
+  if (!input.scopeCase) {
+    const role = await brokerClient(podEnvironment(issuePod), issuePod.session);
+    await introspect(role, issuePod.label, [], false);
+  }
+
+  stage = "real-controller-pod-registration";
+  await registerPod(controllerPod);
+  if (input.scopeCase) {
+    await registerPod(replacementPod);
+  } else {
+    const controller = await brokerClient(podEnvironment(controllerPod), controllerPod.session);
+    await introspect(controller, controllerPod.label, ["issue-create"], false);
+  }
+  await unrelatedPublicProjectRead();
+}
+
+async function registerPod(pod: Pod) {
+  const directory = join(input.private, pod.keyDirectory);
+  await mkdir(directory, { mode: 0o700 });
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   await keepSecret(pem);
-  await writeFile(join(roleDirectory, ROLE_KEY_FILE), pem, { mode: 0o600 });
+  await writeFile(join(directory, ROLE_KEY_FILE), pem, { mode: 0o600 });
   const jwk = publicKey.export({ format: "jwk" });
   const thumbprint = createHash("sha256")
     .update(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y }))
@@ -418,29 +504,39 @@ async function seed() {
     `${input.broker}/v1/oauth/exchange/pod-sessions`,
     "POST",
     { Authorization: `Bearer ${input.registrarToken}` },
-    { pod_token: input.podEnrollment, session: "receiver-role", thumbprint, generation: 1 }
+    { pod_token: pod.enrollment, session: pod.session, thumbprint, generation: 1 }
   );
   need(
     registered.response.status === 200 || registered.response.status === 201,
-    "real-broker-register-role-key"
+    `real-broker-register-${pod.keyDirectory}`
   );
-  const role = await brokerClient(roleEnvironment(), "receiver-role");
-  await introspect(role, "issue-pod", []);
-  await unrelatedPublicProjectRead();
 }
+
+type Row = {
+  name: string;
+  client: BrokerTokenClient | string;
+  env: Env;
+  session: string;
+  enforced: 201 | 403;
+};
+type CreatePath = "v1" | "v2" | "cli-external";
+const createPaths: CreatePath[] = ["v1", "v2", "cli-external"];
 
 async function matrix() {
   stage = "receiver-matrix";
   const person = await brokerClient(personEnvironment(), "receiver-person");
-  const role = await brokerClient(roleEnvironment(), "receiver-role");
+  const role = await brokerClient(podEnvironment(issuePod), issuePod.session);
+  const controller = await brokerClient(podEnvironment(controllerPod), controllerPod.session);
   await introspect(person, "person", ["person", "p0"]);
-  await introspect(role, "issue-pod", []);
+  await introspect(role, issuePod.label, [], false);
+  await introspect(controller, controllerPod.label, ["issue-create"], false);
   const personal = await readFile(join(input.private, "p0-token"), "utf8");
   await keepSecret(personal);
   await whoami("minting-browser");
   await whoami("consented-person", person, ["person", "p0"]);
   await whoami("personal-p0", personal, ["p0"]);
-  await whoami("issue-pod", role, []);
+  await whoami(issuePod.label, role, [], { project: "RCVR" });
+  await whoami(controllerPod.label, controller, ["issue-create"], { project: "RCVR" });
   const meta = tokenSchema.parse(
     JSON.parse(await readFile(join(input.private, "p0-token-metadata.json"), "utf8"))
   );
@@ -455,8 +551,21 @@ async function matrix() {
     .object({ key: z.string() })
     .parse(JSON.parse(await readFile(join(input.private, "parent.json"), "utf8"))).key;
   let serial = 0;
-  const rows = [
-    { name: "person", client: person, env: personEnvironment(), session: "receiver-person" },
+  const controllerRow: Row = {
+    name: controllerPod.label,
+    client: controller,
+    env: podEnvironment(controllerPod),
+    session: controllerPod.session,
+    enforced: 201,
+  };
+  const rows: Row[] = [
+    {
+      name: "person",
+      client: person,
+      env: personEnvironment(),
+      session: "receiver-person",
+      enforced: 201,
+    },
     {
       name: "p0-only",
       client: personal,
@@ -465,92 +574,224 @@ async function matrix() {
         DISPATCH_TOKEN_FILE: join(input.private, "p0-token"),
       },
       session: "receiver-personal",
+      enforced: 403,
     },
-    { name: "issue-pod", client: role, env: roleEnvironment(), session: "receiver-role" },
+    {
+      name: issuePod.label,
+      client: role,
+      env: podEnvironment(issuePod),
+      session: issuePod.session,
+      enforced: 403,
+    },
+    controllerRow,
   ];
   for (const row of rows) {
-    for (const path of ["v1", "v2", "cli-external"]) {
+    for (const path of createPaths) {
       for (const child of [false, true]) {
-        serial++;
-        const title = `Receiver ${input.setting} ${row.name} ${path} ${child ? "child" : "root"}`;
-        const [beforeList, beforeCounts] = await Promise.all([listIssues(), counts()]);
-        const want = input.setting === "on" && row.name !== "person" ? 403 : 201;
-        let wire: Wire;
-        let cliOK = true;
-        if (path === "cli-external") {
-          const mark = (await cliCreates()).length;
-          const args = [
-            "issue",
-            "--project",
-            "RCVR",
-            "--title",
-            title,
-            "--external",
-            `example/receiver#${input.setting === "unset" ? 100 : input.setting === "off" ? 200 : 300}${serial}`,
-            "--force",
-          ];
-          if (child) args.push("--parent", parent);
-          const ran = await runCLI(args, row.env);
-          const sent = (await cliCreates()).slice(mark);
-          wire = sent[0] ?? { status: 0, code: "", names_scope: false };
-          cliOK =
-            sent.length === 1 &&
-            (want === 201
-              ? ran.exit === 0
-              : ran.exit !== 0 &&
-                ran.text.includes("ISSUE_CREATE_SCOPE_REQUIRED") &&
-                ran.text.includes("issue-create"));
-        } else {
-          const body = {
-            project: "RCVR",
-            title,
-            force: true,
-            ...(child ? { parent } : {}),
-            actor: { kind: "session", id: row.session },
-          };
-          const sent = await authenticated(row.client, "POST", `/api/${path}/issues`, body);
-          const answer = objectSchema.parse(sent.data);
-          wire = {
-            status: sent.response.status,
-            code: answer.code ?? "",
-            names_scope: String(answer.error ?? answer.detail ?? "").includes("issue-create"),
-          };
-        }
-        // Always read after each operation, including unexpected success under a control.
-        const [afterList, afterCounts] = await Promise.all([listIssues(), counts()]);
-        const created = afterList.filter(
-          (issue) => !beforeList.some((before) => before.key === issue.key)
-        );
-        const untouched =
-          JSON.stringify(beforeList) === JSON.stringify(afterList) &&
-          JSON.stringify(beforeCounts) === JSON.stringify(afterCounts);
-        const outcome =
-          want === 201
-            ? created.length === 1 &&
-              created[0]?.title === title &&
-              created[0]?.parent === (child ? parent : null)
-            : wire.code === "ISSUE_CREATE_SCOPE_REQUIRED" && wire.names_scope && untouched;
-        record(
-          `${input.setting}-${row.name}-${path}-${child ? "child" : "root"}`,
-          wire.status === want && outcome && cliOK,
-          {
-            ...wire,
-            expected_status: want,
-            cli_ok: cliOK,
-            before_counts: beforeCounts,
-            after_counts: afterCounts,
-            issues_after: afterList,
-          }
-        );
+        await create(row, {
+          project: "RCVR",
+          path,
+          parent: child ? parent : null,
+          want: input.setting === "on" ? row.enforced : 201,
+          serial: ++serial,
+        });
       }
+    }
+  }
+  for (const path of createPaths) {
+    await create(controllerRow, {
+      project: OTHER_PROJECT,
+      path,
+      parent: null,
+      want: input.setting === "on" ? 403 : 201,
+      serial: ++serial,
+      refusal: "another project",
+    });
+  }
+  await unrelatedPublicProjectRead();
+}
+
+async function scopeMatrix() {
+  stage = "scope-matrix";
+  const role = async (pod: Pod, scopes: string[]) => {
+    const env = podEnvironment(pod);
+    const client = await brokerClient(env, pod.session);
+    await introspect(client, pod.keyDirectory, scopes, false);
+    return { client, session: pod.session };
+  };
+  const controlCases = ["1", "4", "5", "9-fresh"];
+  const wanted = input.scopeCase === "candidate" ? [...controlCases, "7", "8", "10"] : controlCases;
+  for (const number of wanted) {
+    const project = number === "5" ? OTHER_PROJECT : "RCVR";
+    const want = ["4", "7", "8", "9-fresh"].includes(number) ? 201 : 403;
+    let credentials: { client: BrokerTokenClient | string; session: string };
+    switch (number) {
+      case "7": {
+        const client = await brokerClient(personEnvironment(), "receiver-person");
+        await introspect(client, "scope-person", ["person", "p0"]);
+        credentials = { client, session: "receiver-person" };
+        break;
+      }
+      case "8": {
+        const client = await readFile(join(input.private, "issue-create-token"), "utf8");
+        await whoami("scope-agent-token", client, ["issue-create"]);
+        credentials = { client, session: "receiver-personal" };
+        break;
+      }
+      case "4":
+      case "5":
+        credentials = await role(controllerPod, ["issue-create"]);
+        break;
+      case "9-fresh":
+        credentials = await role(replacementPod, ["issue-create"]);
+        break;
+      default:
+        credentials = await role(issuePod, []);
+        break;
+    }
+    for (const path of ["v1", "v2"]) {
+      const assertion = `scope-create-${number}-${path}`;
+      const title = `Issue create scope ${number} ${path}`;
+      const before = await Promise.all([listIssues("RCVR"), listIssues(OTHER_PROJECT)]);
+      const { response, data } = await authenticated(
+        credentials.client,
+        "POST",
+        `/api/${path}/issues`,
+        {
+          project,
+          title,
+          force: true,
+          actor: { kind: "session", id: credentials.session },
+        }
+      );
+      const after = await Promise.all([listIssues("RCVR"), listIssues(OTHER_PROJECT)]);
+      const answer = objectSchema.parse(data);
+      const index = project === OTHER_PROJECT ? 1 : 0;
+      const created = after[index].find((issue) => issue.key === answer.key);
+      const same = (i: 0 | 1, except?: string) =>
+        JSON.stringify(before[i]) === JSON.stringify(after[i].filter((row) => row.key !== except));
+      const made =
+        response.status === 201 &&
+        !!created &&
+        created.title === title &&
+        created.actor?.kind === "session" &&
+        created.actor.id === credentials.session &&
+        same(index, created.key) &&
+        same(index === 0 ? 1 : 0);
+      const refused =
+        response.status === 403 &&
+        answer.code === "ISSUE_CREATE_SCOPE_REQUIRED" &&
+        ((response.headers.get("www-authenticate") ?? "").includes('scope="issue-create"') ||
+          String(answer.error ?? answer.detail ?? "").includes("issue-create scope")) &&
+        same(0) &&
+        same(1);
+      record(assertion, want === 201 ? made : refused, {
+        status: response.status,
+        made,
+        refused,
+        project,
+        session: credentials.session,
+        code: answer.code ?? "",
+        before,
+        after,
+      });
     }
   }
   await unrelatedPublicProjectRead();
 }
 
+async function create(
+  row: Row,
+  options: {
+    project: string;
+    path: CreatePath;
+    parent: string | null;
+    want: 201 | 403;
+    serial: number;
+    refusal?: string;
+  }
+) {
+  const { project, path, parent, want, serial, refusal } = options;
+  const where = project === "RCVR" ? "" : "-other-project";
+  const assertion = `${input.setting}-${row.name}${where}-${path}-${parent ? "child" : "root"}`;
+  const title = `Receiver ${assertion.replaceAll("-", " ")}`;
+  const [beforeList, beforeCounts] = await Promise.all([listIssues(project), counts()]);
+  let wire: Wire;
+  let cliOK = true;
+  let reason = "";
+  if (path === "cli-external") {
+    const mark = (await cliCreates()).length;
+    const prefix = input.setting === "unset" ? 100 : input.setting === "off" ? 200 : 300;
+    const args = [
+      "issue",
+      "--project",
+      project,
+      "--title",
+      title,
+      "--external",
+      `example/receiver#${prefix}${serial}`,
+      "--force",
+    ];
+    if (parent) args.push("--parent", parent);
+    const ran = await runCLI(args, row.env);
+    const sent = (await cliCreates()).slice(mark);
+    wire = sent[0] ?? { status: 0, code: "", names_scope: false };
+    reason = ran.text;
+    cliOK =
+      sent.length === 1 &&
+      (want === 201
+        ? ran.exit === 0
+        : ran.exit !== 0 &&
+          ran.text.includes("ISSUE_CREATE_SCOPE_REQUIRED") &&
+          ran.text.includes("issue-create"));
+  } else {
+    const body = {
+      project,
+      title,
+      force: true,
+      ...(parent ? { parent } : {}),
+      actor: { kind: "session", id: row.session },
+    };
+    const sent = await authenticated(row.client, "POST", `/api/${path}/issues`, body);
+    const answer = objectSchema.parse(sent.data);
+    reason = String(answer.error ?? answer.detail ?? "");
+    wire = {
+      status: sent.response.status,
+      code: answer.code ?? "",
+      names_scope: reason.includes("issue-create"),
+    };
+  }
+  const [afterList, afterCounts] = await Promise.all([listIssues(project), counts()]);
+  const created = afterList.filter(
+    (issue) => !beforeList.some((before) => before.key === issue.key)
+  );
+  const untouched =
+    JSON.stringify(beforeList) === JSON.stringify(afterList) &&
+    JSON.stringify(beforeCounts) === JSON.stringify(afterCounts);
+  const namesRefusal = want === 403 && refusal !== undefined ? reason.includes(refusal) : null;
+  const outcome =
+    want === 201
+      ? created.length === 1 && created[0]?.title === title && created[0]?.parent === parent
+      : wire.code === "ISSUE_CREATE_SCOPE_REQUIRED" &&
+        wire.names_scope &&
+        untouched &&
+        namesRefusal !== false;
+  record(assertion, wire.status === want && outcome && cliOK, {
+    ...wire,
+    project,
+    names_refusal: namesRefusal,
+    expected_status: want,
+    cli_ok: cliOK,
+    before_counts: beforeCounts,
+    after_counts: afterCounts,
+    issues_after: afterList,
+  });
+}
+
 try {
-  if (process.argv[2] === "seed") await seed();
-  else if (process.argv[2] === "matrix") await matrix();
+  if (mode === "seed" || mode === "scope-seed") await seed();
+  else if (mode === "matrix") await matrix();
+  else if (mode === "scope-matrix") await scopeMatrix();
   else need(false, "known-driver-mode");
 } catch {
   record(`${stage}-completed`, false);

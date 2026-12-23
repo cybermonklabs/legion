@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -9,7 +10,17 @@ go_library(
 
 go_test(
     name = "testtmp_test",
-    srcs = ["placement_test.go"],
-    data = ["//packages/envoy:tree"],  # keep
+    srcs = [
+        "place_test.go",
+        "placement_test.go",
+    ],
+    data = [":envoy_test_files"],  # keep
     embed = [":testtmp"],
+)
+
+# keep
+tree_files(
+    name = "envoy_test_files",
+    srcs = ["//packages/envoy:tree"],
+    name_suffixes = ["_test.go"],
 )

@@ -1,18 +1,3 @@
-// The production check of Dispatch's keyed writes (packages/envoy/cmd/dispatch/README.md,
-// "Checking a deploy"): a comment whose first answer is lost lands once, and the repeat under its
-// key is Dispatch's stored answer (`Idempotency-Replayed: ?1`).
-//
-//   bun scripts/e2e/lib/dispatch-keyed-comment.ts --url <dispatch> --bearer-file <file> --issue <KEY> [--session <id>] [--cli]
-//
-// Without --cli it posts one comment on <KEY> under one `Idempotency-Key` twice, as a page whose
-// first answer was lost does. With --cli the `dispatch` command of this checkout
-// (packages/envoy-client/bin/dispatch.ts) posts it, through a proxy on 127.0.0.1 that forwards
-// everything to <dispatch> and answers the command's first comment POST with a gateway's 502 page
-// once Dispatch has answered it, so the command asks again under its own key. Either way it then
-// counts the issue's comments carrying the check's body, which no other comment carries. It prints
-// one JSON line per step, then {"ok":true} and exits 0; a check that fails prints
-// {"failed":"<why>"} and exits 1, and a usage error exits 2. Name a scratch issue: the check leaves
-// its comment there.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -167,8 +152,6 @@ async function postTwice(options: Options, key: string, body: string): Promise<v
   }
 }
 
-/** Runs this checkout's `dispatch comment` through a proxy that loses the first comment POST's
- *  answer, and checks the command asked again under that POST's key and was answered the replay. */
 async function postThroughCli(options: Options, body: string): Promise<void> {
   const comments = `/api/v1/issues/${encodeURIComponent(options.issue)}/comments`;
   const posts: { key: string | null; replayed: string | null; status: number }[] = [];
@@ -178,7 +161,6 @@ async function postThroughCli(options: Options, body: string): Promise<void> {
       const target = new URL(incoming.pathname + incoming.search, options.url);
       const headers = new Headers(request.headers);
       headers.delete("host");
-      // Asked unencoded, so the answer passes on as it came, with no encoding to undo twice.
       headers.delete("accept-encoding");
       const response = await fetch(target, {
         body:
@@ -204,8 +186,6 @@ async function postThroughCli(options: Options, body: string): Promise<void> {
         write({ proxy: { ...line, ...post } });
         return response;
       }
-      // Dispatch made the comment; the command is handed a gateway's page in place of its
-      // answer, with no key echo, as a load balancer that lost the answer hands one.
       await response.arrayBuffer();
       write({ proxy: { ...line, ...post, answered: 502 } });
       return new Response("<html><body><h1>502 Bad Gateway</h1></body></html>", {

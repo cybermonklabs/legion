@@ -13,7 +13,9 @@ func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
 		rules, want []string
 	}{
 		{"ruleset", []string{"pr-title", "merge-bot", "ci-ok", "merge-window", "pr-title"}, []string{"ci-ok", "pr-title"}},
+		{"one-job ruleset", []string{"private-names", "merge-bot", "ci", "merge-window"}, []string{"ci", "private-names"}},
 		{"no ci-ok", []string{"custom", "merge-window"}, []string{"custom"}},
+		{"the window's check by its other name", []string{"Legion merge order", "ci-ok"}, []string{"ci-ok"}},
 		{"none", nil, []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -38,7 +40,7 @@ func TestFirstUnsuccessfulCheckNamesTheFirstRequiredCheckWithoutStrictSuccess(t 
 		{"none", nil, "ci-ok"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			name, failed := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{SuccessfulChecks: tc.successful, PassedChecks: required}, required)
+			name, failed := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{SuccessfulChecks: tc.successful, PassedChecks: required}, required, nil)
 			if name != tc.want || failed != (tc.want != "") {
 				t.Fatalf("first unsuccessful = %q %t, want %q", name, failed, tc.want)
 			}

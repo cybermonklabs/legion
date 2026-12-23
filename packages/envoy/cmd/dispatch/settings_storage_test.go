@@ -3,11 +3,34 @@ package main
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_MIGRATE_STEP": func(t *testing.T) {
+		for _, row := range []struct {
+			env  map[string]string
+			want bool
+		}{
+			{nil, false},
+			{map[string]string{"DISPATCH_MIGRATE_STEP": "off"}, false},
+			{map[string]string{"DISPATCH_MIGRATE_STEP": "on"}, true},
+		} {
+			if got := resolveWith(t, row.env).MigrateStep; got != row.want {
+				t.Errorf("%v: MigrateStep = %t, want %t", row.env, got, row.want)
+			}
+		}
+	},
+	"DISPATCH_NATIVE_REMOVAL_STEP": func(t *testing.T) {
+		requireUnreadRenderedSetting(t, "DISPATCH_NATIVE_REMOVAL_STEP", false, "on", "off")
+	},
+	"DISPATCH_PUSH_VAPID_KEY": func(t *testing.T) {
+		requireUnreadRenderedSetting(t, "DISPATCH_PUSH_VAPID_KEY", true, "push-vapid-key-that-must-not-print")
+	},
 	"DATABASE_URL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 			t.Errorf("DatabaseURL = %q", boot.DatabaseURL)
@@ -39,4 +62,70 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("backfill-files with no bucket: exit %d, output %q, want a refusal naming DISPATCH_FILE_STORE_BUCKET", code, stdout.String()+stderr.String())
 		}
 	},
+	largeFileStorageVariable: func(t *testing.T) {
+		const place = "gs://example-results/<ISSUE-KEY>/"
+		boot := resolveWith(t, map[string]string{largeFileStorageVariable: " " + place + " "})
+		if boot.LargeFileStorage != place {
+			t.Errorf("LargeFileStorage = %q, want the trimmed place %q", boot.LargeFileStorage, place)
+		}
+		if options := appContextOptions(boot, routes.AppContextOptions{}); options.LargeFileStorage != place {
+			t.Errorf("the router is handed LargeFileStorage = %q, want %q", options.LargeFileStorage, place)
+		}
+		if boot := resolveWith(t, map[string]string{largeFileStorageVariable: ""}); boot.LargeFileStorage != "" {
+			t.Errorf("LargeFileStorage with the setting unset = %q, want empty", boot.LargeFileStorage)
+		}
+		if boot := resolveWith(t, map[string]string{largeFileStorageVariable: strings.Repeat("é", largeFileStorageMaxBytes/2)}); len(boot.LargeFileStorage) != largeFileStorageMaxBytes {
+			t.Errorf("LargeFileStorage of exactly %d bytes = %d bytes, want it kept", largeFileStorageMaxBytes, len(boot.LargeFileStorage))
+		}
+		// Each refusal names the setting and never its value: a value here is a place an operator
+		// chose, and the boot's refusal reaches the logs.
+		const mark = "gs://value-marker/"
+		for value, naming := range map[string]string{
+			mark + strings.Repeat("a", largeFileStorageMaxBytes): largeFileStorageVariable + " holds 218 bytes",
+			mark + "\xff":               largeFileStorageVariable + " is not UTF-8",
+			mark + "\nput it elsewhere": largeFileStorageVariable + " holds a control character",
+			mark + "\x1b[2J\x1b[31mred": largeFileStorageVariable + " holds a control character",
+			mark + "\x00b":              largeFileStorageVariable + " holds a control character",
+			mark + "\u0085next line":    largeFileStorageVariable + " holds a control character",
+		} {
+			_, err := resolveBootConfig(bootEnvironment(map[string]string{largeFileStorageVariable: value}))
+			if err == nil || !strings.Contains(err.Error(), naming) || strings.Contains(err.Error(), "value-marker") {
+				t.Errorf("%s=%q: err = %v, want a refusal naming %q and not holding the value", largeFileStorageVariable, value, err, naming)
+			}
+		}
+	},
 })
+
+// requireUnreadRenderedSetting holds a setting gcp:Dispatch renders and no reader takes: with each
+// value, the boot resolves exactly what it resolves without it. config check and migrate refuse a
+// DISPATCH_ variable the table does not list, and take this one: config check passes, and migrate,
+// whose same check runs before it opens the database, refuses only a setting planted to stop it there.
+// A secret's value is printed by neither, with the test hooks off or on.
+func requireUnreadRenderedSetting(t *testing.T, name string, secret bool, first string, more ...string) {
+	t.Helper()
+	without := resolveWith(t, nil)
+	for _, value := range append([]string{first}, more...) {
+		if with := resolveWith(t, map[string]string{name: value}); !reflect.DeepEqual(with, without) {
+			t.Errorf("%s=%s changed the boot configuration:\n%+v\nwant\n%+v", name, value, with, without)
+		}
+	}
+	hooks := []string{""}
+	if secret {
+		hooks = append(hooks, "1")
+	}
+	for _, hook := range hooks {
+		env := map[string]string{name: first}
+		if hook != "" {
+			env["DISPATCH_TEST_HOOKS"] = hook
+		}
+		out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
+		env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
+		migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
+		if strings.Contains(migrated, name) {
+			t.Errorf("migrate refused %s:\n%s", name, migrated)
+		}
+		if secret && strings.Contains(out+errOut+migrated, first) {
+			t.Errorf("config check or migrate printed the value of %s (DISPATCH_TEST_HOOKS=%q):\n%s%s%s", name, hook, out, errOut, migrated)
+		}
+	}
+}

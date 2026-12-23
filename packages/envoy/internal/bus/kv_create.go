@@ -1,13 +1,8 @@
-// This file implements KV bucket stream creation, nats.go's CreateKeyValue made one request at a
-// time (createBucketStream), for every open that creates a missing bucket (openKeyValue):
-// EnsureKeyValue's, of a bucket no listener copies or on a connection a test fixture marked as its
-// own (CreateCopiedBucketsOn), and CreateCopiedBucket's and CreateMissingCopiedBucket's, of a
-// bucket a listener copies: the operator's, through `envoy-infra buckets`, and a test fixture's
-// provisioning of its own server (bustest.Provision).
-
 package bus
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -18,42 +13,11 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// createBucketStream creates the stream of the bucket config names as nats.go's CreateKeyValue
-// does (nats.go@v1.55.0 kv.go:422-551), making the same requests in the same order, but one at a
-// time through js, so that each is read for the server's refusal of its own subject alone
-// (readsRefusals): the account's JetStream info (AccountInfo), the stream's create (AddStream),
-// and, when the server answers that the stream's name is already in use, a read of that stream
-// (StreamInfo) and, when the stream holds the configuration asked for but for its discard policy
-// and its direct gets, an update of it to this configuration (UpdateStream). nats.go makes them
-// all in one call, so read for refusals together, a request the call had not reached yet took
-// another send's refusal of its subject while the call still waited on an earlier request
-// (TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn).
-//
-// It answers the errors CreateKeyValue answers, and no handle: nats.go builds the handle from the
-// stream's info with a function it does not export, so EnsureKeyValue looks the bucket up once the
-// stream is there (awaitBucketApplied). The checks nats.go makes before it sends anything are made
-// first, in its order, and answer its errors; the server's version is read where nats.go reads it.
-func createBucketStream(conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) error {
-	if !natsServerMinVersion(conn.ConnectedServerVersion(), 2, 6, 2) {
-		return errKeyValueServerTooOld
-	}
-	if config == nil {
-		return nats.ErrKeyValueConfigRequired
-	}
-	if !natsBucketName.MatchString(config.Bucket) {
-		return nats.ErrInvalidBucketName
-	}
-	if _, err := js.AccountInfo(); err != nil {
-		return err
-	}
-	stream, err := bucketStreamConfig(config, conn.ConnectedServerVersion())
-	if err != nil {
-		return err
-	}
-	_, err = js.AddStream(stream)
-	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
-		// nats.go drops the read's own error: a stream it cannot read stays "already in use".
-		if info, _ := js.StreamInfo(stream.Name); info != nil {
+func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
+	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate)
+	stream := answer.stream
+	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) && ctx.Err() == nil {
+		if info, _ := js.StreamInfo(stream.Name); info != nil && ctx.Err() == nil {
 			info.Config.Discard = stream.Discard
 			info.Config.AllowDirect = stream.AllowDirect
 			if reflect.DeepEqual(&info.Config, stream) {
@@ -61,23 +25,139 @@ func createBucketStream(conn *nats.Conn, js nats.JetStreamContext, config *nats.
 			}
 		}
 	}
-	return err
+	return answer.sent, err
 }
 
-// errKeyValueServerTooOld is the error nats.go's CreateKeyValue answers, before it sends anything,
-// on a connection whose server reports a version before 2.6.2, or none (nats.go@v1.55.0
-// kv.go:423-425).
+func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (bucketCreateAnswer, error) {
+	version, err := ServerVersion(conn)
+	if err != nil {
+		return bucketCreateAnswer{}, err
+	}
+	if !natsServerMinVersion(version, 2, 6, 2) {
+		return bucketCreateAnswer{}, errKeyValueServerTooOld
+	}
+	if config == nil {
+		return bucketCreateAnswer{}, nats.ErrKeyValueConfigRequired
+	}
+	if !natsBucketName.MatchString(config.Bucket) {
+		return bucketCreateAnswer{}, nats.ErrInvalidBucketName
+	}
+	if err := ctx.Err(); err != nil {
+		return bucketCreateAnswer{}, err
+	}
+	if _, err := js.AccountInfo(); err != nil {
+		return bucketCreateAnswer{}, err
+	}
+	version, err = ServerVersion(conn)
+	if err != nil {
+		return bucketCreateAnswer{}, err
+	}
+	stream, err := bucketStreamConfig(config, version)
+	if err != nil {
+		return bucketCreateAnswer{}, err
+	}
+	answer := bucketCreateAnswer{stream: stream}
+	if err := ctx.Err(); err != nil {
+		return answer, err
+	}
+	answer.sent = true
+	if mode == createOnly {
+		answer.outcome, err = createStream(js, stream)
+	} else {
+		_, err = js.AddStream(stream)
+	}
+	return answer, err
+}
+
+type bucketCreateAnswer struct {
+	stream  *nats.StreamConfig
+	outcome streamCreateOutcome
+	sent    bool
+}
+
+type streamCreateOutcome uint8
+
+const (
+	streamCreateUnconfirmed streamCreateOutcome = iota
+	streamCreateConfirmed
+)
+
+type streamCreator interface {
+	createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error)
+}
+
+func createStream(js nats.JetStreamContext, cfg *nats.StreamConfig) (streamCreateOutcome, error) {
+	if reader, ok := js.(streamCreator); ok {
+		return reader.createStream(cfg)
+	}
+	_, err := js.AddStream(cfg)
+	return streamCreateUnconfirmed, err
+}
+
+func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamConfig) (streamCreateOutcome, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	payload, err := json.Marshal(cfg)
+	if err != nil {
+		return streamCreateUnconfirmed, err
+	}
+	msg, err := conn.RequestWithContext(ctx, jsAPI("STREAM.CREATE", cfg.Name), payload)
+	if err != nil {
+		return streamCreateUnconfirmed, err
+	}
+	var reply struct {
+		Error     *nats.APIError `json:"error"`
+		Cluster   *struct{}      `json:"cluster"`
+		DidCreate bool           `json:"did_create"`
+	}
+	if err := json.Unmarshal(msg.Data, &reply); err != nil {
+		return streamCreateUnconfirmed, err
+	}
+	switch {
+	case errors.Is(reply.Error, nats.ErrStreamNameAlreadyInUse):
+		return streamCreateUnconfirmed, nats.ErrStreamNameAlreadyInUse
+	case reply.Error != nil:
+		return streamCreateUnconfirmed, reply.Error
+	case reply.Cluster == nil:
+		return streamCreateUnconfirmed, nil
+	case reply.DidCreate:
+		return streamCreateConfirmed, nil
+	default:
+		return streamCreateUnconfirmed, &BucketExistsReply{data: msg.Data}
+	}
+}
+
+// ErrNoServerVersion is a connection that reports no server version where a configuration is
+// chosen by the version (ServerVersion).
+var ErrNoServerVersion = errors.New("the connection reports no server version, as one that is not connected does")
+
+// ErrStreamCreateSent marks the error of a create that sent a STREAM.CREATE whose answer it never
+// read: the stream may be there. openKeyValue wraps a failed create with it when a send of that
+// call ended unanswered or on a connection that dropped under it, so a caller says what the hub
+// may hold rather than that nothing was created. A create the server answered, with a refusal
+// included, carries no mark: a refusal made no stream. A create the server left unanswered is sent
+// again (sentAgain), and the send after it can end before it sends anything, such as on a
+// connection that is reconnecting (ErrNoServerVersion).
+var ErrStreamCreateSent = errors.New("a STREAM.CREATE of this create was sent, and may have landed")
+
+// ServerVersion is the version of the server conn is connected to, for a read that chooses a
+// configuration by it: the stream a bucket's create makes (addBucketStream) and the one
+// `envoy-infra buckets create` judges a bucket against (bus.CopiedBucketStreamConfig). A connection
+// that is not connected - reconnecting, or closed - reports none (nats.go@v1.55.0
+// nats.go:2820-2832), and nats.go and natsServerMinVersion read none as a version older than any
+// minimum, so a configuration chosen by it would be one made for a server older than any the
+// deployment runs. No version is ErrNoServerVersion instead.
+func ServerVersion(conn *nats.Conn) (string, error) {
+	if version := conn.ConnectedServerVersion(); version != "" {
+		return version, nil
+	}
+	return "", ErrNoServerVersion
+}
+
 var errKeyValueServerTooOld = errors.New("nats: key-value requires at least server version 2.6.2")
 
-// natsBucketName copies nats.go's validBucketRe (nats.go@v1.55.0 kv.go:391), the names
-// CreateKeyValue takes for a bucket.
 var natsBucketName = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
-// bucketStreamConfig is the stream configuration nats.go's CreateKeyValue builds for config, on a
-// server reporting serverVersion (nats.go@v1.55.0 kv.go:436-523), copied field for field because
-// nats.go does not export it: TestABucketStreamIsCreatedAsNatsGoCreatesIt has both creates sent and
-// compares the requests. The one difference is that a mirror or a source config names is copied
-// before it is changed, where nats.go changes the caller's own sources.
 func bucketStreamConfig(config *nats.KeyValueConfig, serverVersion string) (*nats.StreamConfig, error) {
 	history := int64(1)
 	if config.History > 0 {
@@ -152,8 +232,6 @@ func bucketStreamConfig(config *nats.KeyValueConfig, serverVersion string) (*nat
 	return stream, nil
 }
 
-// copiedSource copies nats.go's StreamSource.copy (nats.go@v1.55.0 jsm.go:302-314), which it
-// does not export: source with its start time and its external stream copied too.
 func copiedSource(source *nats.StreamSource) *nats.StreamSource {
 	copied := *source
 	if source.OptStartTime != nil {

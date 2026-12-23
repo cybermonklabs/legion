@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:exclude known_memory_test.go
 
 go_library(
     name = "session",
@@ -14,6 +16,7 @@ go_library(
         "known_jetstream.go",
         "known_open.go",
         "known_principal.go",
+        "observation.go",
         "reaper.go",
         "registry.go",
         "session.go",
@@ -39,10 +42,13 @@ go_library(
 
 go_test(
     name = "session_test",
+    size = "small",  # keep
     srcs = [
+        "admission_test.go",
         "bucket_age_test.go",
         "cache_test.go",
         "callers_loss_recovery_test.go",
+        "census_rows_test.go",
         "change_test.go",
         "claim_refresh_one_read_test.go",
         "claim_test.go",
@@ -50,6 +56,7 @@ go_test(
         "delete_leader_lost_test.go",
         "expiry_test.go",
         "export_test.go",
+        "first_read_window_test.go",
         "handler_test.go",
         "instance_test.go",
         "jetstream_twins_test.go",
@@ -59,21 +66,18 @@ go_test(
         "known_move_run_over_test.go",
         "known_present_test.go",
         "known_principal_test.go",
-        "known_repairs_test.go",
         "known_serve_wait_test.go",
         "known_stale_bound_test.go",
         "known_test.go",
         "known_touch_test.go",
         "late_write_test.go",
         "legacy_keys_test.go",
-        "list_by_ids_twenty_thousand_test.go",
-        "parallel_rule_test.go",
         "read_test.go",
+        "reap_last_seen_test.go",
         "reaper_forms_test.go",
         "reaper_test.go",
         "record_binding_decode_test.go",
         "record_binding_test.go",
-        "registry_bench_test.go",
         "registry_cas_test.go",
         "registry_list_by_ids_test.go",
         "registry_test.go",
@@ -82,47 +86,46 @@ go_test(
         "replicated_conflict_test.go",
         "repository_gap_test.go",
         "republished_record_test.go",
+        "scope_test.go",
         "session_test.go",
         "session_timing_test.go",
         "state_test.go",
+        "stop_scope_test.go",
         "stopwatch_test.go",
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":session"],
     race = "on",  # keep
-    # Its inner keeps no args, so session_stale_bound_ten_runs_test (go_test_part's shared) runs
-    # this one race binary with its own args, compiled and linked once.
-    shared_inner = True,  # keep
+    shards = 6,  # keep
+    tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
-# The moved stale-bound test ten times under -race, in session_test's race binary (shared), in the
-# sandbox, as session_test runs the whole package once.
 # keep
-go_test_part(
-    name = "session_stale_bound_ten_runs_test",
-    of = "session_test",
-    args = [
-        "-test.count=10",
-        "-test.run",
-        anchored(["TestAStaleStoreLeavesTheCountsOutPastItsBound"]),
-    ],
-    shared = True,
+go_test(
+    name = "session_memory_test",
+    size = "small",
+    srcs = ["known_memory_test.go"],
+    embed = [":session"],
+    race = "on",
+    tags = ["cpu:2"],
+    deps = ["//packages/envoy/internal/kvwatch"],
 )

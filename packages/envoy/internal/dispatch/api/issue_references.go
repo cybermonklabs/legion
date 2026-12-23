@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // getIssueReferences answers an issue's references read, one hop in each direction (refs.Closure):
@@ -32,7 +33,6 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r = requestWithViewer(r, caller)
-	who := caller.Recorded()
 	versionsValues := r.URL.Query()["versions"]
 	if len(versionsValues) > 1 {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "versions must be given once, as all or latest"))
@@ -49,7 +49,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, members, read, err := s.issueReferenceMembers(r.Context(), who, r.PathValue("key"), latestOnly)
+	_, members, read, err := s.issueReferenceMembers(r.Context(), caller, r.PathValue("key"), latestOnly)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -141,26 +141,72 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 	if err != nil {
 		return refs.References{}, err
 	}
-	closure, err := s.inClosureRead(ctx, who, issueKey)
+	closure, err := s.inClosureRead(ctx, who, viewer, issueKey)
 	if err != nil && closureBoundHit(err) {
 		return refs.References{}, errorf(apicode.ReferencesTimeout,
 			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", s.referencesClosureAllowance())
 	}
-	if err != nil {
-		return refs.References{}, err
-	}
-	return seenClosure(viewer, closure), nil
+	return closure, err
 }
 
-// seenClosure is closure without what viewer, the projects the request's caller reads now, does
-// not read: each link and each backlink whose node is one viewer does not read, with its name
-// (unreadProject), as the references reads leave out such an edge, and each member that is the
-// document of a link it leaves out, so /api/v1 loads no version of a document it then drops
-// (issueReferenceMembers). A member that is a lens a retired document's address moved to names no
-// link of its own, so /api/v1 holds it to the project of its document's row once that row is read;
-// /api/v2 answers its members from Links (issueReferenceRowsV2).
-func seenClosure(viewer model.Viewer, closure refs.References) refs.References {
-	unread := func(link model.ReferenceLink) bool { return unreadProject(viewer, link.Node.Project) }
+// referenceFileSource locates the record whose actual document affects the graph node's access.
+// A reply's display parent can be a comment or block; the reply's own row supplies its owner.
+func referenceFileSource(node model.GraphNode) refs.ReferenceFileSource {
+	switch node.Kind {
+	case graphstore.KindArtifact:
+		return refs.ReferenceFileSource{Kind: "artifact_id", ID: node.ID}
+	case "ask", "comment":
+		return refs.ReferenceFileSource{Kind: node.Kind, ID: node.ID}
+	case "block":
+		if parent := node.Parent; parent != nil {
+			switch parent.Kind {
+			case graphstore.KindArtifact:
+				return refs.ReferenceFileSource{Kind: "artifact_id", ID: parent.ID}
+			case "ask", "comment":
+				return refs.ReferenceFileSource{Kind: parent.Kind, ID: parent.ID}
+			}
+		}
+	}
+	return refs.ReferenceFileSource{}
+}
+
+func unreadReferenceFile(ctx context.Context, q store.Queryer, viewer model.Viewer, source refs.ReferenceFileSource) (bool, error) {
+	if source.Kind == "" || viewerSeesEveryRow(viewer) {
+		return false, nil
+	}
+	hidden, err := refs.HiddenReferenceFiles(ctx, q, viewer, map[refs.ReferenceFileSource]struct{}{source: {}}, "")
+	return hidden[source], err
+}
+
+func unreadClosureFiles(ctx context.Context, q store.Queryer, viewer model.Viewer, closure refs.References) (map[refs.ReferenceFileSource]bool, error) {
+	if viewerSeesEveryRow(viewer) {
+		return nil, nil
+	}
+	var files map[refs.ReferenceFileSource]struct{}
+	for _, links := range [...][]model.ReferenceLink{closure.Links, closure.LinkedFrom} {
+		for _, link := range links {
+			if unreadProject(viewer, link.Node.Project) {
+				continue
+			}
+			if source := referenceFileSource(link.Node); source.Kind != "" {
+				if files == nil {
+					files = make(map[refs.ReferenceFileSource]struct{})
+				}
+				files[source] = struct{}{}
+			}
+		}
+	}
+	return refs.HiddenReferenceFiles(ctx, q, viewer, files, refs.ClosureTag)
+}
+
+// seenClosure holds both lists and the document members to the viewer's projects and the
+// conversation files it can read. It does not remove other no-project nodes from a full viewer.
+// A member reached through a moved document's address is a lens rather than a document link;
+// v1 checks its retired document's project at hydration, and v2 takes members from Links.
+func seenClosure(viewer model.Viewer, closure refs.References, hiddenFiles map[refs.ReferenceFileSource]bool) refs.References {
+	unread := func(link model.ReferenceLink) bool {
+		return unreadProject(viewer, link.Node.Project) || hiddenFiles[referenceFileSource(link.Node)]
+	}
 	hidden := map[string]bool{}
 	for _, link := range closure.Links {
 		if link.Node.Kind == graphstore.KindArtifact && unread(link) {

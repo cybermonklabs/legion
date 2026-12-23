@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -28,9 +29,9 @@ func TestQueueCapSetting(t *testing.T) {
 			t.Fatalf("ParseQueueCaps(%q): %v", value, err)
 		}
 		e := &mergewindow.Evaluator{QueueCaps: caps, Load: func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-			s := window(append(queuedPulls(1), pull(10, issueRank(1, "ACME", "M")), pull(11, issueRank(2, "ACME", "M")), pull(12, issueRank(3, "ACME", "M")))...)
+			s := window(append(queuedPulls(1), pull(10, issueAt("ACME", 25)), pull(11, issueAt("ACME", 35)), pull(12, issueAt("ACME", 45)))...)
 			s.Repo, s.Queue = repo, inQueue(1)
-			s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+			s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
 			return s, nil
 		}}
 		s, err := e.PassSnapshot(t.Context(), repo, time.Now())
@@ -121,16 +122,16 @@ func TestQueueCapRequiresTheWindowCheck(t *testing.T) {
 		{name: "no required checks at the boundary", queued: []int{1, 2, 3}, kind: mergewindow.Free},
 		{name: "an unrelated required check", required: []string{"ci-ok"}, queued: []int{1, 2, 3}, kind: mergewindow.Free},
 		{name: "similar names are not the window check", required: []string{"Merge-window", "merge-window-extra"}, queued: []int{1, 2, 3}, kind: mergewindow.Free},
-		{name: "the exact check among other requirements holds the fourth PR", required: []string{"ci-ok", mergewindow.CheckRunName, "pr-title"}, queued: []int{1, 2, 3}, cap: 3, kind: mergewindow.WaitsForCap},
+		{name: "the exact check among other requirements holds the fourth PR", required: []string{"ci-ok", checknames.MergeWindowCheck, "pr-title"}, queued: []int{1, 2, 3}, cap: 3, kind: mergewindow.WaitsForCap},
 		{name: "removing the requirement clears the previous cap", required: []string{"ci-ok"}, queued: []int{1, 2, 3}, kind: mergewindow.Free},
-		{name: "requiring it again restores the cap", required: []string{"ci-ok", mergewindow.CheckRunName}, queued: []int{1, 2, 3}, cap: 3, kind: mergewindow.WaitsForCap},
+		{name: "requiring it again restores the cap", required: []string{"ci-ok", checknames.MergeWindowCheck}, queued: []int{1, 2, 3}, cap: 3, kind: mergewindow.WaitsForCap},
 		{name: "without the check an over-cap queue frees every ready PR", queued: []int{1, 2, 3, 6}, kind: mergewindow.Free},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s.RequiredChecks, s.Queue = row.required, inQueue(row.queued...)
 			s.PullRequests = queuedPulls(row.queued...)
 			for _, n := range []int{4, 5} {
-				s.PullRequests = append(s.PullRequests, pull(n, issueRank(1, "ACME", "M"), func(p *mergewindow.PullRequest) {
+				s.PullRequests = append(s.PullRequests, pull(n, issueAt("ACME", 40), func(p *mergewindow.PullRequest) {
 					p.PassedChecks = []string{"ci-ok", "pr-title", "Merge-window", "merge-window-extra"}
 				}))
 			}
@@ -155,7 +156,7 @@ func TestQueueCapRequiresTheWindowCheck(t *testing.T) {
 func TestQueueCapWithoutRequiredCheckKeepsOtherHolds(t *testing.T) {
 	t.Parallel()
 	s := window(append(queuedPulls(1, 2, 3, 4),
-		pull(50, issueRank(1, "ACME", "M")), pull(51, issueRank(0, "ACME", "M")),
+		pull(50, issueAt("ACME", 50)), pull(51, issueAt("ACME", 41)),
 		pull(52, noIssue, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }))...)
 	s.Queue = inQueue(1, 2, 3, 4)
 	e := &mergewindow.Evaluator{QueueCaps: mergewindow.QueueCaps{s.Repo: 3}, Load: func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -76,17 +77,18 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 // a commit, as a plugin of the release before sends it (its `legion` tool reads the implementer in
 // merging as in its retro and attaches `@-`), is taken too: the fact carries no commit, no phases
 // row and no outbox row records it, and the retro ends with its rating as before. The retro goes on
-// while the merger's failed claim holds the issue from merging, and its report is taken there in the
-// same way, with no commit, or with the commit and the implement handoff record a plugin of the
-// release before attaches there (it reads the implementer held from merging as in implementing),
-// neither of which is recorded. The retro goes on, too, once the pull request's merge, applied
-// through the workflow, stands the issue in verifying to wait for its close, and its report is
-// taken there in the same way, with no commit, or with the commit a plugin of the release before
-// attaches there (it reads the implementer in verifying as in its retro, as in merging), which is
-// recorded nowhere, and the issue stays in verifying. Each case is an issue of its own. The report
-// of a retro after a close, whose issue is done, is still refused RETRO_COMMIT_UNEXPECTED for a
-// commit, with nothing applied and the retro left open.
+// while the issue is held from merging (heldByFailure), and its report is taken there in the
+// same way, with no commit. A report that carries a handoff report, as a plugin of the release
+// before attaches there (it reads the implementer held from merging as in implementing), is refused
+// HANDOFF_REPORT_UNEXPECTED, since no retro ends with a handoff, with nothing applied. The retro
+// goes on, too, once the pull request's merge, applied through the workflow, stands the issue in
+// verifying to wait for its close, and its report is taken there in the same way, with no commit,
+// or with the commit a plugin of the release before attaches there (it reads the implementer in
+// verifying as in its retro, as in merging), which is recorded nowhere, and the issue stays in
+// verifying. Each case is an issue of its own. The report of a retro after a close, whose issue is
+// done, is taken with a commit too, and with no rating (TestARetroReportWithNoRatingIsTaken).
 func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	const handoffID = "00000000-0000-0000-0000-000000000001"
 	for _, tc := range []struct {
@@ -98,8 +100,8 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	}{
 		{name: "the rating and no commit"},
 		{name: "the rating and the commit a plugin of the release before sends", commit: headSHA},
-		{name: "held from merging after the merger's claim failed: the rating and no commit", held: true},
-		{name: "held from merging after the merger's claim failed: the rating, the commit and the handoff record a plugin of the release before sends",
+		{name: "held from merging as an earlier release held a failed merger: the rating and no commit", held: true},
+		{name: "held from merging as an earlier release held a failed merger: the rating, the commit and a report, refused",
 			held: true, commit: headSHA, handoff: true},
 		{name: "in verifying after its merge: the rating and no commit", merged: true},
 		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: headSHA},
@@ -109,13 +111,10 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			implementer, run := newRetroBesideMergeClaim(t, h)
 			stands := phase.Merging
 			if tc.held {
-				applyEntryFact(t, h, engine, "merger-failed", intake.ClaimFailed{Issue: key, Role: claim.RoleMerger, Reason: "the merger's process died"})
-				issue := readIssue(t, h, key)
-				if issue == nil {
-					t.Fatalf("the record holds no issue %s after its merger's claim failed", key)
-				}
-				if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
-					t.Fatalf("%s after its merger's claim failed stands in %s with hold %+v, want held from merging", key, issue.Phase, issue.Hold)
+				// Seed a failure hold: a merger's failed claim does not create one.
+				heldByFailure(t, h, key, phase.Merging)
+				if issue := readIssue(t, h, key); issue == nil || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
+					t.Fatalf("%s after the seeded hold stands %+v, want held from merging", key, issue)
 				}
 				stands = phase.Held
 			}
@@ -133,12 +132,19 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			req := retroReportBy(implementer.grant(t))
 			req.Commit = tc.commit
 			if tc.handoff {
-				req.HandoffID, req.HandoffVersion = handoffID, 1
+				req.Report = handoffID
+				refused(t, h.complete(req), http.StatusBadRequest, "HANDOFF_REPORT_UNEXPECTED")
+				if got := facts.recorded(); len(got) != 0 {
+					t.Fatalf("facts = %#v, want none: the refused report applies nothing", got)
+				}
+				if retro := runRetroRow(t, h, key, run); retro.EndedAt != nil {
+					t.Fatalf("the record of %s run %d after the refused report = %+v, want the retro still open", key, run, retro)
+				}
+				return
 			}
 			completion(t, h.complete(req))
-			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,
-				PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
-			if got := facts.recorded(); len(got) != 1 || got[0] != want {
+			want := ratedReport(key, implementer.token, run)
+			if got := facts.recorded(); !oneRetroReport(got, want) {
 				t.Fatalf("facts = %#v, want the one report %#v", got, want)
 			}
 			if retro := runRetroRow(t, h, key, run); retro.EndedAt == nil || retro.Outcome != record.RetroOutcomePassed || retro.EndedBy != record.RetroEndReport {
@@ -151,57 +157,52 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			if row := phaseRowOf(t, h, key, claim.RoleImplementer); row != nil && (row.Completed() || row.HandoffCommit != "" || row.HandoffRecord != "") {
 				t.Fatalf("the implementer's row after the report = %+v, want no completion, no commit and no handoff record: the report moves nothing", *row)
 			}
-			carried := []string{tc.commit}
-			if tc.handoff {
-				carried = append(carried, handoffID)
-			}
-			for _, value := range carried {
-				if value == "" {
-					continue
-				}
+			if tc.commit != "" {
 				var recorded int
 				if err := h.store.Pool().QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and position($2 in payload::text) > 0",
-					key, value).Scan(&recorded); err != nil {
+					key, tc.commit).Scan(&recorded); err != nil {
 					t.Fatalf("read the outbox of %s: %v", key, err)
 				}
 				if recorded != 0 {
-					t.Fatalf("%d outbox rows of %s carry the report's %s, want none: it is recorded nowhere", recorded, key, value)
+					t.Fatalf("%d outbox rows of %s carry the report's commit %s, want none: it is recorded nowhere", recorded, key, tc.commit)
 				}
 			}
 		})
 	}
 
-	t.Run("a commit in the report of a retro after a close", func(t *testing.T) {
-		h, _, facts := newEntryHarness(t)
-		implementer, run := newRetroAfterCloseClaim(t, h)
-
-		req := retroReportBy(implementer.grant(t))
-		req.Commit = headSHA
-		if message := refused(t, h.complete(req), http.StatusBadRequest, "RETRO_COMMIT_UNEXPECTED"); !strings.Contains(message, "commit") {
-			t.Fatalf("the RETRO_COMMIT_UNEXPECTED refusal is %q, want it to name the commit", message)
-		}
-		if got := facts.recorded(); len(got) != 0 {
-			t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
-		}
-		if retro := runRetroRow(t, h, key, run); !retro.Open() {
-			t.Fatalf("the record of %s run %d after the refusal = %+v, want the retro after the close still open", key, run, retro)
-		}
-	})
-
 	t.Run("a retro beside the merge stopped by the merger's return", func(t *testing.T) {
 		h, _, facts := newEntryHarness(t)
 		implementer, run := newRetroBesideMergeClaim(t, h)
+		// The retro's own step run, of task a at the retro place, which the merger's return ended,
+		// is the run whose task the refusal's log line names (record.RetroTaskOf).
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
+			records := record.NewStore()
+			retroRun, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, run, "a"), record.TaskPlace{Kind: record.PlaceRetro},
+				record.RunStart{Claim: implementer.token, StartedAt: retroStepStartedAt, Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(implementer.token),
+						Generation: run, StartedAt: &retroStepStartedAt}
+				}})
+			if err != nil {
+				return err
+			}
+			if _, _, err := records.EndRun(ctx, tx, retroRun.Ref, ""); err != nil {
+				return err
+			}
+			_, _, err = records.EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
 				record.RetroOutcomeStopped, record.RetroEndReturn)
 			return err
 		}); err != nil {
-			t.Fatalf("end the retro beside the merge by the merger's return: %v", err)
+			t.Fatalf("end the retro beside the merge and its run by the merger's return: %v", err)
 		}
 
 		message := refused(t, h.complete(retroReportBy(implementer.grant(t))), http.StatusConflict, "RETRO_NOT_OPEN")
 		if !strings.Contains(message, "stopped when the merger sent the work back") {
 			t.Fatalf("the RETRO_NOT_OPEN refusal is %q, want it to name the merger's return stop", message)
+		}
+		if lines := h.serverLog.lines("api: a report of a retro that is not open is refused", "issue="+key, "task=a",
+			fmt.Sprintf("run=%d", run), "ended_by=return"); len(lines) != 1 {
+			t.Fatalf("the log lines of the refused late report = %q, want one naming %s, task a, run %d and its end by the return:\n%s",
+				lines, key, run, h.serverLog.String())
 		}
 		if got := facts.recorded(); len(got) != 0 {
 			t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
@@ -210,4 +211,61 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			t.Fatalf("the record of %s run %d after the refusal = %+v, want it unchanged", key, run, retro)
 		}
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	h, _, facts := newEntryHarness(t)
+	implementer, run := newRetroBesideMergeClaim(t, h)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		start := func(generation uint64) (record.Run, error) {
+			return records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, generation, "a"), record.TaskPlace{Kind: record.PlaceRetro},
+				record.RunStart{Claim: implementer.token, StartedAt: retroStepStartedAt, Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(implementer.token),
+						Generation: ref.Generation(), StartedAt: &retroStepStartedAt}
+				}})
+		}
+		old, err := start(run)
+		if err != nil {
+			return err
+		}
+		if _, _, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
+			return err
+		}
+		if _, _, err := records.EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
+			record.RetroOutcomeStopped, record.RetroEndReturn); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, run, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			return err
+		}
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
+			return err
+		}
+		if err := records.CarryPlan(ctx, tx, key, run, run+1, true); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, run+1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+			return err
+		}
+		_, err = start(run + 1)
+		return err
+	}); err != nil {
+		t.Fatalf("end the old retro and start the next generation at the same place: %v", err)
+	}
+	refused(t, h.complete(retroReportBy(implementer.grant(t))), http.StatusConflict, "RETRO_NOT_OPEN")
+	if lines := h.serverLog.lines("api: a report of a retro that is not open is refused", "issue="+key, "task=a",
+		fmt.Sprintf("run=%d", run), "ended_by=return"); len(lines) != 1 {
+		t.Fatalf("the log lines of the refused old report = %q, want one naming %s, task a and run %d:\n%s", lines, key, run, h.serverLog.String())
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none after the refusal", got)
+	}
 }

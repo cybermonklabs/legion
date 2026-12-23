@@ -19,11 +19,6 @@ const lostEditDocument = "Alpha paragraph.\n\nBravo paragraph.\n"
 
 var lostEditAgent = model.Actor{Kind: "session", ID: "agent"}
 
-// editInFlight is one agent edit held open between the operations and the version render, the
-// window a browser's concurrent change merges into (LEGION-269's first window). The browser write
-// is driven explicitly rather than raced: the version's capture checks the transaction's fork
-// against everything the room committed since the fork's read, so a write made at any point before
-// that lands in the same check.
 type editInFlight struct {
 	service    *Service
 	artifactID string
@@ -51,8 +46,6 @@ func startEditInFlight(t *testing.T, service *Service, artifactID string, ops ..
 	return &editInFlight{service: service, artifactID: artifactID, ctx: joined, tx: tx, ledger: ledger}
 }
 
-// browserWrites applies edit to the room exactly as a connected browser's update does, while the
-// agent's transaction is open.
 func (e *editInFlight) browserWrites(t *testing.T, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	if err := browserStyleWrite(e.service, e.artifactID, edit, make(chan struct{})); err != nil {
@@ -60,13 +53,16 @@ func (e *editInFlight) browserWrites(t *testing.T, edit func(*pmdoc.Node) *pmdoc
 	}
 }
 
-// lostEditService is a document a browser has open: its room is loaded, which is where a
-// browser's edits land while an agent's write is in flight.
 func lostEditService(t *testing.T) (*Service, string) {
+	t.Helper()
+	return lostEditServiceWith(t, lostEditDocument)
+}
+
+func lostEditServiceWith(t *testing.T, markdown string) (*Service, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, lostEditDocument)
+	seedServiceText(t, service, artifactID, markdown)
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
 	}
@@ -83,8 +79,6 @@ func blockOwnText(node *pmdoc.Node) string {
 	return own
 }
 
-// withoutTopLevelBlock removes the top-level block whose own text is text, which is what a
-// browser's paragraph deletion writes.
 func withoutTopLevelBlock(text string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		out := &pmdoc.Node{Type: tree.Type, Attrs: tree.Attrs}
@@ -98,8 +92,6 @@ func withoutTopLevelBlock(text string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// movingTopLevelBlockLast relocates the top-level block whose own text is text to the document's
-// end, which pmdoc.Update writes as an in-place rewrite of the elements it passes.
 func movingTopLevelBlockLast(text string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		out := &pmdoc.Node{Type: tree.Type, Attrs: tree.Attrs}
@@ -118,8 +110,6 @@ func movingTopLevelBlockLast(text string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// rewritingTopLevelBlock replaces the own text of the top-level block whose text is text, which is
-// what a keystroke in that paragraph writes.
 func rewritingTopLevelBlock(text, want string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		out := &pmdoc.Node{Type: tree.Type, Attrs: tree.Attrs}
@@ -143,6 +133,7 @@ func rewritingTopLevelBlock(text, want string) func(*pmdoc.Node) *pmdoc.Node {
 // refused rather than reported applied: the merge annihilates the change, the version would record
 // the browser's document while naming the agent as its author, and the agent would move on
 // believing its edit landed (LEGION-269).
+// If this test fails because it is brittle, delete it.
 func TestAnEditIsRefusedWhenAConcurrentChangeRemovesItsTextBeforeTheVersion(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -177,8 +168,6 @@ func TestAnEditIsRefusedWhenAConcurrentChangeRemovesItsTextBeforeTheVersion(t *t
 				t.Fatalf("refusal = %q, want it to name operation 0", lost.Error())
 			}
 
-			// The refused transaction leaves nothing: no version, and the document the browser
-			// wrote stands.
 			edit.ledger.Discard()
 			if err := edit.tx.Rollback(context.Background()); err != nil {
 				t.Fatalf("roll back the refused edit: %v", err)
@@ -337,8 +326,12 @@ func TestAnUncontendedEditPublishesAnEmptyLossVerdict(t *testing.T) {
 }
 
 // Accepting a suggestion writes the document the same way an edit does and loses its text the
-// same way. It has no operation index, so its refusal names the suggestion, and a loss in the
-// second window reports on the accept rather than on an operation.
+// same way. It has no operation index, so its refusal names the suggestion, as an accept and not a
+// reject, and a loss in the second window reports on the accept rather than on an operation.
+//
+// Control: the accept's write recorded as a reject's (applySuggestion passing rejected true to
+// recordInsertedText) fails the first row at its "want the accept named" assertion.
+// If this test fails because it is brittle, delete it.
 func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -390,6 +383,9 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 				if len(lost.Ops) != 0 {
 					t.Fatalf("refusal names operations %v, want none: an accept has no operation index", lost.Ops)
 				}
+				if lost.Rejected || !strings.Contains(lost.Error(), "the accepted suggestion's text") {
+					t.Fatalf("refusal says %q (rejected %t), want the accept named and no reject", lost.Error(), lost.Rejected)
+				}
 				return
 			}
 			if _, err := service.NamedVersion(joined, artifactID, "Accepted suggestion", human); err != nil {
@@ -403,6 +399,76 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 			lost, known := ledger.LostOps(artifactID)
 			if !known || len(lost) == 0 {
 				t.Fatalf("published verdict = %v (known %t), want the accept reported lost", lost, known)
+			}
+		})
+	}
+}
+
+// A reject that joins the blocks an insert split writes text again: its update keeps the left
+// block's element and writes the right block's text into it under the write's client ID. A browser
+// that deletes that block before the reject's version is rendered takes text the reject wrote, so
+// the capture is refused, and the refusal names the suggestion as rejected. A browser that deletes
+// the block the join dropped takes nothing the reject wrote, and the version is taken.
+//
+// Control: the reject's write recorded as an accept's (applySuggestion passing rejected false to
+// recordInsertedText) still refuses the first case, but its refusal says rejected false and names
+// the accepted suggestion's text, and the row fails at its "want the reject of" assertion.
+// If this test fails because it is brittle, delete it.
+func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		deletes string
+		refused bool
+	}{
+		{name: "the block that holds the moved text", deletes: "HelloQQ", refused: true},
+		{name: "the block the join dropped", deletes: "ZZ world."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := lostEditServiceWith(t, "Intro paragraph.\n\nHelloQQ\n\nZZ world.\n")
+			for _, run := range []string{"QQ", "ZZ"} {
+				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, testInsertMarkAttrs("ins", "user:bob"))
+			}
+			browser := model.Actor{Kind: "user", ID: "alice"}
+			service.addConnection(artifactID, service.nextConnection.Add(1), browser)
+
+			ctx := context.Background()
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the reject's transaction: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+			if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
+				t.Fatalf("lock document owner: %v", err)
+			}
+			joined, ledger := service.Join(ctx, tx)
+			testcleanup.Add(t, ledger.Discard)
+			if err := service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent); err != nil {
+				t.Fatalf("reject the suggestion: %v", err)
+			}
+			if text, err := service.Text(joined, artifactID); err != nil || text != "Intro paragraph.\n\nHello world.\n" {
+				t.Fatalf("the reject's document = %q, %v; want the two paragraphs joined again", text, err)
+			}
+			if err := browserStyleWrite(service, artifactID, withoutTopLevelBlock(test.deletes), make(chan struct{})); err != nil {
+				t.Fatalf("browser write: %v", err)
+			}
+
+			_, err = service.SnapshotVersion(joined, artifactID, lostEditAgent)
+			if !test.refused {
+				if err != nil {
+					t.Fatalf("snapshot after the browser deleted %q = %v, want the reject's version taken: that block holds nothing the reject wrote", test.deletes, err)
+				}
+				return
+			}
+			var lost *ErrEditLost
+			if !errors.As(err, &lost) {
+				t.Fatalf("snapshot after the browser deleted %q = %v, want the reject refused as lost: that block holds the text the reject wrote again", test.deletes, err)
+			}
+			if !lost.Rejected || lost.Suggestion != "ins" {
+				t.Fatalf("refusal names suggestion %q (rejected %t), want the reject of %q", lost.Suggestion, lost.Rejected, "ins")
+			}
+			if message := lost.Error(); !strings.Contains(message, "rejecting the suggestion") || strings.Contains(message, "accepted") {
+				t.Fatalf("refusal says %q, want it to name the reject and no accept", message)
 			}
 		})
 	}
@@ -444,9 +510,6 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	edit := startEditInFlight(t, service, artifactID, model.EditOp{
 		Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
 	})
-	// A mark whose author carries more text than a document's anchor marks may hold: the growth
-	// weigh refuses it once it has moved the fork, so the operation abandons the fork and leaves
-	// the transaction the update its first edit appended.
 	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
 	if _, err := service.MarkQuote(edit.ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c-heavy", By: heavy}, "Bravo", nil); !errors.Is(err, ErrDocumentTooLarge) {
 		t.Fatalf("the heavy mark answered %v, want the growth refusal that abandons the fork", err)
@@ -463,7 +526,6 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	if write.fork == nil || write.fork.ClientID() != write.clientID {
 		t.Fatal("the write does not name the client ID its rebuilt fork authors items under")
 	}
-	// The browser removes, in the room, the paragraph the edit after the rebuild rewrote.
 	edit.browserWrites(t, withoutTopLevelBlock("Bravo paragraph."))
 
 	_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
@@ -509,7 +571,6 @@ func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n\nCharlie paragraph.\n")
-			// The browser has the document open, so its room is loaded.
 			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 				t.Fatalf("load the document's room: %v", err)
 			}
@@ -525,8 +586,6 @@ func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 				t.Fatalf("refusal names no operation: %v", lost)
 			}
 
-			// Nothing of the refused batch survives, and the paragraph the rewrite would have
-			// taken is still in the document.
 			edit.ledger.Discard()
 			if err := edit.tx.Rollback(context.Background()); err != nil {
 				t.Fatalf("roll back: %v", err)

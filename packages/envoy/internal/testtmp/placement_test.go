@@ -15,31 +15,12 @@ import (
 	"testing"
 )
 
-// exceptions are the paths under the module root this check leaves unread, with the reason each
-// places a temporary directory itself on purpose. The test logs every one it skips, so a run says
-// what it did not read and nothing is left out quietly.
 var exceptions = map[string]string{
-	"internal/testtmp": "this package, where both shapes belong: Dir reads os.TempDir and makes the directory " +
-		"itself, naming /tmp when it falls back, so that no other test has to",
+	"internal/testtmp": "this package, where both shapes belong: Place reads os.TempDir and makes the directory " +
+		"itself, naming /tmp when it falls back, and Dir calls it, so that no other test has to; its own tests make " +
+		"their bases under /tmp",
 }
 
-// Every test of this module that wants a temporary directory of its own takes it from this
-// package, so that one place measures a socket path against what the system holds and one place
-// knows where to fall back to (docs/testing.md, "Unix sockets in Go tests"). The check reads the
-// module's test files and fails on the two shapes the copied helpers were written in: an
-// os.MkdirTemp whose first argument is a string literal naming a directory, which writes there
-// wherever the test runs and whatever TMPDIR says, and an os.TempDir, which reads TMPDIR without
-// measuring anything. os.MkdirTemp("", …) is not one of them: the empty first argument is the
-// placement this package asks for, and the once-per-binary directories a TestMain owns and the
-// fixtures rooted at t.TempDir() use it. The walk takes in infra, a module of its own under this
-// root, whose tests reach this package through the replace directive in its go.mod.
-//
-// It reads the source as the parser does rather than as text, so a comment that spells
-// os.TempDir() in English is prose rather than an offence.
-//
-// packages/daemon/internal/testtmp keeps the same test, with its own module's exceptions, one of
-// which is the long directory internal/shim/socketpath_test.go builds on purpose. Change one and
-// change the other.
 func TestNoTestFilePlacesATemporaryDirectoryOfItsOwn(t *testing.T) {
 	offences := placements(t, "../..")
 	if len(offences) == 0 {
@@ -48,13 +29,10 @@ func TestNoTestFilePlacesATemporaryDirectoryOfItsOwn(t *testing.T) {
 	t.Fatalf("call sites that place a temporary directory of their own (%d):\n\t%s\n"+
 		"take the directory from testtmp.Dir(t, longest), or the socket path from testtmp.Socket(t, name): it measures "+
 		"the path against the %d bytes a unix socket path holds and falls back to %s for that length alone, saying so "+
-		"(docs/testing.md, \"Unix sockets in Go tests\")",
+		"(docs/testing/unix-sockets-in-go-tests.md, \"Unix sockets in Go tests\")",
 		len(offences), strings.Join(offences, "\n\t"), maxSocketPath(runtime.GOOS), fallbackBase)
 }
 
-// placements names, as file:line and the call, every place in the module's test files that puts a
-// temporary directory somewhere of its own. Paths are written from the module root, where this
-// package's own directory is two levels up.
 func placements(t *testing.T, root string) []string {
 	t.Helper()
 	var offences []string
@@ -100,14 +78,6 @@ func placements(t *testing.T, root string) []string {
 	return offences
 }
 
-// placementsInFile reads one test file, named relative from the module root in what it answers.
-// A file whose bytes hold neither TempDir nor MkdirTemp is not parsed: an offence is reported
-// from a selector whose Sel.Name is one of those two, copied from these same bytes, so such a
-// file can hold none. Most of the module's test files hold neither and go unparsed, where
-// parsing every one of them builds tens of megabytes of syntax tree on every run.
-//
-// One difference comes with the filter: a test file that does not parse fails this check only
-// when it mentions one of the two names. The Go build is what reads the rest.
 func placementsInFile(t *testing.T, path, relative string) []string {
 	t.Helper()
 	source, err := os.ReadFile(path)

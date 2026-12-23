@@ -1,20 +1,22 @@
+-- replaces: 0137_request_keys.up.sql sha256:a50e844ef0ba7898d1f2e29d356deaac4b83deccba07c64eda51404e0afba12f
+--
 -- INFRA-258: one row per write a caller named with an Idempotency-Key header, which every POST and
--- PATCH route takes (api/request_keys.go). The dashboard and the agents' client mint one key per
+-- PATCH route took (api/request_keys.go). The dashboard and the agents' client mint one key per
 -- intent and retry under it after a failed fetch, a timeout, a 5xx or a 429, none of which says
 -- whether the first attempt ran; this row is what makes that retry safe. A repeat of the key with
 -- the same request is answered the first request's stored status and body and runs nothing again;
 -- the key with another request is refused 422 KEY_REUSED; a repeat while the first still runs is
 -- 409 KEY_IN_FLIGHT. It replaces the two hand-written key tables: broadcast_idempotency_keys
--- (migration 0055), which this release neither reads nor writes and a later release drops, and the
--- single-session send's table, which this branch added and never shipped.
+-- (migration 0055), the broadcast's own key table before it, which from this release on nothing
+-- reads or writes, kept through this release so a deploy of it could roll back and dropped in a
+-- later release by 0141_drop_broadcast_idempotency_keys; and the single-session send's table,
+-- which this branch added and never shipped.
 --
--- login is whom the key belongs to: a person's canonical login (model.CanonicalLogin), whether they
--- write from the dashboard or through an agent's personal token, a service token's subject behind
--- `service:`, or `agent-token` for the shared agent token. request_digest is a SHA-256 of the method,
--- the route pattern, its path values, the query, the media type and the body (a multipart body with
--- its boundary set aside, which a client mints afresh for every attempt), so a key reused for
--- another request is told from a repeat. method and path are the first request's, which a 422
--- names.
+-- login is whom the key belongs to, as requestKeyLogin (api/request_keys.go) names a caller.
+-- request_digest is a SHA-256 of the fields writeRequestFields (api/request_keys.go) writes and
+-- then the body (a multipart body with its boundary set aside, which a client mints afresh for
+-- every attempt), so a key reused for another request is told from a repeat. method and path are
+-- the first request's, which a 422 names.
 --
 -- A row is in flight while status is null. attempt and leased_at are its lease: the attempt that
 -- holds the key, and when it took it. A repeat past the lease (IdempotencyLease, a minute) presumes
@@ -27,9 +29,9 @@
 -- refused. A null leased_at is a lease released at once (a 5xx after the request committed). status,
 -- headers and response are the stored answer: the headers its handler set (a Content-Type among
 -- them) and its body, response null with a status set being an answer larger than Dispatch keeps
--- (1 MiB), replayed as ANSWER_NOT_KEPT. A 5xx, 401, 408 and 429 are never stored. The checks hold
--- the row to those states: an answered row holds no lease, and nothing of an answer is stored
--- without its status.
+-- (keyedAnswerKept), replayed as ANSWER_NOT_KEPT. At this release a 5xx, 401, 408 and 429 were
+-- never stored. The checks hold the row to those states: an answered row holds no lease, and
+-- nothing of an answer is stored without its status.
 --
 -- recovery is the recovery point a write that also delivers to sessions commits with its own rows,
 -- in the same transaction (Brandur Leach's "Implementing Stripe-like Idempotency Keys in
@@ -38,18 +40,31 @@
 -- owed resumed, then what it made read again - however its first request ended, so a send is never
 -- made twice and never left unmade when the process died between its commit and this row's answer.
 --
--- created_at bounds a key's life: the suggestion-outcome sweep's pass deletes every row older than
--- IdempotencyKeyTTL (24 hours), on the created_at index, and a repeat that finds an older row not
--- yet swept treats the key as unused.
+-- At this release created_at bounded a key's life: the suggestion-outcome sweep's pass deleted
+-- every row older than IdempotencyKeyTTL (24 hours), on the created_at index, and a repeat that
+-- found an older row not yet swept treated the key as unused.
 --
 -- request_keys_owed_sends holds the keys of the sends still in flight - a recovery point naming a
 -- message, and no answer yet - which the delivery sweep reads once a minute for a send whose
 -- process died before its first delivery attempt (api/delivery_sweep.go, owedKeyedSend). Without
 -- it that read would scan every key of the last day.
 --
--- A new table: nothing existing is read, locked or rewritten here, and the release before this one
--- neither reads nor writes it, which is what a rolling update requires of a migration
--- (cmd/dispatch/README.md, "Database migrations").
+-- A new table: nothing existing is read, locked or rewritten here, and the release before this
+-- one neither reads nor writes it, which is what a rolling update requires of a migration
+-- (`internal/dispatch/store/README.md`).
+--
+-- `request_keys_created_at` is the sweep's `created_at` index. The partial
+-- `request_keys_owed_sends` index also keys `created_at`.
+-- replaces: 0137_request_keys.up.sql sha256:f045836a12bbdefb4188ea2e2ade0d173fda60e4f0445a893bbc19ed4d055ad0
+-- replaces: 0137_request_keys.up.sql sha256:5195c7defd6a5a8fc5bbf293699381038bdecead9ecc2c5dcbe4d00d8c9d3319
+-- replaces: 0137_request_keys.up.sql sha256:3b22f31fd08eebcacb9cfac56bac2f6c39658e6d248f7afbb4d6668822abb1bf
+-- replaces: 0137_request_keys.up.sql sha256:e3f2de4fd26bc475abf418e40371508b926247c934c179f0218f2b30ba4ab998
+-- replaces: 0137_request_keys.up.sql sha256:98a0c7f66d3c426d0ebb04a37e53c1b7137ac59bf0d8a5ad03fc5e325bc784b0
+--
+-- It follows `0129_document_edit_notices`, `0130_comments_written_version`,
+-- `0131_asks_written_version`, `0132_component_facts`, `0133_comments_written_version_backfill`,
+-- `0134_asks_written_version_backfill`, `0135_server_processes` and `0136_dashboard_assets`, which
+-- already use the preceding migration numbers.
 create table request_keys (
   login text not null,
   idempotency_key text not null,

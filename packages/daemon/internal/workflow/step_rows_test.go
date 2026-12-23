@@ -37,8 +37,8 @@ func rolesRows(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) ma
 }
 
 // A role's row of no step, the row a new generation cleared, is the row its first step's entry
-// stands on (record.Store.MovePhaseToStep): the role keeps one row, which carries the record it last
-// named across the generation, and no row of no step stands beside the step's. The entry is raised
+// stands on (record.Store.MovePhaseToStep): the role keeps one row, which carries its counts
+// across the generation, and no row of no step stands beside the step's. The entry is raised
 // on the run of that step, one above the entry the role's run of the generation before raised,
 // which the clear keeps (record.Store.ClearGeneration). The root stands at generation 2, so the
 // generation before is 1, the first an admission mints.
@@ -47,15 +47,15 @@ func TestARowOfNoStepBecomesTheRowOfTheRolesStep(t *testing.T) {
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRootAt(t, pool, "LEGION-208", phase.Admitted, 2)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, LastHandoff: "implement-of-the-generation-before"})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Pass: 2})
 	seedDefaultPlan(t, pool, root.Key, root.Generation-1)
 	seedRunAt(t, pool, root.Key, root.Generation-1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 2},
 		wakeTokenOf(t, root.Key, claim.RoleImplementer), record.RunEntry{Entry: 4}, stepClock, false)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
-	if row, ok := rows[rowStep{"a", 1}]; len(rows) != 1 || !ok || row.LastHandoff != "implement-of-the-generation-before" {
-		t.Fatalf("the implementer's rows = %+v, want one, at step 1 of task a, keeping the record it last named", rows)
+	if row, ok := rows[rowStep{"a", 1}]; len(rows) != 1 || !ok || row.Pass != 2 {
+		t.Fatalf("the implementer's rows = %+v, want one, at step 1 of task a, keeping its counts", rows)
 	}
 	if raised := entryOf(t, pool, root.Key, claim.RoleImplementer); runStep(raised) != (rowStep{"a", 1}) || raised.Entry.Entry != 5 {
 		t.Fatalf("the implementer's entry stands on the run %+v, want the run of step 1 of task a, raised to entry 5", raised)
@@ -610,51 +610,4 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 			}
 		}
 	})
-}
-
-// The clear of a role's handoff leaves its stored row with no report (clearHandoff): the
-// implementer's row of its step, read while the reviewer's step runs, has no report afterward;
-// another clear leaves it unchanged; and the architect, whose row it reads not, has none.
-func TestTheClearOfAHandoffLeavesItsStoredRowUnreported(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := textEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
-	if reported := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]; !reported.Completed() {
-		t.Fatalf("the implementer's row of step 1 before the clear = %+v, want its report: the clear would prove nothing", reported)
-	}
-	for _, tc := range []struct {
-		name string
-		role claim.Role
-		want func() record.PhaseRow
-	}{
-		{"the implementer's reported step", claim.RoleImplementer, func() record.PhaseRow {
-			return rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]
-		}},
-		{"the implementer's step again, with nothing left to clear", claim.RoleImplementer, func() record.PhaseRow {
-			return rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]
-		}},
-		{"the architect", claim.RoleArchitect, func() record.PhaseRow { return record.PhaseRow{} }},
-	} {
-		var left record.PhaseRow
-		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			s, err := engine.standingScope(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			if err := engine.clearHandoff(ctx, tx, s.issue, s.walk, tc.role); err != nil {
-				return err
-			}
-			if tc.role != claim.RoleArchitect {
-				left, err = engine.phaseRowOn(ctx, tx, s.issue, s.walk, tc.role)
-			}
-			return err
-		})
-		if want := tc.want(); !reflect.DeepEqual(left, want) || left.Completed() {
-			t.Fatalf("%s: the stored row after clearing = %+v, want the row with no report: %+v", tc.name, left, want)
-		}
-	}
 }

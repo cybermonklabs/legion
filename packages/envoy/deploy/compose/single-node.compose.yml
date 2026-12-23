@@ -6,22 +6,21 @@ name: envoy-single-node
 
 services:
   nats:
-    # nats:2.15.4-alpine by digest: the release packages/envoy/go.mod links, which Envoy's own
-    # tests run their embedded server on and the clustered hub runs, and the one an earlier file's
-    # 2.10.29 store was measured to open on (below). The version decides what the
-    # ENVOY_NOTIFICATIONS stream's consumer cap does. From nats-server 2.15 a stream that sets no cap
-    # is capped by the server at its own default of 1000, which is the limit the listener's 24000
-    # replaces; on every older server such a stream has no limit at all, so the listener leaves it
-    # as it is and the cap is set only on a stream the listener creates. What an older server does
-    # refuse is a raise of a cap the stream already holds: every server before v2.12.5 refuses an
-    # update that changes MaxConsumers on a stream that already exists (`nats: stream configuration
-    # update can not change MaxConsumers`), so a start against a stream an earlier listener created
-    # with a cap below 24000 fails there. An operator whose server is older and whose nats-data
-    # volume already holds such a stream upgrades the server first, keeping the volume, and then
-    # starts the listener, which sets the cap: a store written by nats-server 2.10.29 opens on
-    # 2.15.4 with its stream, its messages and its consumers intact. That upgrade is also what turns
-    # a stream carrying no cap from unlimited into one the server caps at 1000, and the listener's
-    # next start raises it to 24000.
+    # nats:2.15.4-alpine by digest: the upstream release of the version packages/envoy/go.mod
+    # requires, and the one an earlier file's 2.10.29 store was measured to open on (below). The
+    # version decides what the ENVOY_NOTIFICATIONS stream's consumer cap does. From nats-server
+    # 2.15 a stream that sets no cap is capped by the server at its own default of 1000, which is
+    # the limit the listener's 24000 replaces; on every older server such a stream has no limit at
+    # all, so the listener leaves it as it is and the cap is set only on a stream the listener
+    # creates. What an older server does refuse is a raise of a cap the stream already holds: every
+    # server before v2.12.5 refuses an update that changes MaxConsumers on a stream that already
+    # exists (`nats: stream configuration update can not change MaxConsumers`), so a start against
+    # a stream an earlier listener created with a cap below 24000 fails there. An operator whose
+    # server is older and whose nats-data volume already holds such a stream upgrades the server
+    # first, keeping the volume, and then starts the listener, which sets the cap: a store written
+    # by nats-server 2.10.29 opens on 2.15.4 with its stream, its messages and its consumers intact.
+    # That upgrade is also what turns a stream carrying no cap from unlimited into one the server
+    # caps at 1000, and the listener's next start raises it to 24000.
     image: mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
     network_mode: host
     # No configuration file: the image's default one opens a cluster port this server has no use
@@ -46,36 +45,31 @@ services:
       - nats-data:/data
 
   # The key-value buckets the listener keeps a copy of, made before it starts, as production makes
-  # them: with `envoy-infra buckets create` and its writer proof. No listener creates one, since a
-  # bucket deleted and created again under a running listener loses every write the deleted one
-  # acknowledged; a listener that finds one missing at its start waits, every route answering 503,
-  # until this command makes it (packages/envoy/infra/README.md, "envoy-infra buckets").
+  # them: with `envoy-infra buckets create`. No listener creates one, since a bucket deleted and
+  # created again under a running listener loses every write the deleted one acknowledged; a
+  # listener that finds one missing at its start waits, every route answering 503, until this
+  # command makes it (packages/envoy/infra/README.md, "envoy-infra buckets").
   #
   # The four buckets are the ones a listener that mounts no GitHub webhook route copies
   # (listenerCopiedBuckets(false) in packages/envoy/cmd/listener/missing_buckets.go), and this
-  # listener mounts none. Leaving out envoy_ci_state, which only that route opens, also keeps
-  # envoy-dispatch's names out of the proof's process list, since only that bucket has it as a
-  # writer.
+  # listener mounts none, so envoy_ci_state, which only that route opens, is left out.
   #
-  # The proof is --this-machine: the command reads every process of this machine and refuses while
-  # one runs under a listener's name (envoy-listener, listener). pid: host is what lets it read the
-  # machine's processes rather than this container's alone. --connz adds the server's own census of
-  # open listener connections. Every `up` runs it again, so an upgrade (`up -d --wait`) runs it
-  # while the listener still serves: with every bucket there it changes nothing, takes no proof and
-  # exits 0. With one missing it refuses while the listener runs, naming its process, and `up`
-  # fails; stop the listener (`docker compose -f single-node.compose.yml stop listener`) and run
-  # `up -d --wait` again, which makes the bucket and starts the listener.
+  # create makes only a bucket that is absent and takes no writer proof, so it needs no listener
+  # stopped. Every `up` runs it again, so an upgrade (`up -d --wait`) runs it while the listener
+  # still serves: with every bucket there at one copy with its own configuration it prints that each
+  # is present, changes nothing and exits 0. A bucket there at other copies or with another
+  # configuration fails it, naming each difference, and `up` with it.
   #
-  # envoy-infra is not in the published envoy image, so this image is built from the checkout
-  # (buckets.Dockerfile), and pull_policy: build rebuilds it from the checkout on every `up`; the
-  # build's layers and Go caches make that quick once the first `up` has built it.
+  # The envoy image carries envoy-infra only from the release that added it, and ENVOY_IMAGE_TAG
+  # may name an older one, so this image is built from the checkout (buckets.Dockerfile), and
+  # pull_policy: build rebuilds it from the checkout on every `up`; the build's layers and Go caches
+  # make that quick once the first `up` has built it.
   buckets:
     build:
       context: ../../../..
       dockerfile: packages/envoy/deploy/compose/buckets.Dockerfile
     pull_policy: build
     network_mode: host
-    pid: host
     restart: "no"
     depends_on:
       nats:
@@ -84,8 +78,6 @@ services:
       - buckets
       - create
       - --nats=nats://127.0.0.1:${NATS_PORT:-4222}
-      - --this-machine
-      - --connz=http://127.0.0.1:${NATS_MONITOR_PORT:-8222}
       - --bucket=envoy_interests
       - --bucket=envoy_roles
       - --bucket=envoy_sessions

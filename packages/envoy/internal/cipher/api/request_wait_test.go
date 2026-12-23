@@ -45,14 +45,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newHoldServer is a test server, every dependency wired as newTestServer wires it, on the
-// clocktest.Fake it answers beside it: the clock the answer recorder reads each request's arrival
-// on and the server counts a held read's wait on (newTestServerOf). The fake stands at the wall
-// clock's present until the row moves it.
+// newHoldServer is a test server, every dependency wired and armed (testwait.BoundArm) as
+// newTestServerOf wires and arms it, but on the clocktest.Fake it answers beside it, unwrapped: the
+// clock the answer recorder reads each request's arrival on, the server counts a held read's wait
+// on and each route's bound runs on. The fake stands at the wall clock's present until the row
+// moves it.
 func newHoldServer(t *testing.T) (*testServer, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(time.Now())
-	return newTestServerOf(t, "", fake, func(*api.Deps) {}), fake
+	return newTestServerOf(t, "", fake, testwait.BoundArm(t), func(*api.Deps) {}), fake
 }
 
 // otherBroker is a second broker process on ts's database, as the broker's second replica is: a
@@ -91,7 +92,11 @@ func (ts *testServer) decideOnThePage(t *testing.T, machine *requests.Machine, r
 	t.Helper()
 	secret := "decides " + t.Name()
 	ts.pageSession(t, testApprover, secret, &store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "sub-" + testApprover})
-	_, err := machine.ApplyPageDecision(context.Background(), recordID, approve, store.BrowserSessionRef{Hash: sha256.Sum256([]byte(secret)), Login: testApprover})
+	_, digest, err := machine.RecordScope(t.Context(), recordID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = machine.ApplyPageDecision(context.Background(), recordID, approve, store.BrowserSessionRef{Hash: sha256.Sum256([]byte(secret)), Login: testApprover}, digest)
 	return err
 }
 
@@ -455,7 +460,7 @@ func (tr *ownerAndStateTracer) unblock() { tr.releaseOnce.Do(func() { close(tr.r
 func TestAHeldReadStepsOnTheDefaultClock(t *testing.T) {
 	t.Parallel()
 	tracer := &ownerAndStateTracer{second: make(chan struct{}, 1), release: make(chan struct{})}
-	ts := newTestServerWith(t, func(d *api.Deps) {
+	ts := newTestServerOf(t, "", nil, nil, func(d *api.Deps) {
 		traced, err := store.Open(testwait.Context(t), d.Machine.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) { c.ConnConfig.Tracer = tracer })
 		if err != nil {
 			t.Fatalf("open a traced store on the test schema: %v", err)
@@ -549,8 +554,9 @@ func requireFailed(t *testing.T, ts *testServer, capture *logtest.Recorder, fail
 // its ten-second wait, before the broker owed its answer, is counted outcome="cancelled" and writes
 // no line. It is counted neither as the failed 503 a store fault is nor with the ERROR line one
 // writes.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitEndedByItsCallerIsNoFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, fake := newHoldServer(t)
@@ -583,8 +589,9 @@ func TestReadRequestWaitEndedByItsCallerIsNoFailure(t *testing.T) {
 // `broker: read request failed` line at ERROR, as the same stall in the proof check is. The pool
 // sets no statement or acquire timeout, so such a read runs until its caller gives up or the
 // request deadline ends it, and counting it cancelled would hide the stall.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitStalledPastItsWaitIsAFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, fake := newHoldServer(t)
@@ -605,8 +612,9 @@ func TestReadRequestWaitStalledPastItsWaitIsAFailure(t *testing.T) {
 // so a caller that leaves while the store stalls it left an answer the broker was already late
 // with: a store failure, logged and counted failed, as it was before ?wait= existed. Only a held
 // read's caller leaves early.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWithNoWaitEndedByItsCallerIsAFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, _ := newHoldServer(t)
@@ -647,8 +655,9 @@ func TestReadRequestWaitCountsFromItsArrival(t *testing.T) {
 // its answer 1.5 s after it arrived; its caller, giving up at 2 s, left a broker already late, so
 // the read is a store failure, logged and counted failed. Counted from after the proof check, the
 // window would run to 2.5 s and count it cancelled.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestOwedTimeCountsFromItsArrival(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, fake := newHoldServer(t)
@@ -672,8 +681,9 @@ func TestReadRequestOwedTimeCountsFromItsArrival(t *testing.T) {
 // enrollment up, leaves inside its wait; its request does not reach the read, and the proof check
 // it ended is a store failure: `broker: verify proof failed` at ERROR, a 503 counted failed for an
 // unauthenticated caller.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitEndedDuringItsProofCheckIsAFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, _ := newHoldServer(t)

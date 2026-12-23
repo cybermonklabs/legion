@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"weak"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -18,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// judgedOrigin selects only page applies and guarded landings for the bounded, checked path.
-// Loads, catch-ups, relays and server writes stay on the unbounded, unjudged path. A
-// landing's drain of the ordinary pending queue runs inside the landing's commit, where the check
-// passes it (ApplyView.Drained), so those trusted bytes are not judged either.
 func (s *Service) judgedOrigin(origin any) bool {
 	if isGuardedLanding(origin) {
 		return true
@@ -35,19 +33,99 @@ func isGuardedLanding(origin any) bool {
 	return landing
 }
 
-// installPageUpdateCheck runs after the room's trusted load. The judged-origin predicate, guarded
-// queue and membership check therefore never see that load.
-func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) {
+func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
 	fragment := doc.GetXmlFragment(fragmentName)
+	holds := heldSizesOf(doc, fragment)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, s.pageCheckJudged))
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged))
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
+	return holds
 }
 
-// onRoomReady restores guarded bytes the load cut out. Persistence is registered by now, so a
-// complete group's landing commit is stored as an ordinary durable update whose append moves the
-// landed bytes out of their guarded rows (landedGuardRewrites).
+type heldSizes struct {
+	mu     sync.Mutex
+	counts map[heldBlock]map[string][]float64
+}
+
+type heldBlock struct{ id, typ string }
+
+func heldSizesOf(doc *crdt.Doc, fragment *crdt.YXmlFragment) *heldSizes {
+	holds := &heldSizes{counts: map[heldBlock]map[string][]float64{}}
+	doc.View(func(view *crdt.ApplyView) {
+		eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+			for name, value := range view.XMLAttributes(element) {
+				count, outside := pmdoc.SetOutsideBound(element.NodeName, name, value)
+				if !outside {
+					continue
+				}
+				block := heldBlock{id: id, typ: element.NodeName}
+				if holds.counts[block] == nil {
+					holds.counts[block] = map[string][]float64{}
+				}
+				if !slices.Contains(holds.counts[block][name], count) {
+					holds.counts[block][name] = append(holds.counts[block][name], count)
+				}
+			}
+		})
+	})
+	return holds
+}
+
+func (h *heldSizes) holds(id, typ, name string, count float64) bool {
+	if h == nil || id == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Contains(h.counts[heldBlock{id: id, typ: typ}][name], count)
+}
+
+func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.counts) == 0 {
+		return
+	}
+	eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+		block := heldBlock{id: id, typ: element.NodeName}
+		names := h.counts[block]
+		for name := range names {
+			value, _ := view.XMLAttribute(element, name)
+			if _, outside := pmdoc.SetOutsideBound(block.typ, name, value); !outside {
+				delete(names, name)
+			}
+		}
+		if len(names) == 0 {
+			delete(h.counts, block)
+		}
+	})
+}
+
+func eachTypedElement(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fn func(*crdt.YXmlElement, string)) {
+	pending := []*crdt.YXmlFragment{fragment}
+	for len(pending) > 0 {
+		parent := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		parent.EachChild(func(_ int, child crdt.XMLNode) bool {
+			element, ok := child.(*crdt.YXmlElement)
+			if !ok {
+				return true
+			}
+			if pmdoc.IsTypedBlock(element.NodeName) {
+				if id := blockIDOf(view, element); id != "" {
+					fn(element, id)
+				}
+			}
+			pending = append(pending, &element.YXmlFragment)
+			return true
+		})
+	}
+}
+
 func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {
@@ -62,22 +140,18 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	}
 }
 
-// refusePageUpdate is the closing answer for an immediate membership refusal. Every other apply
-// error returns unchanged, including decode failures and pending-queue overflow.
 func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) error {
-	// A RefusedItemsError wraps ErrApplyCheck: one in err makes err an apply check's refusal.
 	var refused *crdt.RefusedItemsError
 	if !errors.As(err, &refused) || len(refused.Items) == 0 {
 		return err
 	}
 	pairs := refusedClientClocks(refused.Items)
-	// A slice of uint64 pairs always marshals.
 	payload, _ := json.Marshal(pairs)
 	var connection uint64
 	var actor any
 	if info.Context != nil {
 		if state, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && state != nil {
-			connection, actor = state.id, state.actor
+			connection, actor = state.id, state.caller.Actor
 		}
 	}
 	block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
@@ -100,12 +174,6 @@ func refusedClientClocks(items []crdt.ID) [][2]uint64 {
 	return pairs
 }
 
-// refusalLogFields is the block, type, insertion and rule of client's first item that err's
-// membership refusal (pageUpdateRefusal) names, all empty when err holds no such refusal or it
-// names no item of client. The rule is the item's refusal as its message words it, which names
-// only the schema's elements and bounds, except for a refused attribute value
-// (pmdoc.ErrAttributeValue): that message quotes the value the page wrote, so the rule is its
-// refusal class (RefusalClass) instead.
 func refusalLogFields(err error, client uint64) (block, typ, inserted, rule string) {
 	var cause *pageUpdateRefusal
 	if !errors.As(err, &cause) {
@@ -123,12 +191,6 @@ func refusalLogFields(err error, client uint64) (block, typ, inserted, rule stri
 	return "", "", "", ""
 }
 
-// refuseGuardedLater runs on the landing's goroutine outside the document lock. The durable
-// rewrite is moved off that goroutine and closes no peer: the parked part's page was already
-// answered when its predecessor was absent. If shutdown is closing, a later judged load refuses
-// the still-marked part again. items holds every struct the landing dropped, across both of its
-// attempts. Each client's suffix from its first dropped clock can never integrate again, because a
-// Yjs client's later clocks wait for that one.
 func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) {
 	if !s.admit(&s.refusals) {
 		return
@@ -152,8 +214,6 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 	}()
 }
 
-// pageUpdateRefusal describes the inserted items the membership check refused. It holds no
-// document handles: a guarded refusal is written to the store after the apply has returned.
 type pageUpdateRefusal struct {
 	failures []pageItemRefusal
 }
@@ -178,14 +238,9 @@ func (r *pageUpdateRefusal) Error() string {
 	return out.String()
 }
 
-// insertedMembershipCheck is shared by live page applies and scratch reads of guarded history.
-// It reads only inserted items and their parent chains, never a block's children or the whole
-// document. judged is nil in production; a test records exactly the items the check visits.
-func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
+func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
 	return func(_ any, view *crdt.ApplyView) error {
 		if view.Drained() {
-			// An ordinary drain contains only legacy or already durable, unjudged bytes. Guarded
-			// content lands in a separate transaction, whose view is not a drain.
 			return nil
 		}
 		locations := membershipLocations{view: view, root: fragment, memo: make(map[crdt.SharedType]membershipLocation)}
@@ -209,13 +264,16 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.Inser
 				if judged != nil {
 					judged(item)
 				}
-				// inserted, the description a refusal names, is built only for a refused item.
 				var rule error
 				var inserted string
 				switch node := parent.(type) {
 				case *crdt.YXmlElement:
 					if item.Key != "" {
-						if rule = pmdoc.CheckAttribute(node.NodeName, item.Key, item.Content); rule != nil {
+						rule = pmdoc.CheckAttribute(node.NodeName, item.Key, item.Content)
+						if count, outside := pmdoc.SetOutsideBound(node.NodeName, item.Key, item.Content); rule == nil && outside && !holds.holds(blockIDOf(view, node), node.NodeName, item.Key, count) {
+							rule = pmdoc.SetOutsideBoundRefusal(node.NodeName, item.Key)
+						}
+						if rule != nil {
 							inserted = fmt.Sprintf("attribute %q", item.Key)
 						}
 						break
@@ -225,13 +283,12 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.Inser
 					inserted, rule = checkInsertedChild("", place.depth, item)
 				case *crdt.YXmlText:
 					if item.Key != "" {
-						// The reader ignores keyed entries on a text.
 						continue
 					}
 					switch content := item.Content.(type) {
 					case *crdt.ContentFormat:
 						if content.Val == nil {
-							continue // A null format ends a mark; it inserts no mark.
+							continue
 						}
 						if rule = pmdoc.CheckMark(place.typ, content.Key, content.Val); rule != nil {
 							inserted = fmt.Sprintf("mark %q", content.Key)
@@ -251,11 +308,10 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.Inser
 							inserted = fmt.Sprintf("text embed %T", content.Val)
 						}
 					default:
-						// As readUnsharedText does, ignore non-text content wrappers.
 						continue
 					}
 				default:
-					continue // The fragment's reader does not descend into other shared types.
+					continue
 				}
 				if rule != nil {
 					refusal.failures = append(refusal.failures, pageItemRefusal{
@@ -263,8 +319,6 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.Inser
 					})
 				}
 				if item.Type != nil && item.Key == "" {
-					// Newly inserted types need not be in ChangedTypes. Their own inserted items
-					// belong to this apply too, including a child of a newly inserted typed block.
 					parents = append(parents, item.Type)
 				}
 			}
@@ -280,16 +334,6 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.Inser
 	}
 }
 
-// arrivesDeleted reports whether item is deleted as the apply leaves it: such an item inserts
-// nothing, and the check refuses only what an update inserts, never a deletion. The fork applies
-// the update's delete set before the check runs. The view tells deletion for collected content
-// (crdt.ContentDeleted, always deleted), for a node by its containing item, and for a plain
-// attribute value by the element's live value for that key. It gives none for a raw content
-// child, a content wrapper set as an attribute, or an uncollected item that holds no type under a
-// text, such as a mark's format item or an embed: a text is not a *crdt.YXmlElement, so this
-// function never reads such an item as a plain attribute value. Those items are still judged, and
-// an invalid one is refused (TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState): no Yjs
-// XML type writes the first two, and the editor writes no embed and no invalid mark.
 func arrivesDeleted(view *crdt.ApplyView, parent crdt.SharedType, item crdt.InsertedItem) bool {
 	if _, deleted := item.Content.(*crdt.ContentDeleted); deleted {
 		return true
@@ -301,7 +345,6 @@ func arrivesDeleted(view *crdt.ApplyView, parent crdt.SharedType, item crdt.Inse
 	if !ok || item.Key == "" {
 		return false
 	}
-	// XMLAttribute reads plain values, not content wrappers. A live wrapper must still be judged.
 	if _, wrapped := item.Content.(crdt.Content); wrapped {
 		return false
 	}
@@ -309,11 +352,6 @@ func arrivesDeleted(view *crdt.ApplyView, parent crdt.SharedType, item crdt.Inse
 	return !live || !sameAttributeValue(value, item.Content)
 }
 
-// sameAttributeValue reports whether a and b, two values ygo decoded for one key, are the same
-// value. A NaN is never equal to itself, and ygo decodes one as it was sent, so two NaNs are the
-// same value here; otherwise a live NaN would read as replaced, and the check would skip it. A map
-// or a slice read twice from one item is the same reference, which reflect.DeepEqual takes as
-// equal at once.
 func sameAttributeValue(a, b any) bool {
 	if reflect.DeepEqual(a, b) {
 		return true
@@ -329,8 +367,6 @@ func sameAttributeValue(a, b any) bool {
 	return false
 }
 
-// checkInsertedChild judges item, a child inserted under a node of type parent at depth, and
-// describes it for a refusal; the description is empty when the child is admitted.
 func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (string, error) {
 	var child string
 	switch node := item.Type.(type) {
@@ -370,8 +406,6 @@ type membershipLocations struct {
 	memo map[crdt.SharedType]membershipLocation
 }
 
-// of remembers every type on a parent walk. In particular, a nested deletion is visited once,
-// not once per deleted descendant, even when legacy content is far deeper than the read bound.
 func (m *membershipLocations) of(node crdt.SharedType) membershipLocation {
 	var chain []crdt.SharedType
 	var place membershipLocation
@@ -406,14 +440,25 @@ func (m *membershipLocations) of(node crdt.SharedType) membershipLocation {
 	return place
 }
 
-// restoreGuardedScratch judges only guarded landings. Durable bytes applied before or after it
-// stay unjudged, and an incomplete group stays out of the scratch document's encodes.
+var scratchSizes sync.Map
+
 func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 	if len(guarded) == 0 {
 		return nil
 	}
 	fragment := doc.GetXmlFragment(fragmentName)
+	var holds *heldSizes
+	if listed, ok := scratchSizes.Load(weak.Make(doc)); ok {
+		holds = listed.(*heldSizes)
+	} else {
+		holds = heldSizesOf(doc, fragment)
+		doc.SetCommitNote(func(_ *crdt.Transaction, view *crdt.ApplyView) any {
+			holds.noteCommit(view, fragment)
+			return nil
+		})
+		listResident(&scratchSizes, doc, holds)
+	}
 	doc.SetJudgedOrigins(isGuardedLanding)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, nil))
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil))
 	return doc.ApplyGuardedUpdateV1(guarded)
 }

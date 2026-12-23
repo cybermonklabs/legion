@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -186,13 +185,13 @@ type phaseWorkShapeResult struct {
 // keeps the production page count with only the production live rows, as a plain VACUUM leaves
 // INFRA's. pending_task_deliveries holds one delivery for each live claim. On it, two rounds each
 // time the control (phaseWorkInlineChecks) and the migration's text, each in a transaction rolled
-// back, then the daemon applies the migration (Store.apply) and that is timed. The control reads
+// back, then the daemon applies the migration (pg.Pool.Migrate) and that is timed. The control reads
 // every row of both tables and takes longer than any run of the migration's text, which reads none
 // (pg_stat_xact_user_tables, phaseWorkScans), and the migration's apply ends inside 30 s.
 // The results go to the build Job's artifacts as phase-work-revision-shapes.json.
+//
+//nolint:paralleltest // it times migrations over gigabytes of heap, and a test beside it would share the server's disk and buffers with the runs it times.
 func TestPhaseWorkRevisionTimeAtProductionClaimShapes(t *testing.T) {
-	// Not parallel: it times migrations over gigabytes of heap, and a test beside it would share the
-	// server's disk and buffers with the runs it times.
 	if os.Getenv(phaseWorkShapesEnv) != "1" {
 		t.Skipf("%s is not 1: this test writes 5.4 GB of claims, which a build Job runs (scripts/e2e/daemon-go-job.sh --env %s=1)",
 			phaseWorkShapesEnv, phaseWorkShapesEnv)
@@ -350,6 +349,10 @@ func TestTheWayBackOfPhaseWorkRevision(t *testing.T) {
 	}
 }
 
+// terminalCapabilityHashVersion is 20261222212959_terminal_capability_hash, which adds the claims
+// columns PutClaim writes (terminal_capability_hash, terminal_capability_generation).
+const terminalCapabilityHashVersion = 20261222212959
+
 // The older release cannot judge work revisions. The way back removes every certificate and
 // pending assignment mark before it removes the revision columns.
 func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
@@ -359,15 +362,24 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	migrateThrough(t, st, 20261211130303)
 	applyVersion(t, st, claimPodReplacementHoldVersion)
 	applyVersion(t, st, deliveryShimRecordVersion)
+	applyVersion(t, st, claimStartObligationVersion)
+	applyVersion(t, st, claimWakePlaceVersion)
+	applyVersion(t, st, claimAnsweredModelVersion)
+	applyVersion(t, st, backgroundSinceVersion)
+	applyVersion(t, st, terminalCapabilityHashVersion)
 	c := tmuxClaim("legion-LEGION-209-tester")
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	c.WorkRevision = 1
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
-	d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
-		PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-	if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries
+		(claim_token, delivery_id, task, phase, generation, queued_at, phase_assignment_id, phase_assignment_entry, phase_assignment_revision)
+		values ($1, 'phase-task', 'test', 'testing', 1, now(), 'phase-task', 4, 1)`, string(c.Token))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(ctx, `update claims set completed_phase_session=$2,
@@ -381,7 +393,7 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	}
 	var session, name, task, assignment string
 	var generation, entry, assignmentEntry int64
-	err := st.Pool().QueryRow(ctx, `select c.completed_phase_session, c.completed_phase_generation,
+	err = st.Pool().QueryRow(ctx, `select c.completed_phase_session, c.completed_phase_generation,
 		c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
 		d.phase_assignment_id, d.phase_assignment_entry from claims c
 		join pending_task_deliveries d on d.claim_token=c.token where c.token=$1`, string(c.Token)).

@@ -11,28 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// An event names what its write moved to every reader of its feed (CountedChanges). It names only
-// a target of the event's own project or of a public one (the plan owner's ruling on INFRA-6168's
-// A1). Every full member who reads the feed reads such a target. A restricted member reads a public
-// project only when they own it or its list names them (accessrule.PersonSeesProjectSQL), so the
-// event can name to them a target they do not read. The event's project is its owner's, the row
-// whose project the append records on it (events.lockEventOwner): an issue's, or a document's that
-// no issue owns. A target of another private project is not named, so to a reader who does not read
-// that project the event tells its record from a key no row holds, which is never named, apart in
-// no way. While a project is private, a target of no project - a file of an agent's conversation,
-// an ask on one - is not named either, since a restricted member of the event's project reads none
-// (spec v21's decision d2, access.OpenClause; TD10407f's F2). While no project is private, such a
-// target is named as main names it (R10407f's R5), also to a restricted member, whom their person
-// row (people.member_kind) makes restricted whether or not a project is private. INFRA-6168's
-// payload pass (api/payload_names.go) closes these gaps kind by kind, as plan-md v197 has it
-// (dispatch://INFRA-6168/artifact/plan-md): slice 3 judges issue and project keys, references_changed
-// among them; slice 4 document ids and ref_keys; slice 6 block addresses. The plan names no slice
-// that judges an ask's id. Until a target's kind is judged, the event names it to a restricted
-// member (the PR's Known limits). A reader who reads more than the event names resolves the rest
-// through its own read, as every read of a count already holds the count to its reader.
-//
-// Each resolver of CountedChanges answers this test beside each row it reads (eventHides), in the
-// statement it already sends, so holding the targets to the event costs no statement of its own.
+// CountedChanges filters targets for the event's audience at write time, not for the writer or
+// for an individual reader. The event may name a target in its own project or in a public one.
+// It can also name a projectless target while no project is private. A restricted reader can
+// still be unable to read a named public or projectless target; the reader's own request checks
+// their access. Each target resolver applies this filter in the query it already sends.
 
 // eventOwner is the owner of the event CountedChanges names targets for, as the two parameters
 // eventHides reads it by: the key of an issue owner and the uuid of a document owner, each nil
@@ -112,8 +95,8 @@ func eventHides(project, issueParam, artifactParam string) string {
 //
 // owner is the owner of the event that names the targets, the issue or the document no issue owns
 // whose project the append records on it (store.OwnerOf), and nil for an event of no owner. A
-// target the event hides (eventHides) - of a private project other than the event's, or of no
-// project - is not named, nor counted toward the limit, nor is the issue whose content it is.
+// target the event hides (eventHides) is omitted together with its containing issue and does not
+// count toward the limit.
 //
 // A reference the grammar accepts need not address anything: `dispatch://CORE-1/ask/hello`
 // parses and is stored, so every lookup here compares text and a target that resolves to no

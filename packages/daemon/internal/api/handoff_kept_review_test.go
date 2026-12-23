@@ -35,13 +35,13 @@ func (keptReviewHolds) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (int
 // Control: answer the old sentence ("could not apply the open pull request read from GitHub") for
 // every failure, and the refusal names neither the review nor the error.
 func TestHandoffCompleteNamesAKeptReviewThatHeldBackItsPullRequest(t *testing.T) {
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, keptReviewHolds{})
+	t.Parallel()
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) { o.Handlers = append([]intake.Handler{keptReviewHolds{}}, o.Handlers...) })
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.writeHandoff("implement", 1)
 
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written,
-		HandoffVersion: 1}), http.StatusInternalServerError, "FACT_APPLY_FAILED")
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
+		Report: implementer.report("implement", 1)}), http.StatusInternalServerError, "FACT_APPLY_FAILED")
 	for _, want := range []string{"github/review-901", "acme/widgets#42", "GitHub answered 502 Bad Gateway", "this completion changed nothing"} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("the refusal is %q, want it to name %q", message, want)

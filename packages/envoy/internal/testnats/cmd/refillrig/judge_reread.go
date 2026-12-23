@@ -1,17 +1,14 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
-// judgeReread judges one recreate of a bucket read again by the listener (proof P1): the recreated
-// list's answers against before and after, and the other list's answers against its records, which
-// nothing changed. The script stops the listener while it recreates and fills the bucket, so the
-// read the listener begins once it runs again (its watcher's probe finds the recreate) reads the
-// whole bucket; one that delivered less began before the fill was done, and the run is INVALID.
 func judgeReread(args []string) (verdict, error) {
 	flags := flag.NewFlagSet("judge reread", flag.ContinueOnError)
 	path := flags.String("log", "", "listener log")
@@ -23,9 +20,21 @@ func judgeReread(args []string) (verdict, error) {
 	steadyPath := flags.String("steady-obs", "", "the other list's polls")
 	steady := flags.String("steady-sets", "", "sets the other list holds throughout")
 	settle := flags.Duration("settle", time.Second, "time after the completion line by which the sweep is done")
+	holdsPath := flags.String("holds", "", "the relay's log (refillrig readhold)")
+	holdsOffset := flags.Int64("holds-offset", 0, "the relay log's size when the phase began")
+	phase := flags.String("phase", "", "the phase the relay was armed for: sessions, interests or identical")
 	var v verdict
 	if err := flags.Parse(args); err != nil {
 		return v, err
+	}
+	given := 0
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "holds" || f.Name == "holds-offset" || f.Name == "phase" {
+			given++
+		}
+	})
+	if given != 0 && given != 3 {
+		return v, errors.New("-holds, -holds-offset and -phase go together: give all three or none")
 	}
 	e, err := newExpectation(*before, *after)
 	if err != nil {
@@ -38,6 +47,18 @@ func judgeReread(args []string) (verdict, error) {
 	obs, err := readObservations(*obsPath)
 	if err != nil {
 		return v, err
+	}
+	var holds []holdEntry
+	if given == 3 {
+		all, err := readHolds(*holdsPath, *holdsOffset)
+		if err != nil {
+			return v, err
+		}
+		for _, h := range all {
+			if h.Phase == *phase {
+				holds = append(holds, h)
+			}
+		}
 	}
 	begin, ok := firstLine(lines, 0, installLine(*registry))
 	if !ok {
@@ -57,10 +78,14 @@ func judgeReread(args []string) (verdict, error) {
 		v.invalid = "the read timed out before the read that completed: not the one uninterrupted read this scenario observes"
 		return v, nil
 	}
-	judgeList(&v, *registry, obs, e, begin.at, end.at, end.at, *settle)
+	afterSweep := judgeList(&v, *registry, obs, e, begin.at, end.at, end.at, *settle)
 	inside, partial := 0, 0
+	var firstEnd int64
 	for _, o := range obs {
-		if o.Status == http.StatusOK && o.Start >= begin.at+int64(time.Millisecond) && o.End <= end.at {
+		if startedInsideRead(o, begin.at) && o.End <= end.at {
+			if inside == 0 || o.End < firstEnd {
+				firstEnd = o.End
+			}
 			inside++
 			if e.partial(o) {
 				partial++
@@ -76,11 +101,32 @@ func judgeReread(args []string) (verdict, error) {
 		if err != nil {
 			return v, err
 		}
-		judgeList(&v, "the other list", steadyObs, sets, begin.at, end.at, end.at, 0)
+		steadyAfter := judgeList(&v, "the other list", steadyObs, sets, begin.at, end.at, end.at, 0)
+		if len(v.problems) == 0 && steadyAfter == 0 {
+			v.invalid = "no poll of the other list began after the read completed"
+		}
 		v.notes = append(v.notes, fmt.Sprintf("the other list held its %d records in all %d polls", sets.total(sets.after), len(steadyObs)))
 	}
 	if len(v.problems) == 0 && inside == 0 {
 		v.invalid = fmt.Sprintf("no poll fell inside the %s read (%d polls in all)", ms(end.at-begin.at), len(obs))
+	}
+	if len(v.problems) == 0 && afterSweep == 0 {
+		v.invalid = "no poll began after the completed read's settle window"
+	}
+	if line, ok := selfHealthInterference(lines); ok {
+		v.invalid = fmt.Sprintf("self-health took part in the observation: %q", line.msg)
+	}
+	if given == 3 {
+		if reason := interruptedRead(lines, *registry, begin, end); reason != "" && v.invalid == "" {
+			v.invalid = reason
+		}
+		reason, limited, note := judgeHold(holds, end.at, inside > 0, firstEnd)
+		if limited || v.invalid == "" {
+			v.invalid = reason
+		}
+		if note != "" {
+			v.notes = append(v.notes, note)
+		}
 	}
 	found := "no line says the watcher found the recreate itself"
 	if line, ok := firstLine(lines, 0, foundLine(*registry)); ok && line.at <= begin.at {
@@ -90,3 +136,84 @@ func judgeReread(args []string) (verdict, error) {
 		inside, len(obs), ms(end.at-begin.at), end.entries, partial, found)}, v.notes...)
 	return v, nil
 }
+
+func startedInsideRead(o observation, install int64) bool {
+	return o.Status == http.StatusOK && o.Transport == "" && o.Start >= install+int64(time.Millisecond)
+}
+
+func interruptedRead(lines []logLine, registry string, begin, end logLine) string {
+	for _, line := range lines {
+		if line.offset <= begin.offset || line.offset >= end.offset {
+			continue
+		}
+		switch {
+		case strings.Contains(line.msg, "envoy nats disconnected"):
+			return fmt.Sprintf("the listener lost its NATS connection during the read: %q", line.msg)
+		case installLine(registry)(line):
+			return "the listener installed a second watch of the bucket during the read"
+		case warmUpLine(registry, "timed out")(line):
+			return "a scan of the bucket timed out during the read"
+		}
+	}
+	return ""
+}
+
+func judgeHold(holds []holdEntry, completed int64, counted bool, firstEnd int64) (reason string, limited bool, note string) {
+	var watches, again, held, released []holdEntry
+	for _, h := range holds {
+		switch h.Event {
+		case holdCreate:
+			if h.Time >= completed {
+				continue
+			}
+			if h.Kind == createWatch {
+				watches = append(watches, h)
+			}
+			if h.Again {
+				again = append(again, h)
+			}
+		case holdHold:
+			held = append(held, h)
+		case holdRelease:
+			switch h.Cause {
+			case releaseLimit:
+				return fmt.Sprintf("the relay's hold reached its limit after %s with %d frames held: no answer inside the read released it", msTenths(h.Held), h.Frames), true, ""
+			case releaseArmed:
+				return "the relay's hold ended only at the next phase's arming: no answer inside the read released it", false, ""
+			}
+			released = append(released, h)
+		}
+	}
+	if len(watches) != 1 {
+		return fmt.Sprintf("the relay saw %d watches of the recreated bucket made before the read completed, not one", len(watches)), false, ""
+	}
+	if len(again) > 0 {
+		return fmt.Sprintf("the relay saw a consumer of the read's watch made again from stream sequence %d before the read completed", again[0].OptStartSeq), false, ""
+	}
+	if len(held) != 1 {
+		return fmt.Sprintf("the relay logged %d holds of the read's watch, not one", len(held)), false, ""
+	}
+	watch, hold := watches[0], held[0]
+	switch {
+	case hold.Conn != watch.Conn || hold.Sid != watch.Sid:
+		return fmt.Sprintf("the relay held sid %s on connection %d, not the read's watch, sid %s on connection %d", hold.Sid, hold.Conn, watch.Sid, watch.Conn), false, ""
+	case hold.Pending == 0:
+		return "the relay held the read's last message, so it never held the read under way", false, ""
+	case len(released) != 1:
+		return fmt.Sprintf("the relay logged %d releases of its hold, not one", len(released)), false, ""
+	}
+	if !counted {
+		return "", false, ""
+	}
+	release := released[0]
+	switch {
+	case release.Time >= completed:
+		return fmt.Sprintf("the relay released %s after the read completed: its hold did not keep the read under way", msTenths(release.Time-completed)), false, ""
+	case release.Time <= firstEnd:
+		return fmt.Sprintf("the relay released before any answer inside the read ended (%s before the first ended)", msTenths(firstEnd-release.Time)), false, ""
+	}
+	return "", false, fmt.Sprintf("the relay held the read's watch at stream sequence %d with %d records pending, and released it %s after the first answer inside the read ended or the hold began, whichever was later; it held %d frames for %s",
+		hold.Seq, hold.Pending, msTenths(release.Time-max(firstEnd, hold.Time)), release.Frames, msTenths(release.Held))
+}
+
+func msTenths(d int64) string { return fmt.Sprintf("%.1fms", float64(d)/float64(time.Millisecond)) }
