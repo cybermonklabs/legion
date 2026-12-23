@@ -6,6 +6,10 @@ _HARD_BREAK_TEST = "tests/hard-break-before-html.test.ts"
 
 _HARD_BREAK_GRID_FIRST_TEST = "tests/hard-break-before-html-grid-first.test.ts"
 
+_HARD_BREAK_GRID_FIRST_2_TEST = "tests/hard-break-before-html-grid-first-2.test.ts"
+
+_HARD_BREAK_GRID_FIRST_3_TEST = "tests/hard-break-before-html-grid-first-3.test.ts"
+
 _HARD_BREAK_GRID_TAIL_TEST = "tests/hard-break-before-html-grid-tail.test.ts"
 
 _HARD_BREAK_GRID_TAIL_2_TEST = "tests/hard-break-before-html-grid-tail-2.test.ts"
@@ -27,12 +31,22 @@ _LIVE_EDITING_TESTS = [
     "tests/whole-text-input.test.ts",
 ]
 
+_LIVE_EDITING_TESTS_2 = [
+    "tests/empty-list-paragraph.test.ts",
+    "tests/whole-text-input.test.ts",
+]
+
 _LIVE_COLLABORATION_TESTS = [
     "tests/outliner-generated.test.ts",
     "tests/outliner.test.ts",
     "tests/progressive-build-host.test.ts",
     "tests/progressive-build.test.ts",
     "tests/shared-undo.test.ts",
+]
+
+_LIVE_COLLABORATION_TESTS_1 = [
+    "tests/progressive-build-host.test.ts",
+    "tests/progressive-build.test.ts",
 ]
 
 _LONG_MARKDOWN_TESTS = [
@@ -54,6 +68,71 @@ _MARKDOWN_PASTE_TESTS = [
     "tests/paste-matrix.test.ts",
     "tests/task-form-paste.test.ts",
 ]
+
+_MAIN_TESTS_1 = [
+    "tests/editor-change-decorations.test.ts",
+    "tests/typing-undo-caret.test.ts",
+    "tests/pending-edits.test.ts",
+    "tests/marked-link-nesting.test.ts",
+    "tests/y-relative-position.test.ts",
+    "tests/paragraph-line-verdicts.test.ts",
+    "tests/collab-cursor-install.test.ts",
+    "tests/authored-input-rules.test.ts",
+    "tests/proof-marks.test.ts",
+    "tests/uuid.test.ts",
+    "tests/scroller-names.test.ts",
+    "tests/kept-text.test.ts",
+    "tests/collab-cursor-label.test.ts",
+    "tests/comment-on-selection.test.ts",
+    "tests/whole-addresses.test.ts",
+    "tests/going-answer-no-link.test.ts",
+    "tests/reference-decorations.test.ts",
+    "tests/patched-dependencies.test.ts",
+    "tests/upstream-pin.test.ts",
+    "tests/refusal-trace.test.ts",
+    "tests/list-tab-exit.test.ts",
+    "tests/mermaid-code-block-view.test.ts",
+]
+
+_MAIN_TESTS_2 = [
+    "tests/local-undo-keys.test.ts",
+    "tests/entries.test.ts",
+    "tests/directive-like-text.test.ts",
+    "tests/record-mark-retype.test.ts",
+    "tests/task-form-comment.test.ts",
+    "tests/issue-scalar.test.ts",
+    "tests/caret-before-enter.test.ts",
+    "tests/typed-block-drawing.test.ts",
+    "tests/span-escape.test.ts",
+    "tests/record-mark-target.test.ts",
+    "tests/block-ids-collab.test.ts",
+    "tests/manifest-schema.test.ts",
+    "tests/set-document-json.test.ts",
+    "tests/read-only-directives.test.ts",
+    "tests/code-highlighting.test.ts",
+    "tests/refused-marks.test.ts",
+    "tests/typing-over-task-words.test.ts",
+    "tests/link-previews.test.ts",
+    "tests/dispatch-marks.test.ts",
+    "tests/record-mark-history.test.ts",
+    "tests/leaf-marks.test.ts",
+    "tests/task-check-outside-item.test.ts",
+    "tests/load-undo.test.ts",
+    "tests/clipboard-paste.test.ts",
+]
+
+_MAIN_TESTS_3 = glob(
+    ["**/*.test.ts"],
+    exclude = [
+        _HARD_BREAK_GRID_FIRST_TEST,
+        _HARD_BREAK_GRID_FIRST_2_TEST,
+        _HARD_BREAK_GRID_FIRST_3_TEST,
+        _HARD_BREAK_GRID_TAIL_TEST,
+        _HARD_BREAK_GRID_TAIL_2_TEST,
+        _HARD_BREAK_GRID_TAIL_3_TEST,
+        _HARD_BREAK_TEST,
+    ] + _LIVE_EDITING_TESTS + _LIVE_TABLE_TESTS + _LIVE_COLLABORATION_TESTS + _LONG_MARKDOWN_TESTS + _MARKDOWN_TESTS + _PARSER_TESTS + _MARKDOWN_PASTE_TESTS + _MAIN_TESTS_1 + _MAIN_TESTS_2,
+)
 
 _EDITOR_TEST_DATA = glob(
     ["src/**"],
@@ -79,48 +158,52 @@ _MARKDOWN_ONLY_HELPERS = [
     "tests/paste-matrix-cases.ts",
 ]
 
-bun_test(
-    name = "bun_test_main",
-    size = "small",
-    srcs = glob(
-        ["**/*.test.ts"],
-        exclude = [
-            _HARD_BREAK_GRID_FIRST_TEST,
-            _HARD_BREAK_GRID_TAIL_TEST,
-            _HARD_BREAK_GRID_TAIL_2_TEST,
-            _HARD_BREAK_GRID_TAIL_3_TEST,
-            _HARD_BREAK_TEST,
-        ] + _LIVE_EDITING_TESTS + _LIVE_TABLE_TESTS + _LIVE_COLLABORATION_TESTS + _LONG_MARKDOWN_TESTS + _MARKDOWN_TESTS + _PARSER_TESTS + _MARKDOWN_PASTE_TESTS,
-    ),
-    data = _EDITOR_TEST_DATA + glob(
-        ["tests/**/*.ts"],
-        exclude = [
-            "**/*.test.ts",
-            _HARD_BREAK_GRID,
-        ] + _MARKDOWN_ONLY_HELPERS,
-    ) + [
-        "src/tests/harness.ts",
-        ":sdk_tarballs",
-        "//packages/contracts:fixtures/minutes-attribute-values.json",
-        "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
-        "//packages/envoy/cmd/dispatch:reads_proof_editor",
-        "//packages/envoy/going:reads_proof_editor",
-    ],
-    tags = ["resources:memory:1200"],
-    tools = ["tar"],
-)
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = files,
+        data = _EDITOR_TEST_DATA + glob(
+            ["tests/**/*.ts"],
+            exclude = [
+                "**/*.test.ts",
+                _HARD_BREAK_GRID,
+            ] + _MARKDOWN_ONLY_HELPERS,
+        ) + [
+            "src/tests/harness.ts",
+            ":sdk_tarballs",
+            "//packages/contracts:fixtures/minutes-attribute-values.json",
+            "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
+            "//packages/envoy/cmd/dispatch:reads_proof_editor",
+            "//packages/envoy/going:reads_proof_editor",
+        ],
+        tags = ["resources:memory:1200"],
+        tools = ["tar"],
+    )
+    for name, files in [
+        ("bun_test_main", _MAIN_TESTS_1),
+        ("bun_test_main_2", _MAIN_TESTS_2),
+        ("bun_test_main_3", _MAIN_TESTS_3),
+    ]
+]
 
-bun_test(
-    name = "bun_test_live_editing",
-    size = "small",
-    srcs = _LIVE_EDITING_TESTS,
-    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [
-        "tests/menu-dom.ts",
-        "tests/table-actions.ts",
-        "tests/two-editors.ts",
-    ],
-    tags = ["resources:memory:1200"],
-)
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = files,
+        data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [
+            "tests/menu-dom.ts",
+            "tests/table-actions.ts",
+            "tests/two-editors.ts",
+        ],
+        tags = ["resources:memory:1200"],
+    )
+    for name, files in [
+        ("bun_test_live_editing", [path for path in _LIVE_EDITING_TESTS if path not in _LIVE_EDITING_TESTS_2]),
+        ("bun_test_live_editing_2", _LIVE_EDITING_TESTS_2),
+    ]
+]
 
 bun_test(
     name = "bun_test_live_tables",
@@ -135,19 +218,25 @@ bun_test(
     tags = ["resources:memory:1200"],
 )
 
-bun_test(
-    name = "bun_test_live_collaboration",
-    size = "small",
-    srcs = _LIVE_COLLABORATION_TESTS,
-    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [
-        "tests/held-clock.ts",
-        "tests/list-key-carets.ts",
-        "tests/progressive-build-fixture.ts",
-        "tests/table-actions.ts",
-        "tests/two-editors.ts",
-    ],
-    tags = ["resources:memory:1200"],
-)
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = files,
+        data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [
+            "tests/held-clock.ts",
+            "tests/list-key-carets.ts",
+            "tests/progressive-build-fixture.ts",
+            "tests/table-actions.ts",
+            "tests/two-editors.ts",
+        ],
+        tags = ["resources:memory:1200"],
+    )
+    for name, files in [
+        ("bun_test_live_collaboration", _LIVE_COLLABORATION_TESTS_1),
+        ("bun_test_live_collaboration_2", [path for path in _LIVE_COLLABORATION_TESTS if path not in _LIVE_COLLABORATION_TESTS_1]),
+    ]
+]
 
 bun_test(
     name = "bun_test_hard_break_before_html",
@@ -157,13 +246,20 @@ bun_test(
     tags = ["resources:memory:1200"],
 )
 
-bun_test(
-    name = "bun_test_hard_break_before_html_grid_first",
-    size = "small",
-    srcs = [_HARD_BREAK_GRID_FIRST_TEST],
-    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
-    tags = ["resources:memory:1200"],
-)
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [file],
+        data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
+        tags = ["resources:memory:1200"],
+    )
+    for name, file in [
+        ("bun_test_hard_break_before_html_grid_first", _HARD_BREAK_GRID_FIRST_TEST),
+        ("bun_test_hard_break_before_html_grid_first_2", _HARD_BREAK_GRID_FIRST_2_TEST),
+        ("bun_test_hard_break_before_html_grid_first_3", _HARD_BREAK_GRID_FIRST_3_TEST),
+    ]
+]
 
 bun_test(
     name = "bun_test_hard_break_before_html_grid_tail",
@@ -231,14 +327,20 @@ test_suite(
     tests = [
         ":bun_test_hard_break_before_html",
         ":bun_test_hard_break_before_html_grid_first",
+        ":bun_test_hard_break_before_html_grid_first_2",
+        ":bun_test_hard_break_before_html_grid_first_3",
         ":bun_test_hard_break_before_html_grid_tail",
         ":bun_test_hard_break_before_html_grid_tail_2",
         ":bun_test_hard_break_before_html_grid_tail_3",
         ":bun_test_live_collaboration",
+        ":bun_test_live_collaboration_2",
         ":bun_test_live_editing",
+        ":bun_test_live_editing_2",
         ":bun_test_live_tables",
         ":bun_test_long_markdown",
         ":bun_test_main",
+        ":bun_test_main_2",
+        ":bun_test_main_3",
         ":bun_test_markdown",
         ":bun_test_markdown_parsers",
         ":bun_test_markdown_paste",

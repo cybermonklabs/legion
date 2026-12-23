@@ -129,24 +129,30 @@ function gridRows(from: number, to: number): GridRow[] {
 
 const GRID_CHUNK = 500;
 
-export function registerHardBreakGridTests(shard: "first" | 0 | 1 | 2): void {
+export function registerHardBreakGridTests(
+  shard: "first" | 0 | 1 | 2,
+  firstPart: 0 | 1 | 2 = 0
+): void {
   let engine: HeadlessProofEditor;
   beforeAll(async () => {
     engine = await createHeadlessProof();
   });
 
   const split = Math.floor(gridLength / (2 * GRID_CHUNK)) * GRID_CHUNK;
+  const firstChunks = split / GRID_CHUNK;
+  const firstBoundary = (part: number) =>
+    Math.floor((firstChunks * part) / 3) * GRID_CHUNK;
   const tailChunks = Math.ceil((gridLength - split) / GRID_CHUNK);
   const tailBoundary = (part: number) =>
     Math.min(gridLength, split + Math.floor((tailChunks * part) / 3) * GRID_CHUNK);
-  if (shard === "first") {
+  if (shard === "first" && firstPart === 0) {
     test("holds every row Go's test writes", () => {
       expect(gridLength).toBeGreaterThanOrEqual(11000);
     });
   }
 
-  const from = shard === "first" ? 0 : tailBoundary(shard);
-  const to = shard === "first" ? split : tailBoundary(shard + 1);
+  const from = shard === "first" ? firstBoundary(firstPart) : tailBoundary(shard);
+  const to = shard === "first" ? firstBoundary(firstPart + 1) : tailBoundary(shard + 1);
   const rows = gridRows(from, to);
   for (let start = from; start < to; start += GRID_CHUNK) {
     const offset = start - from;
