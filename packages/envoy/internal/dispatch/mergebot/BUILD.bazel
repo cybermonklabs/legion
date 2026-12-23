@@ -110,6 +110,7 @@ go_test(
         "landing_export_test.go",
         "landing_log_test.go",
         "landing_merges_test.go",
+        "landing_reads_test.go",
         "landing_stops_test.go",
         "landing_test.go",
         "landing_workflows_test.go",
@@ -189,7 +190,10 @@ go_test(
     shards = 2,  # keep
     # required_checks_test.go reads workflow_paths.py through testcheckout, from the tree of the
     # declared files (source_tree), not the live checkout.
-    tools = ["source_tree"],  # keep
+    tools = [
+        "git",
+        "source_tree",
+    ],  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",

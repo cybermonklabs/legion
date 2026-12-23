@@ -47,9 +47,10 @@ type Writer interface {
 }
 
 type (
-	headRecord   = cistore.HeadRecord
-	bucketMarks  = cistore.Marks
-	headCarriage = cistore.Carriage
+	headRecord        = cistore.HeadRecord
+	bucketMarks       = cistore.Marks
+	headCarriage      = cistore.Carriage
+	retirementOutcome = cistore.Retirement
 )
 
 func retirementEndsEpisode(outcome cistore.Retirement) bool {

@@ -22,6 +22,7 @@ type unreadHead struct {
 	repo        string
 	number      int
 	sha         string
+	headVersion pgtype.Int8
 	stamped     bool
 	expiresAt   pgtype.Timestamptz
 	readCarried bool
@@ -30,8 +31,11 @@ type unreadHead struct {
 }
 
 const (
+	currentCIStamp = `(h.ci_read_sha is not distinct from h.head_sha
+		and h.ci_read_version is not distinct from h.ci_head_version
+		and coalesce(h.ci_read_version, 0) > 0)`
 	headsQuerySelect = `
-	select h.repo, h.number, h.head_sha, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at,
+	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
 	  h.ci_read_whole_sha is not distinct from h.head_sha, coalesce(h.ci_record_expires_at <= now(), false)
 	from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
@@ -47,7 +51,7 @@ const (
 )
 
 const (
-	unreadHeadsQuery = headsQuerySelect + ` and (h.ci_read_sha is distinct from h.head_sha or h.ci_read_whole_sha = h.head_sha) and ` +
+	unreadHeadsQuery = headsQuerySelect + ` and (not ` + currentCIStamp + ` or h.ci_read_whole_sha = h.head_sha) and ` +
 		authoritativeRow + headsQueryOrder
 	openHeadsQuery = headsQuerySelect + ` and ` + authoritativeRow + headsQueryOrder
 )
@@ -76,7 +80,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.expired); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.expired); err != nil {
 			return nil, held, err
 		}
 		heads = append(heads, head)
@@ -96,10 +100,15 @@ func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHe
 		r.headStamped(head, r.clock())
 	}
 	if _, err := r.Pool.Exec(ctx, `
-		update pull_request_heads set ci_read_sha = $3, ci_record_expires_at = `+keptExpiry+`
+		update pull_request_heads h
+		set ci_read_sha = $3,
+		    ci_head_version = coalesce(nullif(ci_head_version, 0), 1),
+		    ci_read_version = coalesce(nullif(ci_head_version, 0), 1),
+		    ci_record_expires_at = `+keptExpiry+`
 		where repo = $1 and number = $2 and head_sha = $3
-		  and (ci_read_sha is distinct from $3 or ci_record_expires_at is distinct from `+keptExpiry+`)
-	`, head.repo, head.number, head.sha, r.recordExpiry(writer, created), landed); err != nil {
+		  and state = 'open' and ci_head_version is not distinct from $6::bigint
+		  and (not `+currentCIStamp+` or ci_record_expires_at is distinct from `+keptExpiry+`)
+	`, head.repo, head.number, head.sha, r.recordExpiry(writer, created), landed, head.headVersion); err != nil {
 		r.Logger.Warn("ci reconcile did not stamp a head it took up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
@@ -139,11 +148,14 @@ func (r *Reconciler) stampAnswered(ctx context.Context, writer Writer, head unre
 	err = r.Pool.QueryRow(ctx, `
 		update pull_request_heads
 		set ci_read_sha = $3,
+		    ci_head_version = coalesce(nullif(ci_head_version, 0), 1),
+		    ci_read_version = coalesce(nullif(ci_head_version, 0), 1),
 		    ci_record_expires_at = greatest(ci_record_expires_at,
 		      coalesce($4::timestamptz, now() + make_interval(secs => $5::float8)))
 		where repo = $1 and number = $2 and head_sha = $3
+		  and state = 'open' and ci_head_version is not distinct from $6::bigint
 		returning ci_record_expires_at
-	`, head.repo, head.number, head.sha, deadline, age.Seconds()).Scan(&expires)
+	`, head.repo, head.number, head.sha, deadline, age.Seconds(), head.headVersion).Scan(&expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pgtype.Timestamptz{}, false
 	}
@@ -295,15 +307,21 @@ type execer interface {
 }
 
 type winningRow struct {
-	repo    string
-	state   string
-	sha     string
-	eventAt *time.Time
-	former  bool
+	repo        string
+	state       string
+	sha         string
+	eventAt     *time.Time
+	headVersion pgtype.Int8
+	former      bool
+}
+
+func (row winningRow) sameHeadVersion(other winningRow) bool {
+	return row.repo == other.repo && row.state == other.state && row.sha == other.sha &&
+		row.former == other.former && row.headVersion == other.headVersion
 }
 
 const authoritativeHeadQuery = `
-	select w.repo, w.state, coalesce(w.head_sha, ''), w.event_at,
+	select w.repo, w.state, coalesce(w.head_sha, ''), w.event_at, w.ci_head_version,
 	  exists (select 1 from pull_request_former_heads f
 	          where lower(f.repo) = lower($1) and f.number = $2 and f.head_sha = $3)
 	from pull_request_heads w
@@ -313,7 +331,7 @@ const authoritativeHeadQuery = `
 
 func authoritativeHead(ctx context.Context, q rowQuerier, repo string, number int, sha string) (winningRow, bool, error) {
 	var row winningRow
-	err := q.QueryRow(ctx, authoritativeHeadQuery, repo, number, sha).Scan(&row.repo, &row.state, &row.sha, &row.eventAt, &row.former)
+	err := q.QueryRow(ctx, authoritativeHeadQuery, repo, number, sha).Scan(&row.repo, &row.state, &row.sha, &row.eventAt, &row.headVersion, &row.former)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return winningRow{}, false, nil
 	}
@@ -725,7 +743,7 @@ func deadlineText(at pgtype.Timestamptz) string {
 }
 
 const dueHeadsQuery = `
-	select h.repo, h.number, h.head_sha, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at
+	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at
 	from pull_request_heads h
 	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
@@ -744,7 +762,7 @@ func (r *Reconciler) dueHeads(ctx context.Context, limit int) ([]unreadHead, err
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.stamped, &head.expiresAt); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt); err != nil {
 			return nil, err
 		}
 		heads = append(heads, head)

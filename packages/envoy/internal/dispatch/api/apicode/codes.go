@@ -978,8 +978,18 @@ var (
 	// row served at /api/v2 alone whose answer names a private project's repositories, to an
 	// authenticated caller other than a verified service-account token whose subject
 	// DISPATCH_PROJECT_REPOSITORY_READERS lists. The rule is the api package's
-	// readsProjectRepositories (project_repositories.go).
+	// listsServiceAccount (project_repositories.go).
 	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
+	// SessionMoveConsumerRequired refuses POST /api/v2/session-moves/consume and /assign
+	// to an authenticated caller other than a verified service account in DISPATCH_SESSION_MOVE_CONSUMERS.
+	// The session watch uses both routes to retain a session's id on its Sandbox.
+	SessionMoveConsumerRequired = v2Only("SESSION_MOVE_CONSUMER_REQUIRED", http.StatusForbidden)
+	// SessionMoveNonPerson refuses a move whose confirmed registration names a service, not a person.
+	SessionMoveNonPerson = v2Only("SESSION_MOVE_NON_PERSON", http.StatusForbidden)
+	// SessionMoveNotFound is a consume of a Sandbox uid no reservation holds unconsumed and
+	// unexpired: none was made for it, it expired, or it was consumed already, once being all a
+	// reservation serves.
+	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
 
 	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
 	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)
