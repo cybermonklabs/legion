@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { defaultRelatedRoots, defaultRoot, issueKeyPattern } from "../../shared/types";
 import { RequestError, type Route } from "../routes";
+import scopeSql from "../sql/tree/scope.sql" with { type: "text" };
 import type { Store } from "../store";
 import { createTree, type IssueRecord } from "../tree";
 
 const issueKey = z.string().trim().toUpperCase().regex(issueKeyPattern);
-const scopeSql = await Bun.file(new URL("../sql/tree/scope.sql", import.meta.url)).text();
 
 export async function readTree(store: Store, params: URLSearchParams, signal?: AbortSignal) {
   const root = issueKey.parse(params.get("root") ?? defaultRoot);

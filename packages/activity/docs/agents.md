@@ -158,6 +158,9 @@ SETTINGS max_memory_usage = 1500000000
 ## Run Discovery
 
 The Discovery reader runs once per invocation: `bun server/discovery-job.ts` from the package directory.
+Each run reads the last 24 hours across projects and separately across the default issue trees resolved by `/api/tree`.
+The tree checks use recorded Timeline ties and markers, pull request links, open wait records, and GitHub job creation and start times.
+Candidates are leads, not diagnoses; a missing record does not establish inactivity or a hold.
 Set `ACTIVITY_DISCOVERY_DB` to a local SQLite file and use the same path for the app.
 Set `ACTIVITY_DISPATCH_URL` to the Dispatch base URL for links, `ACTIVITY_MODEL_GATEWAY_URL` to the model gateway, and `ACTIVITY_ASK_MODEL` to a gateway model that supports JSON output on `/v1/chat/completions`.
 For Google box identity, set `ACTIVITY_MODEL_GATEWAY_AUDIENCE` to the configured token audience.
@@ -165,7 +168,9 @@ For a mounted token, set `ACTIVITY_MODEL_TOKEN_FILE` instead.
 Set `ACTIVITY_TRANSCRIPT_STORE_URL` for the dev-box reader, or `TRANSCRIPT_STORE_URL` and `TRANSCRIPT_STORE_TOKEN_FILE` for a pod.
 An hourly timer can run the command unattended; calls do not overlap if the same service unit is still running.
 
-`GET /api/discovery` returns the latest 200 candidates and the last check summary.
+`GET /api/discovery` returns up to 200 recent candidates across projects and the fleet check summary.
+Use `GET /api/discovery?scope=tree&root=VLX-5003&related=VLX-5011` to restrict candidates to recorded issue keys in the selected trees.
+Discovery opens on the current tree by default. Choose **All projects** to see the fleet list.
 `POST /api/discovery/decision` accepts `{"id":123,"status":"confirmed"}` or `{"id":123,"status":"dismissed"}`.
 A decision records a reader's judgement in the local file only.
 It does not edit the source records or notify anyone.

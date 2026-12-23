@@ -17,10 +17,20 @@ export const discoveryRoutes: Route[] = [
   {
     method: "GET",
     path: "/api/discovery",
-    handle() {
+    async handle({ store: source, url, request, tree }) {
+      const scope = url.searchParams.get("scope") ?? "all";
+      if (scope !== "tree" && scope !== "all")
+        throw new RequestError(400, "Choose the current tree or all projects.");
+      const keys =
+        scope === "tree"
+          ? (await tree(source, url.searchParams, request.signal)).nodes.map((node) => node.key)
+          : undefined;
       const store = localDiscovery();
       try {
-        return Response.json({ candidates: store.list(), lastRun: store.lastRun() });
+        const latest = store.lastRun(scope);
+        const lastRun =
+          keys && !latest?.issueKeys?.some((key) => keys.includes(key)) ? null : latest;
+        return Response.json({ candidates: store.list(keys), lastRun });
       } finally {
         store.close();
       }

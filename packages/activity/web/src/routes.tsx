@@ -52,7 +52,7 @@ export const views: View[] = [
   {
     id: "discovery",
     label: "Discovery",
-    scope: false,
+    clock: false,
     Component: lazy(() =>
       import("./views/discovery").then(({ DiscoveryView }) => ({ default: DiscoveryView }))
     ),
