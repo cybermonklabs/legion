@@ -567,6 +567,54 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 	}
 }
 
+// A new generation clears the decision an open pull request holds and the review submitted on it
+// that a push could still apply, and keeps the order of the review applied last, which orders every
+// review it will have.
+func TestANewGenerationClearsThePullRequestsDirectReview(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	records := NewStore()
+	applied := ReviewOrder{ID: 300, SubmittedAt: time.Date(2026, 12, 7, 1, 8, 17, 0, time.UTC)}
+	for _, tc := range []struct {
+		name  string
+		clear func(pgx.Tx, Issue) error
+	}{
+		{name: "ClearGeneration", clear: func(tx pgx.Tx, issue Issue) error {
+			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			return err
+		}},
+		{name: "ClearTreeGeneration", clear: func(tx pgx.Tx, issue Issue) error {
+			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			issue := issueFixture("LEGION-208")
+			decision := &ReviewDecision{State: "approved", Head: "two", Person: true, ReviewID: 200}
+			pr := PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(issue.Key),
+				Base: "main", HeadSHA: "one", State: PullRequestOpen, Failing: []string{}, ReviewDecision: decision,
+				ReviewApplied: applied, ReviewAppliedHead: "one",
+				DirectReview: &DirectReview{Order: ReviewOrder{ID: 200, SubmittedAt: applied.SubmittedAt.Add(-time.Minute)}, Head: "two", Decision: decision}}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+				must(t, records.PutPullRequest(ctx, tx, pr))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, tc.clear(tx, issue))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				got, err := records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
+				must(t, err)
+				if got == nil || got.DirectReview != nil || got.ReviewDecision != nil || got.ReviewApplied.ID != applied.ID || got.ReviewAppliedHead != "one" {
+					t.Fatalf("after %s the pull request = %+v; want no direct review or decision, and review %d applied at one", tc.name, got, applied.ID)
+				}
+			})
+		})
+	}
+}
+
 func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -646,7 +694,15 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		ConflictNotice: &ConflictNoticeState{Head: "b1c2d3", Generation: 1, Phase: phase.Reviewing,
 			Owner: "legion-legion-208-reviewer", Delivered: true, SentLaunch: 4},
 		ReviewDecision: &ReviewDecision{State: "approved", Body: "ship it", Head: "b1c2d3", ToldStuckHead: "b1c2d3",
-			ToldStuck: []StuckTold{{State: MergeStateBlocked}}},
+			ToldStuck: []StuckTold{{State: MergeStateBlocked}}, ReviewID: 4411},
+		// The dismissals, the review applied last with the shared head it was copied at, and the
+		// newest review submitted on the pull request read back as written.
+		DismissedReviewIDs: []int64{4409, 4410},
+		ReviewApplied:      ReviewOrder{ID: 4412, SubmittedAt: updatedAt.Add(-time.Hour)},
+		ReviewAppliedHead:  "a0b1c2",
+		ReviewFences:       map[string]ReviewOrder{"f0e1d2": {ID: 4413, SubmittedAt: updatedAt.Add(-30 * time.Minute)}},
+		DirectReview: &DirectReview{Order: ReviewOrder{ID: 4411, SubmittedAt: updatedAt.Add(-2 * time.Hour)}, Head: "b1c2d3",
+			Decision: &ReviewDecision{State: "approved", Body: "ship it", Head: "b1c2d3", Person: true, ReviewID: 4411}},
 		// The moment of the last read that answered is read back as it was written, so the column
 		// the daemon tells a head read a minute ago from one nothing has read for a day by is
 		// carried by the write and the read rather than lost between them.
@@ -1235,6 +1291,10 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.ForwardRead, want.ForwardRead) &&
 		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
 		reflect.DeepEqual(got.ReviewDecision, want.ReviewDecision) &&
+		reflect.DeepEqual(got.DismissedReviewIDs, want.DismissedReviewIDs) &&
+		got.ReviewApplied.ID == want.ReviewApplied.ID && got.ReviewApplied.SubmittedAt.Equal(want.ReviewApplied.SubmittedAt) &&
+		got.ReviewAppliedHead == want.ReviewAppliedHead && reflect.DeepEqual(got.DirectReview, want.DirectReview) &&
+		sameFences(got.ReviewFences, want.ReviewFences) &&
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }
 
@@ -1754,7 +1814,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 		second <- attempt{ok: ok, err: err}
 	}()
 	must(t, tx1.Commit(ctx))
-	if got := <-second; got.err != nil || got.ok {
+	if got := testwait.Receive(t, "the second claim to return", second); got.err != nil || got.ok {
 		t.Fatalf("second claim of the leased row = %+v, want nothing claimed", got)
 	}
 
@@ -2434,7 +2494,7 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 	})
 	must(t, txA.Commit(ctx))
 	if !returned {
-		got = <-second
+		got = testwait.Receive(t, "the second daemon's claim to return", second)
 	}
 	if got.err != nil {
 		t.Logf("the second daemon's claim was refused by an error: %v", got.err)
@@ -2611,7 +2671,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	})
 	must(t, txLane.Commit(ctx))
 	if !returned {
-		err = <-dropped
+		err = testwait.Receive(t, "the drop to return", dropped)
 	}
 	must(t, err)
 
@@ -2696,7 +2756,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 		t.Fatalf("drop the catch-ups of LEGION-1 while a lane finishes one: %v; want no wait on the finishing row", err)
 	}
 	must(t, txAdopt.Commit(ctx))
-	if err := <-finished; err != nil {
+	if err := testwait.Receive(t, "the finish to return", finished); err != nil {
 		t.Fatalf("finish the catch-up once the adoption committed: %v", err)
 	}
 
@@ -2783,7 +2843,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 		return err == nil && waiting > 0
 	})
 	must(t, txDrop.Commit(ctx))
-	must(t, <-claimed)
+	must(t, testwait.Receive(t, "the claim of the copy to return", claimed))
 	if took := <-leased; took {
 		t.Fatalf("the lane leased the copy %d the drop had deleted; want it to claim nothing, since its publish would name "+
 			"the decisions the deletion released and the fresh catch-up names them", copyID)
@@ -4757,4 +4817,16 @@ func TestIssueReadsPendingMergeReadBesideRunningSteps(t *testing.T) {
 			t.Fatalf("after cancelling, issue = %+v, want no wait and unchanged running steps", cleared)
 		}
 	})
+}
+
+func sameFences(got, want map[string]ReviewOrder) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for head, order := range want {
+		if g, ok := got[head]; !ok || g.ID != order.ID || !g.SubmittedAt.Equal(order.SubmittedAt) {
+			return false
+		}
+	}
+	return true
 }

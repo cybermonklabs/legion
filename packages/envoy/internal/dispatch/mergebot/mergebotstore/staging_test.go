@@ -16,7 +16,7 @@ func stagingFixture(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.S
 	t.Helper()
 	s, p := openStore(t)
 	g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2", Lower: 1}}, StartedMode: mergebot.ModeLand}
-	if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
+	if ok, err := s.StartStaging(t.Context(), g, nil); !ok || err != nil {
 		t.Fatalf("StartStaging = %v, %v", ok, err)
 	}
 	return s, p, g
@@ -49,7 +49,7 @@ func TestStartStagingRecordsItsStartMode(t *testing.T) {
 	for _, mode := range []string{mergebot.ModeLand, ""} {
 		s, p := openStore(t)
 		g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mode}
-		if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
+		if ok, err := s.StartStaging(t.Context(), g, nil); !ok || err != nil {
 			t.Fatalf("StartStaging = %v, %v", ok, err)
 		}
 		got, _, found, err := s.InFlightStaging(t.Context(), g.Repo)
@@ -63,7 +63,7 @@ func TestStartStagingAllowsOnlyOneInFlight(t *testing.T) {
 	t.Parallel()
 	s, _, g := stagingFixture(t)
 	g.ID = newID(t)
-	if ok, err := s.StartStaging(t.Context(), g); ok || err != nil {
+	if ok, err := s.StartStaging(t.Context(), g, nil); ok || err != nil {
 		t.Fatalf("second staging = %v, %v", ok, err)
 	}
 }
@@ -190,7 +190,7 @@ func TestEndStagingKeepsAPassInFlightOnlyForAStagingLandStarted(t *testing.T) {
 	for _, mode := range []string{mergebot.ModeLand, mergebot.ModeStage, ""} {
 		s, _ := openStore(t)
 		g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mode}
-		if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
+		if ok, err := s.StartStaging(t.Context(), g, nil); !ok || err != nil {
 			t.Fatalf("StartStaging = %v, %v", ok, err)
 		}
 		if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 0, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
@@ -225,7 +225,7 @@ func TestLandStartsAgainWhatPassedInDrain(t *testing.T) {
 			s, _ := openStore(t)
 			members := []mergebot.Member{{Number: 1, Head: "head-1"}}
 			first := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: members, StartedMode: mergebot.ModeLand}
-			if ok, err := s.StartStaging(t.Context(), first); !ok || err != nil {
+			if ok, err := s.StartStaging(t.Context(), first, nil); !ok || err != nil {
 				t.Fatalf("StartStaging = %v, %v", ok, err)
 			}
 			if ok, err := s.EndStaging(t.Context(), first.Repo, first.ID, 0, 0, row.verdict, nil, nil, row.ended); !ok || err != nil {
@@ -235,7 +235,7 @@ func TestLandStartsAgainWhatPassedInDrain(t *testing.T) {
 				t.Fatalf("the ended staging reads ended in %q (found %t, %v), want %q", got.EndedMode, found, err, row.ended)
 			}
 			again := mergebot.Staging{Repo: first.Repo, ID: newID(t), Group: newID(t), BaseSHA: first.BaseSHA, Members: members, StartedMode: row.mode}
-			if ok, err := s.StartStaging(t.Context(), again); ok != row.starts || err != nil {
+			if ok, err := s.StartStaging(t.Context(), again, nil); ok != row.starts || err != nil {
 				t.Fatalf("StartStaging = %v, %v; want %v", ok, err, row.starts)
 			}
 		})
@@ -290,19 +290,6 @@ func TestMarkPushSentKeepsTheFirstDatabaseTime(t *testing.T) {
 		t.Fatalf("sent timestamp changed %v %v", a, b)
 	}
 }
-func TestRecordFirstFailureKeepsTheOriginalGitHubAttempt(t *testing.T) {
-	t.Parallel()
-	s, _, g := pushStaging(t)
-	at := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
-	a, err := s.RecordFirstFailure(t.Context(), g.Repo, g.ID, 101, 1, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := s.RecordFirstFailure(t.Context(), g.Repo, g.ID, 102, 2, at.Add(time.Hour))
-	if err != nil || a != b || a.Run != 101 || !a.StartedAt.Equal(at) {
-		t.Fatalf("failure changed: %+v %+v %v", a, b, err)
-	}
-}
 func TestStagingRefsKeepUsesDatabaseTime(t *testing.T) {
 	t.Parallel()
 	s, p, g := pushStaging(t)
@@ -353,7 +340,7 @@ func TestStagingReadByKeyKeepsTheAdvancedRow(t *testing.T) {
 	}
 	second := first
 	second.ID = newID(t)
-	if ok, err := s.StartStaging(t.Context(), second); err != nil || !ok {
+	if ok, err := s.StartStaging(t.Context(), second, nil); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if ok, err := s.EndStaging(t.Context(), second.Repo, second.ID, 0, 0, mergebot.StagingBuildChanged, nil, nil, mergebot.ModeStage); err != nil || !ok {

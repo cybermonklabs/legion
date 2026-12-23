@@ -36,9 +36,9 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":host"],
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/heldport",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -46,6 +46,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testgo",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",

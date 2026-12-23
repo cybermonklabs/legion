@@ -9,22 +9,25 @@ import (
 	"syscall"
 )
 
-// usage names the job and the settings it reads from the environment.
-const usage = `usage: event-jobs code-survival
+const usage = `usage: event-jobs code-survival|git-facts
 
-code-survival reads its settings from the environment:
+Each job reads its settings from the environment:
   EVENT_JOBS_CLICKHOUSE_URL       the store's HTTP or HTTPS endpoint
   EVENT_JOBS_CLICKHOUSE_USER      the job's ClickHouse login
   EVENT_JOBS_CLICKHOUSE_PASSWORD  that login's password
   GITHUB_TOKEN_FILE               a file holding the GitHub token, read again before each
-                                  repository's clone and at each GitHub request: the minter's
+                                  git fetch and at each GitHub request: the minter's
                                   JSON object with a "token", or the token alone
   GITHUB_TOKEN                    the GitHub token for the whole run, where GITHUB_TOKEN_FILE
                                   is unset
   EVENT_JOBS_WORK_DIR             a writable directory for the clones
   EVENT_JOBS_GITHUB_RESERVE       optional: the calls of the token's hourly GitHub rate limit
                                   left to its other users; under it, each GitHub read waits for
-                                  the limit's reset, at most an hour (default 5000, 0 for none)`
+                                  the limit's reset, at most an hour (default 5000, 0 for none)
+
+git-facts also reads:
+  EVENT_JOBS_GIT_BACKFILL_PRS     more pull requests for a repository's first run, as
+                                  owner/name#number entries separated by commas or blanks`
 
 func main() {
 	args := os.Args[1:]
@@ -39,6 +42,8 @@ func main() {
 	switch args[0] {
 	case "code-survival":
 		err = runCodeSurvival(ctx)
+	case "git-facts":
+		err = runGitFacts(ctx)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

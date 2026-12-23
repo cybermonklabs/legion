@@ -164,6 +164,10 @@ func init() {
 		}},
 		// Where a deleted session consumer stopped, which names a session and no project.
 		{family: "notifications.envoy.resume.>", read: noProject},
+		// A program's GitHub API use, each minute for each scope it counts its calls under
+		// (GithubRateSubject): an App installation's account, an App or the program names no
+		// project.
+		{family: GithubRateTopicPrefix + ">", read: noProject},
 		// A role a session took from another, named by its claim's key (RoleClaimKey) before the
 		// previous holder and the attempt - or, for a handover record, before the replaced session
 		// and handover-<claimant> (bus.HandoverSubject), the same tokens: a key of one token, a
@@ -185,9 +189,11 @@ func init() {
 		{family: native.ContextPrefix + ">", read: noProject},
 		{family: native.AuthorityRecordPrefix + ">", read: noProject},
 		{family: native.AuthorityPassSubject, read: noProject},
+		{family: native.AuthorityIndexSubject, read: noProject},
 		{family: native.CopyFencePrefix + ">", read: noProject},
 		{family: native.DeadLetterPrefix + ">", read: noProject},
 		{family: native.AgentInputCutSubject, read: noProject},
+		{family: native.CatchupVisibilitySubject, read: noProject},
 		{family: native.RetirePrefix + ">", read: noProject},
 		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
 	}

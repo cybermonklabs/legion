@@ -7,6 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // QueueCaps is each repository's queue cap, by the repository's name as the window's repository
@@ -19,6 +22,22 @@ type QueueCaps map[string]int
 // repos and named once, and each cap a whole number of at least 1. A blank raw names no cap. Any
 // other entry is refused, naming it.
 func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
+	return parseQueueCaps(raw, repos, true)
+}
+
+// CheckQueueCaps refuses the caps' setting, raw, where ParseQueueCaps refuses it whatever the
+// window's repository list: an entry that is not owner/name=<cap>, a cap that is not a whole
+// number of at least 1, an entry whose repository is not a GitHub owner/name (conflicts.CheckRepo,
+// which every repository of the list passes), or a repository named twice. It holds no entry to a
+// repository list, for a caller whose list was itself refused.
+func CheckQueueCaps(raw string) error {
+	_, err := parseQueueCaps(raw, nil, false)
+	return err
+}
+
+// parseQueueCaps is ParseQueueCaps, holding each entry's repository to be one of repos only where
+// listed is true, and to be a GitHub owner/name, as each of repos is, where it is false.
+func parseQueueCaps(raw string, repos []string, listed bool) (QueueCaps, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
 	}
@@ -34,7 +53,9 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 		switch {
 		case err != nil || limit < 1:
 			return nil, fmt.Errorf("entry %q: the cap must be a whole number of at least 1", entry)
-		case !slices.Contains(repos, repo):
+		case !listed && conflicts.CheckRepo(repo) != nil:
+			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
+		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)
 		}
 		if _, named := caps[repo]; named {
@@ -45,11 +66,11 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 	return caps, nil
 }
 
-// Apply is s with its repository's cap only while its required checks name CheckRunName. It is
+// Apply is s with its repository's cap only while its required checks name merge-window. It is
 // the one place a cap enters a snapshot, so the evaluator and tail removal read the setting alike.
 func (caps QueueCaps) Apply(s Snapshot) Snapshot {
 	s.QueueCap = 0
-	if slices.Contains(s.RequiredChecks, CheckRunName) {
+	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) {
 		s.QueueCap = caps[s.Repo]
 	}
 	return s

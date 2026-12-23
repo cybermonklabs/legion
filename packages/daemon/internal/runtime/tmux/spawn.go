@@ -131,7 +131,7 @@ var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 // PATH rides no pair, so it is no runtimeOwned name; the operator's pane variable of that name is
 // theirs to set (`runtime.tmux.pane_env`).
 var ownedNames = func() map[string]bool {
-	owned := map[string]bool{"PATH": true}
+	owned := map[string]bool{"PATH": true, runtime.SystemPromptArmsVariable: true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned} {
 		for name := range set {
 			owned[name] = true
@@ -625,7 +625,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
 	}
-	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -692,6 +692,14 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
+	if promptArms != "" {
+		name := runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix)
+		path, err := runtime.WriteSecretFile(r.stateDir, name, "system prompt arm manifest", promptArms, r.pane.Modes())
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		backendPairs = append(backendPairs, "-e", runtime.SystemPromptArmsVariable+"="+path)
+	}
 	command := shimShellCommand(shimCommand{
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
@@ -719,9 +727,8 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 				"claim", spec.Claim, "why", err)
 		}
 	}
-	// A role the plan of the claim's issue defines takes none of the settings the deployment keys
-	// by its name (runtime.SpawnSpec.OwnConfigFiles), so its pane names none of the overlays
-	// role_config_files names for a deployment role of that name.
+	// role_config_files names Legion's roles alone, so the pane of a role the plan of the claim's
+	// issue defines names none of its overlays (runtime.SpawnSpec.OwnConfigFiles).
 	pairs := panePairs(spec, PaneInputs{
 		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,

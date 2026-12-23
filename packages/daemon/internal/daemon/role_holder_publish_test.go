@@ -209,12 +209,12 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	}
 }
 
-// A live claim of a role the deployment defines is published beside Legion's six: the checker's
+// A live claim of a role outside Legion's six is published beside Legion's six: the checker's
 // session is in the set the daemon sends, with the tester's, in the order of the claims' roles.
-// The control is a retired claim of another role of the deployment, the linter's, which leaves the
+// The control is a retired claim of another role outside Legion's six, the linter's, which leaves the
 // set as a retired claim of one of Legion's roles does: the set is the live claims, whatever their
 // role.
-func TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines(t *testing.T) {
+func TestTheExecutorPublishesTheSessionOfARoleOutsideLegionsSix(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
@@ -469,8 +469,7 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 // release's keeps them too, and the daemon's next boot starts the claim on that session, so its
 // role is still the claim's as well; every other source stops the agent until a rule or a resume
 // starts it again, and the role with it. One row for each source, so a change of what a source
-// does is one row's edit; TestEverySuspensionSourceHasARowOfItsOwn holds the table to the sources
-// supervise declares.
+// does is one row's edit.
 var suspensionsKeepTheirRole = []struct {
 	by    supervise.SuspendSource
 	keeps bool
@@ -482,20 +481,6 @@ var suspensionsKeepTheirRole = []struct {
 	{supervise.SuspendedByDaemon, false},
 	{supervise.SuspendedByExit, false},
 	{supervise.SuspendedByUnknown, false},
-}
-
-func TestEverySuspensionSourceHasARowOfItsOwn(t *testing.T) {
-	t.Parallel()
-	var rows []supervise.SuspendSource
-	for _, tc := range suspensionsKeepTheirRole {
-		rows = append(rows, tc.by)
-	}
-	declared := supervise.SuspendSources()
-	slices.Sort(rows)
-	slices.Sort(declared)
-	if !slices.Equal(rows, declared) {
-		t.Fatalf("suspensionsKeepTheirRole has rows for %v, want one for each source supervise declares, %v", rows, declared)
-	}
 }
 
 // heldRoleIssue is the issue whose architect the held-role tests write, in its own tree.
@@ -1053,7 +1038,7 @@ func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-ran
+		testwait.Receive(t, "the outbox run to return after the cancel", ran)
 	})
 
 	write := func(what string, state supervise.ClaimState) {

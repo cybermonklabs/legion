@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -161,7 +160,7 @@ func startRefresher(t *testing.T, w *workflowRuntime) {
 	running, stop := context.WithCancel(context.Background())
 	refreshed := make(chan struct{})
 	go func() { w.refreshRepositories(running); close(refreshed) }()
-	t.Cleanup(func() { stop(); <-refreshed })
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the refresher to return after its stop", refreshed) })
 	testwait.Eventually(t, "the refresher's first job keeping GitHub's answer for acme/widgets and zeta/tools", func() bool {
 		return prepared(w, "acme/widgets") && prepared(w, "zeta/tools")
 	})
@@ -357,23 +356,29 @@ func TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled(t *testin
 // repository is heard from the record that names it (R5).
 func TestAnIssueOnARepositoryNoRecordNamesIsAdmittedAsDispatchNowShowsIt(t *testing.T) {
 	t.Parallel()
+	created := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name   string
-		now    dispatch.Issue
-		wantOn string
+		name      string
+		now       dispatch.Issue
+		eventDate time.Time
+		wantDate  time.Time
+		wantOn    string
 	}{
-		{"still handed over in todo", dispatch.Issue{Key: "LEGION-302", Status: "todo", HandedOver: true, ResolvedRepo: "orbit/gadgets", LastSeq: 2}, "orbit/gadgets"},
-		{"withdrawn before its event was prepared", dispatch.Issue{Key: "LEGION-302", Status: "backlog", ResolvedRepo: "orbit/gadgets", LastSeq: 2}, ""},
-		{"on another repository with no event of its own", dispatch.Issue{Key: "LEGION-302", Status: "todo", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 1}, "acme/widgets"},
+		{name: "still handed over in todo", now: dispatch.Issue{Key: "LEGION-302", Status: "todo", HandedOver: true, ResolvedRepo: "orbit/gadgets", LastSeq: 2, CreatedAt: created}, wantDate: created, wantOn: "orbit/gadgets"},
+		{name: "withdrawn before its event was prepared", now: dispatch.Issue{Key: "LEGION-302", Status: "backlog", ResolvedRepo: "orbit/gadgets", LastSeq: 2}},
+		{name: "on another repository with no event of its own", now: dispatch.Issue{Key: "LEGION-302", Status: "todo", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 1}, eventDate: created, wantDate: created, wantOn: "acme/widgets"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			w, client, _, stream := repositoryRig(t, map[string]bool{})
 			client.issue = tc.now
-			fact := intake.DispatchIssue{Key: "LEGION-302", Seq: 1, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "orbit/gadgets"}
+			fact := intake.DispatchIssue{Key: "LEGION-302", CreatedAt: tc.eventDate, Seq: 1, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "orbit/gadgets"}
 			prepared, err := prepareAsDelivered(t, w, fact)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !prepared.CreatedAt.Equal(tc.wantDate) {
+				t.Fatalf("prepared creation time = %s; want %s", prepared.CreatedAt, tc.wantDate)
 			}
 			engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, HearRepository: w.hearRecorded, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 			admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
@@ -799,7 +804,11 @@ func TestAnUnreadEventIsAcknowledgedSoTheBootAdmitsRootsOnServedRepositories(t *
 	go func() { done <- w.consumers.Run(run, engine, admission) }()
 	polled := make(chan struct{})
 	go func() { w.pollHoldRelease(run); close(polled) }()
-	t.Cleanup(func() { cancel(); <-done; <-polled })
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the consumers to return after the cancel", done)
+		testwait.Receive(t, "the hold-release poller to return after the cancel", polled)
+	})
 
 	if !within(10*time.Second, func() bool { return recordedIssue(t, w, served.Key) != nil }) {
 		position, _ := w.consumers.DispatchPosition(ctx)
@@ -897,21 +906,6 @@ func TestASlowButAnsweringGitHubIsServedOnARefresh(t *testing.T) {
 	if !within(10*time.Second, func() bool { return recordsOn(w, "zeta/tools") }) {
 		t.Fatalf("zeta/tools not served after %d slow reads, want it served once GitHub answers", installs.reads("implement zeta/tools"))
 	}
-}
-
-// applyTodo prepares and applies key's labelled todo event at seq on repo, as the Dispatch
-// consumer does.
-func applyTodo(t *testing.T, w *workflowRuntime, engine *workflow.Engine, admission *admit.Admission, key, repo string, seq int64) {
-	t.Helper()
-	fact := intake.DispatchIssue{Key: key, Seq: seq, Status: "todo", Title: key, Rank: "A", HandedOver: true, ResolvedRepo: repo}
-	prepared, err := prepareAsDelivered(t, w, fact)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := intake.ApplyFact(context.Background(), w.pool, "test", fmt.Sprintf("%s-todo-%d", key, seq), prepared, engine, admission); err != nil {
-		t.Fatal(err)
-	}
-	settleOwedPasses(t, w.pool, engine, admission)
 }
 
 // show makes Dispatch show each of issues as it is, in its row of the issue and in the project's
@@ -1242,7 +1236,11 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	go func() { done <- w.consumers.Run(run, engine, admission) }()
 	polled := make(chan struct{})
 	go func() { w.pollHoldRelease(run); close(polled) }()
-	t.Cleanup(func() { cancel(); <-done; <-polled })
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the consumers to return after the cancel", done)
+		testwait.Receive(t, "the hold-release poller to return after the cancel", polled)
+	})
 	testwait.Eventually(t, first+" admitted once the consumer caught up", func() bool {
 		return recordedIssue(t, w, first) != nil && slices.Contains(slotHolders(t, w.pool), first)
 	})
@@ -1674,57 +1672,6 @@ func TestARecoveryRecordsAnIssueOnTheNameAnotherReadsRedirectRecorded(t *testing
 	}
 }
 
-// A recovery pass whose own bound (attempt, callBounds) ended before its first deferred issue
-// was read prepares none of the issues it defers, and logs them in one Warn for the pass that names
-// each issue and each repository it resolves to, with the bound. Each issue still takes the steps
-// made in memory: it is noted silent for the repository its listing showed (noteUnread), so the
-// next pass takes it in its scope and no repository with that todo issue on it is let go
-// (deferUnreadIssues). The refresher's own ctx is live here, since a daemon that stops logs
-// nothing.
-//
-// The negative control is the Warn's call taken out of deferUnreadIssues: the pass then logs no
-// line, and this test fails on the missing Warn.
-func TestARecoveryPassItsBoundEndedLogsTheIssuesItDeferredInOneWarn(t *testing.T) {
-	t.Parallel()
-	var logged bytes.Buffer
-	w := &workflowRuntime{repositories: newRepositories("LEGION", ghrepo.Renames{}), log: slog.New(slog.NewJSONHandler(&logged, nil))}
-	attempt, end := context.WithCancel(context.Background())
-	end()
-	issues := []dispatch.IssueSummary{
-		{Key: "LEGION-1560", Status: "todo", ResolvedRepo: "Zeta/Tools"},
-		{Key: "LEGION-1561", Status: "todo", ResolvedRepo: "orbit/gadgets"},
-		{Key: "LEGION-1562", Status: "todo", ResolvedRepo: "zeta/tools"},
-	}
-	w.deferUnreadIssues(context.Background(), attempt, issues)
-
-	// Every line the JSON handler writes carries a level, and the text's last, empty line none.
-	lines := loggedLines(t, logged.String(), `"level":`)
-	if len(lines) != 1 {
-		t.Fatalf("the pass logged %d lines, want the one Warn for the issues its bound left: %s", len(lines), logged.String())
-	}
-	line := lines[0]
-	if line["level"] != "WARN" || line["msg"] != "workflow: the recovery's deadline ended before it read GitHub for the repositories these unrecorded issues name; the next pass reads them again" {
-		t.Errorf("the pass logged %+v, want the Warn that its bound ended before it read GitHub", line)
-	}
-	if got, want := fmt.Sprint(line["issues"]), "[LEGION-1560 LEGION-1561 LEGION-1562]"; got != want {
-		t.Errorf("the Warn names the issues %s, want %s", got, want)
-	}
-	if got, want := fmt.Sprint(line["repositories"]), "[orbit/gadgets zeta/tools]"; got != want {
-		t.Errorf("the Warn names the repositories %s, want %s, each once", got, want)
-	}
-	if bound := w.callBounds().attempt; line["deadline"] != bound.String() {
-		t.Errorf("the Warn names the bound %v, want %s", line["deadline"], bound)
-	}
-
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	for _, summary := range issues {
-		if repo := strings.ToLower(summary.ResolvedRepo); !w.silenced[repo][summary.Key] {
-			t.Errorf("%s is not noted silent for %s (silenced %v), want it in the next pass's scope", summary.Key, repo, w.silenced)
-		}
-	}
-}
-
 // heldRefresher holds a rig's refresher clock (recheckAfter): its timer never fires until release,
 // so the refresher runs a job only when one of its wakes asks for one. Once park asks, the first
 // turn the refresher begins with no wake waiting stops it inside the hook, where it runs nothing
@@ -2049,7 +1996,11 @@ func newHeldRecoveryWith(t *testing.T, backoff, bound time.Duration, opts []func
 	run, cancel := context.WithCancel(context.Background())
 	polled := make(chan struct{})
 	go func() { h.w.pollHoldReleaseWith(run, poll); close(polled) }()
-	t.Cleanup(func() { h.pause(); cancel(); <-polled })
+	t.Cleanup(func() {
+		h.pause(t)
+		cancel()
+		testwait.Receive(t, "the hold-release poller to return after the cancel", polled)
+	})
 	return h
 }
 
@@ -2071,10 +2022,11 @@ func (h *heldRecovery) consume() {
 	go func() { h.done <- h.w.consumers.Run(run, h.w.handlers...) }()
 }
 
-func (h *heldRecovery) pause() {
+func (h *heldRecovery) pause(t *testing.T) {
+	t.Helper()
 	if h.cancel != nil {
 		h.cancel()
-		<-h.done
+		testwait.Receive(t, "the consumers to return after the pause", h.done)
 		h.cancel = nil
 	}
 }

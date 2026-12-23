@@ -14,10 +14,10 @@ import (
 
 // queuedRow builds an outbox row. A worker start passes through startRowOnPlan here or through
 // startOrOwe, which already has the started task's plan. Both paths give the worker its branch and,
-// for the reviewer and a role of the deployment or of the plan (NamesTheRound), name the review
+// for the reviewer and a role of the plan (NamesTheRound), name the review
 // round in its task when the text does not already name it. The reviewer's task ends with the
 // daemon's two sentences of the review round (namingTheReviewRound) in each phase, and a review
-// step of a role of the deployment or of the plan with the one sentence of the commit it read
+// step of a role of the plan with the one sentence of the commit it read
 // last, or of the commit another agent's review read, so a kind of task added later cannot be
 // queued without them.
 //
@@ -124,15 +124,9 @@ func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue s
 			at = phase.Reviewing
 		}
 	}
-	var roles []record.PlanRole
-	if stored != nil {
-		roles = stored.Roles
-	}
-	if !keepsOneReviewCommit(roles, start.Role) {
-		row, err = reviewHistoryRow(ctx, tx, store, *standing, run.Ref.Task().String(), row, []record.Run{run})
-		if err != nil {
-			return "", err
-		}
+	row, err = reviewHistoryRow(ctx, tx, store, *standing, run.Ref.Task().String(), row, []record.Run{run})
+	if err != nil {
+		return "", err
 	}
 	row = reviewRunRow(row, run)
 	other, err := otherReviewForRound(ctx, tx, store, *standing, at, stored, rows, row)
@@ -144,7 +138,7 @@ func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue s
 
 // A stored run keeps its type when a later plan changes the role or type at its place.
 func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, run record.Run, other string) string {
-	if claim.IsDeploymentRole(role) {
+	if claim.IsPlanRoleName(role) {
 		if !stepTypeNamesTheRound(role, at) || plan.Type(run.Kept.Type) != plan.TypeReview {
 			return task
 		}
@@ -163,6 +157,11 @@ type startMarks struct {
 	// a level-entry resume. The latter uses that entry to fence its start row and queues its
 	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
 	resend bool
+	// retryReason is the reason of a retry of the step that owes its entry again (the workflow
+	// core's retry, Owe.Reason): the entry's work is sent naming it last ("Reason: …."), as the
+	// engine's restart of a held phase named its reason (task), so the restarted worker reads why it
+	// runs again. A lost worker's re-owe names none.
+	retryReason string
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
 	// start delivers none (record.SuperviseRequest.ResumeTask). The promotion's start of a

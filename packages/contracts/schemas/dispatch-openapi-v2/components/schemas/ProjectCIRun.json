@@ -1,0 +1,73 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cancelled": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "event": {
+      "type": "string"
+    },
+    "failure": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "p50_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "p90_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "period": {
+      "type": "string"
+    },
+    "period_start": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "runs": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "success": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "success_rate": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "workflow": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "repository",
+    "workflow",
+    "event",
+    "period",
+    "period_start",
+    "runs",
+    "success",
+    "failure",
+    "cancelled",
+    "success_rate",
+    "p50_minutes",
+    "p90_minutes"
+  ],
+  "type": "object"
+}

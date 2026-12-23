@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Run from the Dispatch package. Bazel supplies PostgreSQL and keeps the comparison's outputs.
+# Run from the Dispatch package with PostgreSQL and the renderer supplied by Bazel.
 set -euo pipefail
 
 : "${DISPATCH_E2E_PG_CONNECTIONS:?dispatch-browser-built-inputs.sh must set the connection limit}"
-: "${PGBIN:?Bazel's postgresql_server tool must provide PGBIN}"
+: "${PGBIN:?the Bazel postgresql_server tool must provide PGBIN}"
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide a test outputs directory}"
 export DISPATCH_E2E_PG_BIN=$PGBIN
 
@@ -13,11 +13,18 @@ work=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
 export TMPDIR="$work"
 trap 'rm -rf -- "$work"' EXIT
 
+runtime=${TEST_SRCDIR:?Bazel must provide the runfiles directory}/${1:?missing visual runtime archive}
+export DISPATCH_E2E_VISUAL_RUNTIME="$work/browser"
+mkdir -p "$DISPATCH_E2E_VISUAL_RUNTIME"
+tar -xf "$runtime" -C "$DISPATCH_E2E_VISUAL_RUNTIME"
+export PLAYWRIGHT_BROWSERS_PATH="$DISPATCH_E2E_VISUAL_RUNTIME/ms-playwright"
+export PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1
+
 results=e2e/test-results/e2e_visual
 started="$work/started"
 touch "$started"
 status=0
-e2e/visual-run.sh --output "$results" || status=$?
+e2e/visual-run.sh --bazel --output "$results" || status=$?
 if [ -d "$results" ]; then
   mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/test-results"
   cp -R "$results/." "$TEST_UNDECLARED_OUTPUTS_DIR/test-results/"

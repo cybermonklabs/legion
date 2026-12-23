@@ -205,7 +205,7 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 	ctx := request.Context()
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
 	for attempt := 1; ; attempt++ {
-		body, err := mintAttempt(client, request, attempt, mint.retry.now, what, who, want, limit)
+		body, _, err := mintAttempt(client, request, attempt, mint.retry.now, what, who, want, limit)
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)
 		if err == nil {
@@ -235,7 +235,7 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 // not others would make that reading wrong, so such a call is read by its error alone. The trace's
 // report of the write is not read: it can call a request the upstream received whole failed, or
 // come after Do has returned.
-func mintAttempt(client *http.Client, request *http.Request, attempt int, now func() time.Time, what, who string, want int, limit int64) ([]byte, error) {
+func mintAttempt(client *http.Client, request *http.Request, attempt int, now func() time.Time, what, who string, want int, limit int64) ([]byte, http.Header, error) {
 	ctx, cancel := context.WithTimeout(request.Context(), mintAttemptTimeout)
 	defer cancel()
 	var askedConnection, gotConnection atomic.Bool
@@ -247,29 +247,29 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, now fu
 	if attempt > 1 && request.GetBody != nil {
 		body, err := request.GetBody()
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s: its request could not be sent again", ErrMintUpstream, what)
+			return nil, nil, fmt.Errorf("%w: %s: its request could not be sent again", ErrMintUpstream, what)
 		}
 		sent.Body = body
 	}
 	response, err := client.Do(sent)
 	if err != nil {
 		noConnection := tracesConnections(client) && askedConnection.Load() && !gotConnection.Load()
-		return nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err)}
+		return nil, nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err)}
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
-		return body, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
+		return body, response.Header, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
 	}
 	if int64(len(body)) > limit {
-		return body[:limit], &mintOversizeError{what: what, who: who, limit: limit, status: response.StatusCode}
+		return body[:limit], response.Header, &mintOversizeError{what: what, who: who, limit: limit, status: response.StatusCode}
 	}
 	if response.StatusCode != want {
 		limited := rateLimited(who, response, body)
 		wait, named := serverWait(response.Header, limited, now())
-		return body, &mintStatusError{what: what, who: who, code: response.StatusCode, rateLimited: limited, wait: wait, waitNamed: named}
+		return body, response.Header, &mintStatusError{what: what, who: who, code: response.StatusCode, rateLimited: limited, wait: wait, waitNamed: named}
 	}
-	return body, nil
+	return body, response.Header, nil
 }
 
 // ownTransport is the transport a minter sends through when it names no HTTP client, built by
@@ -339,7 +339,6 @@ func classify(ctx context.Context, err error) (outcome string, retry bool) {
 		case status.rateLimited:
 			return attemptRateLimited, true
 		case oauthrefusal.Outage(status.code):
-			// Every 429 is rateLimited (rateLimited), so this is a 5xx or a 408.
 			return attemptUpstream, true
 		case status.refused():
 			return attemptRefused, false

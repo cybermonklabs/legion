@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestLaunchFailuresRunOutIntoFailed(t *testing.T) {
@@ -511,7 +512,7 @@ func TestASpawnCutShortByItsContextIsChargedNothing(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the launch did not end with its context")
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
 	// The gate answered the one try itself, so the fake behind it recorded no Spawn; a retry would
@@ -677,7 +678,8 @@ func TestALaunchWhoseGitHubTokenIsRefusedIsHeldChargingNothing(t *testing.T) {
 		"agent-secrets: github app has no installation on acme"
 	refused := fake.SpawnResult{Err: fmt.Errorf("spawn %s: write the github credential: %w", testToken,
 		&runtime.CredentialRefused{Err: errors.New(refusal)})}
-	h.rt.ScriptSpawn(refused, refused, refused, refused)
+	withPreviousTree := fake.SpawnResult{Err: errors.Join(refused.Err, runtime.ErrPreviousTreeInUse)}
+	h.rt.ScriptSpawn(withPreviousTree, refused, refused, refused)
 	obligation := StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/1/tester/1", Episode: 17}
 	var recorded []string
 	h.m.deps.RecordStartFailure = func(_ context.Context, _ claim.Token, got StartObligation, _ uint64, text string) (bool, error) {
@@ -779,24 +781,25 @@ func TestALaunchWhoseGitHubTokenWaitsBacksOffHonouringRetryAfterChargingNothing(
 // A spec whose build met GitHub's trouble on a mint waits as a launch's own mint does
 // (runtime.CredentialWaits), however else its builder marked it: a reviewer's read of its pull
 // request whose token mint met a rate limit is also a spec that waits for what it reads
-// (ErrLaunchWaits), whose retry comes at the probe interval. The wait GitHub asked for decides, so
-// the launch is tried again only once the 10 minutes it named have passed.
+// (ErrLaunchWaits), whose retry comes at the probe interval, as does a previous tree still in
+// use. The launch is tried again only once the 10 minutes GitHub asked for have passed.
 func TestASpecWhoseMintMetARateLimitWaitsItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.specs.err = fmt.Errorf("read pull request #42: mint the implement App token for acme: %w: %w",
-		&runtime.CredentialWaits{Err: errors.New("you have exceeded a secondary rate limit"), RetryAfter: 10 * time.Minute}, ErrLaunchWaits)
+	h.specs.err = fmt.Errorf("read pull request #42: mint the implement App token for acme: %w: %w: %w",
+		&runtime.CredentialWaits{Err: errors.New("you have exceeded a secondary rate limit"), RetryAfter: 10 * time.Minute},
+		ErrLaunchWaits, runtime.ErrPreviousTreeInUse)
 
 	if err := h.handle(RequestSpawn{Claim: testToken}); err != nil {
 		t.Fatalf("spawn whose spec's mint met a rate limit = %v, want no error: the launch waits", err)
 	}
+	h.specs.err = nil
 	h.advance(testProbe)
 	h.advance(10*time.Minute - testProbe - time.Millisecond)
 	h.wantCalls("Spawn", 0)
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
 
-	h.specs.err = nil
 	h.advance(time.Millisecond)
 	h.wantCalls("Spawn", 1)
 	h.wantBudgets(Budgets{})

@@ -75,10 +75,9 @@ func withRefusedOwner(owner string, refuse *atomic.Bool) rigOption {
 // appauth.ControllerCredential and appauth.GitHubDirs) over refusedProjectRepos and tokens, the
 // three sharing the two records their bundles write — the owners each App was read installed on
 // and what the mints found GitHub refuses — as internal/daemon's sandboxRuntime builds them for
-// a project, the bundles over the runtime's reader of a role's App (Options.RoleApps, whose
-// Deployed is nil in a rig that sets none; an option that sets it goes first). Each App is
-// installed on every owner the project serves a repository of, so what a bundle holds here is
-// what the mints answer for.
+// a project, the bundles over the runtime's reader of a role's App (Options.RoleApps, whose Plan
+// is nil here: withProjectTokensOf sets one). Each App is installed on every owner the project
+// serves a repository of, so what a bundle holds here is what the mints answer for.
 func withProjectTokens(tokens appauth.Tokens) rigOption {
 	return withProjectTokensOf(tokens, nil)
 }

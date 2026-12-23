@@ -80,6 +80,10 @@ const idleRigLinger = 72 * time.Hour
 // the longer grace costs every other stop nothing.
 const idleRigStopGrace = 60 * time.Second
 
+// Stand-in roles do not load a saved session into memory. These fixtures can
+// keep the gate and registration handshake without the memory-settling delay.
+const idleRigFastPodLoadSettle = time.Millisecond
+
 // idleRigOutboxSweep is how often the rig's daemon sweeps its outbox lanes (overrides.outboxSweep,
 // outboxLease in production). A row the rig makes due or frees behind the daemon, such as a
 // teardown or a start whose slot opened, runs at the next sweep, and at outboxLease that is up to
@@ -197,6 +201,10 @@ type idleRigOptions struct {
 	// entrySweep is how often the daemon converges the phase entries with no fact arriving
 	// (overrides.entrySweep); zero is the daemon's minute.
 	entrySweep time.Duration
+	// podLoadSettle keeps the pod's start gate in use but omits the real session's memory
+	// settling delay for stand-in processes. Zero keeps the production delay.
+	podLoadSettle time.Duration
+	releaseTiming projectReleaseTiming
 	// workspaces gives each issue pod a workspace made with git and jj from a local remote, where a
 	// pod's provisioning puts one (idleRigWorkspaces), which the pod's role processes read and push.
 	workspaces bool
@@ -657,7 +665,8 @@ func (r *idleWakeRig) address() string {
 const idleRigControllerPod = "controller"
 
 // podReady starts the pod's launchers, for the roles the rig gave the issue a claim of and each
-// role the rig's configuration defines (cfg.Roles) whose claim the pod holds — or the
+// role outside Legion's six (claim.IsPlanRoleName) whose claim the pod holds, which only a test
+// that records it in the issue's plan gives a claim — or the
 // controller's, for the project controller's pod — once the pod's workspace is provisioned where
 // the rig makes workspaces, and records where each launcher writes its generations so the role
 // process can be handed its boot token. An issue pod starts its root architect's launcher too,
@@ -688,9 +697,9 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 			wanted[string(role)] = token
 		}
 	}
-	for _, defined := range r.cfg.Roles {
-		if token, ok := roles[string(defined.Name)]; ok {
-			wanted[string(defined.Name)] = token
+	for role, token := range roles {
+		if claim.IsPlanRoleName(claim.Role(role)) {
+			wanted[role] = token
 		}
 	}
 	var prepare func(context.Context) error
@@ -890,6 +899,8 @@ func (r *idleWakeRig) boot() {
 		// timer a settle after its registration (supervise.PodStarts), so on it the second role of
 		// a pod would never start. The gate runs on the wall clock, as in a deployment.
 		podStartClock: supervise.RealClock{},
+		podLoadSettle: r.options.podLoadSettle,
+		releaseTiming: r.options.releaseTiming,
 	}
 	if r.options.holdAPIPort {
 		o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
@@ -904,13 +915,10 @@ func (r *idleWakeRig) boot() {
 	awaitHealthz(r.t, r.cfg, done)
 	transport := &http.Transport{}
 	r.owner().Cleanup(transport.CloseIdleConnections)
-	// Every request the rig makes of the daemon carries replyContext's context and no timeout of
-	// the client's own, as every request it makes of the listener does: an answer a loaded machine
-	// makes slow is waited for, and a poll that asks the daemon as it gives up, no later than 30 s
-	// before the test binary's deadline, still has its answer.
-	replies, cancelReplies := replyContext(r.owner())
-	r.owner().Cleanup(cancelReplies)
-	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: replies, transport: transport, client: &http.Client{Transport: transport},
+	// Every request the rig makes of the daemon carries a replyContext of its own (daemon.request)
+	// and no timeout of the client's own: an answer a loaded machine makes slow is waited for, and a
+	// poll that asks the daemon as it gives up still has its answer.
+	r.api = &daemon{t: r.t, cfg: r.cfg, transport: transport, client: &http.Client{Transport: transport},
 		base: "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port)}
 	r.api.stopped.Store(true)
 }
@@ -1072,8 +1080,8 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	opts.Tokens = idleRigTokens{}
 	// Every role's gh bundle built as the daemon builds it over the boot's reader of a role's App
 	// (appauth.GitHubBundles, opts.RoleApps): the review App's or the implement App's over
-	// liveRepo's owner, the rig's one, so a role the rig's settings define (cfg.Roles) or the
-	// issue's plan defines takes the bundle of its App as each of Legion's roles does.
+	// liveRepo's owner, the rig's one, so a role the issue's plan defines takes the bundle of its
+	// App as each of Legion's roles does.
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
 		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
 

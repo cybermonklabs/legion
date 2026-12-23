@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -221,6 +222,9 @@ type keptRace struct {
 // claim whose holder is gone. Its role read is fakeRoleListener's.
 type keptPublisher struct {
 	fakeRoleListener
+	// t is the run's test: a raced publish runs on its goroutine (raceRow's runOne), and waits
+	// for the operation it holds open within testwait's span.
+	t         *testing.T
 	mu        sync.Mutex
 	mode      keptPublishMode
 	delivered []outboxPublish
@@ -242,8 +246,8 @@ func (p *keptPublisher) Publish(_ context.Context, topic, message string, payloa
 	return "", p.publish(topic, message, unmarked(payload), key, false)
 }
 
-func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.publish(topic, message, unmarked(payload), key, true)
+func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	return false, "", p.publish(topic, message, unmarked(payload), key, true)
 }
 
 func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) error {
@@ -266,7 +270,7 @@ func (p *keptPublisher) publish(topic, message string, payload any, key string, 
 			defer close(done)
 			raced.err = raced.run()
 		}()
-		<-done
+		testwait.Receive(p.t, "the operation raced with the publish ("+raced.what+") to end", done)
 		raced.ran = true
 	}
 	p.mu.Lock()
@@ -554,13 +558,13 @@ func (c *keptConn) standDown(gate *keptGate) bool {
 	return true
 }
 
-func (c *keptConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
+func (c *keptConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
 	c.mu.Lock()
 	gate := c.gate
 	c.gate = nil
 	c.mu.Unlock()
 	if gate == nil {
-		return c.Conn.Prompt(ctx, deliveryID, message)
+		return c.Conn.Prompt(ctx, send, message)
 	}
 	close(gate.arrived)
 	select {
@@ -568,12 +572,12 @@ func (c *keptConn) Prompt(ctx context.Context, deliveryID, message string) (stri
 	case <-ctx.Done():
 		// The send's own deadline (supervise.Timeouts.RPC) ran out while the gate held it, which
 		// the daemon reads as the transport losing the frame.
-		return "", ctx.Err()
+		return ctx.Err()
 	}
 	if gate.refusal != nil {
-		return "", *gate.refusal
+		return *gate.refusal
 	}
-	return c.Conn.Prompt(ctx, deliveryID, message)
+	return c.Conn.Prompt(ctx, send, message)
 }
 
 // keptRefusal is the agent answering a prompt `success: false`, as the stream's refusal carries
@@ -1067,7 +1071,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		trees:      trees,
 		claims:     keptClaimStore{Store: trees},
 		rt:         &keptRuntime{Runtime: fake.NewRuntime()},
-		publisher:  &keptPublisher{genAt: map[string]uint64{}},
+		publisher:  &keptPublisher{t: t, genAt: map[string]uint64{}},
 		stateDir:   t.TempDir(),
 		at:         time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC),
 		told:       map[string][]keptTelling{},
@@ -2300,7 +2304,7 @@ func (r *keptRun) runTogether() {
 			errs[i] = r.runner.execute(r.worker(), rows[i])
 		}(i)
 	}
-	wg.Wait()
+	testwait.Returns(r.t, fmt.Sprintf("the %d rows run together to end, at seed %d, step %d", len(rows), r.seed, r.step), wg.Wait)
 	r.waitMachines()
 	what := make([]string, 0, len(rows)+len(refused))
 	note := func(row record.OutboxRow, outcome string) {
@@ -3531,7 +3535,7 @@ func (r *keptRun) passHeldHours() bool {
 		}
 		r.tracef("the hour of %s's failed launches passes: its held launch is raised at %s", tree.key, held.At.Format(time.RFC3339Nano))
 		clock.passTheHold(held.At)
-		machine.Wait()
+		testwait.Returns(r.t, fmt.Sprintf("%s's architect's machine's decisions in flight to end, at seed %d, step %d", tree.key, r.seed, r.step), machine.Wait)
 		passed = true
 	}
 	return passed
@@ -4255,7 +4259,7 @@ func (r *keptRun) waitsForItsSlot(tree *keptTree) bool {
 func (r *keptRun) waitMachines() {
 	for _, tree := range r.roots {
 		if machine, found := r.sup.Machine(tree.token); found {
-			machine.Wait()
+			testwait.Returns(r.t, fmt.Sprintf("%s's architect's machine's decisions in flight to end, at seed %d, step %d", tree.key, r.seed, r.step), machine.Wait)
 		}
 	}
 }

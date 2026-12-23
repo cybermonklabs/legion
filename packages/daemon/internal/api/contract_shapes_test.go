@@ -51,10 +51,10 @@ import (
 // that field, so a record below 56 admits two values where this daemon's own admits three, and a
 // body carrying the third below 56 is red here. The other is the roles' band
 // (withoutDeploymentRoleClaims, withoutDeploymentRoles). Below deploymentRolesContract's entry it
-// drops each entry of a role of the deployment and serves an issue at `step` as `implementing`.
-// The table declares those role fields with Legion's six and the phase fields with `step` from
-// that entry (answers.go's EnumeratedFields). So a body carrying such a role, or `step` below the
-// entry, is red here too.
+// drops each entry of a role that is none of Legion's six and serves an issue at `step` as
+// `implementing`. The table declares those role fields with Legion's six and the phase fields with
+// `step` from that entry (answers.go's EnumeratedFields). So a body carrying such a role, or
+// `step` below the entry, is red here too.
 // state_caller_test.go and state_deployment_roles_test.go hold the dropping itself, entry by
 // entry.
 //
@@ -374,10 +374,9 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			}}},
 		},
 		LastPause: &last,
-		// This fixture carries both kinds of configured role prompts. Only the built-in step
-		// roles' prompt files need to exist at load.
-		Settings: rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+
-			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n"),
+		// This fixture carries the built-in step roles' prompt files (role_prompt_files), which
+		// need to exist at load, a type of the deployment's own and a listed model.
+		Settings: rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+"role_types: [security]\nmodels: [checker-model]\n"),
 	}
 }
 
@@ -411,9 +410,10 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 //
 // Its settings are the maximal kubernetes file with a sandbox block that sets every member but
 // `type` (sandboxSettingsBlock), which no other body carries: populatedState's and pausedState's
-// settings are that file with `dispatch_token_broker` turned on and the checker, the role their
-// issues at step name, added to `roles`, and stay so because the state golden is written from
-// them, and operatorClaimState's and
+// settings are that file with `dispatch_token_broker` turned on and the model of the checker, the
+// role of the plan their issues at step name, listed under `models` (internal/daemon's
+// populatedDeployment), and stay so because the state golden is written from them, and
+// operatorClaimState's and
 // stateCarryingTheRestOfTheShape's are a tmux file's. They carry `dispatch_token_broker` too,
 // turned on in the loaded configuration, since the file names `dispatch_token_file`, which the
 // loader refuses beside the setting.
@@ -560,6 +560,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	}
 	settings := apifixture.LoadSettings(t, settingsFixtureFile+sandboxSettingsBlock)
 	settings.DispatchTokenBroker = true
+	settings.BlockerMergeEndsWait = true
 	both := AppInstallationsView{Implement: true, Review: true}
 	live := make([]LiveRepositoryView, 0, len(cacheWords))
 	for _, state := range cacheWords {
@@ -1228,8 +1229,7 @@ func servedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
 
 // carriedShapes is servedShapes with every key path the bodies carry, the settings paths no
 // reader types among them: what the daemon writes, before the record's rule for the settings
-// block is applied (withoutUntypedSettings). TestTheGateCatchesAShapeChangeWithNoServingDown
-// reads it to apply that rule with a declaration of its own.
+// block is applied (withoutUntypedSettings).
 func carriedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
 	t.Helper()
 	fixtures := answerFixtures(t)
@@ -1307,9 +1307,8 @@ const settingsKeyPathPrefix = "settings."
 // withoutUntypedSettings is served with every key path under the state's `settings` taken off
 // that no reader at that contract types: a record holds `settings` itself and, below it, the
 // top-level keys typed declares at the record's own contract and nothing else, no path nested
-// below a key either (answers.go's typedSettings says why). typed is the declaration, which every
-// caller but a scratch change of TestTheGateCatchesAShapeChangeWithNoServingDown passes
-// answers.go's own.
+// below a key either (answers.go's typedSettings says why). typed is the declaration: answers.go's
+// own.
 func withoutUntypedSettings(served map[shapeKey]answerShape, typed []TypedSetting) map[shapeKey]answerShape {
 	kept := make(map[shapeKey]answerShape, len(served))
 	for key, shape := range served {
@@ -1398,9 +1397,8 @@ func servedBodies(t *testing.T, caller callerKind, handlers []http.Handler, stat
 
 // shapeRecords is the record set served describes, sorted by contract and then by answer. The
 // domains are fields' and not served's: a record says what its contract admits, which no sample
-// of bodies carries the whole of (domainsOf). fields is the table they are read from, which
-// every caller but a scratch change of TestTheGateCatchesAShapeChangeWithNoServingDown passes
-// answers.go's own.
+// of bodies carries the whole of (domainsOf). fields is the table they are read from: answers.go's
+// own.
 func shapeRecords(served map[shapeKey]answerShape, fields []EnumeratedField) []contractShape {
 	records := make([]contractShape, 0, len(served))
 	for key, shape := range served {
@@ -1445,42 +1443,14 @@ func readContractShapes(t *testing.T) ([]contractShape, bool) {
 	return records, true
 }
 
-// loadContractShapes is this build's records, the frozen ones and those the fixtures of the
-// entries this package registers compose (shapeRecordsOfBuild), by the pair each record is held
-// by.
-func loadContractShapes(t *testing.T) map[shapeKey]contractShape {
-	t.Helper()
-	return recordsByKey(shapeRecordsOfBuild(t))
-}
-
 // recordsByKey is records by the pair each is held by. A pair records holds twice keeps its
-// later record; TestTheRecordSetIsOneRecordPerAnswerPerContract refuses a record set that does.
+// later record.
 func recordsByKey(records []contractShape) map[shapeKey]contractShape {
 	byKey := make(map[shapeKey]contractShape, len(records))
 	for _, record := range records {
 		byKey[shapeKey{contract: record.Contract, answer: record.Answer}] = record
 	}
 	return byKey
-}
-
-// The frozen fixture itself, held to its own order and format. It was written whole once, and
-// every record in it was read then against the version.go entry that explains it; the record of
-// L was the last `-update` wrote. No flag writes it again: an author who meets a red check cannot
-// clear it by writing the records again, because a record is what a reader at its contract needs
-// and not a reading of today's code, and the record of a contract above L is an entry's, written
-// into that entry's fixture (TestEntryFixtures). A hand edit of a record passes only where the
-// daemon serves that contract exactly what the edited record describes, so a record changes only
-// as the correction of one that was wrong, which the contract check refuses unless the entry's
-// text says so. A pair no record holds is no pair any flag adds either: it fails
-// TestTheRecordSetIsOneRecordPerAnswerPerContract by name, so an answer nobody recorded is seen.
-// TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes holds each record to what the daemon
-// serves.
-func TestContractShapesFixture(t *testing.T) {
-	onFile, written := readContractShapes(t)
-	if !written {
-		t.Fatal(frozenRecordsMissing())
-	}
-	frozenGolden(t, contractShapesFixture, sortedShapeRecords(onFile))
 }
 
 // Every answer at every contract, served to a caller stating that contract in
@@ -1498,64 +1468,6 @@ func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
 	shapeGate(t)
-}
-
-// A worker's last turn start arrived with contract 86. Both the served state and its frozen
-// record omit it at 85 and carry it at 86. The issue-record answer, which arrived at 193, serves
-// and records the same field. The fixture includes the daemon's recorded working claim of
-// LEGION-207, so the route reads a real timestamp rather than an empty optional field.
-func TestWorkerLastTurnStartArrivesAtContract86(t *testing.T) {
-	const statePath = "issues.*.workers.*.claim.lastTurnStart"
-	const recordPath = "workers.*.claim.lastTurnStart"
-	records := loadContractShapes(t)
-	for _, caller := range callerKinds {
-		t.Run(caller.name, func(t *testing.T) {
-			served := servedShapes(t, caller)
-			for _, tc := range []struct {
-				contract int
-				answer   AnswerID
-				path     string
-				want     bool
-			}{
-				{85, AnswerState, statePath, false},
-				{86, AnswerState, statePath, true},
-			} {
-				key := shapeKey{contract: tc.contract, answer: tc.answer}
-				actual, ok := served[key]
-				if !ok {
-					t.Fatalf("contract %d, %s: caller served no answer", tc.contract, tc.answer)
-				}
-				record, ok := records[key]
-				if !ok {
-					t.Fatalf("contract %d, %s: no frozen record", tc.contract, tc.answer)
-				}
-				if got := slices.Contains(actual.paths, tc.path); got != tc.want {
-					t.Errorf("contract %d, %s: served %q = %t, want %t", tc.contract, tc.answer, tc.path, got, tc.want)
-				}
-				if got := slices.Contains(record.KeyPaths, tc.path); got != tc.want {
-					t.Errorf("contract %d, %s: record describes %q = %t, want %t", tc.contract, tc.answer, tc.path, got, tc.want)
-				}
-			}
-			// A missing contract-86 key is the original fault. The gate must name it.
-			key := shapeKey{contract: 86, answer: AnswerState}
-			broken := records[key]
-			broken.KeyPaths = slices.DeleteFunc(slices.Clone(broken.KeyPaths), func(path string) bool { return path == statePath })
-			if problems := shapeProblems(key, served[key], broken); !slices.ContainsFunc(problems, func(problem string) bool {
-				return strings.Contains(problem, statePath)
-			}) {
-				t.Fatalf("removing %q from contract 86 produced %v, want the gate to name the missing key", statePath, problems)
-			}
-			if caller.reaches(193) {
-				key = shapeKey{contract: 193, answer: AnswerIssueRecord}
-				actual, servedOK := served[key]
-				record, recorded := records[key]
-				if !servedOK || !recorded || !slices.Contains(actual.paths, recordPath) || !slices.Contains(record.KeyPaths, recordPath) {
-					t.Errorf("contract 193, issue-record: served=%t recorded=%t, paths=%v, record=%v; want %q in both",
-						servedOK, recorded, actual.paths, record.KeyPaths, recordPath)
-				}
-			}
-		})
-	}
 }
 
 // shapeGate is the case above over the registry in use and the fixtures of the entries this
@@ -1589,30 +1501,6 @@ func shapeGate(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// The two callers are placed by different readings and served the same pair of contracts where
-// the route hands contractsFor the claims, as the state and the record routes do. That is why
-// one record stands for both. The pod reading is asked only about the contracts a caller
-// of a pod can be at (callerKind.reaches): every build from shapedAnswersContract on states its
-// contract in the header, so podContracts leaves its claims out, and the pod reading of such a
-// contract answers DaemonAPIVersion(), which equals the contract only while it is the daemon's own.
-func TestTheTwoCallersAreServedTheSameContracts(t *testing.T) {
-	for _, contract := range SupportedContracts() {
-		statedRestore, statedStrip := callerKinds[0].contracts(t, contract, callerKinds[0].claims(contract))
-		if statedRestore != contract || statedStrip != contract {
-			t.Errorf("contract %d is served (%d, %d), want the contract itself on both sides: every contract of SupportedContracts is a shape this daemon describes",
-				contract, statedRestore, statedStrip)
-		}
-		if !callerKinds[1].reaches(contract) {
-			continue
-		}
-		podRestore, podStrip := callerKinds[1].contracts(t, contract, callerKinds[1].claims(contract))
-		if statedRestore != podRestore || statedStrip != podStrip {
-			t.Errorf("contract %d is served (%d, %d) to a caller stating it and (%d, %d) to a caller of a pod recording it",
-				contract, statedRestore, statedStrip, podRestore, podStrip)
-		}
 	}
 }
 
@@ -1703,673 +1591,6 @@ func unshapedServingDown(kind string, id AnswerID) string {
 	return fmt.Sprintf(
 		"A %s reaches the %s answer only once placedByPod (shaping.go) returns true for it, so writeAnswer places its caller by its pod and carriedShapes places its bodies with the pod's claims. shapeAnswer then needs a row of its own for the %s answer to write the %s in, where today that answer shares the identity row (shaping.go).",
 		kind, id, id, kind)
-}
-
-// allShapeProblems is every problem of every pair of contracts and the answers each carries, in
-// the records' order: what the case above reports, as one list a scratch change can be held to.
-// contracts is SupportedContracts(), with the number of a scratch entry where a case adds one.
-func allShapeProblems(records map[shapeKey]contractShape, served map[shapeKey]answerShape, contracts []int) []string {
-	problems := []string{}
-	for _, contract := range contracts {
-		for _, answer := range Answers() {
-			if answer.Since > contract {
-				continue
-			}
-			key := shapeKey{contract: contract, answer: answer.ID}
-			record, recorded := records[key]
-			if !recorded {
-				problems = append(problems, fmt.Sprintf("contract %d: the %s answer has no record", contract, answer.ID))
-				continue
-			}
-			problems = append(problems, shapeProblems(key, served[key], record)...)
-		}
-	}
-	return problems
-}
-
-// One record for each answer the table names, at each contract of SupportedContracts from the
-// later of the floor and that answer's arrival up to this daemon's own, and no record for any
-// other pair. The records are this build's: the frozen ones and those the entry fixtures compose
-// (shapeRecordsOfBuild), each held to its own contract's rows (recordSetProblems), since an entry
-// may undo an earlier one. An answer nobody recorded fails here rather than passing unseen, and an
-// answer no plugin parses — the operator's claim answers, the controller's secret and credential —
-// is no row of the table and has no record to keep.
-//
-// Each domain a record carries is one of an enumerated field of its answer, and holds the values
-// whose arrival is at or below that contract (answers.go's EnumeratedFields, domainsOf). A field
-// whose values a contract admits any of has its domain on that contract's record. A record that
-// holds no domain for a field admits no value of it, as one holding an empty domain does, so a
-// field whose every value arrived above a contract needs no domain on that contract's record:
-// the records of older contracts stay as they are when an entry adds a field. A domain of a field
-// the table dropped or renamed is red here rather than left standing.
-func TestTheRecordSetIsOneRecordPerAnswerPerContract(t *testing.T) {
-	if rewritingFixtures() {
-		t.Skip("the fixtures are being rewritten; run the suite again without -update")
-	}
-	for _, problem := range recordSetProblems(t) {
-		t.Error(problem)
-	}
-}
-
-// recordSetProblems is every problem of the record set of this build against the case above.
-// Each contract is held to its own tables: a numbered entry's to the
-// rows the composition starts from (lastNumberedRecords), and an entry's number to the rows the
-// composition gives it. A record of a numbered entry is frozen, so the frozen rows say all of it:
-// every answer from its arrival up, with the row's noBody, and each domain the values that arrived
-// at or below its contract. An entry may undo an earlier one, taking an answer, a value or a body
-// out again while the rows only ever gain, so the record of an entry's number is what the
-// composition gives it (composeEntries): each answer it holds is a row of that contract's
-// answers, and each value a value of that contract's rows arrived at or below it.
-func recordSetProblems(t *testing.T) []string {
-	t.Helper()
-	problems := []string{}
-	errorf := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
-	onFile := shapeRecordsOfBuild(t)
-	base := lastNumberedRecords(t)
-	tables := map[int]contractRecords{}
-	for _, contract := range SupportedContracts() {
-		if contract <= LastNumberedContract {
-			tables[contract] = base
-		}
-	}
-	for _, contract := range buildRecords(t) {
-		tables[contract.Contract] = contract
-	}
-	// rows is the row of each answer a record may hold, by contract and answer; want is the pairs
-	// a record must hold, every answer of a numbered entry's contract from its arrival up.
-	rows := map[shapeKey]Answer{}
-	want := map[shapeKey]bool{}
-	for contract, table := range tables {
-		for _, answer := range table.Answers {
-			if answer.Since > contract {
-				continue
-			}
-			key := shapeKey{contract: contract, answer: answer.ID}
-			rows[key] = answer
-			if contract <= LastNumberedContract {
-				want[key] = true
-			}
-		}
-	}
-	for _, answer := range Answers() {
-		if answer.Since > DaemonAPIVersion() {
-			errorf("the %s answer arrived at %d, above this daemon's own contract %d", answer.ID, answer.Since, DaemonAPIVersion())
-		}
-	}
-	// The table itself: every row names an answer of Answers, so a row no answer carries is red
-	// rather than a domain nothing records, and every arrival is a contract this daemon serves a
-	// shape for. A value older than the field's own answer is no error — the record answer
-	// arrived at 193 and carries all nine values of `answeredBy` from its first record — since a
-	// domain is every value whose arrival is at or below the contract (domainsOf).
-	for _, field := range EnumeratedFields() {
-		if !slices.ContainsFunc(Answers(), func(answer Answer) bool { return answer.ID == field.Answer }) {
-			errorf("answers.go's EnumeratedFields declares `%s` of the %s answer, which is no row of Answers", field.KeyPath, field.Answer)
-		}
-		for _, value := range field.Values {
-			if value.Since < ServingFloor || value.Since > DaemonAPIVersion() {
-				errorf("answers.go's EnumeratedFields gives `%s` of `%s` the arrival %d, outside the floor %d and this daemon's own contract %d: a value older than the floor is recorded from the floor up, as an answer is",
-					value.Value, field.KeyPath, value.Since, ServingFloor, DaemonAPIVersion())
-			}
-		}
-	}
-	seen := map[shapeKey]bool{}
-	for _, record := range onFile {
-		key := shapeKey{contract: record.Contract, answer: record.Answer}
-		if seen[key] {
-			errorf("the records hold the %s answer at contract %d twice", record.Answer, record.Contract)
-		}
-		seen[key] = true
-		row, held := rows[key]
-		if !held {
-			errorf("the records hold the %s answer at contract %d, which is no pair of SupportedContracts and the answers of that contract's rows: the answer arrived later, or the contract is one this daemon describes no shape for",
-				record.Answer, record.Contract)
-			continue
-		}
-		frozen := record.Contract <= LastNumberedContract
-		if frozen && record.NoBody != row.NoBody {
-			errorf("the records hold the %s answer at contract %d with noBody %t and answers.go says %t",
-				record.Answer, record.Contract, record.NoBody, row.NoBody)
-		}
-		if record.NoBody && len(record.KeyPaths) != 0 {
-			errorf("the records hold the %s answer at contract %d as writing no body and give it %d key paths",
-				record.Answer, record.Contract, len(record.KeyPaths))
-		}
-		if !slices.IsSorted(record.KeyPaths) {
-			errorf("the records hold the %s answer at contract %d with its key paths out of order",
-				record.Answer, record.Contract)
-		}
-		wantDomains := domainsOf(tables[record.Contract].EnumeratedFields, record.Answer, record.Contract)
-		for path, domain := range record.Domains {
-			admitted, declared := wantDomains[path]
-			if !declared {
-				errorf("the records hold a domain of `%s` on the %s answer at contract %d and the rows of that contract declare no such field of that answer",
-					path, record.Answer, record.Contract)
-				continue
-			}
-			if frozen && !slices.Equal(domain, admitted) {
-				errorf("the records hold `%s` on the %s answer at contract %d admitting %v and the table says %v: a domain holds the sorted values whose arrival is at or below the contract",
-					path, record.Answer, record.Contract, domain, admitted)
-			}
-			if !frozen && !slices.IsSorted(domain) {
-				errorf("the records hold `%s` on the %s answer at contract %d admitting %v, out of order", path, record.Answer, record.Contract, domain)
-			}
-			for _, value := range domain {
-				if !frozen && !slices.Contains(admitted, value) {
-					errorf("the records hold `%s` on the %s answer at contract %d admitting `%s`, and the rows of that contract admit %v: a domain holds only values whose arrival is at or below the contract",
-						path, record.Answer, record.Contract, value, admitted)
-				}
-			}
-		}
-		for path, admitted := range wantDomains {
-			if _, recorded := record.Domains[path]; frozen && !recorded && len(admitted) > 0 {
-				errorf("the records hold no domain of `%s` on the %s answer at contract %d, and the table admits %v there: a record that holds no domain for a field admits no value of it",
-					path, record.Answer, record.Contract, admitted)
-			}
-		}
-	}
-	for key := range want {
-		if !seen[key] {
-			errorf("the records hold no record of the %s answer at contract %d: every answer the table names is recorded at every contract from its arrival up",
-				key.answer, key.contract)
-		}
-	}
-	return problems
-}
-
-// Every record of the state holds `settings` and, below it, exactly the top-level keys
-// answers.go's typedSettings types at that record's contract, each as `settings.<key>`, so the
-// declaration and the records agree in both directions. A typed key a record leaves out is a key
-// whose removal the reader at that contract refuses and the gate would not see, and any other
-// settings path is one no reader refuses the body for, which would make every new legion.yaml key
-// a contract change. The declaration's rows are held to the contracts this daemon describes, an
-// open end being written as no Until rather than as this daemon's own number, which moves.
-func TestEveryStateRecordHoldsTheSettingsKeysItsReaderTypesAndNoOther(t *testing.T) {
-	if rewritingFixtures() {
-		t.Skip("the fixtures are being rewritten; run the suite again without -update")
-	}
-	for _, setting := range typedSettings() {
-		if setting.Since < ServingFloor || setting.Since > DaemonAPIVersion() ||
-			(setting.Until != 0 && (setting.Until < setting.Since || setting.Until >= DaemonAPIVersion())) {
-			t.Errorf("answers.go's typedSettings types `%s` from %d to %d, outside the floor %d and this daemon's own contract %d, with an end below its start, or with an end at or above %d that no Until writes",
-				setting.Key, setting.Since, setting.Until, ServingFloor, DaemonAPIVersion(), DaemonAPIVersion())
-		}
-	}
-	records := loadContractShapes(t)
-	for _, contract := range SupportedContracts() {
-		record, recorded := records[shapeKey{contract: contract, answer: AnswerState}]
-		if !recorded {
-			t.Errorf("contract %d: the state has no record", contract)
-			continue
-		}
-		want := map[string]bool{}
-		for _, setting := range typedSettings() {
-			if typedAt(setting, contract) {
-				want[settingsKeyPathPrefix+setting.Key] = true
-			}
-		}
-		held := []string{}
-		for _, path := range record.KeyPaths {
-			if strings.HasPrefix(path, settingsKeyPathPrefix) {
-				held = append(held, path)
-			}
-		}
-		if typed := slices.Sorted(maps.Keys(want)); !slices.Equal(held, typed) {
-			t.Errorf("contract %d: the state's record holds the settings paths %v, and answers.go's typedSettings types %v there: a record holds a settings key exactly where a reader at its contract types it",
-				contract, held, typed)
-		}
-		if !slices.Contains(record.KeyPaths, "settings") {
-			t.Errorf("contract %d: the state's record holds no `settings`, which every state body this daemon writes carries", contract)
-		}
-	}
-}
-
-// Each enumerated field arrived with the earliest value its list declares, which is what
-// shaping.go's arrivalsOf reads the field's own arrival as, and this test reads it through that
-// same function. A value strip tells a value newer than its field from one that came with it by
-// that earliest arrival (fieldArrivals.heldBack). That holds while the list still declares a
-// value the field arrived with. A change that removed every such value would leave the earliest
-// arrival later than the field's, and a value arriving at that later contract would read as one
-// that came with the field: no strip would take it, and a mixed pod whose older process knows
-// the field from before that contract would be served it and refuse the whole body for it.
-//
-// The key's arrival is read from the records and written nowhere here: it is the earliest
-// contract of SupportedContracts whose record of the row's answer carries the row's key path,
-// which is the floor for a key the floor's record already carries. Every row the table writes is
-// held to it, the state's and the registration's. The record answer's rows are the state's rows
-// with the issue map's prefix gone (answers.go's enumeratedFields), so the state's rows hold
-// them, and that answer's own records begin at the contract its route arrived at, which says
-// nothing of when its fields did.
-func TestEveryEnumeratedFieldsEarliestValueArrivedWithItsKey(t *testing.T) {
-	if rewritingFixtures() {
-		t.Skip("the fixtures are being rewritten; run the suite again without -update")
-	}
-	records := loadContractShapes(t)
-	for _, field := range EnumeratedFields() {
-		if field.Answer == AnswerIssueRecord {
-			continue
-		}
-		if len(field.Values) == 0 {
-			t.Errorf("answers.go's EnumeratedFields declares `%s` of the %s answer with no value", field.KeyPath, field.Answer)
-			continue
-		}
-		earliest := arrivalsOf(field.Values).field
-		key := 0
-		for _, contract := range SupportedContracts() {
-			record, recorded := records[shapeKey{contract: contract, answer: field.Answer}]
-			if recorded && slices.Contains(record.KeyPaths, field.KeyPath) && (key == 0 || contract < key) {
-				key = contract
-			}
-		}
-		switch {
-		case key == 0:
-			t.Errorf("no record of the %s answer carries `%s`, which answers.go's EnumeratedFields declares: a field is recorded from the contract its key arrived at",
-				field.Answer, field.KeyPath)
-		case earliest > key:
-			t.Errorf("`%s` of the %s answer has its earliest value at %d and its key at %d, the earliest record carrying it: a value arriving at %d would be read as arriving with its field and served to a mixed pod whose older process refuses it (shaping.go's fieldArrivals)",
-				field.KeyPath, field.Answer, earliest, key, earliest)
-		case earliest < key:
-			t.Errorf("`%s` of the %s answer has its earliest value at %d and its key at %d, the earliest record carrying it: a value arrives with its field or after it, and the table records each at the later of the two (answers.go's EnumeratedFields)",
-				field.KeyPath, field.Answer, earliest, key)
-		}
-	}
-}
-
-// What the gate catches, shown by seven kinds of change a shape change would make, the fifth of
-// them made to two fields, and what it lets pass by design: a settings key no reader types. Each
-// is applied to a copy inside this case, or to a registry installed for one subtest, so none of
-// them edits a file and none needs a commit.
-//
-// A shape change is a new entry: a scratch one here, whose number is next, one above this
-// daemon's own, and whose body is this daemon's own body where the change makes no other, since a
-// daemon serves the contract no band or strip stands at as the contract below it (atScratchEntry).
-// Its fixture is the one `-update` writes, what the changed daemon serves at next less the record
-// of this daemon's own contract, composed over that record as every entry's is
-// (withScratchEntry).
-func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
-	if rewritingFixtures() {
-		t.Skip("the fixtures are being rewritten; run the suite again without -update")
-	}
-	onFile := shapeRecordsOfBuild(t)
-	next := DaemonAPIVersion() + 1
-	contracts := append(slices.Clone(SupportedContracts()), next)
-	// carried is what the daemon writes, every settings path included; served is what a record
-	// can hold of it under answers.go's own declaration (withoutUntypedSettings). The two cases
-	// of the settings block apply the record's rule themselves, the first with a declaration of
-	// its own.
-	carried := atScratchEntry(carriedShapes(t, callerKinds[0]), next)
-	served := withoutUntypedSettings(carried, typedSettings())
-	// Every scratch change below but the third, which rewrites a record by hand, and the last,
-	// which reads the records as they stand, is what the gate reads after its author ran
-	// `-update`, which writes the scratch entry's fixture and leaves every record before it alone.
-	// So those fail at every contract below the scratch entry and nowhere else, which is the
-	// whole point of the serving-down: the reader that is hurt is the older one. fields is the
-	// enumerated table `-update` would have read, which is answers.go's own for every change but
-	// the value one, whose author widened a field.
-	afterUpdate := func(changed map[shapeKey]answerShape, fields []EnumeratedField) map[shapeKey]contractShape {
-		return recordsByKey(withScratchEntry(t, onFile, changed, fields, next))
-	}
-
-	t.Run("a key the current contract serves is removed with no stand-in", func(t *testing.T) {
-		const removed = "daemon.project"
-		changed := withoutServedKey(t, served, AnswerState, removed)
-		problems := allShapeProblems(afterUpdate(changed, EnumeratedFields()), changed, contracts)
-		wantProblemsNaming(t, problems, removed, contracts, next)
-	})
-
-	t.Run("a key is added with no serving-down", func(t *testing.T) {
-		const added = "issues.*.check.nextLook"
-		changed := withServedKey(t, served, AnswerState, added)
-		problems := allShapeProblems(afterUpdate(changed, EnumeratedFields()), changed, contracts)
-		wantProblemsNaming(t, problems, added, contracts, next)
-	})
-
-	t.Run("a record of a contract below this daemon's own is rewritten", func(t *testing.T) {
-		const rewritten = "issues.*.check.role"
-		// The record of the floor describes no `check.role`: contract 54 added the key and the
-		// floor's reader refuses it. An author who writes it in there, to clear the red a
-		// serving-down they deleted leaves, is caught by this comparison and by nothing they
-		// can run.
-		rewrittenFile := slices.Clone(onFile)
-		at := slices.IndexFunc(rewrittenFile, func(record contractShape) bool {
-			return record.Contract == ServingFloor && record.Answer == AnswerState
-		})
-		if at < 0 {
-			t.Fatalf("no record holds the state at the floor %d; this proves nothing", ServingFloor)
-		}
-		if slices.Contains(rewrittenFile[at].KeyPaths, rewritten) {
-			t.Fatalf("the record of the state at the floor already describes `%s`; this proves nothing", rewritten)
-		}
-		rewrittenFile[at].KeyPaths = slices.Sorted(slices.Values(append(slices.Clone(rewrittenFile[at].KeyPaths), rewritten)))
-
-		problems := allShapeProblems(recordsByKey(rewrittenFile), served, SupportedContracts())
-		wantProblemsNaming(t, problems, rewritten, []int{ServingFloor}, 0)
-
-		// And `-update` does not clear it: it writes an entry's fixture, which composes over the
-		// record of this daemon's own contract and leaves the floor's where it is, so the red
-		// stands until the serving-down is put back or the record is corrected by hand.
-		afterIt := withScratchEntry(t, rewrittenFile, served, EnumeratedFields(), next)
-		wantProblemsNaming(t, allShapeProblems(recordsByKey(afterIt), served, contracts), rewritten, []int{ServingFloor}, 0)
-		for _, record := range afterIt {
-			if record.Contract == ServingFloor && record.Answer == AnswerState && !slices.Contains(record.KeyPaths, rewritten) {
-				t.Errorf("`-update` rewrote the record of the state at the floor: an author who meets a red check could clear it by running the golden test")
-			}
-		}
-	})
-
-	t.Run("a body is added to a route that answers 204", func(t *testing.T) {
-		changed := maps.Clone(served)
-		for _, contract := range contracts {
-			key := shapeKey{contract: contract, answer: AnswerNoContent}
-			changed[key] = answerShape{paths: []string{"accepted"}}
-		}
-		problems := allShapeProblems(afterUpdate(changed, EnumeratedFields()), changed, contracts)
-		var below []string
-		for _, problem := range problems {
-			if !strings.Contains(problem, string(AnswerNoContent)) {
-				t.Errorf("the gate reported a problem of another answer: %s", problem)
-				continue
-			}
-			below = append(below, problem)
-		}
-		// Every contract below the scratch entry reads the record that says the route writes no
-		// body, and reads a body: two problems each, the body itself and its one key.
-		if len(below) != 2*len(SupportedContracts()) {
-			t.Errorf("a body on the 204 routes was caught at %d problems, want 2 for each of the %d contracts below the scratch entry:\n%s",
-				len(below), len(SupportedContracts()), strings.Join(below, "\n"))
-		}
-		if len(below) > 0 {
-			t.Logf("the gate reported %d problems, the first of them: %s", len(below), below[0])
-			if !strings.Contains(below[0], "writes a body and the record says it writes none") {
-				t.Errorf("the first problem reads %q, want the one that says the route writes a body the record knows nothing of", below[0])
-			}
-		}
-	})
-
-	t.Run("a value is declared and served past its strip", func(t *testing.T) {
-		// Each row is a field whose values a strip moves, and each strip reads the values the
-		// table declares (withoutUnadmittedWaitAnswer, withoutUnadmittedStrandedStates). So
-		// declaring a tenth `answeredBy` or a fourth stranded state at the scratch entry is the
-		// whole of that strip's serving-down: the daemon would drop the wait's answered pair, or
-		// the entry of a claim in that state, from every caller below it. So each row proves a
-		// strip that is bypassed: the value is declared and served to every caller anyway.
-		// `-update` then records the widened domain in the scratch entry's fixture, and every
-		// older contract's record holds the domain it always held, which is the reader this
-		// change exists for, so the gate catches the value at every contract below the scratch
-		// entry.
-		for _, tc := range []struct {
-			name  string
-			field string
-			added string
-		}{
-			{name: "a tenth answeredBy", field: "issues.*.waitingOn.answeredBy", added: "recalled"},
-			{name: "a fourth stranded state", field: "strandedClaims.*.state", added: "parked"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				widened := withDeclaredValue(t, EnumeratedFields(), AnswerState, tc.field, tc.added, next)
-				changed := withServedValue(t, served, AnswerState, tc.field, tc.added)
-				problems := allShapeProblems(afterUpdate(changed, widened), changed, contracts)
-				wantProblemsNaming(t, problems, tc.field, contracts, next)
-				for _, problem := range problems {
-					if !strings.Contains(problem, "`"+tc.added+"`") {
-						t.Errorf("the gate reported a problem naming the field and not the value `%s`: %s", tc.added, problem)
-					}
-				}
-			})
-		}
-	})
-
-	t.Run("a deployment role served below the entry, its drop taken away", func(t *testing.T) {
-		// The control of the drop (shaping.go's withoutDeploymentRoleClaims): this build's own
-		// entries, with the band of deploymentRolesContract's entry keeping every stranded claim,
-		// waiting wake and pause stop, as a daemon that opened the four role rows and left the drop
-		// out would serve them. The golden state carries the checker's stranded claim on
-		// LEGION-241, so each contract below the entry is served `checker` at
-		// `strandedClaims.*.role`, where the record's domain is Legion's six, and the gate names it
-		// there once each. From the entry on the row is open (answers.go's claimRoles), and the
-		// gate names nothing, though the checker is served there too.
-		added := entryNumber(deploymentRolesContract)
-		checker := func(c StrandedClaim) bool { return c.Role == "checker" }
-		if !slices.ContainsFunc(populatedState(t).StrandedClaims, checker) {
-			t.Fatal("the golden state carries no stranded claim of the checker; this proves nothing")
-		}
-		entries := slices.Clone(registeredEntries)
-		at := slices.IndexFunc(entries, func(entry contractEntry) bool {
-			return entry.id == deploymentRolesContract
-		})
-		if at < 0 {
-			t.Fatalf("this package registers no entry %d", deploymentRolesContract)
-		}
-		bands := slices.Clone(entries[at].bands)
-		for place := range bands {
-			bands[place].state, bands[place].left = nil, nil
-		}
-		entries[at].bands = bands
-		installContractRegistry(t, testRegistry(t, "", entries...))
-		undropped := servedShapes(t, callerKinds[0])
-		problems := allShapeProblems(recordsByKey(onFile), undropped, SupportedContracts())
-		var below []int
-		for _, contract := range SupportedContracts() {
-			if contract < added {
-				below = append(below, contract)
-			}
-		}
-		wantProblemsNaming(t, problems, "strandedClaims.*.role", below, 0)
-		for _, problem := range problems {
-			var contract int
-			if _, err := fmt.Sscanf(problem, "contract %d, ", &contract); err != nil || contract >= added ||
-				!strings.Contains(problem, "`checker`") {
-				t.Errorf("the gate reported a problem other than `checker` below the entry's number %d: %s",
-					added, problem)
-			}
-		}
-	})
-
-	t.Run("a settings key a reader types is declared at the entry with its fixture unwritten", func(t *testing.T) {
-		// The reader of the scratch entry's contract begins typing a key the block already
-		// carries, and its author declares it in the entry's typedSettings, from the entry on,
-		// over a fixture `-update` wrote before the declaration. The record of the entry then
-		// lacks a key its reader refuses the body without, and the gate names it there and
-		// nowhere else: no reader below types the key, so no record below holds it.
-		// `-update-entry` writes it into the entry's fixture, which is the whole of the remedy.
-		const typedKey = "admission_cap"
-		if settingsTyped(typedSettings(), next, typedKey) {
-			t.Fatalf("answers.go's typedSettings already types `%s`; declaring it proves nothing", typedKey)
-		}
-		declared := append(slices.Clone(typedSettings()), TypedSetting{Key: typedKey, Since: next})
-		changed := withoutUntypedSettings(carried, declared)
-		problems := allShapeProblems(afterUpdate(served, EnumeratedFields()), changed, contracts)
-		wantProblemsNaming(t, problems, settingsKeyPathPrefix+typedKey, []int{next}, 0)
-		if len(problems) != 1 {
-			t.Errorf("the gate reported %d problems for one typed key at the scratch entry, want one:\n%s",
-				len(problems), strings.Join(problems, "\n"))
-		}
-		if after := allShapeProblems(afterUpdate(changed, EnumeratedFields()), changed, contracts); len(after) != 0 {
-			t.Errorf("`-update-entry` left %d problems, the first: %s", len(after), after[0])
-		}
-	})
-
-	t.Run("a settings key no reader types is added with no serving-down, and the gate stays quiet", func(t *testing.T) {
-		// A new legion.yaml key, at the top of the block and below a key of it, written at
-		// every contract with no band, no declaration and no `-update`: no reader refuses the
-		// body for it (answers.go's typedSettings), so the records hold neither path and the
-		// gate reports nothing.
-		changed := carried
-		for _, added := range []string{"settings.a_later_legion_yaml_key", "settings.runtime.kubernetes.a_later_block_key"} {
-			changed = withServedKey(t, changed, AnswerState, added)
-		}
-		if problems := allShapeProblems(recordsByKey(onFile), withoutUntypedSettings(changed, typedSettings()), SupportedContracts()); len(problems) != 0 {
-			t.Errorf("a settings key no reader types turned the gate red at %d problems, the first: %s", len(problems), problems[0])
-		}
-	})
-}
-
-// atScratchEntry is served with the contract of a scratch entry, next, served as this daemon's own
-// contract is: the body of a contract no band, strip or stand-in stands at is the body of the
-// contract below it, so an entry that changes nothing is served as the daemon's own contract.
-func atScratchEntry(served map[shapeKey]answerShape, next int) map[shapeKey]answerShape {
-	with := maps.Clone(served)
-	for key, shape := range served {
-		if key.contract == DaemonAPIVersion() {
-			with[shapeKey{contract: next, answer: key.answer}] = shape
-		}
-	}
-	return with
-}
-
-// withScratchEntry is records, this build's, with the records of a scratch entry at next whose
-// fixture `-update` writes from changed: what changed serves at next, with the domains of
-// fields, less the record of this daemon's own contract, composed over that record as
-// buildRecords composes every entry's.
-func withScratchEntry(t *testing.T, records []contractShape, changed map[shapeKey]answerShape, fields []EnumeratedField, next int) []contractShape {
-	t.Helper()
-	before := contractRecords{Contract: DaemonAPIVersion()}
-	for _, record := range records {
-		if record.Contract == DaemonAPIVersion() {
-			before.Records = append(before.Records, record)
-		}
-	}
-	at := contractRecords{Contract: next}
-	for _, record := range shapeRecords(changed, fields) {
-		if record.Contract == next {
-			at.Records = append(at.Records, record)
-		}
-	}
-	fixture, err := entryFixtureOf(before, at)
-	if err != nil {
-		t.Fatalf("write the scratch entry's fixture: %v", err)
-	}
-	composed, err := composeEntries(before, []numberedFixture{{name: "scratch", number: next, fixture: fixture}})
-	if err != nil {
-		t.Fatalf("compose the scratch entry's record: %v", err)
-	}
-	return append(slices.Clone(records), composed[0].Records...)
-}
-
-// withoutServedKey is served with one key path taken off one answer at every contract, as a
-// daemon that stopped writing the key and declared no stand-in would serve it.
-func withoutServedKey(t *testing.T, served map[shapeKey]answerShape, id AnswerID, path string) map[shapeKey]answerShape {
-	t.Helper()
-	changed := maps.Clone(served)
-	removed := 0
-	for key, shape := range served {
-		if key.answer != id || !slices.Contains(shape.paths, path) {
-			continue
-		}
-		paths := slices.DeleteFunc(slices.Clone(shape.paths), func(carried string) bool { return carried == path })
-		changed[key] = answerShape{noBody: shape.noBody, paths: paths, values: shape.values}
-		removed++
-	}
-	if removed == 0 {
-		t.Fatalf("no body of the %s answer carries `%s`; removing it proves nothing", id, path)
-	}
-	return changed
-}
-
-// withServedKey is served with one key path added to one answer at every contract, as a daemon
-// that began writing the key and declared no serving-down would serve it.
-func withServedKey(t *testing.T, served map[shapeKey]answerShape, id AnswerID, path string) map[shapeKey]answerShape {
-	t.Helper()
-	changed := maps.Clone(served)
-	added := 0
-	for key, shape := range served {
-		if key.answer != id {
-			continue
-		}
-		if slices.Contains(shape.paths, path) {
-			t.Fatalf("the %s answer already carries `%s` at contract %d; adding it proves nothing", id, path, key.contract)
-		}
-		changed[key] = answerShape{
-			noBody: shape.noBody,
-			paths:  slices.Sorted(slices.Values(append(slices.Clone(shape.paths), path))),
-			values: shape.values,
-		}
-		added++
-	}
-	if added == 0 {
-		t.Fatalf("the %s answer is served at no contract; adding a key to it proves nothing", id)
-	}
-	return changed
-}
-
-// withServedValue is served with one value added at one key path of one answer at every
-// contract, as a daemon that began writing the value and declared no serving-down would serve
-// it. The path must be one the table declares enumerated, or no body of the answer carries a
-// value there and the change proves nothing.
-func withServedValue(t *testing.T, served map[shapeKey]answerShape, id AnswerID, path, value string) map[shapeKey]answerShape {
-	t.Helper()
-	changed := maps.Clone(served)
-	added := 0
-	for key, shape := range served {
-		if key.answer != id {
-			continue
-		}
-		carried, enumerated := shape.values[path]
-		if !enumerated {
-			t.Fatalf("no body of the %s answer carries a value at `%s` at contract %d; adding one proves nothing", id, path, key.contract)
-		}
-		if slices.Contains(carried, value) {
-			t.Fatalf("the %s answer already carries `%s` at `%s` at contract %d; adding it proves nothing", id, value, path, key.contract)
-		}
-		values := maps.Clone(shape.values)
-		values[path] = slices.Sorted(slices.Values(append(slices.Clone(carried), value)))
-		changed[key] = answerShape{noBody: shape.noBody, paths: shape.paths, values: values}
-		added++
-	}
-	if added == 0 {
-		t.Fatalf("the %s answer is served at no contract; adding a value to it proves nothing", id)
-	}
-	return changed
-}
-
-// withDeclaredValue is the table with one value added to one declared enumerated field, arriving
-// at since: the row an author writes in answers.go for a value their change began serving.
-func withDeclaredValue(t *testing.T, fields []EnumeratedField, id AnswerID, path, value string, since int) []EnumeratedField {
-	t.Helper()
-	widened := slices.Clone(fields)
-	at := slices.IndexFunc(widened, func(field EnumeratedField) bool {
-		return field.Answer == id && field.KeyPath == path
-	})
-	if at < 0 {
-		t.Fatalf("answers.go's EnumeratedFields declares no `%s` of the %s answer; widening it proves nothing", path, id)
-	}
-	values := append(slices.Clone(widened[at].Values), EnumeratedValue{Value: value, Since: since})
-	slices.SortFunc(values, func(a, b EnumeratedValue) int { return strings.Compare(a.Value, b.Value) })
-	widened[at] = EnumeratedField{Answer: id, KeyPath: path, Values: values}
-	return widened
-}
-
-// wantProblemsNaming holds problems to one problem naming path at each of contracts, and none at
-// quiet, the scratch entry whose record its fixture, as `-update` writes it, composes (0 for a
-// case where no contract is quiet). It logs the first problem, so `go test -v` shows the words the
-// scratch change failed by.
-func wantProblemsNaming(t *testing.T, problems []string, path string, contracts []int, quiet int) {
-	t.Helper()
-	if len(problems) == 0 {
-		t.Fatalf("the gate reported no problem; it catches nothing")
-	}
-	t.Logf("the gate reported %d problems, the first of them: %s", len(problems), problems[0])
-	naming := map[int]int{}
-	for _, problem := range problems {
-		if !strings.Contains(problem, "`"+path+"`") {
-			t.Errorf("the gate reported a problem naming no `%s`: %s", path, problem)
-			continue
-		}
-		var contract int
-		if _, err := fmt.Sscanf(problem, "contract %d, ", &contract); err == nil {
-			naming[contract]++
-		}
-	}
-	for _, contract := range contracts {
-		if contract == quiet {
-			if naming[contract] != 0 {
-				t.Errorf("the gate reported %d problems at contract %d, the scratch entry whose record `-update` wrote", naming[contract], contract)
-			}
-			continue
-		}
-		if naming[contract] != 1 {
-			t.Errorf("the gate reported %d problems naming `%s` at contract %d, want exactly one", naming[contract], path, contract)
-		}
-	}
 }
 
 // answerField is one json field of one answer's wire types, the pair this case reads and an

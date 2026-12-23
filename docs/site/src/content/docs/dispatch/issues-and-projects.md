@@ -425,7 +425,13 @@ stop working at once.
   read Dispatch made did not answer; or, for an after-merge check, Dispatch holds no merge of the
   issue's work yet. Each result carries the whole commit, the reading its role recorded, whether
   that commit is one of the compared commits, and whether the check's words moved after the result
-  was recorded. A retracted result shows as retracted with its reason, and counts as no evidence.
+  was recorded. Adding, changing or removing only the check's `branches` does not move its words.
+  A retracted result shows as retracted with its reason, and counts as no evidence.
+
+  The results routes and the check-state settler compare the check's words in the same way. If
+  neither the result's digest nor its version matches and Dispatch has no record of the earlier
+  words, the result cannot supply a standing pass. A database error fails the results request.
+  The settler keeps its published states until it can retry.
 
   For a check that names no branch, `no_pull_request_on_branches` means no pull request of the
   issue is on a branch the check applies to. It is a comparison reason, not a separate check

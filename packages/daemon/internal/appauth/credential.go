@@ -101,11 +101,11 @@ func (w *walkInstallations) InstalledOwners(ctx context.Context, role AppRole) (
 	return owners, nil
 }
 
-// BundlesOf is the source of memos over credential for a deployment that defines no role of its
-// own and an issue whose plan defines none, each keying a role by the App AppRoleFor gives it
-// among Legion's roles: a test's source over a stub of its own. The memo refuses any other role
-// (ErrRoleNotDefined) before credential is asked, so a stub that answers a role of the
-// deployment's or of a plan's is refused rather than keyed by an App its stub may not mint it as.
+// BundlesOf is the source of memos over credential for an issue whose plan defines no role, each
+// keying a role by the App AppRoleFor gives it among Legion's roles: a test's source over a stub
+// of its own. The memo refuses any other role (ErrRoleNotDefined) before credential is asked, so a
+// stub that answers a role of a plan's is refused rather than keyed by an App its stub may not mint
+// it as.
 func BundlesOf(credential RoleCredential) func() *Bundles { return BundlesOver(credential, RoleApps{}) }
 
 // BundlesOver makes walk-local memos over credential.
@@ -160,7 +160,7 @@ func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, rep
 func ControllerCredential(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	installed *Installed, left *LeftOut, log *slog.Logger) runtime.ControllerCredential {
 	return func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
-		appRole, err := AppRoleFor(claim.RoleController, nil, Planned{})
+		appRole, err := AppRoleFor(claim.RoleController, Planned{})
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
@@ -558,7 +558,7 @@ func dirEntry(ctx context.Context, tokens Tokens, appRole AppRole, hold dirLease
 	if err != nil {
 		return ghconfig.Rendered{}, err
 	}
-	return ghconfig.Render(lease.Token, string(appRole), lease.ExpiresAt), nil
+	return ghconfig.RenderInstallation(lease.Token, string(appRole), lease.ExpiresAt, lease.Installation), nil
 }
 
 // LaunchFailure is err, the failure of a launch that minted GitHub tokens for its roles, as the

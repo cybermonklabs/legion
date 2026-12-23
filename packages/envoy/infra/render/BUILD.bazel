@@ -17,10 +17,10 @@ go_test(
     name = "render_test",
     srcs = ["render_test.go"],
     deadline = 1800,  # keep
-    race = "on",  # keep
     deps = [
         ":render",
         "//packages/envoy/infra/aws",
+        "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",

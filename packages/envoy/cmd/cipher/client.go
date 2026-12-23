@@ -267,10 +267,6 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
-		// With a base that prints as written, the part that did not parse is the path this
-		// client built, so the error says so (through Error, which prints it as net/url wrote it
-		// only where that is clean). With any other base, the parser's own text could quote a bad
-		// escape in a password, so the message says only that the address is not valid.
 		if c.baseURL.Clean() {
 			return 0, nil, fmt.Errorf("the request could not be built: %w", c.baseURL.Error(err))
 		}
@@ -293,11 +289,6 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 		return 0, nil, &cutOffError{base: c.baseURL, method: method, url: named, cause: c.baseURL.Error(err)}
 	}
 	if resp.StatusCode/100 == 3 {
-		// A redirect this client refuses to follow (redirects.Refused), handed back as the
-		// non-2xx it is. Its body is not printed: net/http writes the target into the body
-		// of a redirect it answers a GET with (`<a href="…">Found</a>`), and that target,
-		// with whatever query it carries, is what refusing the redirect keeps out of this
-		// process. The status alone says what happened.
 		return resp.StatusCode, nil, &apiError{Status: resp.StatusCode, Message: "a redirect, which this client does not follow"}
 	}
 	if resp.StatusCode/100 != 2 {
@@ -308,10 +299,6 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 		}
 		_ = json.Unmarshal(data, &envelope)
 		if envelope.Error == "" {
-			// A body that was not the envelope is the message as it came, a line ending and
-			// all (the mux's "404 page not found\n"): it is cut at its trailing line endings
-			// before Words, which would otherwise quote it for them, so the id goes after it
-			// on the same line.
 			envelope.Error = strings.TrimRight(string(data), "\r\n")
 		}
 		if envelope.AnswerID == "" {
@@ -324,8 +311,6 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 				retryAfter = min(retryAfter, maxRetryAfter)
 			}
 		}
-		// Beside an address that is not clean, whoever answers can repeat its credential in
-		// any text of its answer: the refusal prints as its status alone (apiError.withheld).
 		return resp.StatusCode, nil, &apiError{
 			Status:     resp.StatusCode,
 			Code:       envelope.Code,
@@ -421,8 +406,6 @@ type signError struct{ err error }
 
 func (e *signError) Error() string { return "sign proof: " + e.err.Error() }
 func (e *signError) Unwrap() error { return e.err }
-
-// --- POST /v1/requests, GET /v1/requests/{id}, POST /v1/requests/{id}/cancel ---
 
 // SecretDecision mirrors requests.SecretDecision's wire shape.
 type SecretDecision struct {
@@ -582,15 +565,24 @@ func (c *client) GetRequest(ctx context.Context, signer Signer, id string, waitS
 	return status, raw, nil
 }
 
+// An empty session id still lets the broker use the enrollment's own session id.
+func sessionActionPayload() ([]byte, error) {
+	return json.Marshal(struct {
+		SessionID string `json:"session_id"`
+	}{requestSessionID()})
+}
+
 func (c *client) CancelRequest(ctx context.Context, signer Signer, id string) error {
 	if err := pathID("a request id", id); err != nil {
 		return err
 	}
-	_, err := c.doProof(ctx, signer, http.MethodPost, "/v1/requests/"+id+"/cancel", nil)
+	body, err := sessionActionPayload()
+	if err != nil {
+		return err
+	}
+	_, err = c.doProof(ctx, signer, http.MethodPost, "/v1/requests/"+id+"/cancel", body)
 	return withoutTypedID(err, "/v1/requests/(the request id, not printed)/cancel")
 }
-
-// --- POST /v1/grants/{id}/values, POST /v1/grants/{id}/revoke ---
 
 // GrantValues is POST /v1/grants/{id}/values's exact response shape. Locations is the grant's
 // target as its request signed it, the locations record.TargetLocations made, nil for a grant with
@@ -709,11 +701,13 @@ func (c *client) RevokeGrant(ctx context.Context, signer Signer, grantID string)
 	if err := pathID("a grant id", grantID); err != nil {
 		return err
 	}
-	_, err := c.doProof(ctx, signer, http.MethodPost, "/v1/grants/"+grantID+"/revoke", nil)
+	body, err := sessionActionPayload()
+	if err != nil {
+		return err
+	}
+	_, err = c.doProof(ctx, signer, http.MethodPost, "/v1/grants/"+grantID+"/revoke", body)
 	return withoutTypedID(err, "/v1/grants/(the grant id, not printed)/revoke")
 }
-
-// --- GET /v1/enrollments/self, POST /v1/enrollments/{id}/renew ---
 
 // Grant mirrors requests.Grant's wire shape.
 type Grant struct {
@@ -721,6 +715,14 @@ type Grant struct {
 	RequestID string     `json:"request_id"`
 	Approver  *string    `json:"approver"`
 	ExpiresAt *time.Time `json:"expires_at"`
+	SessionID *string    `json:"session_id"`
+	Reason    string     `json:"reason"`
+}
+
+type SelfPendingRequest struct {
+	RequestID string  `json:"request_id"`
+	SessionID *string `json:"session_id"`
+	Reason    string  `json:"reason"`
 }
 
 // SelfResult is GET /v1/enrollments/self's exact response shape.
@@ -730,6 +732,8 @@ type SelfResult struct {
 	Operator       *string   `json:"operator"`
 	LeaseExpiresAt time.Time `json:"lease_expires_at"`
 	Grants         []Grant   `json:"grants"`
+	// Nil when a broker did not list pending requests. An empty array means none.
+	PendingRequests []SelfPendingRequest `json:"pending_requests"`
 	// Projects are the Dispatch projects the session named when it enrolled; none from a broker
 	// from before the field.
 	Projects []string `json:"projects"`
@@ -774,9 +778,6 @@ func (c *client) RenewEnrollment(ctx context.Context, signer Signer, enrollmentI
 	}
 	return result.LeaseExpiresAt, nil
 }
-
-// --- GET /v1/operator/machines, POST /v1/operator/machines/{id}/revoke,
-// GET /v1/operator/grants, POST /v1/operator/grants/{id}/revoke (launcher proof) ---
 
 // OperatorMachine mirrors one machine login in GET /v1/operator/machines, the broker's
 // launcherCredentialResp.

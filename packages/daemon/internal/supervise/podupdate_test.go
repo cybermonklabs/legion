@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -112,7 +113,7 @@ func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery
 	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(round, testReasons, epoch.Add(time.Hour)),
 		QueuedAt: h.clock.Now()}
 	if sent {
-		if _, err := h.conn.Prompt(h.ctx, ask.ID, ask.Task); err != nil {
+		if err := h.conn.Prompt(h.ctx, runtime.NewSend(ask.ID), ask.Task); err != nil {
 			h.t.Fatalf("the older daemon's send of its ask of %s: %v", round, err)
 		}
 		ask.DeliveredAt, ask.MarkedBy, ask.Prompted = h.clock.Now(), ask.ID, true
@@ -574,7 +575,7 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		h.m.mu.Unlock()
-		<-done
+		testwait.Receive(t, "the ask, which waited for the held lock, to return once the lock is free", done)
 		t.Fatal("the ask over a held lock did not return: it waited for the lock")
 	}
 	if reached.calls != 0 || h.claim().UpdateTaskedAt != nil {

@@ -549,11 +549,9 @@ type waitingRelaunch struct {
 //     (launchFromTop).
 //   - startWaitsForStore, startWaitsForPodRound, credentialHeld, credentialWait,
 //     waitOutLaunchFailures and startWaitsForRelease pass WakeLaunch whatever launch they retry,
-//     and their retries restore no intent. The first five wait on a fault outside the daemon, on a
-//     pod's round, on a GitHub token or on the hour of a claim's failed launches, which can take
-//     hours or takes one, and a credit held that long would stop the lane. startWaitsForRelease
-//     passes WakeLaunch as they do, though a credit held through the release would cost the lane
-//     nothing (below).
+//     and their retries restore no intent. The first five waits can outlast a plugin credit's
+//     turn and would stop the lane if they held the credit. startWaitsForRelease passes WakeLaunch
+//     as they do, though a credit held through the release would cost the lane nothing (below).
 //   - rebuild and reviveAfterWindow pass WakeLaunch: the rebuild has given back the plugin intent
 //     with everything else the refused decision held (giveBackHeld), and a request's revive
 //     restores none.

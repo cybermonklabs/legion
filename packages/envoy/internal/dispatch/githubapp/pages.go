@@ -316,15 +316,6 @@ func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo strin
 	return err
 }
 
-// ListRepositoryArtifacts lists the artifacts of owner/repo named name, of every run, and
-// requires a whole listing.
-func (c *Client) ListRepositoryArtifacts(ctx context.Context, owner, repo, name string, perPage int, retry PageRetry, decode ActionsPageDecode) error {
-	path := RepoPath(owner, repo) + "/actions/artifacts?name=" + url.QueryEscape(name)
-	what := fmt.Sprintf("artifacts of %s/%s named %q", owner, repo, name)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, nil, retry, decode)
-	return err
-}
-
 // ActionsPageStatusError is a refusal of the listing itself, not of the preceding
 // token lookup. Its StatusError carries GitHub's status and body.
 type ActionsPageStatusError struct{ *StatusError }

@@ -95,14 +95,13 @@ func ClaimFile(token claim.Token, name string) string {
 
 // claimFiles are the names a launch writes for its claim in SecretsDir after the claim's token and
 // a "-": the file of each launch secret, named for it lowercased (LaunchSecrets, the tmux runtime's
-// secretFiles), the claim's system prompt (WriteSystemPrompt) and the daemon's copy of its role's
-// prompt (RolePromptFile). With the token itself, the file of its boot token (secretFiles), and the
-// gh directory (GHConfigDir), they are every name a launch writes there, and this is the one list of
-// them (ClaimOwns): a launch that writes a file of another name adds the name here, or boot's prune
-// takes the file from a live claim. Each holds a "." or a "_", which no claim token holds, so no
-// token followed by "-" and one of them is another claim's token.
+// secretFiles), the claim's system prompt and its live-trial sidecar, and the daemon's copy of
+// its role's prompt (RolePromptFile). The list also covers the boot token file and the gh
+// directory (GHConfigDir). Boot pruning uses this list to keep the files of live claims.
+// Each suffix holds a "." or a "_", which no claim token holds, so no token followed by "-"
+// and one of these suffixes is another claim's token.
 var claimFiles = func() []string {
-	names := []string{SystemPromptFile, RolePromptFile}
+	names := []string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile}
 	for _, secret := range LaunchSecrets {
 		names = append(names, strings.ToLower(secret))
 	}
@@ -156,9 +155,9 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 	if len(spec.Prompt.RolePromptPaths) == 0 {
 		return refuse("no role prompt")
 	}
-	for _, path := range spec.Prompt.VariantInstructionsPaths {
-		if path != "" && !filepath.IsAbs(path) {
-			return refuse("the variant instructions %q is not an absolute path", path)
+	for _, instruction := range spec.Prompt.VariantInstructions {
+		if instruction.Path != "" && !filepath.IsAbs(instruction.Path) {
+			return refuse("the variant instructions %q is not an absolute path", instruction.Path)
 		}
 	}
 	backend, err := LookupBackend(spec.Backend)
@@ -263,8 +262,8 @@ func validateControllerShape(spec SpawnSpec, refuse func(string, ...any) error) 
 	if len(spec.Variants) > 0 {
 		return refuse("the controller runs in no tree, so it is in no experiment")
 	}
-	if len(spec.Prompt.VariantInstructionsPaths) > 0 {
-		return refuse("the controller is told no variant instructions (got %s)", strings.Join(spec.Prompt.VariantInstructionsPaths, " "))
+	if len(spec.Prompt.VariantInstructions) > 0 {
+		return refuse("the controller is told no variant instructions (got %s)", spec.Prompt.VariantInstructions[0].Path)
 	}
 	if spec.IssueTrailer != "" {
 		return refuse("the controller works no repository and no issue, so it stamps nothing into a commit (got %s)", spec.IssueTrailer)
