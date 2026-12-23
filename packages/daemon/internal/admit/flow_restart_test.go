@@ -1,0 +1,38 @@
+package admit
+
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+)
+
+func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission, lines := readmittedAdmission(t, 1)
+	runningTree(t, pool, false)
+	ctx := t.Context()
+	var old int64
+	if err := pool.QueryRow(ctx, `insert into flow_runs (project, issue, began_at, began_by)
+		values ($1, $2, now() - interval '1 hour', 'admission') returning id`, testProject, rmImplementing).Scan(&old); err != nil {
+		t.Fatalf("seed the previously started member run: %v", err)
+	}
+	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	var ended bool
+	if err := pool.QueryRow(ctx, `select ended_at is not null from flow_runs where id=$1`, old).Scan(&ended); err != nil || !ended {
+		t.Fatalf("backlog parks the member's run: got ended=%v (%v), want ended=true", ended, err)
+	}
+	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	registerApprovedSpec(t, pool, admission, "root-gate")
+	if holdsSlot(t, pool, rmRoot) {
+		t.Fatal("the gate-first path promoted the root; want its registration to restart the member without promotion")
+	}
+	assertMembersBack(t, pool, admission, lines)
+	var restarted int64
+	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
+		testProject, rmImplementing).Scan(&restarted); err != nil || restarted == old {
+		t.Fatalf("restarted member's in-flight run: got %d (%v), want a new identity distinct from %d", restarted, err, old)
+	}
+}
