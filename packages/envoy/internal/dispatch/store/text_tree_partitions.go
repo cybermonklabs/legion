@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -32,9 +33,9 @@ import (
 // TextTreePartitionLockKey ("TTREPART") serializes the ensures of text_trees' version partitions
 // (EnsureTextTreePartition): without it, two sessions making one version's partition at once both
 // create the table and one fails on pg_type's unique key. A repair of a detach-pending partition
-// holds it at session level (withTextTreePartitionKeyHeld). Exported for a test that holds it to
-// keep a repair waiting.
-const TextTreePartitionLockKey int64 = 0x5454524550415254
+// holds it at session level (withTextTreePartitionKeyHeld). The key is the registry's
+// (advisorystore.TextTreePartition), exported for a test that holds it to keep a repair waiting.
+const TextTreePartitionLockKey = advisorystore.TextTreePartitionLockKey
 
 const (
 	// textTreeEnsureLockTimeout bounds each lock an ensure waits for: the advisory lock another
@@ -448,18 +449,19 @@ type txBeginner interface {
 }
 
 // withTextTreePartitionKey runs inTx in one transaction of db under a lock_timeout of
-// textTreeEnsureLockTimeout, after it takes TextTreePartitionLockKey and reads the partitions of
-// text_trees, which it passes to inTx; an error of inTx rolls the transaction back. The transaction
-// is READ COMMITTED, the pool's default: under REPEATABLE READ the catalog read would use a
-// snapshot taken before the key's wait, and miss a partition the key's last holder made. On a
-// connection that holds the key at session level already (withTextTreePartitionKeyHeld), the
-// transaction's take of it returns at once.
+// textTreeEnsureLockTimeout, after it takes TextTreePartitionLockKey
+// (advisorystore.LockTextTreePartition, whose wait that lock_timeout bounds) and reads the
+// partitions of text_trees, which it passes to inTx; an error of inTx rolls the transaction back.
+// The transaction is READ COMMITTED, the pool's default: under REPEATABLE READ the catalog read
+// would use a snapshot taken before the key's wait, and miss a partition the key's last holder
+// made. On a connection that holds the key at session level already (withTextTreePartitionKeyHeld),
+// the transaction's take of it returns at once.
 func withTextTreePartitionKey(ctx context.Context, db txBeginner, inTx func(tx pgx.Tx, partitions []TextTreePartition) error) error {
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, textTreeEnsureLockTimeout.Milliseconds())); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, TextTreePartitionLockKey); err != nil {
+		if _, err := advisorystore.LockTextTreePartition().Exec(ctx, tx); err != nil {
 			return fmt.Errorf("take the partition key: %w", err)
 		}
 		partitions, err := TextTreePartitions(ctx, tx)
@@ -471,9 +473,9 @@ func withTextTreePartitionKey(ctx context.Context, db txBeginner, inTx func(tx p
 }
 
 // withTextTreePartitionKeyHeld runs fn on one connection of pool while that connection holds
-// TextTreePartitionLockKey at session level, taken with pg_try_advisory_lock: one repair at a time
-// across processes. Where another session holds the key it runs nothing and answers
-// ErrTextTreePartitionRepairBusy.
+// TextTreePartitionLockKey at session level, tried without waiting
+// (advisorystore.TryTextTreePartition): one repair at a time across processes. Where another
+// session holds the key it runs nothing and answers ErrTextTreePartitionRepairBusy.
 //
 // The key and the connection are given back in a defer, so an early return or a panic in fn never
 // hands the pool a connection that still holds the key: duty.FreeSessionLock unlocks, and returns
@@ -483,21 +485,18 @@ func withTextTreePartitionKey(ctx context.Context, db txBeginner, inTx func(tx p
 // Postgres may have granted the key before the statement failed, and an unlock could not tell that
 // session from one that never took it, as Store.inMigrationLockTx says of the migration key.
 func withTextTreePartitionKeyHeld(ctx context.Context, pool *Pool, fn func(conn *pgxpool.Conn) error) error {
-	return holdTextTreePartitionKey(ctx, pool, textTreePartitionKeyTry, fn)
+	return holdTextTreePartitionKey(ctx, pool, advisorystore.TryTextTreePartition(), fn)
 }
 
-// textTreePartitionKeyTry takes TextTreePartitionLockKey at session level if no session holds it.
-const textTreePartitionKeyTry = "select pg_try_advisory_lock($1)"
-
-// holdTextTreePartitionKey is withTextTreePartitionKeyHeld with the statement that tries the key,
-// try, which answers pg_try_advisory_lock's boolean.
-func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn func(conn *pgxpool.Conn) error) (err error) {
+// holdTextTreePartitionKey is withTextTreePartitionKeyHeld with the take that tries the key, try,
+// whose statement answers pg_try_advisory_lock's boolean and whose unlock frees the key.
+func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try advisorystore.Take, fn func(conn *pgxpool.Conn) error) (err error) {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	var held bool
-	if err := conn.QueryRow(ctx, try, TextTreePartitionLockKey).Scan(&held); err != nil {
+	held, err := try.Try(ctx, conn)
+	if err != nil {
 		closeAndDrop(ctx, conn, pgmigrate.LockTimeout)
 		return fmt.Errorf("take the partition key: %w", err)
 	}
@@ -506,7 +505,7 @@ func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn fu
 		return ErrTextTreePartitionRepairBusy
 	}
 	defer func() {
-		if freeErr := duty.FreeSessionLock(conn, keyUnlock, TextTreePartitionLockKey); freeErr != nil && !errors.Is(freeErr, duty.ErrSessionClosed) {
+		if freeErr := duty.FreeSessionLock(conn, try.Unlock()); freeErr != nil && !errors.Is(freeErr, duty.ErrSessionClosed) {
 			err = errors.Join(err, fmt.Errorf("release the partition key: %w", freeErr))
 		}
 	}()
@@ -652,7 +651,8 @@ var errTextTreeAttached = errors.New("the table is attached to text_trees")
 // ensure can change while that lock is held. Dropping by name alone would race an ensure that
 // attaches a new table of the name between the read that found it standalone and the DROP, and a
 // DROP of an attached partition takes ACCESS EXCLUSIVE on text_trees, holding every read and store
-// behind it. It locks text_trees in no mode. The DROP itself waits up to
+// behind it. It locks text_trees in no mode. The table's lock goes through ExecLockWait, which keeps
+// the statement_timeout the transaction set for the wait. The DROP itself waits up to
 // textTreeDropStandaloneLockTimeout for the table's TOAST relation and indexes, which an autovacuum
 // of the detached table can hold.
 //
@@ -668,7 +668,7 @@ func guardedDropTextTreePartition(ctx context.Context, pool *Pool, name string) 
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`set local statement_timeout = %d`, textTreeDropStatementTimeout.Milliseconds())); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `lock table `+table+` in access exclusive mode`); err != nil {
+		if err := ExecLockWait(ctx, tx, `lock table `+table+` in access exclusive mode`); err != nil {
 			return err
 		}
 		var attached bool

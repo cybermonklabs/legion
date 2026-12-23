@@ -158,7 +158,7 @@ type docsRun struct {
 }
 
 var (
-	docsOwnerStatement = store.OwnerLockStatement
+	docsOwnerStatement = storetest.OwnerLockStatement
 )
 
 const (

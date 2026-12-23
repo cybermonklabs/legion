@@ -381,19 +381,21 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 }
 
 // String renders the program, one package after another, " | " between two: "<path in the
-// module> (declares <Declared>, imports <its imports of the module>, copy lock <CopyLock>, bodies
-// <Bodies, each less the module's path>): <function>; …", then each type of Types as "type <name>
-// {<the names of the methods a call runs something through>}" and each store as "store <variable
-// or field> {<what it holds>}". A function is "<name> {<effects, parameters and calls>}", a
-// literal named "<declaring name>.func@<line>"; a statement sent through an interface is "iface
-// <interface>.<method>", "recv <parameter>" where it is sent on one, and its SQL; "assigns
-// <parameters>" and "uses <parameter>" with "calls <calls>", "hands <call>:<argument>" and
-// "unfollowed" are its parameters (Function.Assigned, Function.Uses). A call is "<index> <what it
-// names>"; then, for a call of an interface method or through a variable or field, "-> <what it
-// runs>"; then "after <the calls that can come before it>", "passes <what it is passed>", "hands
-// <what the variables or fields it is handed hold>", "field <the receiver's field>", "go" or
-// "defer", "arg <index> <text>" for each argument Args reads, "inside <argument>" and "holds
-// <argument> as <parameter>", where they apply.
+// module> (declares <Declared>, imports <its imports of the module>, registry <RegistryStatements,
+// each quoted or unread>, bodies <Bodies, each less the module's path>): <function>; …", then each
+// type of Types as "type <name> {<the names of the methods a call runs something through>}" and
+// each store as "store <variable or field> {<what it holds>}". A function is "<name> {<effects,
+// parameters and calls>}", a literal named "<declaring name>.func@<line>"; a statement sent
+// through an interface is "iface <interface>.<method>", and one a registry take embeds "embed",
+// each with "recv <parameter>" where it is sent on one, and its SQL, "registry" for the statement
+// a registry take holds; "assigns <parameters>" and "uses <parameter>" with "calls <calls>",
+// "hands <call>:<argument>" and "unfollowed" are its parameters (Function.Assigned,
+// Function.Uses). A call is "<index> <what it names>"; then, for a call of an interface method or
+// through a variable or field, "-> <what it runs>"; then "after <the calls that can come before
+// it>", "passes <what it is passed>", "hands <what the variables or fields it is handed hold>",
+// "field <the receiver's field>", "go" or "defer", "arg <index> <text>" for each argument Args
+// reads, its text "registry" for the statement a registry take holds, "inside <argument>" and
+// "holds <argument> as <parameter>", where they apply.
 func (p *Program) String() string {
 	parts := make([]string, 0, len(p.Packages))
 	for _, pkg := range p.Packages {
@@ -427,8 +429,16 @@ func (p *Program) String() string {
 			}
 			header += ", imports " + strings.Join(imports, " ")
 		}
-		if pkg.CopyLock != "" {
-			header += ", copy lock " + strconv.Quote(pkg.CopyLock)
+		if len(pkg.RegistryStatements) > 0 {
+			var statements []string
+			for _, statement := range pkg.RegistryStatements {
+				if statement.Known {
+					statements = append(statements, strconv.Quote(statement.Text))
+				} else {
+					statements = append(statements, "unread")
+				}
+			}
+			header += ", registry " + strings.Join(statements, " ")
 		}
 		if len(pkg.Bodies) > 0 {
 			header += ", bodies " + strings.ReplaceAll(strings.Join(pkg.Bodies, " "), report.ModulePath+"/", "")
@@ -460,7 +470,7 @@ func (p *Program) render(fn *Func) string {
 		for _, kind := range []struct {
 			kind StatementKind
 			name string
-		}{{AdvisoryLock, "lock"}, {PendingRow, "pending"}, {EventInsert, "event"}} {
+		}{{CopyLock, "copylock"}, {PendingRow, "pending"}, {EventInsert, "event"}} {
 			if statement.Kinds&kind.kind != 0 {
 				items = append(items, kind.name)
 			}
@@ -470,6 +480,8 @@ func (p *Program) render(fn *Func) string {
 		switch {
 		case statement.Param >= 0:
 			return fmt.Sprintf(" param %d", statement.Param)
+		case statement.Registry:
+			return " registry"
 		case statement.Known:
 			return " " + strconv.Quote(statement.Text)
 		}
@@ -488,6 +500,13 @@ func (p *Program) render(fn *Func) string {
 	for _, statement := range f.Interfaces {
 		method := fn.Package.Strings[statement.Method]
 		item := "iface " + method[strings.LastIndex(method, "/")+1:]
+		if statement.Receiver >= 0 {
+			item += fmt.Sprintf(" recv %d", statement.Receiver)
+		}
+		items = append(items, item+sql(statement.SQL))
+	}
+	for _, statement := range f.Embeds {
+		item := "embed"
 		if statement.Receiver >= 0 {
 			item += fmt.Sprintf(" recv %d", statement.Receiver)
 		}
@@ -579,7 +598,10 @@ func (p *Program) render(fn *Func) string {
 		}
 		for _, argument := range site.Call.Args {
 			text := "unread"
-			if argument.Known {
+			switch {
+			case argument.Registry:
+				text = "registry"
+			case argument.Known:
 				text = strconv.Quote(argument.Text)
 			}
 			item += fmt.Sprintf(" arg %d %s", argument.Index, text)

@@ -97,6 +97,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
+	if owner.Removed {
+		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: document %s was deleted before its rebuild took its owner's lock", ErrDocumentDeleted, artifactID)
+	}
 	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}

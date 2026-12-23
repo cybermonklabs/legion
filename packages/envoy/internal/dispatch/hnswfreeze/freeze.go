@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -29,13 +30,13 @@ const (
 	Margin int64 = 50_000_000
 	// Lease names the normal duty lease and its recorded periods.
 	Lease = "hnsw-freeze"
-	// WorkNamespace is FRZE in PostgreSQL's two-int advisory-lock space. Key zero is
-	// held by the VACUUM backend itself, outside a transaction, for the entire pass.
-	// If the process dies, its idle duty backend can exit before its busy VACUUM
+	// WorkNamespace is FRZE in PostgreSQL's two-int advisory-lock space (advisorystore's
+	// HNSWFreezeWork). Key zero is held by the VACUUM backend itself, outside a transaction, for
+	// the entire pass. If the process dies, its idle duty backend can exit before its busy VACUUM
 	// backend. This second guard still excludes the successor until that work ends.
-	WorkNamespace     int32 = 0x46525A45
-	ApplicationName         = "dispatch-hnsw-freeze"
-	connectionTimeout       = 5 * time.Second
+	WorkNamespace     = advisorystore.HNSWFreezeWorkNamespace
+	ApplicationName   = "dispatch-hnsw-freeze"
+	connectionTimeout = 5 * time.Second
 )
 
 // Worker owns one process's inventory barrier. Run and Pass must not be called concurrently
@@ -119,6 +120,7 @@ func (w *Worker) Pass(ctx context.Context) {
 		return
 	}
 	ordinary := false
+	work := advisorystore.LockHNSWFreezeWork(advisorystore.Tried)
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), connectionTimeout)
 		defer cancel()
@@ -126,8 +128,7 @@ func (w *Worker) Pass(ctx context.Context) {
 		// send a CancelRequest for this backend, but a VACUUM that took its lock before that
 		// cancel arrived goes on working, and it must keep the work lock until its backend exits.
 		if ordinary && ctx.Err() == nil {
-			var unlocked bool
-			if err := conn.QueryRow(cleanup, `select pg_advisory_unlock($1, 0)`, WorkNamespace).Scan(&unlocked); err != nil {
+			if unlocked, err := work.Unlock().Try(cleanup, conn); err != nil {
 				w.log().Error("dispatch: HNSW freeze work unlock", "error", err)
 			} else if !unlocked {
 				w.log().Error("dispatch: HNSW freeze work unlock", "error", errors.New("the unlock reports this session did not hold the work lock"))
@@ -136,9 +137,10 @@ func (w *Worker) Pass(ctx context.Context) {
 		if err := conn.Close(cleanup); err != nil {
 			w.log().Error("dispatch: HNSW freeze connection close", "error", err)
 		}
+		advisorystore.ReportClosed(conn)
 	}()
-	var held bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, 0)`, WorkNamespace).Scan(&held); err != nil {
+	held, err := work.Try(ctx, conn)
+	if err != nil {
 		w.log().Error("dispatch: HNSW freeze pass", "error", err)
 		return
 	}

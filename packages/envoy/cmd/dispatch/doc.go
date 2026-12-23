@@ -602,11 +602,30 @@
 //
 // Each statement whose only work is to take a lock (a row lock, a table lock or an advisory lock)
 // lifts only the session's default statement_timeout, for that statement alone. It keeps a bound
-// that its transaction set of its own, and gives the bound in force before it back after it
-// (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
-// store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait). The holder may
-// rightly hold the lock past the default: a block-index pass over a large document holds its
-// owner's lock for tens of seconds.
+// that its transaction set of its own, and gives the bound in force before it back after it. The
+// holder may rightly hold the lock past the default: a block-index pass over a large document holds
+// its owner's lock for tens of seconds.
+//
+// An advisory lock waits this way through the advisory lock registry, which spells the statements
+// (advisorystore's lockwait.go) and sends every take that waits between them in the take's round
+// trip, whether it goes out alone (Take.Exec, Take.Scan, Take.Query), in a batch beside other takes
+// and the read they guard, or tracked on a write phase's batch (Batch.Send). A row's or a table's
+// lock waits this way through the store's helpers, which queue the same statements through the
+// registry (advisorystore.QueueLift, through store.QueueLiftDefaultStatementTimeout,
+// store.ExecLockWait, store.ExecLockWaitTag and store.WriteBatch.QueueLockWait); a Queue of
+// store.LiftDefaultStatementTimeout by hand is no lock wait. A take a caller embeds in a statement
+// of its own (Take.Embed) goes out as written, under the bound in force, and a take whose save or
+// lift fails, as in a transaction a failed statement aborted, answers that failure, times no wait
+// and starts no hold.
+//
+// The lift covers each statement's prepare too. pgx prepares the statements of a batch that its
+// connection has not prepared in a round trip of their own, before any of them runs, so under the
+// session's default; and parse analysis takes an access share lock on each table a statement
+// names, so a prepare can queue behind a table lock. So the first statement of each wait has pgx,
+// before that round trip, prepare the wait's statements on the batch's connection under the lift:
+// in a savepoint of the caller's transaction, or in a transaction of its own on a connection that
+// holds none. A connection that has prepared them all sends nothing more; one that has not sends
+// two round trips more, and one for each statement it prepares.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
@@ -644,22 +663,22 @@
 //     mention's (lockCommentAttemptTx). Also the Inbox's rows, under its own 10 s: the Agent
 //     threads' roots (lockInboxAgentRoots), the caller's dismissals of them (lockInboxAgentThreads)
 //     and the caller's threads (lockInboxThreads).
-//   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
-//     (WaitKey's lockKey).
+//   - In boardrank: a project's board rank (Lock), which a move that met a contended rank key also
+//     waits for alone, by the least project name that gives that key (WaitKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
 //     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
 //     locks of accessrule.RecordReachedProjects.
 //   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
-//     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
-//     (lockStoredPullRequestHeads), and a pull request's facts row, which a settlement holding its
+//     kept CI runs (lockMergedHeadCI), the link reads of the stored pull requests a pass writes
+//     (lockStoredPullRequests), and a pull request's facts row, which a settlement holding its
 //     approval check ask holds to its commit (lockWindowFacts). In mergebotstore: a repository's
-//     staging starts (lockStagingStarts) and a staging half's pull requests
-//     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation.
+//     staging start (Store.StartStaging) and the link reads of a staging half's pull requests
+//     (Store.RetireStagingHalf). In prioritystore: the priority order's rank allocation.
 //   - In store: the search items lock of the worker and the fill (lockSearchItems); the lock that
 //     the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers); the
-//     snippet cache's publication (lockSnippetCachePublication); a pending GitHub link's row,
-//     which a completion holds to its commit (lockPendingLink); and a GitHub GraphQL lane's slot,
-//     a session-level lock on the lane's own connection (Pool.TakeGraphQLSlot).
+//     snippet cache's publication (GitHubSnippets.Publish); a pending GitHub link's row, which a
+//     completion holds to its commit (lockPendingLink); and a GitHub GraphQL lane's slot, a
+//     session-level lock on the lane's own connection (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
@@ -668,8 +687,7 @@
 //     asks (lockBlockIndexRow, lockOwedAsks).
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
 //     registry, which a process's registration and renewal, the dashboard prune and the live run
-//     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock,
-//     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
+//     capability's read take (LockRegistry). In legion: the observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
@@ -679,31 +697,45 @@
 //     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs a batch applies,
 //     in check_run_id order (lockCheckRunRows).
 //
+// The coverage counts' production transaction (countsTransaction, embedqueue/counts.go) embeds its
+// registry row behind its own explicit bound in one statement list (Take.Embed), so the lock waits
+// under that bound in one round trip, and no lift of the role's default reaches it.
+// TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound drives countsTransaction behind a held
+// counts lock: a bound past the role's default outlasts it, and a bound short of it ends the wait
+// with 57014. access.TieSession embeds its session-owner lock with Take.Embed too, inside the one
+// statement that writes the tie and sets no bound of its own, so that wait runs under the bound in
+// force for the statement (TestATieOfASessionWaitsUnderItsStatementsBound).
+//
 // A statement that takes a row lock and also does other work stays under the default: a for update
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no
 // key update ahead of the update or the delete it guards. A try (pg_try_advisory_lock, for update
-// skip locked) waits for nothing. The shutdown settlement's room lock keeps its own 100 ms
-// lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
-// (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
-// (withTextTreePartitionKey) and their guarded drop its own 1 s lock_timeout
-// (guardedDropTextTreePartition), and a migration's lock waits run under
-// pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
-// default like every lock-only statement, and returns at once where the read phase holds it.
+// skip locked) waits for nothing, and a migration's lock waits run under pgmigrate.LockTimeout. The
+// shutdown settlement's room lock is a waiting registry take: it lifts the role's default
+// statement_timeout, while its own 100 ms lock_timeout remains effective. The text trees' partition
+// key is one too, whose own 500 ms lock_timeout ends its wait (withTextTreePartitionKey). The meaning
+// vectors partition attach's table lock waits through store.ExecLockWait, and its own 500 ms
+// lock_timeout ends that wait (attachMeaningVectorPartitionInTx); so does the text trees' guarded
+// drop's, under its own 1 s lock_timeout (guardedDropTextTreePartition). The write phase's owner lock
+// (store.QueueLockOwner) waits past the default like every lock-only statement, and returns at once
+// where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
-// read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
-// its kind hold each lock wait past a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound
-// and TestTheInboxsLockWaitsKeepItsOwnBound hold that a transaction's own bound still ends its lock
-// waits.
+// read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault, the
+// registry's TestEveryTakeThatWaitsWaitsPastTheRolesDefault and their kind hold each lock wait past
+// a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound, the registry's
+// TestATakeThatWaitsKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
+// transaction's own bound still ends its lock waits.
 //
 // The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
 // runs, holds the server's source to this section. A statement that it reads as taking a lock that
 // waits must reach Postgres through one of the helpers above, which it checks at the calls that
 // carry the lock, or stand on its named list of exemptions (lockwaits.Exemptions) under an entry
 // that names that statement with its reason, such as the reasons this section gives. A new lock
-// that does neither fails the vet, in an exempt function as anywhere else. Each package that holds
-// a helper site (lockwaits.HelperSites) declares, in a test file of its own, a test whose name ends
-// in PastTheRolesDefault.
+// that does neither fails the vet, in an exempt function as anywhere else. It reads no file of the
+// registry, whose take paths lift the default themselves, and holds each take a caller embeds in a
+// statement of its own to the same two lists at the caller, whatever its statement shows. Each
+// package that holds a helper site (lockwaits.HelperSites) declares, in a test file of its own, a
+// test whose name ends in PastTheRolesDefault.
 //
 // The analyzer reads a lock spelled in a literal, in a chain of literals, constants and
 // package-level string variables, in a fmt.Sprintf, or in a chain that concatenates a local that

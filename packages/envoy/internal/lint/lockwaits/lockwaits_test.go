@@ -13,8 +13,8 @@ import (
 // testHelperSites are the helper sites of the tree at testdata.
 var testHelperSites = map[string][]string{
 	"internal/dispatch/api/helpers.go": {
-		"builders.lock", "goneHelper", "lockByVariable", "lockDelivered", "lockLocal", "lockStatements", "lockThings", "lockThingsSQL",
-		"lockTwice", "ownersLockWell", "queueByHand", "queueTooEarly", "unlockedHelper"},
+		"builders.lock", "goneHelper", "liftByHand", "lockByVariable", "lockDelivered", "lockLocal", "lockStatements", "lockThings",
+		"lockThingsSQL", "lockTwice", "ownersLockWell", "queueByHand", "queueTooEarly", "unlockedHelper"},
 	"internal/dispatch/dashboard/dashboard.go": {"lockAssets"},
 	"internal/dispatch/store/ownerlock.go":     {"OwnerLockStatement", "OwnersLock", "QueueLockOwner", "ownerLockExclusive", "ownersLock"},
 }
@@ -22,18 +22,23 @@ var testHelperSites = map[string][]string{
 // testExemptions are the exemptions of the tree at testdata.
 var testExemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/exempt.go": {
-		"readAnswer":          {{"select body from messages where id = $1 for update", rowLockReadsItsAnswer}},
-		"readWhetherAnswered": {{"select 1 from project_controllers", rowLockReadsWhetherARowAnswered}},
-		"lockAhead":           {{"with locked as (select id from messages", lockInsideALargerStatement}},
-		"lockUnderItsBound":   {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}},
-		"readTwoAnswers":      {{"where id = $1 for update", rowLockReadsItsAnswer}},
+		"readAnswer":           {{"select body from messages where id = $1 for update", rowLockReadsItsAnswer}},
+		"readWhetherAnswered":  {{"select 1 from project_controllers", rowLockReadsWhetherARowAnswered}},
+		"lockAhead":            {{"with locked as (select id from messages", lockInsideALargerStatement}},
+		"writeFromLockedRows":  {{"insert into archived (id) select id from messages", lockInsideALargerStatement}},
+		"tieUnderItsStatement": {{"with locked as ( ), written as (insert into ties", lockInsideALargerStatement}},
+		"countUnderItsBound":   {{"set local statement_timeout = ?;", lockUnderItsOwnStatementTimeout}},
+		"embeddedWithNoBound":  {{"select 2;", lockUnderItsOwnStatementTimeout}},
+		"tryInItsSelect":       {{"select id from messages where", embeddedTryWaitsForNothing}},
+		"tryBesideARowLock":    {{"select m.id from (select id from messages for update) m where", embeddedTryWaitsForNothing}},
+		"tryAndAnotherEmbed":   {{"select id from messages where", embeddedTryWaitsForNothing}},
+		"readTwoAnswers":       {{"where id = $1 for update", rowLockReadsItsAnswer}},
 		"readWithTwoEntries": {
 			{"select body from messages", rowLockReadsItsAnswer},
 			{"where id = $1 for update", rowLockReadsItsAnswer}},
 		"constantRead":  {{"select 1 from messages", rowLockReadsItsAnswer}},
 		"wrongConstant": {{"select body from messages", rowLockReadsWhetherARowAnswered}},
 		"notWith":       {{"select body from messages for update", lockInsideALargerStatement}},
-		"noTimeout":     {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}},
 		"notMigration":  {{"lock table issues", migrationLockWait}},
 		"staleEntry":    {{"for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/gone.go": {
@@ -53,21 +58,27 @@ var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
 // lock, a row lock, a table lock in each spelling Postgres takes (with and without its table word,
 // its names filled at run time, a semicolon after them, after another statement), a call of a lock
 // function, the owner lock function, a row lock clause held in a folded local, a lock's constant,
-// and a lock planted in an exempt function that no entry names, a table lock and an advisory lock
-// from a list. A helper site that runs its lock through a call that is no helper (tx.Exec, a Queue
-// before the lift) or holds it in a local the rule does not fold is reported, and so is each call
-// of a builder (a function, a function that builds several, a field's function literal, and
-// another package's function, through its fact) whose answer reaches no helper, and each call that
-// passes a lock value (this package's, and another package's, through its fact) to no helper. An
-// exemption whose reason its statement does not bear out, two entries that name one lock, an entry
-// that names two, a site on both lists, and an entry of either list that names no lock (its
-// function's, its function gone, its file gone) are reported, and so is a package with a helper
-// site whose test files declare no test whose name ends in PastTheRolesDefault, or that has no test
-// file. The helpers themselves, a Queue after a lift of the default, a builder whose answer reaches
-// a helper (as an argument, or through a range each element of which reaches one), a value that is
-// not text, the exemptions whose reasons hold, locks that wait for nothing (a try, skip locked,
-// nowait), the two spellings of a table lock beyond the rule's reach, a test file, test support and
-// a package outside the scope roots are not.
+// a registry take embedded in a statement of the caller's (a try among them), and a lock planted in
+// an exempt function that no entry names, a table lock, an advisory lock from a list and a registry
+// take embedded beside a listed try. A helper site that runs its lock through a call that is no
+// helper (tx.Exec, a Queue before the lift) or holds it in a local the rule does not fold is
+// reported, and so is each call of a builder (a function, a function that builds several, a
+// field's function literal, and another package's function, through its fact) whose answer reaches
+// no helper, and each call that passes a lock value (this package's, and another package's, through
+// its fact) to no helper. An exemption whose reason its statement does not bear out (an embedded
+// take as a lock behind its own statement_timeout whose statement sets none, and an embedded try
+// whose statement locks rows beside it, among them), two entries that name one lock, an entry that
+// names two, a site on both lists, and an entry of either list that names no lock (its function's,
+// its function gone, its file gone) are reported, and so is a package with a helper site whose test
+// files declare no test whose name ends in PastTheRolesDefault, or that has no test file. The
+// helpers themselves, a Queue after a lift of the default, a registry take sent through its take
+// path, a builder whose answer reaches a helper (as an argument, or through a range each element of
+// which reaches one), a value that is not text, the exemptions whose reasons hold (an insert from
+// rows it locks, an embedded take inside the statement that writes from it, one behind its own
+// statement_timeout, and an embedded try in the where of its select among them), locks that wait
+// for nothing (a try, skip locked, nowait), the two spellings of a table lock beyond the rule's
+// reach, a test file, test support, the registry's own statements and a package outside the scope
+// roots are not.
 //
 // api's plain pass, which holds none of its test files, cannot see its lock-wait test, and reports
 // the package as one with none; go vet runs no such pass, since it runs a package's analyzers once,
@@ -76,8 +87,8 @@ func TestALockOutsideTheLockWaitHelpersIsReported(t *testing.T) {
 	t.Parallel()
 	const module = report.ModulePath + "/internal/"
 	got := linttest.Reported(t, analysistest.TestData(), newAnalyzer(testHelperSites, testExemptions, testLockFunctions), linttest.Unmatched,
-		module+"dispatch/api", module+"dispatch/dashboard", module+"dispatch/legion", module+"dispatch/store", module+"dispatch/store/storetest",
-		module+"other", module+"pgmigrate")
+		module+"dispatch/api", module+"dispatch/dashboard", module+"dispatch/legion", module+"dispatch/store", module+"dispatch/store/advisorystore",
+		module+"dispatch/store/storetest", module+"other", module+"pgmigrate")
 	linttest.Expect(t, got,
 		"internal/dispatch/api: internal/dispatch/api/exempt.go:1: lockwaits: internal/dispatch/api holds a site of lockwaits.HelperSites (internal/dispatch/api/helpers.go builders.lock), "+
 			"and no test file of package api itself declares a test whose name ends in PastTheRolesDefault")

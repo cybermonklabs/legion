@@ -9,7 +9,7 @@ import (
 )
 
 // searchItemsQueuedQuery reads whether the queue holds a row. It takes no lock but the access share
-// every read of the table takes, so it waits on no batch (lockSearchItemsQuery) and no writer.
+// every read of the table takes, so it waits on no batch (lockSearchItems) and no writer.
 const searchItemsQueuedQuery = `select exists (select from search_items_queue)`
 
 // SearchItemsQueued answers whether search_items_queue holds a committed row, in one statement that
@@ -57,7 +57,7 @@ const deleteSearchItemsQuery = `
 type searchItemKey struct{ kind, id string }
 
 // DrainSearchItemsQueue runs one batch of the worker in a transaction of its own: it takes the
-// shared lock (lockSearchItemsQuery), takes the oldest SearchItemsQueueBatch queue rows, reads the
+// search items lock (lockSearchItems), takes the oldest SearchItemsQueueBatch queue rows, reads the
 // current row of each distinct item they name from its kind's source, writes the items a source
 // read and deletes the rows of the ones none did, and commits. It answers how many queue rows it
 // took, so the loop that calls it drains again at once while a batch comes back full

@@ -42,6 +42,16 @@
 // batch sent through such an interface is outside the rule: what a batch queues is often queued
 // by a function its sender is handed as a value, which the rule could judge only blind.
 //
+// A take of the advisory lock registry sends its statement inside the registry (advisorystore.Take's
+// Exec, Scan, Query and Try), as a statement sent through an interface, its SQL the take's own
+// (program.SQL.Registry). The take holds one of its row's statements or one Embed gave it; the
+// rule does not follow which row a take is of, so it reads that SQL as each statement of the
+// registry's rows (program.Package.RegistryStatements) and refuses it on a keyed path that hands
+// it a pool where one of them writes or cannot be read. A statement Embed gives a take is judged
+// where Embed names it (program.Function.Embeds): sent on the value the take's send is handed, or
+// as sent on the pool where the take is not sent at once. A registry whose rows the rule reads no
+// statement of is reported.
+//
 // The rule is held to what it must see, so it cannot pass by seeing nothing: the functions of
 // Reached are reached, each of ReadsThroughAPool makes a bare pool statement and each of
 // ReadsThroughAnInterface sends a statement through an interface, each statement of
@@ -211,6 +221,7 @@ var ReadsThroughAPool = []Function{
 // may hold a pool, which the rule must see.
 var ReadsThroughAnInterface = []Function{
 	{"internal/dispatch/api/messages.go", "server.loadMessage"},
+	{"internal/dispatch/store/advisorystore/take.go", "Take.Scan"},
 }
 
 // SentOnThePool are functions whose every statement sent through an interface a keyed path hands
@@ -313,12 +324,16 @@ func run(pass *analysis.Pass) (any, error) {
 	program.ReportUnread(pass, result.Routes, "whether the route is keyed or what serves it", unreadFields...)
 	g := &guard{
 		program:   p,
+		registry:  p.Package(program.AdvisoryPackage),
 		stops:     resolve(p, Stops),
 		allowed:   resolve(p, Allowed),
 		reached:   map[*program.Func]bool{},
 		carriers:  map[*program.Func]int{},
 		pool:      map[*program.Func]int{},
 		judgments: map[*program.Func][]int{},
+	}
+	if g.registry != nil && len(g.registry.RegistryStatements) == 0 {
+		program.Report(pass, g.registry.Site(g.registry.Clause), "the rule reads no statement of the registry's rows (advisorystore's Statement literals), so it cannot judge the statement a registry take sends: teach package program to read them")
 	}
 	for _, route := range result.Routes.Routes() {
 		declaration := route.Declaration
@@ -352,6 +367,7 @@ func resolve(p *program.Program, entries []Exception) map[*program.Func]bool {
 type guard struct {
 	program        *program.Program
 	stops, allowed map[*program.Func]bool
+	registry       *program.Package
 	reached        map[*program.Func]bool
 	carriers       map[*program.Func]int
 	pool           map[*program.Func]int
@@ -398,12 +414,14 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 			"its commit step marks the request's Idempotency-Key committed with the write, which is what answers a repeat after a crash KEY_COMMITTED rather than making the write a second time",
 			fn.Name, why)
 	}
-	judge := func(fn *program.Func, at program.Pos, text string, known bool, what string) {
+	judge := func(j judgment) {
 		switch {
-		case !known:
-			refuse(fn, at, "a bare %s whose SQL the rule cannot read, so cannot tell from a write: name it with a constant", what)
-		case Writes(text):
-			refuse(fn, at, "a bare write: %s", text)
+		case j.registry:
+			g.judgeTake(j, refuse)
+		case !j.known:
+			refuse(j.fn, j.at, "a bare %s whose SQL the rule cannot read, so cannot tell from a write: name it with a constant", j.what)
+		case Writes(j.text):
+			refuse(j.fn, j.at, "a bare write: %s", j.text)
 		}
 	}
 	for _, fn := range functions {
@@ -411,7 +429,12 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 			judged := g.throughInterface(fn, statement)
 			g.judgments[fn] = append(g.judgments[fn], len(judged))
 			for _, j := range judged {
-				judge(j.fn, j.at, j.text, j.known, j.what)
+				judge(j)
+			}
+		}
+		for _, statement := range fn.Function.Embeds {
+			for _, j := range g.throughInterface(fn, statement) {
+				judge(j)
 			}
 		}
 		for _, statement := range fn.Function.Pools {
@@ -435,7 +458,7 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 					g.carriers[fn] = statement.SQL.Param
 					continue
 				}
-				judge(fn, statement.At, statement.SQL.Text, statement.SQL.Known, what)
+				judge(judgment{fn: fn, at: statement.At, text: statement.SQL.Text, known: statement.SQL.Known, registry: statement.SQL.Registry, what: what})
 			}
 		}
 	}
@@ -449,13 +472,28 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 					refuse(fn, call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", callee.Name, index)
 				case index < call.Call.Arity:
 					argument := argumentOf(call, index)
-					judge(fn, call.Call.At, argument.Text, argument.Known, "statement for "+callee.Name)
+					judge(judgment{fn: fn, at: call.Call.At, text: argument.Text, known: argument.Known, registry: argument.Registry, what: "statement for " + callee.Name})
 				}
 			}
 		}
 	}
 }
 
+func (g *guard) judgeTake(j judgment, refuse func(fn *program.Func, at program.Pos, why string, args ...any)) {
+	if g.registry == nil {
+		refuse(j.fn, j.at, "a registry take whose rows the rule cannot read, since the closure holds no registry")
+		return
+	}
+	for _, statement := range g.registry.RegistryStatements {
+		row := g.registry.Site(statement.At)
+		switch {
+		case !statement.Known:
+			refuse(j.fn, j.at, "a registry take whose row's statement at %s:%d the rule cannot read, so cannot tell from a write", row.Path, row.Line)
+		case Writes(statement.Text):
+			refuse(j.fn, j.at, "a registry take whose row's statement at %s:%d writes: %s", row.Path, row.Line, statement.Text)
+		}
+	}
+}
 func argumentOf(call *program.CallSite, index int) program.Arg {
 	for _, argument := range call.Call.Args {
 		if argument.Index == index {
@@ -542,11 +580,12 @@ func useOf(fn *program.Func, index int) *program.ParameterUse {
 }
 
 type judgment struct {
-	fn    *program.Func
-	at    program.Pos
-	text  string
-	known bool
-	what  string
+	fn       *program.Func
+	at       program.Pos
+	text     string
+	known    bool
+	registry bool
+	what     string
 }
 
 func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceStatement) []judgment {
@@ -561,7 +600,7 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 	}
 	named := func(s site, statement sent) sent {
 		argument := argumentOf(s.call, statement.carried)
-		return sent{judgment{s.fn, s.call.Call.At, argument.Text, argument.Known, "statement for " + statement.fn.Name}, argument.Param}
+		return sent{judgment{fn: s.fn, at: s.call.Call.At, text: argument.Text, known: argument.Known, registry: argument.Registry, what: "statement for " + statement.fn.Name}, argument.Param}
 	}
 	var judged []judgment
 	followed := map[sent]bool{}
@@ -586,7 +625,7 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 		}
 	}
 	what := fn.Package.Strings[statement.Method]
-	start := sent{judgment{fn, statement.At, statement.SQL.Text, statement.SQL.Known, what}, statement.SQL.Param}
+	start := sent{judgment{fn: fn, at: statement.At, text: statement.SQL.Text, known: statement.SQL.Known, registry: statement.SQL.Registry, what: what}, statement.SQL.Param}
 	if statement.Receiver < 0 {
 		bare(start)
 		return judged

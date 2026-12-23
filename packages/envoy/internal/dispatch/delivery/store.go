@@ -796,10 +796,11 @@ var ErrRunAttemptMoved = errors.New("the run's stored attempt is not the attempt
 // unfetchable_at/unfetchable_reason.
 //
 // One statement locks the run for no key update, then upserts its jobs in name order, then takes
-// the change log's advisory lock in its triggers (lockChangesStatement). Its primary query, which
-// answers whether it found the run and whether the run is still at attempt, reads the locked run,
-// and Postgres runs it before the writes of its WITH list. The insert reads the locked run too, so
-// it cannot reach a job row first. Taking the run first keeps the order of the previous release.
+// the change log's advisory lock in its triggers (advisorystore.DeliveryChangeLog). Its primary
+// query, which answers whether it found the run and whether the run is still at attempt, reads the
+// locked run, and Postgres runs it before the writes of its WITH list. The insert reads the locked
+// run too, so it cannot reach a job row first. Taking the run first keeps the order of the previous
+// release.
 // Sorting by name also keeps this write from cycling with a transaction that locks job rows alone.
 func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, complete bool) error {
 	if complete {

@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "advisorylocks",
+    srcs = ["advisorylocks.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/advisorylocks",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "advisorylocks_test",
+    size = "small",
+    srcs = ["advisorylocks_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":advisorylocks",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,20 +51,30 @@ func (r *roundTripRecorder) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 
 func (r *roundTripRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// TracePrepareStart records a prepare as the round trip it is. The pool runs pgx's default
-// statement cache, which prepares a statement the connection has not seen before the trip that
-// runs it, so a prepare inside a store under the room's lock is part of what that store costs.
-// pgx reports a prepare of a statement the connection already holds too, which sends nothing
-// (TracePrepareEndData.AlreadyPrepared); nothing here prepares by hand, and the cache prepares
-// only on a miss, so every prepare recorded is a trip. The query that triggers one is reported
-// first (TraceQueryStart), so the prepare is recorded just after it.
-func (r *roundTripRecorder) TracePrepareStart(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
-	r.sawSQL(conn, data.SQL)
-	r.record(roundTrip{conn: conn, sql: []string{data.SQL}, prepare: true})
-	return ctx
+// preparedSQLKey carries a prepare's SQL from its start to its end (TracePrepareEnd).
+type preparedSQLKey struct{}
+
+func (r *roundTripRecorder) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	return context.WithValue(ctx, preparedSQLKey{}, data.SQL)
 }
 
-func (r *roundTripRecorder) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepareEndData) {}
+// TracePrepareEnd records a prepare that went out as the round trip it is. The pool runs pgx's
+// default statement cache, which prepares a statement the connection has not seen before the trip
+// that runs it, and a lock wait prepares its statements under its lift before its pipeline
+// (advisorystore's lockwait.go), so a prepare inside a store under the room's lock is part of what
+// that store costs. pgx reports a prepare that sent nothing too: one of a statement the connection
+// already holds (TracePrepareEndData.AlreadyPrepared), and the lock wait's asking whether the
+// connection holds one, under a context that has ended, which pgconn answers before it sends
+// anything (pgconn.SafeToRetry). The query that triggers one is reported first
+// (TraceQueryStart), so the prepare is recorded after it.
+func (r *roundTripRecorder) TracePrepareEnd(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	if data.AlreadyPrepared || pgconn.SafeToRetry(data.Err) {
+		return
+	}
+	sql, _ := ctx.Value(preparedSQLKey{}).(string)
+	r.sawSQL(conn, sql)
+	r.record(roundTrip{conn: conn, sql: []string{sql}, prepare: true})
+}
 
 // TraceBatchStart records the batch and, ahead of it, the prepare trip it owes. pgx prepares a
 // batch's uncached statements in a pipeline exchange of its own before it sends the batch
