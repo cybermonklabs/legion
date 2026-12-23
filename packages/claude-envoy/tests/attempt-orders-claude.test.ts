@@ -775,9 +775,10 @@ test("in a pane, a Stop after a restart within the bound leaves a Send whose wri
 // it. A line out of a Stop's reach when the process restarts is the bridge's too, and may still be
 // taken, so a Stop then withdraws and names nothing of it and leaves it unknown: its cannot-tell
 // reply waits for the Send's bound from the wait start its hand-over saved, so a pass within the
-// bound posts nothing. Controls: a restart that leaves the queued line's Send unknown, as beside a
-// bridge that keeps no queue, and a restart that loses the saved wait start, whose cannot-tell
-// reply then posts at the first pass.
+// bound posts nothing, and once Claude Code takes the line its written receipt follows that reply.
+// Controls: a restart that leaves the queued line's Send unknown, as beside a bridge that keeps no
+// queue, and a restart that loses the saved wait start, whose cannot-tell reply then posts at the
+// first pass.
 for (const [name, labels, observed] of [
   [
     "a Send the bridge answers taken gets its write receipt at the settled line",
@@ -790,7 +791,7 @@ for (const [name, labels, observed] of [
     { written: 0, replyPosts: 0, dispatch: { stored: "withdrawn" } },
   ],
   [
-    "a Stop after a restart leaves a line out of its reach unknown, and the Send gets the cannot-tell reply at the bound its hand-over saved",
+    "a Stop after a restart leaves a line out of its reach unknown, and the Send gets the cannot-tell reply at the bound its hand-over saved, then its written receipt",
     [
       "line-unreached@0.1",
       "restart-within-bound@0.1",
@@ -802,8 +803,9 @@ for (const [name, labels, observed] of [
       "pass@1.2",
       "recover(1/recover/2)",
       "reply(1/reply/1)",
+      "write@1.1",
     ],
-    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none", stored: "stop-error" } },
+    { written: 1, replyPosts: 1, dispatch: { writeReceipt: "written" } },
   ],
 ] as const) {
   test(`beside a bridge that takes receipts, ${name}`, async () => {
