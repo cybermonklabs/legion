@@ -4,6 +4,7 @@
 // disagree about one attempt. A session whose bridge takes receipts keeps no records: that bridge's
 // journal decides what reached Claude Code (`receiptTurnState` in `./user-turn-state`), and its
 // frame reads `decide` from the facts it keeps beside each receipt (`ReceiptFacts`).
+import type { ModRecordState } from "../hooks/mod-protocol"
 import type { InboxDrop } from "./legion-inbox"
 
 /** What an attempt came to, as its record saves it. Each state is saved before the act it permits:
@@ -134,10 +135,14 @@ interface RecordFields {
   /** When the person's wait for the Send began (`waitStart`), in milliseconds since the epoch: saved
    *  with the record `handed`, and kept while the record may still become a cannot-tell answer a
    *  host may still hold, or is one still owed. The mark's cannot-tell reply waits for the Send's
-   *  bound from it where no bridge's answer can come (`DecideInput.boundPending`). */
+   *  bound from it where no bridge's answer can come (`DecideInput.replyWaits`). */
   readonly since?: number
   /** What the hosts answered of the Send's writes so far, kept as `since` is. */
   readonly wrote?: WriteHistory
+  /** For a Send the mod answered a write of: whether its write-once record of the Send's Envoy
+   *  event saved (`ModRecordState`), as its answer said; an answer that names none reads as
+   *  `unsaved`. */
+  readonly modRecord?: ModRecordState
   /** An earlier release saved the record, with no guarantee that its handed save was durable
    *  before the write: a reserved record it saved may have had a write its record does not show.
    *  This release saves every other record as one whose handed save was. */
@@ -148,6 +153,9 @@ interface RecordFields {
    *  among the Sends of those words in flight (`lateAnswered`, `./user-turn-router`) and waits for
    *  the mark's row again (`RecordTurnState.restoredWordWaits`). */
   readonly wordsDigest?: string
+  /** For a handed Send: the Envoy event id of the frame whose hand-over saved it, which the mod
+   *  wrote once under that id (`writeOnce`, `../hooks/mod-writer.ts`). */
+  readonly eventId?: string
 }
 
 /** A cannot-tell answer always carries its cause, and a give-up the lasting drop its reply names. */
@@ -211,6 +219,13 @@ export interface DecideInput {
    *  keeps no journal, so nothing keeps a Send handed over again from being written twice (the
    *  router's `inbox`). A bridge that writes under the attempt's own id is guarded by that id. */
   readonly unguardedPane?: boolean
+  /** The session is a terminal one, whose mod writes a Send's Envoy event once from its own
+   *  write-once record of it, so only that record keeps a Send handed over again from being
+   *  written twice. */
+  readonly modHost?: boolean
+  /** The frame this answer is for, with the Envoy event id it carries where it carries one; none
+   *  for a recovery pass's, a Stop's or a give-up's read. */
+  readonly frame?: { readonly eventId?: string }
   /** Whether a cannot-tell reply of the cause given must still wait for the Send's bound, since a
    *  host may still hold the Send (the router's `replyDue`). */
   readonly replyWaits: (cause: CannotTellCause) => boolean
@@ -514,10 +529,13 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
     case "handed":
       if (live.holds) return answer("taken", "nothing")
       if ((attempt.links?.length ?? 0) > 0) return untoldAtBound(input, "link")
-      if (attempt.wrote === "failed") return untoldAtBound(input, "unguarded")
       // A Send handed over that no process holds was handed over before a restart; where nothing
       // guards its second write, whether Claude Code has it cannot be told.
       if (input.unguardedPane === true) return untoldAtBound(input, "unguarded")
+      // While this process saves the record handed, no host has the Send yet.
+      if (input.modHost === true && !live.handing && !writeOnceMayCover(attempt, input.frame)) {
+        return untoldAtBound(input, "unguarded")
+      }
       return answer("hand-over", "nothing", {
         canWithdraw: stopMayWithdraw(attempt, live),
         answerGivenUp: inForce(attempt, live),
@@ -529,6 +547,25 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
         answerGivenUp: inForce(attempt, live),
       })
   }
+}
+
+/** Whether the mod's answer to the record's write said its write-once record of the Send's event
+ *  did not save, or named nothing of it (`modRecord` `unsaved`). */
+function modRecordUnsaved(record: AttemptRecord): boolean {
+  return record.modRecord === "unsaved"
+}
+
+/** Whether the mod's write-once record of the handed record's Envoy event may cover a second
+ *  hand-over of the Send: the handed save kept the event id of its write, and no answer of the mod
+ *  to that write came (`wrote` `open` or `unknown`), as where the server died or its request timed
+ *  out while the mod went on, which leaves the mod's own record of it; a failure after which it may
+ *  have written leaves none, and neither does an answer that said that record did not save. A
+ *  frame that asks must carry that same event id, since the mod writes a frame with none unguarded
+ *  and finds no record under another. A recovery pass asks with no frame, and waits for one. */
+function writeOnceMayCover(record: AttemptRecord, frame: DecideInput["frame"]): boolean {
+  if (record.eventId === undefined || modRecordUnsaved(record)) return false
+  if (record.wrote !== "open" && record.wrote !== "unknown") return false
+  return frame === undefined || frame.eventId === record.eventId
 }
 
 /** A cannot-tell answer's cell: posted, it is answered; owed, it waits while its reply must

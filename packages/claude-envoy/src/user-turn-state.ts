@@ -238,6 +238,7 @@ const AttemptRecordSchema = z.object({
   since: z.number().optional(),
   wrote: z.enum(WRITE_HISTORIES).catch("failed").optional(),
   words_digest: z.string().optional(),
+  event_id: z.string().optional(),
   rv: z.number().optional(),
 })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
@@ -875,10 +876,11 @@ export interface RecordTurnState extends TurnState {
   takeAnswered(key: string): void
   /** Saves the record of the reserved attempt `key` as `handed`, with the person's wait start
    *  `since` where the caller has it (`AttemptRecord.since`), the digest of its Send's words
-   *  `words` where only they tie a row to it (`AttemptRecord.wordsDigest`), and its write open
-   *  (`AttemptRecord.wrote`), before its hand-over. A save that fails rejects and leaves the record
-   *  reserved. */
-  handOver(key: string, since?: number, words?: string): Promise<void>
+   *  `words` where only they tie a row to it (`AttemptRecord.wordsDigest`), the Envoy event id
+   *  `eventId` of the frame that hands it over where the frame carries one (`AttemptRecord.eventId`),
+   *  and its write open (`AttemptRecord.wrote`), before its hand-over. A save that fails rejects and
+   *  leaves the record reserved. */
+  handOver(key: string, since?: number, words?: string, eventId?: string): Promise<void>
   /** Saves the record of the handed attempt `key` as reserved again, its links dropped and its open
    *  write refused, keeping the person's wait start: its write was refused and wrote nothing, so no
    *  host holds it. */
@@ -1249,6 +1251,7 @@ function savedRecord(key: string, record: AttemptRecord): z.infer<typeof Attempt
     ...(record.since === undefined ? {} : { since: record.since }),
     ...(record.wrote === undefined ? {} : { wrote: record.wrote }),
     ...(record.wordsDigest === undefined ? {} : { words_digest: record.wordsDigest }),
+    ...(record.eventId === undefined ? {} : { event_id: record.eventId }),
     ...(record.earlierRelease === true ? {} : { rv: RECORD_RV }),
   }
 }
@@ -1283,6 +1286,7 @@ function recordOf(saved: z.infer<typeof AttemptRecordSchema>): AttemptRecord {
       ? {}
       : { wrote: saved.wrote === "open" ? ("unknown" as const) : saved.wrote }),
     ...(saved.words_digest === undefined ? {} : { wordsDigest: saved.words_digest }),
+    ...(saved.event_id === undefined ? {} : { eventId: saved.event_id }),
     ...((saved.rv ?? 0) >= RECORD_RV ? {} : { earlierRelease: true as const }),
   }
   if (saved.state === "given-up" && saved.drop !== undefined) {
@@ -1615,8 +1619,9 @@ function recordTurnState(
    *  bound from that start, and whether an earlier write may have written decides what answers it.
    *  A Send resting on its own row ran. Only a handed record and a Stop's owed unknown mark keep the
    *  digest of their Send's words (`AttemptRecord.wordsDigest`): the router counts the one among the
-   *  Sends of those words in flight after a restart, and the other waits for a row of them. No other
-   *  state reads them. */
+   *  Sends of those words in flight after a restart, and the other waits for a row of them. Only a
+   *  handed record keeps the Envoy event id of its write (`AttemptRecord.eventId`), which a frame
+   *  that hands it over again must carry. No other state reads them. */
   const setRecord = (key: string, given: AttemptRecord): void => {
     const pending = given.state !== "withdrawn" ? withdrawals.get(key) : undefined
     const moved = pending === undefined ? given : withdrawnRecord(given, pending)
@@ -1628,10 +1633,13 @@ function recordTurnState(
     const timed: AttemptRecord =
       keepsBound || (moved.since === undefined && moved.wrote === undefined) ? moved : unbound
     const { wordsDigest: _words, ...withoutWords } = timed
-    const record: AttemptRecord =
+    const worded: AttemptRecord =
       owedUnknownMark(timed) || timed.state === "handed" || timed.wordsDigest === undefined
         ? timed
         : withoutWords
+    const { eventId: _event, ...withoutEvent } = worded
+    const record: AttemptRecord =
+      worded.state === "handed" || worded.eventId === undefined ? worded : withoutEvent
     const previous = records.get(key)?.row
     if (previous !== undefined && previous !== record.row && recordOfRow.get(previous) === key) {
       recordOfRow.delete(previous)
@@ -2924,7 +2932,7 @@ function recordTurnState(
     takeAnswered(key) {
       rememberBounded(takesKept, key, HANDLED_ATTEMPTS_MAX)
     },
-    handOver(key, since, words) {
+    handOver(key, since, words, eventId) {
       let moved = false
       const saving = transition(key, (record) => {
         if (record.state !== "reserved") return undefined
@@ -2935,6 +2943,7 @@ function recordTurnState(
           wrote: record.wrote === "unknown" || record.wrote === "failed" ? record.wrote : "open",
           ...(since === undefined ? {} : { since }),
           ...(words === undefined ? {} : { wordsDigest: words }),
+          ...(eventId === undefined ? {} : { eventId }),
         }
       })
       if (!moved) return saving
