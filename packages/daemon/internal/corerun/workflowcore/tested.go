@@ -18,6 +18,7 @@ import (
 type testedAt struct {
 	task, repo, head string
 	serial           int64
+	pullHead         string
 }
 
 // tested is what the record holds of the issue's check states at each head a testing move reads
@@ -37,13 +38,13 @@ func (c Core) tested(ctx context.Context, tx pgx.Tx, issue record.Issue, s workf
 			t := s.Tasks[site.Task]
 			head := workflow.TestedHeadOf(t, e.Report)
 			if head != "" {
-				wants = append(wants, testedAt{task: t.ID, repo: repoOfTask(issue, t), head: head, serial: e.Report.Serial})
+				wants = append(wants, testedAt{task: t.ID, repo: repoOfTask(issue, t), head: head, serial: e.Report.Serial, pullHead: openHeadOf(t)})
 			}
 		}
 	}
 	for _, t := range s.Tasks {
 		if row, _, ok := workflow.StandingTester(s, t); ok && row.TestedHead != "" {
-			wants = append(wants, testedAt{task: t.ID, repo: repoOfTask(issue, t), head: row.TestedHead, serial: row.Serial})
+			wants = append(wants, testedAt{task: t.ID, repo: repoOfTask(issue, t), head: row.TestedHead, serial: row.Serial, pullHead: openHeadOf(t)})
 		}
 	}
 	renames := c.flow.RepositoryRenames()
@@ -68,12 +69,31 @@ func (c Core) tested(ctx context.Context, tx pgx.Tx, issue record.Issue, s workf
 				Ended: state.CICase != "" && cicase.Ended(state.CICase)})
 		}
 		slices.SortFunc(ts.States, func(x, y workflow.CheckState) int { return cmp.Compare(x.Check, y.Check) })
+		if want.pullHead != "" && want.pullHead != want.head {
+			atPull, err := c.store.HeadStates(ctx, tx, issue.Key, key, want.pullHead)
+			if err != nil {
+				return nil, err
+			}
+			for i, state := range ts.States {
+				if pulled, ok := atPull.States[state.Check]; ok && state.CICase != "" && pulled.CICase != "" {
+					ts.States[i] = workflow.CheckState{Check: state.Check, State: pulled.State, Reason: pulled.Reason, CICase: pulled.CICase,
+						Ended: cicase.Ended(pulled.CICase)}
+				}
+			}
+		}
 		tested = append(tested, ts)
 	}
 	slices.SortFunc(tested, func(x, y workflow.TestedStates) int {
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Head, y.Head))
 	})
 	return tested, nil
+}
+
+func openHeadOf(t workflow.Task) string {
+	if t.PullState == workflow.PullRequestOpen {
+		return t.PullHead
+	}
+	return ""
 }
 
 // repoOfTask is the repository the check states of t's tested head are published under: its own
