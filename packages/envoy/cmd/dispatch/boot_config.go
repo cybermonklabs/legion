@@ -132,6 +132,7 @@ type bootConfig struct {
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string
 	ProjectRepositoryReaders  []api.ServiceSubject
+	SessionMoveConsumers      []api.ServiceSubject
 	ExclusionRosterReaders    map[string]string
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string

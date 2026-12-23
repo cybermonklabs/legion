@@ -250,10 +250,13 @@ type Deps struct {
 	OutageIssueProjects []string
 	// ProjectRepositoryReaders are the verified service-account tokens that may read
 	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
-	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses
+	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; listsServiceAccount). Empty refuses
 	// every caller.
 	ProjectRepositoryReaders []ServiceSubject
-	ExclusionRosterReaders   map[string]string
+	// SessionMoveConsumers are the service accounts that may consume or record a session move
+	// assignment, each a subject bound to its issuer. Empty refuses every caller.
+	SessionMoveConsumers   []ServiceSubject
+	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -661,7 +664,9 @@ type DepsInput struct {
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []ServiceSubject
-	ExclusionRosterReaders   map[string]string
+	// SessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS. See Deps.SessionMoveConsumers.
+	SessionMoveConsumers   []ServiceSubject
+	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
@@ -857,6 +862,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		IssueCreateScope:         input.IssueCreateScope,
 		OutageIssueProjects:      input.OutageIssueProjects,
 		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
+		SessionMoveConsumers:     input.SessionMoveConsumers,
 		ExclusionRosterReaders:   input.ExclusionRosterReaders,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
@@ -1411,6 +1417,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		s.settleNotices = newSettleNotices()
 		deps.Notices.Handle(model.DeliverySettledChannel, s.settleNotices.settled)
 		deps.Notices.OnConnected(s.settleNotices.connected)
+		invalidate := func(string) { s.socketAccess.Invalidate() }
+		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
+		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
+		deps.Notices.OnConnected(s.socketAccess.Invalidate)
 	}
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
@@ -1732,6 +1742,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// no key. It is inside the limited-token gate, which resolves the caller first, so the cut a
 	// read-only token carries is known before as_of is read (asOfGate).
 	handler = s.asOfGate(route, handler)
+	// A limited member cannot use any query, scope or target check of a settings write.
+	if route.Sight == sightProjectSettings {
+		handler = s.holdOpenViewer("limited members cannot change project settings", handler)
+	}
 	// Outside the scope gate and every layer inside it, so that, on routes without
 	// CallerIntrospection, a read-only token on a row outside the read class, or one that carries
 	// a cut on a read of kind asOfNoHistory, a results token on a row the results list does not
@@ -1803,7 +1817,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // (awaitLiveUpgrade, serveLiveSocket), so no check joins and cancels the read the upgrade waits on.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
-		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewerOf, s.writeAuthenticationError,
+		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger)
@@ -2406,15 +2420,10 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS or
-// DISPATCH_ACCESS_ACCOUNTS names any entry, a verified token resolves only as a listed subject of
-// its own issuer on the project repositories route, or as an entry of its own issuer that
-// DISPATCH_ACCESS_ACCOUNTS names on the access answers, and is otherwise the 401 UNAUTHORIZED of a
-// bearer Dispatch does not know (servesServiceToken, errServiceTokenOffItsRoute): no other
-// workload of a trusted cluster is an unscoped caller, a service account of a listed name in
-// another trusted cluster among them, and the broker's own credential reads nothing else. The
-// access-log line still names its subject, with its issuer's name where DISPATCH_OIDC_ISSUER names
-// its issuers (serviceCaller).
+// reads its token as refused. While any service-account list has an entry, a verified token
+// is accepted only on that list's routes (serviceSubjectLists). Dispatch records the actor's
+// subject alone, so a named issuer's token must match a listed issuer and subject even when the
+// lists are empty: two trusted clusters can run accounts of one name.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {

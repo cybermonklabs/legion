@@ -324,11 +324,6 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 	if err := e.WriteIssue(ctx, tx, kept); err != nil {
 		return true, err
 	}
-	if issue.Status != record.DoneStatus {
-		if err := e.carryStandingWaits(ctx, tx, kept); err != nil {
-			return true, err
-		}
-	}
 	retro, err := e.keptRetroAgents(ctx, tx, issue, retroClosePlan{})
 	if err != nil {
 		return true, err
