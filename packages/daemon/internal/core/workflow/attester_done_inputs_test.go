@@ -244,13 +244,12 @@ func TestAFailureOfInputsPartlyOnMainRevokesTheRest(t *testing.T) {
 // A failure of a task that implements nothing, at a step that attests inputs, where no failed input
 // of the run's entry and join attempt is on record, claims nothing either, and falls to returnPlace
 // as a failure of done inputs does: the step the report names, else the failing step itself, which
-// runs again. The fixtures are CHECK's kernel-checked witnesses Witnesses/NoFailedInputs: the
+// runs again. In these fixtures,
 // evidence of each named input comes from attempt 2 of the attester's join, later than the failing
 // run's, so putAttestation keeps it and the failure records no failed input.
 //
-// The planted fault Faults/EmptyFailedStays claims such a failure in returnAttested and returns
-// nothing: the failed run ends returning nowhere, no start is owed, and no later Settle,
-// SettleStart or Restart moves the task again. Both tests below are red there.
+// A returnAttested that claims the failure without returning a step leaves no start owed,
+// and no later Settle, SettleStart or Restart moves the task again.
 
 // laterPass is the pass of input by attester at position, from attempt 2 of the attester's join,
 // read at readHead.

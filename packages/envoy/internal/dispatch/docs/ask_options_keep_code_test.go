@@ -167,13 +167,10 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 	type row struct {
 		name, markdown string
 		states         map[string]string
-		// move is the text of the moved block; lift moves instead the nearest node of that type
-		// holding it, its list item or its list.
-		move   string
-		lift   string
-		before string
-		// refused is the block the refusal names, "" for a move that stands.
-		refused string
+		move           string
+		lift           string
+		before         string
+		refused        string
 	}
 	for _, manifest := range []struct {
 		name    string
@@ -264,10 +261,6 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 			}
 		})
 	}
-	// A batch can keep the owner at each move and still take its direct options away: the second
-	// question paragraph retyped to a callout, Beta's sub-list moved before it, into the ask, then
-	// the whole option list moved under that sub-list's first item, which leaves the ask only the
-	// sub-list's items as options.
 	t.Run("the option list moved under one of its own sub-items in a batch", func(t *testing.T) {
 		tree, err := parseInput("Intro.\n\n:::ask{#lists urgency=\"med\" multiple=\"false\"}\nQuestion one.\n\nQuestion two.\n\n- Alpha: Keep\n- Beta: Keep\n\n  - detail: A\n  - detail: B\n- Gamma: Drop\n:::\n")
 		if err != nil {
@@ -302,7 +295,6 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 	})
 }
 
-// typedBlockWithID is the block of tree carrying id, whatever its type, or nil.
 func typedBlockWithID(tree *pmdoc.Node, id string) *pmdoc.Node {
 	var found *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -333,7 +325,7 @@ func TestAnAskEditKeepsWhatItsBlockAlreadyHolds(t *testing.T) {
 	}
 	question := "Which build runs `coqc` first?"
 	for _, test := range []struct {
-		name, seed, kept string // kept opens the document's line the edit leaves as it was
+		name, seed, kept string
 		edit             AskBlockEdit
 		added            bool
 	}{

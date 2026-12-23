@@ -1376,11 +1376,12 @@ describe("dispatchToolSpecs", () => {
   // beside the count and the form.
   test("dispatch_comment refuses a repeated mention target in Dispatch's words", () => {
     const repeat = "mentions must not repeat a target";
-    const form = "mention target must be role:<name> or session:<id>";
+    const form = "mention target must be role:<name>, session:<id>, or person:<login>";
     const schema = schemaFor("dispatch_comment");
     for (const [mentions, refusal] of [
       [["role:architect", "role:architect"], repeat],
       [["session:s1", "role:architect", "session:s1"], repeat],
+      [["person:bob@example.com", "role:architect", "person:bob@example.com"], repeat],
       [["role:architect", "role:architect", "user:alice"], repeat],
       [["role:architect", "user:alice", "role:architect"], form],
     ] as const) {
@@ -1400,6 +1401,54 @@ describe("dispatchToolSpecs", () => {
     ).toBe(true);
     const comment: DispatchToolSpec = specFor("dispatch_comment");
     expect(comment.validation?.message).toContain(`and ${repeat}.`);
+  });
+
+  test("dispatch_comment accepts person targets with canonical logins", () => {
+    const schema = schemaFor("dispatch_comment");
+    const mentions = [
+      "role:architect",
+      "person:bob@example.com",
+      "session:ses_01-AB",
+      "person:bo.b_2%+'-@eng.example.com",
+    ];
+    expect(schema.safeParse({ issue: "DSP-1", body: "Over to you.", mentions })).toMatchObject({
+      success: true,
+      data: { mentions },
+    });
+  });
+
+  test.each([
+    "person:Bob@example.com",
+    "person:bob@Example.com",
+    "person:bob@example",
+    "person:@example.com",
+    "person:bob@example..com",
+    "person:bob@example.com\n",
+    "person:bob@example.com/path",
+  ])("dispatch_comment refuses a malformed login: %j", (target) => {
+    const result = schemaFor("dispatch_comment").safeParse({
+      issue: "DSP-1",
+      body: "Over to you.",
+      mentions: [target],
+    });
+    expect(result.error?.issues.map((issue) => issue.message)).toEqual([
+      "mention target must be role:<name>, session:<id>, or person:<login>",
+    ]);
+  });
+
+  test("dispatch_comment applies its delivery cap only to roles and sessions", () => {
+    const schema = schemaFor("dispatch_comment");
+    const comment = { issue: "DSP-1", body: "Over to you." };
+    const people = Array.from({ length: 11 }, (_, index) => `person:member${index}@example.com`);
+    const agents = Array.from({ length: 9 }, (_, index) => `session:s${index}`);
+    const mentions = [...agents, ...people, "role:architect"];
+    expect(schema.safeParse({ ...comment, mentions: people }).success).toBe(true);
+    expect(schema.safeParse({ ...comment, mentions }).success).toBe(true);
+    expect(
+      schema
+        .safeParse({ ...comment, mentions: [...mentions, "role:controller"] })
+        .error?.issues.map((issue) => issue.message)
+    ).toEqual(["mentions allow at most 10 targets"]);
   });
 
   // The reason is the close's note, so the tool takes it in the same call, posts it before the

@@ -210,15 +210,9 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 			plain := connectService(t, hub.url, hourLong(jsreadAccount), "")
 			plainJS, err := jetstream.New(plain.Conn)
 			require.NoError(t, err)
-			// The event is the server's refusal of the request mux's subscribe to its reply subject,
-			// not a message: no answer comes, so the lister ends only when the test cancels it. The
-			// connection is fresh, so a violation naming nats.go's inbox can only be that refusal.
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			lister := plainJS.StreamNames(ctx)
-			// The collector hands over every name the lister yields once its channel closes, and
-			// each name as it arrives, so a name that comes before the refusal fails the wait at
-			// once.
 			arrived := make(chan string, 16)
 			collected := make(chan []string, 1)
 			go func() {
@@ -244,9 +238,6 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 			cancel()
 			names := testwait.Receive(t, "the stream names' lister to end once its context is cancelled", collected)
 			require.Empty(t, names, "the stream names reached a reader whose replies come under nats.go's own inbox")
-			// The lister ends with its request's error, and a request waiting for its answer ends
-			// with the context's own error once that is cancelled (nats.go v1.55.0,
-			// jetstream/jetstream.go:1153-1157 and context.go:75-79).
 			require.ErrorIs(t, lister.Err(), context.Canceled)
 		})
 	})

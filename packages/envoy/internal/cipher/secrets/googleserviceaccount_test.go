@@ -78,7 +78,6 @@ func TestGoogleServiceAccountMintImpersonatesTheStoredAccount(t *testing.T) {
 	if got.Value != "impersonated-access-token" {
 		t.Fatalf("Mint = %q, want the bare access token", got.Value)
 	}
-	// The expiry is what makes the airlock's proxy mint again before the token stops working.
 	if want := time.Date(2026, 11, 6, 13, 0, 0, 0, time.UTC); !got.Expires.Equal(want) {
 		t.Fatalf("Mint's expiry = %v, want %v, the expireTime Google answered", got.Expires, want)
 	}
@@ -211,8 +210,6 @@ func TestGoogleServiceAccountMintRefusesAValueThatIsNoServiceAccount(t *testing.
 				_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": "imp" + "ersonated-access-token"})
 			})
 
-			// No Source: a value this minter refuses is refused before it looks for the broker's
-			// own credentials, which this machine does not have.
 			_, err := (&secrets.GoogleServiceAccount{BaseURL: server.URL, HTTP: server.Client()}).
 				Mint(t.Context(), secrets.MintRequest{Value: tc.value})
 			if err == nil || secrets.MintErrorClass(err) != "stored-value" {
@@ -269,8 +266,6 @@ func TestGoogleServiceAccountResolvesItsOwnCredentialsOnce(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": "imp" + "ersonated-access-token"})
 	})
 
-	// No Source: the minter finds the broker's own credentials for itself, as it does in
-	// production, where they are the pod's Workload Identity.
 	minter := &secrets.GoogleServiceAccount{
 		BaseURL: server.URL, HTTP: server.Client(),
 		Accounts: map[string]string{"GCP_FLEET": serviceAccountEmail},
