@@ -42,11 +42,11 @@ func TestRuntimeSuite(t *testing.T) {
 				r.daemon.mu.Unlock()
 				return spec
 			},
-			AwaitStarted: func(spec runtime.SpawnSpec, _ runtime.Locator) {
+			AwaitStarted: func(spec runtime.SpawnSpec, loc runtime.Locator) {
 				if backend == runtime.BackendOmp {
 					r.daemon.awaitReady(t, spec.BootToken)
 				} else {
-					standinClaudePID(t, r.workspace(spec.Issue), spec)
+					standinClaudePID(t, panePid(t, loc), r.workspace(spec.Issue), spec)
 				}
 			},
 		}
@@ -66,19 +66,78 @@ exec sleep 300
 	return NewClaudeLauncher(ClaudeLaunch{Binary: binary, PluginDir: t.TempDir(), Bun: "/bin/true"})
 }
 
-func standinClaudePID(t *testing.T, workspace string, spec runtime.SpawnSpec) int {
+func standinClaudePID(t *testing.T, panePID int, workspace string, spec runtime.SpawnSpec) int {
 	t.Helper()
 	path := filepath.Join(workspace, fmt.Sprintf(".claude-standin-%s-%d.pid", spec.Role, spec.Generation))
 	return testwait.Until(t, "Claude Code stand-in for "+string(spec.Claim)+" to start", func() (int, bool) {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return 0, false
-		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-		if err != nil {
-			return 0, false
-		}
-		argv := procCmdline(pid)
-		return pid, len(argv) > 0 && filepath.Base(argv[0]) == "sleep"
+		return readStandinClaudePID(panePID, path)
 	})
+}
+
+func readStandinClaudePID(panePID int, path string) (int, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 1 || pid == panePID || panePID <= 1 {
+		return 0, false
+	}
+	argv := procCmdline(pid)
+	return pid, len(argv) > 0 && filepath.Base(argv[0]) == "sleep" && isDescendantOf(pid, panePID)
+}
+
+func isDescendantOf(pid, root int) bool {
+	for pid > 1 {
+		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			return false
+		}
+		stat := string(raw)
+		end := strings.LastIndexByte(stat, ')')
+		if end < 0 {
+			return false
+		}
+		fields := strings.Fields(stat[end+1:])
+		if len(fields) < 2 {
+			return false
+		}
+		parent, err := strconv.Atoi(fields[1])
+		if err != nil || parent == pid {
+			return false
+		}
+		if parent == root {
+			return true
+		}
+		pid = parent
+	}
+	return false
+}
+
+func TestClaudeReadinessRejectsSleepOutsideThePane(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	startSleep := func() int {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "sleep", "300")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+		return cmd.Process.Pid
+	}
+	panePID, unrelatedPID := startSleep(), startSleep()
+	path := filepath.Join(t.TempDir(), "claude.pid")
+	if err := os.WriteFile(path, []byte(strconv.Itoa(unrelatedPID)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pid, ready := readStandinClaudePID(panePID, path); ready {
+		t.Errorf("readiness accepted unrelated sleep %d for pane process %d", pid, panePID)
+	}
+	if pid, ready := readStandinClaudePID(os.Getpid(), path); !ready || pid != unrelatedPID {
+		t.Fatalf("readiness = (%d, %t), want actual child %d", pid, ready, unrelatedPID)
+	}
 }
