@@ -729,8 +729,8 @@ type stateNarrowing struct {
 //
 // deploymentRolesContract's band touches keys earlier bands take whole: it serves an issue's
 // `heldFrom` and a pending task's `phase` of step as implementing, which recordFieldsContract's
-// band takes off, and drops the entries of `wakesWaiting` and of a pause's `waitsOn` of a role of
-// the deployment, which wakesWaitingContract's and pauseContract's bands take off whole. A caller
+// band takes off, and drops the entries of `wakesWaiting` and of a pause's `waitsOn` of a role
+// outside Legion's six, which wakesWaitingContract's and pauseContract's bands take off whole. A caller
 // below both is served none of them whichever runs first. The claims its log names as left out
 // (leftDeploymentRoles) are read after the earlier bands' halves of the body's own keys ran, and
 // before any band's half of an issue, none of which takes a worker off an issue, so they are the

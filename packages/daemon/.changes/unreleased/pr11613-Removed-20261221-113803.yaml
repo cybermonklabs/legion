@@ -1,0 +1,10 @@
+kind: Removed
+body: >-
+    Legion ignores `role_prompt_files` and logs a warning at startup.
+    Remove `role_prompt_files` from `legion.yaml`.
+    Keep instructions for a built-in role in `.legion/roles/<role>.md` in the issue's repository,
+    or define a new role in a `plan_role` block in the issue's plan.
+    See the [deployment guide](https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own) for the steps.
+time: 2026-12-21T11:38:03.099733968Z
+custom:
+    Issue: pr11613

@@ -17,8 +17,6 @@ const (
 	subOwnerRole
 	terminalController
 	headlessController
-	// configuredStep keeps the phase worker's Legion protocol after a configured job prompt.
-	configuredStep
 )
 
 type rolePromptKey struct {
@@ -34,7 +32,7 @@ var roleSections = [...]string{"Principles", "Workflow", "Working with Legion"}
 const workingWithLegion = 2
 
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
-	c.assembled = make(map[rolePromptKey]string, 2*len(compositions)+len(subOwnerRoles)+2)
+	c.assembled = make(map[rolePromptKey]string, len(compositions)+len(subOwnerRoles)+3)
 	c.legion = make(map[rolePromptKey]string, len(compositions)+3)
 	write := func(role claim.Role, variant roleVariant, body []byte) error {
 		file := filepath.Join(c.dir, "composed", string(role)+"-"+strconv.Itoa(int(variant))+".md")
@@ -67,21 +65,10 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 		if err := putLaunched(role, workerRole, append(parts(false), issueParts...)); err != nil {
 			return err
 		}
-		switch role {
-		case claim.RoleArchitect:
+		if role == claim.RoleArchitect {
 			if err := putLaunched(role, rootArchitect, append(parts(true), issueParts...)); err != nil {
 				return err
 			}
-		case claim.RolePlanner:
-			if err := write(role, configuredStep, plannerProtocol(source[string(role)+".md"])); err != nil {
-				return err
-			}
-		default:
-			// The implementer, the tester and the reviewer keep their craft in core/<role>.md
-			// (coreRoles), so their whole own part is Legion context, the workflow's required
-			// handoff fields and completion order among it: the snapshot of that part is their
-			// protocol. The merger takes no configured prompt (`role_prompt_files`).
-			c.assembled[rolePromptKey{role, configuredStep}] = c.Part(string(role) + ".md")
 		}
 	}
 	for _, role := range subOwnerRoles {
@@ -194,15 +181,4 @@ func headingSection(line []byte, shared bool) int {
 		return -1
 	}
 	return slices.Index(roleSections[:], string(heading))
-}
-
-// plannerProtocol is the planner's Legion protocol: its own part from its `## Workflow` heading on,
-// since the planner keeps its job principles in that part, above the heading; nil where the part
-// has no such heading.
-func plannerProtocol(part []byte) []byte {
-	start := bytes.Index(part, []byte("\n## Workflow\n"))
-	if start < 0 {
-		return nil
-	}
-	return part[start+1:]
 }

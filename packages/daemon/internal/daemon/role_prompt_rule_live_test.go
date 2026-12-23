@@ -428,7 +428,7 @@ func (r *rolePromptRuleLive) seed() {
 	for _, seeded := range r.seededRoles() {
 		seededNames = append(seededNames, fmt.Sprintf("%s on %s in %s", seeded.name, seeded.issue, seeded.phase))
 	}
-	r.note("seeded %s, each claim mid-launch, with no configured role prompt file; each pane uses the daemon's composition, and the daemon launches the controller",
+	r.note("seeded %s, each claim mid-launch; each pane uses the daemon's composition, and the daemon launches the controller",
 		strings.Join(seededNames, ", "))
 }
 

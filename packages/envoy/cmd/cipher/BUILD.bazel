@@ -558,6 +558,7 @@ go_test(
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/githubtest",
+            "//packages/envoy/testopen",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:darwin": [
@@ -581,6 +582,7 @@ go_test(
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/githubtest",
+            "//packages/envoy/testopen",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:netbsd": [

@@ -159,8 +159,9 @@ func TestSlotUseAnswersOneUsePerSlotState(t *testing.T) {
 }
 
 // TestARootInAcceptingHoldsItsSlotForAChildAtAStep: a root in `accepting` with nobody of it in a
-// turn holds its slot for its children, and a child of its tree at a step of a role the
-// deployment defines works, so the slot is busy (held_children) rather than idle. The child's
+// turn holds its slot for its children, and a child of its tree at a step of a role its plan or
+// its repository's .legion/roles defines works, so the slot is busy (held_children) rather than
+// idle. The child's
 // phase reaches SlotUse through ChildWork, as the board route reads it for each card of the
 // root's tree but the root's own (placeCards in internal/dispatch/api/legion_board.go), so a
 // ChildWork that leaves the step out answers held_idle here.

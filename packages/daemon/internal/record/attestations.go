@@ -64,8 +64,8 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 
 // AttestedInputs is the work this step reads: its own implementation, once the task's last step
 // of the type implementation (StepOfPlace of the retro) is behind it, or the resolved needs of a
-// task with no implementation. A testing or review step before that step, such as a deployment's
-// critic before the implementer, reads no implementation of its task yet, whose passed head the
+// task with no implementation. A testing or review step before that step, such as a critic the
+// issue's plan defines before the implementer, reads no implementation of its task yet, whose passed head the
 // last implementation step records, so it attests nothing. The immutable run flag is the only
 // mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {

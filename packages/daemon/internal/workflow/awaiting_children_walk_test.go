@@ -124,7 +124,7 @@ func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 // the parent waits on no sign_off. The fault is a role read from the phase alone, which
 // names none at step, so nothing would start and the architect would be told the walk holds no
 // step after the implementer's.
-func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T) {
+func TestAReturnFromChildrenToAStepOfAPlanRoleStartsThatRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -243,7 +243,7 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 // `implementer checker` moves on from the implementer's completion to the checker's step, whose
 // start is held: the root waits in awaiting_children holding step at the checker's place, and no
 // checker is started. The return once the child is done starts the checker there.
-func TestAnOpenChildHoldsTheStartOfADeploymentStep(t *testing.T) {
+func TestAnOpenChildHoldsTheStartOfAPlanRoleStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -268,7 +268,7 @@ func TestAnOpenChildHoldsTheStartOfADeploymentStep(t *testing.T) {
 // parent in any other worker phase does: the checker's pass would start the reviewer, and the
 // open child holds that start, so the root waits in awaiting_children holding reviewing. The cause
 // the held start keeps names the checker, the role whose step the move ended (Walk.endingRole).
-func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
+func TestAParentAtAPlanRoleStepWaitsForAnOpenChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -303,7 +303,7 @@ func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 // goes back to, before the linter's, the start it holds. The names are the test's own: a text that
 // swapped the two steps names the linter's step first, a comparison of the two phases reads the
 // return as the held start itself, and a name of the phase alone names neither role.
-func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
+func TestAWaitAtAPlanRoleStepNamesTheStepItGoesBackTo(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()

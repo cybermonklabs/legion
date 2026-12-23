@@ -249,17 +249,18 @@ type PodWaitingStart struct {
 }
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
-// because the issue's pod was built before its plan named the role (the outbox's
-// roleWaitsForItsPod), and operators read it there. Every daemon reader of the wait tests the
-// row's awaits_pod_since column (StartWaitsForPodSQL), never this text.
+// because the issue's pod was built without the slot of the start's claim or before the issue's
+// plan named the role of its step (the outbox's roleWaitsForItsPod), and operators read it there.
+// Every daemon reader of the wait tests the row's awaits_pod_since column (StartWaitsForPodSQL),
+// never this text.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
-// StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
-// deployment defined its role (StartWaitsForPodPrefix), over row, an SQL name of the outbox row: a
-// supervise start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a
-// try of the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every
-// other end of a try, and every write that resets the row's attempt clears it too, so the column
-// alone says the row waits so, from when.
+// StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built without the
+// slot of its claim or before the issue's plan named its role (StartWaitsForPodPrefix), over row,
+// an SQL name of the outbox row: a supervise start whose awaits_pod_since is set.
+// record.Store.RetryOutbox sets that column when a try of the row ends in a wait for the pod
+// (runtime.ErrAwaitsPodUpdate) and clears it at every other end of a try, and every write that
+// resets the row's attempt clears it too, so the column alone says the row waits so, from when.
 //
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
 // view, for its Waiting and its WaitingStarts, and the release's boundary and teardown

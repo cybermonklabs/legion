@@ -625,7 +625,7 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 // for a role the issue's plan defines is step and names no role, so the checker is never prompted
 // (its control: taskWorks reading phase.RoleFor over the line, under which the implementer alone is
 // prompted).
-func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
+func TestAHookOnATaskOfSeveralPromptsThePlanRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := stepEngine(nil)

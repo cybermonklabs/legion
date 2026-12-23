@@ -131,8 +131,8 @@ func TestEveryFactEqualsTheIndependentReadingOfTheRequirement(t *testing.T) {
 		t.Errorf("no issue of the %d of the tree that ran a plan of other steps has hours the default steps would put in another phase, so the comparison read no plan rule",
 			len(fixture.Planned))
 	}
-	// The checked tree is what makes this comparison read the rules of a step of a role the
-	// deployment defines: were no issue of it on that role's bar on both sides, and sent back by
+	// The checked tree is what makes this comparison read the rules of a step of a role the issue's
+	// plan defines: were no issue of it on that role's bar on both sides, and sent back by
 	// the run that returned, a reading that ignored every run would pass.
 	returned := 0
 	for _, key := range fixture.Checked {
@@ -360,8 +360,8 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 			throughEveryStep(c)
 		}, false, nil},
 		// A step names no phase where it names one of Legion's own roles that works no step of a
-		// plan, the merger or the architect: any other role a step names is one the deployment
-		// defines, whose step stands in the line as `step`.
+		// plan, the merger or the architect: any other role a step names is one the plan or the
+		// repository's .legion/roles defines, whose step stands in the line as `step`.
 		{"a plan with a step that names no phase reads the default steps", 10, func(c *planCase) {
 			c.ran(1, 0, []string{"implementer", "reviewer", "tester", "merger"})
 			throughEveryStep(c)
@@ -501,7 +501,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 	}
 }
 
-// TestAStepOfADeploymentRoleReadsAlikeOnBothSides is R1's check over the phase `step`, which the
+// TestAStepOfAPlanRoleReadsAlikeOnBothSides is R1's check over the phase `step`, which the
 // history of the check above never reaches: the two sides compared over issues the sampler saw
 // at a step of a role the issue's plan defines, `checker`, which is none of Legion's six. STEP-1, a
 // root with no children, implements for 2 h, stands at the checker's step for 3 h and is reviewed
@@ -519,7 +519,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 // does not, and where either side does not put an issue's step hours under `step` or starts its
 // work time elsewhere, so a fixture that never reached the step, or a computation that lost it,
 // cannot pass as an agreement.
-func TestAStepOfADeploymentRoleReadsAlikeOnBothSides(t *testing.T) {
+func TestAStepOfAPlanRoleReadsAlikeOnBothSides(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	start := time.Date(2026, 11, 10, 4, 0, 0, 0, time.UTC)
@@ -845,8 +845,8 @@ func TestIndependentReadAsOfSnapshotAndTitleTieBreak(t *testing.T) {
 	}
 }
 
-// compareFacts reads each of one issue's five facts, and its hours on the bar of each role the
-// deployment defines, against the other side's, and answers how many of them differ: the hour
+// compareFacts reads each of one issue's five facts, and its hours on the bar of each role outside
+// Legion's six, against the other side's, and answers how many of them differ: the hour
 // figures to a tenth of an hour, and every count, the root flag and the tree root exactly.
 func compareFacts(t *testing.T, key string, mine independent.Facts, theirs metrics.IssueFacts) int {
 	t.Helper()
@@ -892,7 +892,7 @@ func compareFacts(t *testing.T, key string, mine independent.Facts, theirs metri
 	return differences
 }
 
-// ownBars are the bars of metric 2 that are no role's the deployment defines: the bars of Legion's
+// ownBars are the bars of metric 2 that are no role's an issue's plan defines: the bars of Legion's
 // six roles and the bar of no role.
 var ownBars = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", "no_role"}
 

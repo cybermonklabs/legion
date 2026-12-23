@@ -1,44 +1,19 @@
 // packages/envoy/cmd/cipher/proxy_trust_fifo_linux_test.go
 //
 // The skip decision and a named pipe, observed so the check cannot miss: Linux's inotify reports
-// every open of the pipe, and a pipe filled before the decision runs holds bytes whatever order
-// the goroutines are scheduled in.
+// every open of the pipe (testopen), and a pipe filled before the decision runs holds bytes
+// whatever order the goroutines are scheduled in.
 package main
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testopen"
 )
-
-// pipeOpens watches path for opens (inotify IN_OPEN) and answers a function that reports whether
-// any open happened since the watch began.
-func pipeOpens(t *testing.T, path string) func() bool {
-	t.Helper()
-	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
-	if err != nil {
-		t.Fatalf("inotify: %v", err)
-	}
-	t.Cleanup(func() { syscall.Close(fd) })
-	if _, err := syscall.InotifyAddWatch(fd, path, syscall.IN_OPEN); err != nil {
-		t.Fatalf("watch %s: %v", path, err)
-	}
-	return func() bool {
-		buf := make([]byte, 4096)
-		n, err := syscall.Read(fd, buf)
-		if errors.Is(err, syscall.EAGAIN) {
-			return false
-		}
-		if err != nil {
-			t.Fatalf("read the inotify events: %v", err)
-		}
-		return n > 0
-	}
-}
 
 // TestProxyRootsTrustedDoesNotOpenANamedPipeItLooksAt: the skip decision looks at a trust file
 // before it opens it, and opens no named pipe that is there when it looks. Opening one would let a
@@ -54,7 +29,15 @@ func TestProxyRootsTrustedDoesNotOpenANamedPipeItLooksAt(t *testing.T) {
 	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 		t.Fatalf("make the named pipe: %v", err)
 	}
-	opened := pipeOpens(t, pipe)
+	watch := testopen.Watch(t, pipe)
+	opened := func() bool {
+		t.Helper()
+		seen, err := watch.Opened()
+		if err != nil {
+			t.Fatalf("the watch of the pipe went blind: %v", err)
+		}
+		return seen
+	}
 	if proxyRootsTrusted(withSettings(settings, "CURL_CA_BUNDLE="+pipe), root, store) {
 		t.Errorf("CURL_CA_BUNDLE naming a named pipe: proxyRootsTrusted = true, want false")
 	}

@@ -10,7 +10,7 @@ import (
 )
 
 // Every custom step runs as phase.Step, so the reminder follows the claim's stored run and role.
-func TestAPhaseReminderIsArmedForTheDeploymentRoleThatRuns(t *testing.T) {
+func TestAPhaseReminderIsArmedForThePlanRoleThatRuns(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
 	atStep := pods.IdleView{Issue: "LEGION-208", Project: "legion", StepStanding: pods.StepStanding{Phase: phase.Step, Planned: true,

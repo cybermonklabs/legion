@@ -1,0 +1,5 @@
+kind: Removed
+body: Daemon API contract entry `20261221112141` removes the optional `settings.role_prompt_files` field from state responses and newly queued boot events on the state stream.
+time: 2026-12-21T11:38:03.030632359Z
+custom:
+    Issue: pr11613

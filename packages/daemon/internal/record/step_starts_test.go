@@ -796,7 +796,7 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 // reads as accepting: plan.Validate refuses it as the role of a plan step.
 //
 // The fault it catches is a map that drifts from RunsAs: its control is the map reading every role
-// it does not list as implementing, which fails the deployment's role.
+// it does not list as implementing, which fails the plan's role checker.
 func TestTheStepRolePhaseSQLRunsEachRoleAsPlanRunsAs(t *testing.T) {
 	t.Parallel()
 	roles := []string{"checker"}

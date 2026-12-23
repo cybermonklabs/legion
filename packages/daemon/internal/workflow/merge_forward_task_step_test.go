@@ -1,7 +1,8 @@
 package workflow
 
-// Two tasks of one plan stand at step at one time, each at a step of its own role the deployment
-// defines, and a merge forward of one task's pull request reaches that task's step alone: the ask's
+// Two tasks of one plan stand at step at one time, each at a step of its own role, one the plan or
+// the repository's .legion/roles defines, and a merge forward of one task's pull request reaches
+// that task's step alone: the ask's
 // hold and its landed message go to that task's agent (mergeForward, mergeForwardLanded), the
 // completion fence tells that agent alone to wait (the workflow core's mergedForwardRefusal), and the ready of a launch
 // holds that agent again, and no agent of the other task (holdSentWorker). The worker of a place
