@@ -213,8 +213,6 @@ jobs:
       - name: Build dispatch dashboard
         run: bun run build:web
         working-directory: packages/dispatch
-        env:
-          DISPATCH_OPENAPI_PREBUILT: "1"
       # Chromium alone: every stub project launches it (`stub-phone` is an iPhone 13 on Chromium).
       - name: Install Playwright Chromium
         timeout-minutes: 4

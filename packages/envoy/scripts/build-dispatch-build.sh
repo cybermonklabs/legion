@@ -20,9 +20,8 @@
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 #
-# --web-only builds only the web app (web/) and COMMIT, without the server binary, CLI bundle,
-# or server floor-release check. The archived web build may still use Go to generate the
-# Dispatch API. --repo <git-dir> needs --web-only: it reads --commit
+# --web-only builds only the web app (web/) and COMMIT, without go, the server binary, the CLI
+# bundle, or the server floor-release check. --repo <git-dir> needs --web-only: it reads --commit
 # from that repository instead of this checkout, and makes neither history check below (the
 # ancestor of HEAD, the floor release), for a caller that pins the commit and fetches it alone into
 # a scratch repository before this script runs (packages/dispatch/web_build.bzl). --archive <tar>
@@ -284,9 +283,8 @@ else
 fi
 readonly src=$out/src
 
-# Build against the archive's Go workspace and generate its own OpenAPI output. The caller can
-# supply an SDK and module cache, but not another tree's workspace or prebuilt API documents.
-unset GOWORK DISPATCH_OPENAPI_PREBUILT
+# Use the archive's Go workspace, not the caller's.
+unset GOWORK
 
 # The JavaScript parts: the install (or the caller's tar of it, --node-modules), the Go contracts
 # the server compiles (regenerated, never the copy in the tree) and the contracts bundle, then the

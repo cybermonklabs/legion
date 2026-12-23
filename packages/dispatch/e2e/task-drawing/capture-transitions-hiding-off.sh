@@ -28,7 +28,7 @@ if ! (
   cd packages/dispatch
   bun install --frozen-lockfile
   bun run build:contracts
-  DISPATCH_OPENAPI_PREBUILT=1 bun run build:web
+  bun run build:web
   DISPATCH_E2E_CAPTURE_TRANSITIONS=1 DISPATCH_E2E_PROCESSES=2 \
     bun run e2e:multiprocess:run -- --workers=1 -g 'task drawing/transition' task-comment-drawing.multiprocess
 ); then

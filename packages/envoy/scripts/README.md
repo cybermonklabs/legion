@@ -1,5 +1,19 @@
 # Envoy diagnostic scripts
 
+## served-openapi.sh
+
+Capture the exact body of `GET /api/v2/openapi` from a Dispatch executable:
+
+```sh
+packages/envoy/scripts/served-openapi.sh ./envoy-dispatch 0 openapi-v2.json
+```
+
+Set `DATABASE_URL` to a PostgreSQL administrator URL on a server with the extensions Dispatch
+requires. The script starts Dispatch on loopback, creates and drops a scratch database, and
+stops the server when it exits. Pass `0` to run without test hooks, or `1` with a binary built
+with `-tags testhooks` to enable them. The script needs `curl`, `psql`, `python3`, and `timeout`.
+It writes the response body to the output file only after receiving a nonempty HTTP 200 response.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs

@@ -159,7 +159,8 @@ bun install                                                  # every workspace
 bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome check prints them
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
-bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
+bun run test:e2e-lib                                         # generate the Dispatch API, then run scripts/e2e/lib tests
+bun test scripts/<other test file>                           # scripts/ is a workspace of its own, with scripts/package.json
 bun run --cwd packages/contracts gen:api && bunx tsc --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
 go -C packages/daemon test ./...                             # the Legion daemon
 go -C packages/envoy test ./...                              # Envoy, Dispatch's server and the Secrets Broker
@@ -175,13 +176,16 @@ go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/mai
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
+To capture the OpenAPI document served by a Dispatch executable, see
+[`served-openapi.sh`](packages/envoy/scripts/README.md#served-openapish).
+
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `packages/daemon/internal/prompts/roles/pod.md` keeps in the pod the tests and files a role
 added or changed, run by name, such as
 `go -C packages/daemon test ./internal/api -run '^TestName$'`,
-`(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
-also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
-vet the packages it touched, such as
+`(cd packages/<package> && bun test <file> -t '<test name>')`, and `bun test scripts/<file>` for
+scripts outside the end-to-end library. It also lets a role compile what it touched there, as one
+package's `bun run typecheck` does, and vet the packages it touched, such as
 `go -C packages/daemon vet -tags e2e ./internal/<package>/`. It sends a whole module's test run,
 vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test ./...`,
 `go -C packages/daemon vet -tags e2e ./...` and `go -C packages/daemon build ./...`, and a whole

@@ -55,7 +55,7 @@ COPY scripts/package.json scripts/package.json
 # linked with no filter of its own: the SPA reads only its theme stylesheet, which imports
 # nothing. Each pattern begins with ./ because Bun reads a pattern without one as a package name,
 # and the three packages are named @legion/dispatch-web, @legion/contracts and
-# @legion/proof-editor. Remove `--filter './'` and the Vite build below fails with
+# @legion/proof-editor. Remove `--filter './'` and `bun run build:web` below fails with
 # `Cannot find package 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
@@ -92,7 +92,7 @@ WORKDIR /repo/packages/dispatch
 # DISPATCH_TEST_HOOKS=1, so it carries the browser suite's test hooks; every other image is built
 # without it and drops them.
 ARG DISPATCH_TEST_HOOKS=
-RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run vite build --config web/vite.config.ts
+RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)

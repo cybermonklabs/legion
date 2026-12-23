@@ -678,7 +678,7 @@ From the repository root, build the prerequisites, then run that file:
 ```bash
 cd packages/dispatch
 bun run build:contracts
-DISPATCH_OPENAPI_PREBUILT=1 bun run build:web:test
+bun run build:web:test
 bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
 ```
 

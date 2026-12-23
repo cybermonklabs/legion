@@ -38,10 +38,6 @@ step_test(
     command = [
         "bash",
         "-c",
-        "for version in 1 2; do " +
-        "doc=\"packages/contracts/generated/dispatch-api-v$$version/openapi.json\"; " +
-        "install -D -m 0644 \"$$TEST_SRCDIR/$$DOCS_API_RUNFILE/$$doc\" \"$$doc\" || exit; done && " +
-        "export DISPATCH_OPENAPI_PREBUILT=1 && " +
         "(cd packages/dispatch && bun run build:web) && " +
         "DISPATCH_E2E_SERVER_BIN=\"$$TEST_SRCDIR/$$DOCS_BIN_RUNFILE/envoy-dispatch\" " +
         "DISPATCH_E2E_BROKER_BIN_DIR=\"$$TEST_SRCDIR/$$DOCS_BROKER_BIN_RUNFILE\" bun run docs:media && " +
@@ -62,7 +58,6 @@ step_test(
         "//:bun_install_inputs",
         "//:deploy_kubernetes",
         "//.github/scripts:repo-paths.sh",
-        API_GENERATED,
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:srcs",
         "//packages/envoy:dispatch_e2e_binaries",
@@ -74,7 +69,6 @@ step_test(
     ],
     deadline = 3600,
     env = {
-        "DOCS_API_RUNFILE": "$(rlocationpath %s)" % API_GENERATED,
         "DOCS_BIN_RUNFILE": "$(rlocationpath :reference_binaries)",
         "DOCS_BROKER_BIN_RUNFILE": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         "DOCS_REFERENCE_RUNFILE": "$(rlocationpath :broker_reference)",

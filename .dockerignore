@@ -9,6 +9,9 @@
 packages/contracts/generated/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
+# Legacy OpenAPI aggregates left in older checkouts are not image inputs either.
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
 *.log
 # An operator's untracked environment files (.env, .env.local and the like, which .gitignore
 # ignores anywhere), at the root and under every directory a COPY takes whole.
@@ -50,8 +53,13 @@ packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
-# The worker does not compile the envoy-infra module. The Envoy image uses its own ignore file
-# and keeps the module to build envoy-infra.
+# The envoy-infra Pulumi plugin's module, which no image built through this file compiles, so the
+# context leaves it out. The worker image's target (//packages/daemon:worker_image) still holds it
+# in its data, through //packages/envoy:context_tree. No route selects that target by its data: a
+# test-x86_64 leg of ci.yaml builds it in every merge group whatever the change, so this costs no
+# run. A production release from a tested main tree builds the worker image. The Envoy image, which builds
+# envoy-infra from this module, reads packages/envoy/docker/Dockerfile.dockerignore in place of
+# this file; change the two together.
 packages/envoy/infra/
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog

@@ -3,7 +3,7 @@
 # BuildKit one (release-envoy-listener.yaml, //packages/envoy:smoke_image and docker compose).
 # Unlike the worker image's root .dockerignore, this file keeps the envoy-infra module's go.mod,
 # go.sum and non-test Go sources because the image builds /usr/local/bin/envoy-infra from them.
-# The worker image uses the root file, which keeps only the module's manifests.
+# The worker image keeps using the root file, which leaves the module out.
 .git
 .jj
 **/node_modules
@@ -14,6 +14,9 @@
 packages/contracts/generated/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
+# Legacy OpenAPI aggregates left in older checkouts are not image inputs either.
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
 *.log
 # An operator's untracked environment files (.env, .env.local and the like, which .gitignore
 # ignores anywhere), at the root and under every directory a COPY takes whole.

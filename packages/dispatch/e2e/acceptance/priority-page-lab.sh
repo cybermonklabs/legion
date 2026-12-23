@@ -171,7 +171,7 @@ corpus_line="$(grep -o 'corpus: [0-9]* issues.*' "$work/seed.log" | head -1)"
 printf 'seed: %s\n' "${corpus_line:0:200}"
 
 # Second, the server, over the built web app.
-{ bun run build:contracts && DISPATCH_OPENAPI_PREBUILT=1 bun run build:web; } >"$work/build.log" 2>&1 ||
+{ bun run build:contracts && bun run build:web; } >"$work/build.log" 2>&1 ||
   cannot_measure "the web app did not build: $(tail -c 1500 "$work/build.log")"
 DATABASE_URL="$corpus_url" bun e2e/harness-up.ts >"$work/exports" 2>"$work/server.log" &
 harness=$!

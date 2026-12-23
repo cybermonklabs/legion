@@ -75,5 +75,5 @@ STAGES = [
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "scripts/build.ts --out", CLAUDE_ENVOY_BUILDS),
     ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run --cwd packages/contracts gen:go",
      [("bundle", "packages/contracts", "scripts/gen-go.ts", ["--target", "bun"])]),
-    ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run vite build", WEB_BUILDS),
+    ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run build:web", WEB_BUILDS),
 ]

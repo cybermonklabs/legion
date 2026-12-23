@@ -81,11 +81,7 @@ mkdir -p "$work/bin"
 cat >"$work/bin/bun" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-'install --frozen-lockfile --ignore-scripts' | 'run gen:go') ;;
-'run build')
-  [[ ! -v GOWORK && ! -v DISPATCH_OPENAPI_PREBUILT ]] ||
-    { echo "stand-in bun: the archive inherits another tree's Go workspace or documents" >&2; exit 2; }
-  ;;
+'install --frozen-lockfile --ignore-scripts' | 'run gen:go' | 'run build') ;;
 '--bun run build:web')
   mkdir -p web/dist/assets/sub
   printf '%s\n' '<!doctype html>' \
@@ -127,7 +123,7 @@ chmod +x "$work/bin/bun" "$work/bin/go"
 run() {
   local name=$1 outputs=$2
   shift 2
-  local environment=("PATH=$work/bin:$PATH" "GOWORK=$work/other/go.work" "DISPATCH_OPENAPI_PREBUILT=1")
+  local environment=("PATH=$work/bin:$PATH" "GOWORK=$work/other/go.work")
   [[ "$outputs" == - ]] || environment+=("TEST_UNDECLARED_OUTPUTS_DIR=$outputs")
   mkdir -p "$work/cwd/$name"
   status=0

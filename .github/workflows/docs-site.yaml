@@ -159,9 +159,9 @@ jobs:
           export-go-env: 'true'
           host-go: 'true'
       # The pages' screenshots are made, not committed (docs/site/media/README.md): the site's
-      # target builds the dashboard from the declared OpenAPI outputs, takes the screenshots
-      # in Chromium (the harness seeds Dispatch with example data and bounds each step by
-      # STEP_TIMEOUT_MS in docs/site/media/harness.ts), then generates the
+      # target builds the Dispatch dashboard the screenshots show, takes them (Dispatch on the e2e
+      # harness, seeded with example data, captured in Chromium; a step of the run that hangs fails
+      # it within two minutes, STEP_TIMEOUT_MS in docs/site/media/harness.ts), then generates the
       # reference pages and builds the site, which starlight-links-validator fails on a broken
       # internal link and which writes dist/THIRD_PARTY_NOTICES.txt (docs/site/astro.config.mjs),
       # failing on a package whose license cannot be determined. All of it in the checkout, where

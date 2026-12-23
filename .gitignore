@@ -186,6 +186,10 @@ packages/claude-envoy/legion/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
 packages/contracts/generated/
+# Older checkouts may still have these OpenAPI aggregates. No reader uses them, and the OpenAPI
+# tracking guard rejects either file if it is staged.
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
 
 # Gatsby files
 .cache/

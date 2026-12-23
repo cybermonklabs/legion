@@ -12,7 +12,7 @@ func init() { addTourSteps("project-telemetry", projectTelemetryTourSteps) }
 
 // projectTelemetryTourSteps read a project's Delivery numbers over a window and its Pipeline
 // numbers at a fixed time. The tour's server configures no telemetry reader, so each answers
-// telemetry not_configured with empty lists, which the tour holds to the committed document.
+// telemetry not_configured with empty lists, which the tour holds to the rendered OpenAPI document.
 func projectTelemetryTourSteps() []tourStep {
 	missing := []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}}
 	onProject := func(query url.Values) func(*testing.T, *routeTour) tourRequest {

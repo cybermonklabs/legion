@@ -187,7 +187,7 @@ jobs:
       image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#layout-budget
-    timeout-minutes: 29 # 900 + 440 + 2 + 360 = 1,702 s -> 29 min.
+    timeout-minutes: 29 # 900 + 440 + 360 = 1,700 s before checkout contracts setup.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

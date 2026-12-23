@@ -79,7 +79,7 @@ t=$(date +%s)
 (cd "$tree" && DISPATCH_OPENAPI_PREBUILT=0 bun packages/contracts/scripts/gen-api.ts) > "$W/gen-api.log" 2>&1 \
   || { tail -n 60 "$W/gen-api.log"; fail_setup "generate Dispatch OpenAPI documents"; }
 (cd "$tree/packages/dispatch" && DISPATCH_OPENAPI_PREBUILT=1 bun run build:contracts &&
-  DISPATCH_OPENAPI_PREBUILT=1 DISPATCH_BUILD=bazel bun run build:web) > "$W/build-web.log" 2>&1 \
+  DISPATCH_BUILD=bazel bun run build:web) > "$W/build-web.log" 2>&1 \
   || { tail -n 60 "$W/build-web.log"; fail_setup "build:contracts and build:web"; }
 dist=$tree/packages/dispatch/web/dist
 say "web dist built in $(( $(date +%s) - t )) s: $(find "$dist" -type f | wc -l) files, $(find "$dist" -name '*.map' | wc -l) maps"
@@ -93,7 +93,7 @@ if [ "$BS_STACK" = real ]; then
   git init -q --bare "$W/legacy-repo" && git -C "$W/legacy-repo" fetch -q --depth=1 "$repo" "$legacy" || fail_setup "fetch legacy $legacy"
   mkdir -p "$W/legacy-bin" "$W/legacy-home" "$W/legacy-tmp"
   for name in bun bunx node; do ln -sfn "$W/bin/bun" "$W/legacy-bin/$name"; done
-  PATH="$W/legacy-bin:$W/go/go/bin:/usr/bin:/bin" HOME="$W/legacy-home" TMPDIR="$W/legacy-tmp" \
+  PATH="$W/legacy-bin:/usr/bin:/bin" HOME="$W/legacy-home" TMPDIR="$W/legacy-tmp" \
     BUN_INSTALL_CACHE_DIR="$W/legacy-bun-cache" DO_NOT_TRACK=1 NO_COLOR=1 \
     "$tree/packages/envoy/scripts/build-dispatch-build.sh" --commit "$legacy" --web-only --repo "$W/legacy-repo" --out "$W/legacy" > "$W/legacy.log" 2>&1 \
     || { tail -n 40 "$W/legacy.log"; fail_setup "legacy web build of $legacy"; }

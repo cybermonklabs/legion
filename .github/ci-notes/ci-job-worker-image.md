@@ -38,9 +38,9 @@ The root `.dockerignore` drops the same kinds of file from the build's context.
 Its lines `packages/daemon/**/*_test.go` and `tools/**/*_test.go` stand beside Envoy's `packages/envoy/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
 The image target's data then leave out what the context lacks of those two kinds.
 The contracts context also excludes the two generated OpenAPI documents and two generated TypeScript modules.
-The worker image generates them from the committed schema entries in its plugin stage before packing.
+The worker image's plugin bundles erase type-only imports; the build neither generates nor reads these documents or types.
 
-The reads below found no image build from the root context that reads either kind of file.
+The reads below found no image build from the root context that reads Go test files or `testdata`.
 The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`, its go-notices stage runs go-licenses over the same three, and no stage runs `go test` or `go vet`.
 `go build` compiles no `_test.go` file into a binary.
 On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context then built, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.

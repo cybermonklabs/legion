@@ -139,17 +139,19 @@ Its 296 s, webkit-alone's cold leg, was read before this job published the decla
 The browser step's bound is then what the job's ceiling leaves, in whole minutes, but never less than the step's own longest run plus 15 per cent, which would cancel a run that passes, and never more than the bound the step's own section derives:
 
   job                    browser step, longest  x 1.15 ->  bound  job sum                 ceiling
-  shard                  1,599 s                31 min     34   2,832 s, 47 min 12 s        56, 528 s left for 2 unread steps
+  shard                  1,599 s                31 min     34   2,828 s, 47 min  8 s        56, 532 s for unmeasured steps
   alone                    367 s                8 min      8     1,273 s, 21 min 13 s        22, 47 s left
-  layout                   743 s                15 min     15    1,702 s, 28 min 22 s        29, 38 s left
+  layout                   743 s                15 min     15   1,700 s, 28 min 20 s        29, 40 s before checkout contracts setup
   multiprocess             431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s left
   multiprocess-witness   1,079 s                21 min     21   1,723 s, 28 min 43 s        37, 497 s left
   embedder                  94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
-  visual                   183 s                4 min      4       992 s, 16 min 32 s        17, 28 s left
+  visual                   183 s                 4 min      4     990 s, 16 min 30 s        17, 30 s before checkout contracts setup
 
 The browser step's longest is the most over the runs its own section reads, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs above.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 32 + 32 + 296 = 360 s; the verified GitHub and two-process witness jobs, which publish no install, add the other two, 32 + 296 = 328 s; each job's head comment writes it out.
 A job's `bun install` step, which the publish replaced, stays inside the figure its section counts for the steps without a budget, so each sum counts both, as an upper bound.
+These sums do not time the current checkout contracts setup, which fetches Bazel outputs and builds the JavaScript bundle.
+The earlier 2 s observation below was for a different command and does not bound that setup. The job ceilings are unchanged.
 The alone and visual ceilings are 22 and 17 minutes for the cold data build.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`, and also the Dismissed timing row: its 367 s, which [the alone job's budget](#alone-budget) derives from the 333 s of job 151060783510 of run 49107222212 and the timing row's thirty-two counted pairs; the other legs' bound stays 3 minutes, from 141 s.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
@@ -163,10 +165,10 @@ The multiprocess step's bound remains 10 minutes, and the embedder job's remains
 The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
 The verified GitHub job's budgets are estimates, which [its section](#verified-github-budget) derives and reads against the job's green runs.
 The two-process witness job's browser step runs the two-process witness file's rows in one target (//packages/dispatch:e2e_multiprocess_witness); its longest, 1,079 s, is a pod figure, and its bound is that longest plus 15 per cent, 21 minutes, which its ceiling leaves ([its section](#two-process-witness-job) derives both and counts its sum).
-Every job's sum fits its ceiling; the shard job's leaves room for two steps no census has read yet ([its section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
+The sums leave room below the ceilings for steps not yet measured; the shard job's section identifies them.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, under the 42 its ceiling leaves beside the steps the job counts (3,360 - 792 = 2,568 s), and 31 minutes (the longest plus 15 per cent) is under the guard.
 The alone and visual jobs carry no bound beside the browser step's, and the rest of each sum is the measured maxima its section counts.
-So the alone and visual ceilings of 22 and 17 minutes are 47 s and 28 s above their sums, and the shard job's 56 minutes leave 528 s for its two unread steps.
+The alone and visual sums are 47 s and 30 s below their ceilings, before the current checkout contracts setup. The shard job's 56 minutes leave 532 s for its unmeasured steps.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The shard script runs its own file store, writes reports and diagnostics into Bazel test
 outputs, and uses the image's browsers through `PLAYWRIGHT_BROWSERS_PATH`. The nightly restores
@@ -222,8 +224,8 @@ Its step "Find this tree's web dist, which the build above downloaded" names the
 ## One install
 
 Each job that reads the workspace's packages outside Bazel installs them once.
-`bazel run //bazel/tools:publish_bun_checkout` publishes `@bun_checkout`, the canonical archive of `@bun_deps`' install, into the checkout's `node_modules`, for the steps that read it outside Bazel (the contracts build, the API types).
-The verified GitHub and two-process witness jobs run no such step, so they publish nothing: their targets read the declared install in the copy each runs in (`bazel/bun/runner.sh`), and build their contracts there.
+`bazel run //bazel/tools:publish_bun_checkout` publishes `@bun_checkout`, the canonical archive of `@bun_deps`' install, into the checkout's `node_modules` for steps such as the workflow's checkout contracts setup.
+The verified GitHub and two-process witness jobs publish nothing: their targets take the declared install, contracts bundle and v1 OpenAPI document from Bazel.
 The data build reads the same install: `//packages/dispatch:web_dist` builds from that archive (`bazel/bun/build.sh`), and the targets that declare the `bun_checkout` tool verify the checkout against it before they run.
 A `bun install` of the job's own would be a second install, since `:e2e_harness_data` reaches `@bun_deps` through `:web_dist` and Bazel fetches a repository to know the digests of an action's inputs even where the action is a hit.
 The publish took 20 to 32 s in the runs [the Bazel budgets](#bazel-budgets) read, against 4 to 15 s for the `bun install` it replaced, beside which the data build no longer runs a second install.
@@ -373,7 +375,7 @@ job of each (`run/job`):
   Make the downloaded binaries executable                1   44917245139/136888588265   (no step: Bazel builds the binaries)
   ./.github/actions/setup-bun                            7   44495468251/135462529348
   bun install --frozen-lockfile                         52   44495468251/135462529348
-  Build contracts for dispatch e2e                       2   44495468251/135462529348
+  Build contracts for dispatch e2e                       2   44495468251/135462529348   (old implementation; not a timing of the current step)
   Build dispatch dashboard                              45   44430694686/135248042392   (no step: Bazel builds the dashboard)
   Read the lanes' PostgreSQL and time its provider      10   44495468251/135462529348   (no shard step: each real target starts its own database)
   Start an S3-compatible server for uploaded files       1   44917243574/136888280815   (no step: the browser step's target runs it)
@@ -418,13 +420,12 @@ each target starts, prepares, checks and stops its own file store inside its bro
 `bun install --frozen-lockfile` (52 s), which the publish of the declared Bun install replaces;
 and the dashboard build (45 s), the placing of the binaries (1 s) and making them executable
 (1 s), since Bazel builds the dashboard and the binaries
-([what the legs take from Bazel](#what-the-legs-take-from-bazel)). That is 430 s. On the full
-lane the job then counts 2,040 + 430 + 2 (the API types' generation) = 2,472 s, and with
-set-up, the publish and the data build at their maxima (32, 32 and 296 s, [Bazel budgets](#bazel-budgets)) 2,832 s, or
-47 min 12 s. That leaves 528 s of the job's 56 minutes for the two steps no census has read
-yet: the projection of the browser runtime inputs and the restore of the target's
-outputs. The next census of this job's legs reads them. Those 72 legs' shard jobs ran 705 to
-1,161 s.
+([what the legs take from Bazel](#what-the-legs-take-from-bazel)); and the old contracts build
+(2 s). The remaining steps count at 428 s. With 2,040 s for the browser step and set-up, the
+publish and the data build at their maxima (32, 32 and 296 s, [Bazel budgets](#bazel-budgets)),
+that gives 2,828 s, or 47 min 8 s. The job's 56-minute ceiling leaves 532 s for the current
+checkout contracts setup, the projection of the browser runtime inputs and the restore of
+the target's outputs, none timed by this census. Those 72 legs' shard jobs ran 705 to 1,161 s.
 
 The rows behind those seconds were the suite of the head those runs measured.
 The earlier census counted 1,427 rows in 194 files. A default listing counted 1,373 rows in
@@ -473,16 +474,18 @@ count, since the drift of the placement is a larger share of a smaller leg.
 
 ## Why every job that runs the suite builds contracts first
 
-WHY EVERY JOB THAT RUNS THE SUITE BUILDS CONTRACTS FIRST.
-Playwright loads packages/dispatch/e2e/playwright.config.ts before it runs anything of this suite's own, and that config imports e2e/api.ts, which imports `@legion/contracts`.
-Playwright's runner is Node, which takes that package's `default` export condition - `dist/`, which is gitignored - so a checkout that has never built it dies while the config loads, with `Cannot find module @legion/contracts/dist/index.js`.
-No hook of the suite can be early enough: `globalSetup` runs after the config has loaded.
-A workstation gets the build from `bun run e2e`, which carries `build:contracts`; every job of this workflow that runs Playwright itself builds the contracts before its browser step.
-The verified GitHub and two-process witness targets get the contracts bundle and v1 OpenAPI document from Bazel, so their jobs do not build the contracts in the checkout.
-For a checkout build, `build:dispatch` compiles only the contracts entries Dispatch imports.
-`packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts` holds that list to every contracts
-subpath the dashboard and the proof editor import, so it compiles no contracts module Dispatch does not import.
-packages/dispatch's `build:contracts` runs the same `build:dispatch`.
+Playwright loads `packages/dispatch/e2e/playwright.config.ts` before the suite runs. The config
+imports `e2e/api.ts`, which imports `@legion/contracts`. Playwright runs on Node and resolves that
+package's `default` export to `dist/`, so the bundle must exist before `globalSetup`.
+For local runs, `bun run e2e` runs `build:contracts` before Playwright.
+
+In this workflow, the jobs with a checkout setup step build `//packages/contracts:api_generated`,
+install its two OpenAPI documents at `packages/contracts/generated/`, and run `build:dispatch`
+with `DISPATCH_OPENAPI_PREBUILT=1`. This renders the types from the Bazel documents and builds the
+JavaScript bundle without running the Go emitter in the checkout.
+The browser targets that declare `:e2e_data` get the bundle and the v1 document as Bazel inputs.
+Their runners do not build another copy. The verified GitHub and two-process witness jobs use
+those inputs without a checkout contracts step.
 
 ## Shard Postgres
 
@@ -638,13 +641,12 @@ The readiness script uses Bash; the shared collection script stays POSIX sh.
 
 ## Shard browser budget
 
-The shard job calls Playwright directly so it serves the dashboard Bazel built
-([what the legs take from Bazel](#what-the-legs-take-from-bazel)) without building another.
+The shard target runs Playwright against the dashboard Bazel built
+([what the legs take from Bazel](#what-the-legs-take-from-bazel)).
 `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
-(e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
-Playwright's own Node runner needs, for the reason that step gives.
+(e2e/global-setup.ts, e2e/harness-pool.ts).
 
 The browser step's body, its command, flags and sampler included, is .github/scripts/dispatch-browser-shard-suite.sh.
 
@@ -1054,8 +1056,8 @@ which that refusal turns down, and its four stacks would need four buses; a leg 
 runs one project on one stack
 (`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project" --workers="$workers"`, one worker unless the layout target gives four), which is the
 whole of what the bus project asks. Its rows read no clock. Like the three clock projects, it
-takes the binaries and the dashboard from Bazel, builds the contracts, and starts one stack's Postgres
-without a file store. `packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript`
+takes the binaries, dashboard and contracts from Bazel, and starts one stack's Postgres without a
+file store. `packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript`
 holds the shard script to naming no bus project, and the shard split places none of its
 rows. The merge job reads the leg as it reads every alone leg, `alone-share (chromium-bus)` becoming
 `alone-chromium-bus`, so the artifact key does not change.
@@ -1087,9 +1089,8 @@ budget gives every leg. That is well under one shard leg, whose browser step too
 
 ## Alone contracts
 
-The shard job's step of this name, for the reason it gives: Playwright's Node runner
-reads `@legion/contracts` out of a build this checkout has to make before the config
-loads, and the entries Dispatch imports are all it needs.
+The job uses the [checkout contracts setup shared with the shard job](#why-every-job-that-runs-the-suite-builds-contracts-first).
+The Bazel target takes its own declared contracts inputs.
 
 ## Alone Postgres
 
@@ -1101,13 +1102,12 @@ four, since this job runs one worker.
 
 ## Alone browser budget
 
-The alone job calls Playwright directly so it serves the dashboard Bazel built
-([what the legs take from Bazel](#what-the-legs-take-from-bazel)) without building another.
+The alone targets run Playwright against the dashboard Bazel built
+([what the legs take from Bazel](#what-the-legs-take-from-bazel)).
 `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
-(e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
-Playwright's own Node runner needs, for the reason that step gives.
+(e2e/global-setup.ts, e2e/harness-pool.ts).
 
 The browser step's body, its command, flags and sampler included, is .github/scripts/dispatch-browser-alone-suite.sh.
 
@@ -1220,9 +1220,8 @@ The deadline counts the attempt alone, so it fires before the step's bound where
 
 The nightly `layout` job never ran at that head, since the nightly runs main's tip, so its ceiling stands on measured steps of the alone and shard jobs, which run the same commands in the same container.
 440 s for the steps without a budget: the 433 s that [the alone job's budget](#alone-budget) counts for them (its nine legs of nightly runs 42481269619, 42483357068 and 42487610878, the image pull at the 355 s of run 44213916667, and checkout and install at the 26 s and 18 s of run 48960447382), less the 3 s of its one-copy PostgreSQL reading, plus the 10 s of the shard job's four-copy reading of the same script (run 44495468251, job 135462529348, [the shard job's table](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
-2 s for `Build contracts for dispatch e2e`, the shard job's maximum (the same job of run 44495468251).
 360 s for the three Bazel steps at their maxima, 32 + 32 + 296 s ([the Bazel steps' section](#bazel-budgets), whose cold run is 49238021681).
-900 + 440 + 2 + 360 = 1,702 s, 28 min 22 s, rounded up to a ceiling of 29 minutes, 38 s above the sum.
+900 + 440 + 360 = 1,700 s, 28 min 20 s, before the current checkout contracts setup. The ceiling remains 29 minutes.
 
 ## Multiprocess rows
 
@@ -1375,13 +1374,9 @@ server nor its `dispatch` command, which the script builds with it, so a miss pa
 
 ## Multiprocess contracts
 
-The shard job's step of this name, for the reason it gives: Playwright's Node runner
-reads `@legion/contracts` out of a build this checkout has to make before the config
-loads, and the entries Dispatch imports are all it needs. The steps
-"Browser-test the two-builds rows against the previous release's dashboard" and
-"Browser-test dispatch dashboard against two server processes" run `bun run e2e:multiprocess:run`,
-which makes that build no second time; `bun run e2e:multiprocess`, the command a person runs,
-makes it (packages/dispatch's build:contracts).
+The job uses the [checkout contracts setup shared with the shard job](#why-every-job-that-runs-the-suite-builds-contracts-first).
+The Bazel target takes the declared contracts inputs. A local `bun run e2e:multiprocess` builds
+the contracts before running Playwright; `bun run e2e:multiprocess:run` does not.
 
 ## Retention pair
 
@@ -1572,7 +1567,7 @@ In ci.yaml it is a `test-x86_64` test the graph selects, tagged `x86_64`, `cpu:1
 The group, full and named `test-x86_64` routes run it; a pull request leaves it out, as its timeout is long ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 Its data are :e2e_data, the run identity script, `_BUILT_DATA` (:web_dist, the built-inputs script and //packages/envoy:dispatch_e2e_binaries) and //packages/envoy:dispatch_e2e_verified_github_binaries, which Bazel builds from the listener, fixturebuckets and cmd/dispatch's Go test binary, //packages/envoy/cmd/dispatch:dispatch_test_inner, which `dispatch_test`'s deadline wraps (its test files, iap_fixture_entry_test.go among them, and every package they import).
 Its tools are the declared Chromium and the PostgreSQL 18 tree its stacks start from (`_HOST_BROWSER_TOOLS`), so it carries no `leg-prepare:dispatch-host`, and a leg runs no preparation for it.
-It runs in the sandbox through bazel/bun/runner.sh, in a copy of those files with the declared install, and builds the API documents and contracts' dist there first ([why](#why-every-job-that-runs-the-suite-builds-contracts-first)).
+It runs in the sandbox through `bazel/bun/runner.sh` with the declared Bun install, contracts bundle and v1 OpenAPI document. It does not build them inside the test.
 Only this target names those binaries, so a change to cmd/listener, internal/testnats/cmd/fixturebuckets or cmd/dispatch's tests reaches it and none of the shard, alone, multiprocess, embedder or visual targets.
 In this file's nightly run the verified-github job runs it by name, and the merge job's verdict reads that job's result ([Verdict](#verdict)).
 Each run writes its traces under the target's undeclared outputs (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results/<run>"`), which Bazel keeps with the result and a `test-x86_64` leg keeps in its bazel-bep artifact; the nightly job uploads that directory on a failure ([why](#multiprocess-traces)).
@@ -1677,7 +1672,7 @@ How the file is held to this job.
 e2e/playwright.config.ts runs the file only in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, `DISPATCH_E2E_WITNESS=1` (`packages/dispatch/e2e/playwright.config.ts#namesTwoProcessWitness`), as it runs the two-builds spec only where a B is named.
 //packages/dispatch:e2e_multiprocess_witness sets the first and names the file (e2e/multiprocess-witness-run.sh: `bun run e2e:multiprocess:run -- --output … concurrent-witness.multiprocess`); //packages/dispatch:e2e_multiprocess names neither, so the multiprocess job leaves the file out.
 In ci.yaml the target is a `test-x86_64` test the graph selects on the group, full and named `test-x86_64` routes, tagged `x86_64`, `cpu:16` and `exclusive-if-local`, and not `external`, so a run whose inputs did not change takes its result from the cache; a pull request leaves it out, as its timeout is eternal ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
-Its tools are the declared Chromium and PostgreSQL 18 tree (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`), as the [verified GitHub target's](#verified-github-environment) are, so it carries no `leg-prepare:dispatch-host`; it runs in the sandbox through bazel/bun/runner.sh, in a copy of its declared files, and builds the API documents and contracts' dist there first.
+Its tools are the declared Chromium and PostgreSQL 18 tree (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`), as the [verified GitHub target's](#verified-github-environment) are, so it carries no `leg-prepare:dispatch-host`. It runs in the sandbox through `bazel/bun/runner.sh` with the declared contracts bundle and v1 OpenAPI document.
 In this file's nightly run the job runs it by name, with the 21-minute browser-step bound inside its 37-minute ceiling.
 The witness collection runs `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1` with `--project=chromium`, the one project two-process mode declares, and so takes the file with no second variable.
 
@@ -1688,7 +1683,7 @@ It sets no DISPATCH_E2E_PG_STALL_DIR, which only e2e/read-marker-disk-stall.mult
 Each record names the commit it ran from (`packages/dispatch/e2e/witness/run.ts#sourceCommit`): DISPATCH_E2E_WITNESS_SOURCE_COMMIT where the caller passes one through `--test_env`, else GITHUB_SHA, the commit of the run that executes the target, which .github/scripts/dispatch-browser-run-identity.sh exports from the job's identity file when the test runs and which is no input of its key.
 The copy the target runs in holds no git history, so `git rev-parse HEAD`, the record's fallback, answers nothing there, and a run with neither variable records the missing commit as an error.
 Its traces go to the target's undeclared outputs (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results"`).
-Its other steps are the checkout and the two steps [the Bazel budgets](#bazel-budgets) count before the browser step: it runs no contracts build, Chromium install or image pull, since the target builds its contracts and declares its browser and its Postgres.
+Its other steps are the checkout and the two steps [the Bazel budgets](#bazel-budgets) count before the browser step: it needs no checkout contracts build, Chromium install or image pull because the target declares its contracts, browser and PostgreSQL inputs.
 
 The budget, by the rule in this file's head.
 No step but the browser step carries a budget.
@@ -1731,11 +1726,9 @@ Beside the Bazel steps the browser step's bound is 3 minutes, under the 4 counte
 
 ## Embedder contracts
 
-The e2e helpers the specs import read some of contracts' values from its built dist/,
-through Playwright's own Node resolution (the shard job's step of the same name), which
-takes the entries Dispatch imports alone. The "Browser-test the bar's two tiers against a counting embedder" step runs `bun run e2e:embedder:run`,
-which makes neither that build nor the dashboard's; `bun run e2e:embedder`, the command a person
-runs, makes both (packages/dispatch/package.json).
+The job uses the [checkout contracts setup shared with the shard job](#why-every-job-that-runs-the-suite-builds-contracts-first).
+The Bazel target takes the declared contracts bundle. A local `bun run e2e:embedder` builds the
+contracts and the dashboard; `bun run e2e:embedder:run` builds neither.
 
 ## The visual review, its docker run and its budgets
 
@@ -1827,17 +1820,14 @@ are no steps of this job: the dashboard build (37 s at its maximum), the Go set-
 cache restore (17 s), since Bazel builds the dashboard and the server
 ([what the legs take from Bazel](#what-the-legs-take-from-bazel)). The steps without a budget
 total 333 - 37 - 9 - 17 = 270 s. The browser step, those steps and the container pull sum to
-240 + 270 + 120 = 630 s, and with the API types' generation (2 s) and the three steps before the
-browser step (32, 32 and 296 s) 992 s, or 16 min 32 s, 28 s under the job's ceiling of 17 minutes
+240 + 270 + 120 = 630 s. With the three Bazel steps (32, 32 and 296 s), the sum is 990 s,
+16 min 30 s, before the current checkout contracts setup. The job's ceiling remains 17 minutes
 ([the section on the Bazel steps](#bazel-budgets)).
 
 ## Visual contracts
 
-The e2e helpers the visual specs import read some of contracts' values from its built
-dist/, through Playwright's own Node resolution (the shard job's step of the same name,
-which says why no hook of the suite can make this build, and why the entries Dispatch
-imports are the ones it builds). The run inside the container reads it from this same
-checkout, mounted there at its own path.
+The job uses the [checkout contracts setup shared with the shard job](#why-every-job-that-runs-the-suite-builds-contracts-first).
+The Bazel target takes the declared contracts bundle and v1 OpenAPI document for the browser run.
 
 ## Visual browsers
 

@@ -6,3 +6,5 @@ Bazel supplies the Dispatch binary and PostgreSQL.
 The test starts Dispatch with and without test hooks.
 It checks the routes and links the server publishes, the compressed and plain documents, cache validators across processes, and discovery on successful and refused requests.
 It needs no previous release or live credentials.
+
+To capture just the live v2 response from a particular Dispatch executable, use [`served-openapi.sh`](../../../packages/envoy/scripts/README.md#served-openapish).

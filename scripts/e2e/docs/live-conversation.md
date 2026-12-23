@@ -501,7 +501,7 @@ Each of these first four controls must exit 2; the fifth is the baseline above a
 The checker regressions run separately from the browser:
 
 ```sh
-bun test scripts/e2e/lib/live-conversation-sender-check.test.ts
+bun run test:e2e-lib
 ```
 
 `Dispatch identity keeps equal words distinct and rejects duplicate message rows` feeds the actual assessor equal words with different Dispatch ids, duplicated ids and duplicated DOM rows.

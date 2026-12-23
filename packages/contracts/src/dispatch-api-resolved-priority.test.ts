@@ -169,7 +169,7 @@ describe("the generated OpenAPI document declares the priority an issue takes", 
   ] as const)("%s declares %s, required, as a nullable %s", (schema, field, type) => {
     const property = propertyOf(schema, field);
 
-    expect(property, `the committed document's ${schema} declares ${field}`).toBeDefined();
+    expect(property, `the generated document's ${schema} declares ${field}`).toBeDefined();
     expect(typesOf(property), `${schema}.${field} is a ${type} or null`).toEqual(
       [type, "null"].sort()
     );

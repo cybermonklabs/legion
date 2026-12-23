@@ -247,7 +247,7 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 // GET /api/v1/search/results and on no other search operation: this fails if anyone puts one
 // back on the old route's declared contract, where an older build would drop it and answer
 // unnarrowed rows 200.
-func TestTheCommittedDocumentOffersTheFiveMembersOnTheResultsRouteAlone(t *testing.T) {
+func TestTheOpenAPIDocumentOffersTheFiveMembersOnTheResultsRouteAlone(t *testing.T) {
 	t.Parallel()
 	var document struct {
 		Paths map[string]map[string]struct {

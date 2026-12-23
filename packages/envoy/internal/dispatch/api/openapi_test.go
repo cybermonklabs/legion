@@ -98,9 +98,8 @@ func TestEachDocumentDescriptionSaysTheBuildWritesIt(t *testing.T) {
 	})
 }
 
-// The documents are committed artifacts and a generator's input, so two runs on one tree must
-// write the same bytes: a map walked in its own order would make every run a diff, and no reader
-// could tell a real change from the walk.
+// The TypeScript generator reads the emitted documents. Repeated renders of the same tree
+// must write identical bytes so a consumer can distinguish a contract change from map order.
 func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	t.Parallel()
 	first, err := RenderOpenAPI()

@@ -113,8 +113,7 @@ func jsPackageAt(root string) bool {
 // dependency-cruiser and Knip), once per root for the life of the process: `bun install
 // --frozen-lockfile --ignore-scripts`, then, where packages/contracts/package.json exists,
 // the tree's own API generator, the check that the v1 TypeScript module exists, and
-// `bun run --cwd packages/contracts build`, reusing the generated OpenAPI documents
-// when the tree's build supports that mode. A failed step is *run.Unreadable, even
+// `bun run --cwd packages/contracts build`. A failed step is *run.Unreadable, even
 // where an earlier render's file is still there.
 // Later calls to the same root reuse the first answer, except after cancellation.
 func PrepareJS(ctx context.Context, root string) error {
@@ -153,7 +152,8 @@ func prepareJSRun(ctx context.Context, root string) error {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGenerator))); err == nil {
-		out, err = command(ctx, root, []string{"DISPATCH_OPENAPI_PREBUILT=0"}, "bun", prepareJSGenerator)
+		// Let the generator's Go subprocess discover this tree's workspace, without flags from the caller.
+		out, err = command(ctx, root, []string{"DISPATCH_OPENAPI_PREBUILT=0", "GOWORK=", "GOFLAGS="}, "bun", prepareJSGenerator)
 		if err != nil {
 			return err
 		}
@@ -166,7 +166,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
 		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing in %s: %s renders it, and a tree without that generator commits it", prepareJSGeneratedAPI, root, prepareJSGenerator)}
 	}
-	out, err = command(ctx, root, []string{"DISPATCH_OPENAPI_PREBUILT=1"}, "bun", "run", "--cwd", "packages/contracts", "build")
+	out, err = command(ctx, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")
 	if err != nil {
 		return err
 	}

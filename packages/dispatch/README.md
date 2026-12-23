@@ -312,8 +312,8 @@ The server refreshes an expired token pair on demand, one replica at a time, and
 ## Development
 
 After `bun install --frozen-lockfile` from the repository root, run these commands from this package.
-The build, typecheck, and test commands generate the OpenAPI documents and TypeScript declarations
-using the Go version in `go.work`; install does not generate them.
+The typecheck and test commands generate the OpenAPI documents and TypeScript declarations
+using the Go version in `go.work`. Installing dependencies and running `build:web` do not generate them.
 
 ```bash
 bun run dev

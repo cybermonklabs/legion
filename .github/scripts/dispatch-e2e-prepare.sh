@@ -8,16 +8,16 @@
 #   playwright     a test of the part reaches //packages/dispatch:e2e_data, as every Dispatch
 #                  Playwright target does: the checkout needs node_modules, the OpenAPI
 #                  documents and the contracts bundle Playwright's Node runner reads.
-#                  setup-bazel puts the Go SDK from go.work on PATH in both CI jobs.
+#                  The setup actions provide Bazel and Bun in both CI jobs.
 #   dispatch_host  a test of the part carries leg-prepare:dispatch-host, a Dispatch Playwright
 #                  target that runs on the host: it needs the contracts bundle too, and
 #                  packages/dispatch's Chromium and the pinned Postgres image, whose reference
 #                  DISPATCH_E2E_PG_IMAGE is appended to GITHUB_ENV for the later steps.
 #   docs_chromium  a test of the part carries leg-prepare:docs-chromium, as //docs/site:build does:
 #                  its screenshots (docs/site/media/shots.ts) launch headless Chromium on the host
-#                  from HOME, so it needs the Chromium of docs/site's @playwright/test. It reads its
-#                  contracts from Bazel runfiles and its database from the leg's own Postgres
-#                  (ci.yaml's LEGION_TEST_PG_DSN), so it needs neither the bundle nor the image.
+#                  from HOME, so it needs the Chromium of docs/site's @playwright/test.
+#                  It uses the leg's own PostgreSQL (ci.yaml's LEGION_TEST_PG_DSN) and does not
+#                  need the OpenAPI documents, contracts bundle or PostgreSQL image.
 # A part with none of them needs none of these inputs. Each shard owns its store. Each target
 # receives the web dist and Go binaries through its Bazel runfiles, via
 # dispatch-browser-built-inputs.sh, which also supplies DISPATCH_E2E_PG_CONNECTIONS.
@@ -58,10 +58,15 @@ if [[ -d node_modules ]]; then
 else
   bun install --frozen-lockfile --ignore-scripts
 fi
-# build:dispatch generates both OpenAPI documents from this checkout's Go source before
-# bundling. //docs/site:build takes those outputs in its Bazel runfiles instead.
+# Copy the Bazel-built OpenAPI documents into the checkout before bundling.
 if [[ $playwright == true || $dispatch_host == true ]]; then
-  (cd packages/contracts && DISPATCH_OPENAPI_PREBUILT=0 bun run build:dispatch)
+  bazel build --config=ci //packages/contracts:api_generated
+  bazel_bin=$(bazel info --config=ci bazel-bin)
+  for version in 1 2; do
+    doc="packages/contracts/generated/dispatch-api-v$version/openapi.json"
+    install -D -m 0644 "$bazel_bin/packages/contracts/api_generated/$doc" "$doc"
+  done
+  (cd packages/contracts && DISPATCH_OPENAPI_PREBUILT=1 bun run build:dispatch)
 fi
 
 if [[ $dispatch_host == true ]]; then
