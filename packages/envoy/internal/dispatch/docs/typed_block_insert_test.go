@@ -1688,6 +1688,12 @@ func TestAnAgentRetypeWithAStagedElementUsesTheSparseLayout(t *testing.T) {
 		indexSeededVersion(t, service, artifactID)
 		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 		closeDocumentRoom(t, service, artifactID)
+		// The seeding manifest declares this build's schema version, which no newer build shares,
+		// so the totals the seed's index pass stored under it would read as this build's and count
+		// "future" as creatable. A newer build's totals are keyed by its own schema version.
+		if _, err := service.store.Pool.Exec(context.Background(), `delete from document_version_totals where artifact_id = $1`, artifactID); err != nil {
+			t.Fatalf("drop the seeding manifest's totals: %v", err)
+		}
 
 		if _, err := pmdoc.UseStagedBlockForTest("future", false); err != nil {
 			t.Fatalf("stage uncreatable future block: %v", err)
