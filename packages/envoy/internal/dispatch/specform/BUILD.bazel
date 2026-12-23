@@ -2,10 +2,68 @@ load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
-# The test that builds this package's tests again with coverage counters, with the declared Go SDK
-# in the checkout (counted_work_test.go's countedBinary): specform_counted_test.
 # keep
-COUNTED = ["TestTheWorkOfAJudgmentGrowsInProportionToItsText"]
+COUNTED = [
+    "TestTheWorkOfAJudgmentGrowsInProportionToItsText",
+    "TestCountedWorkOfOneJudgment",
+]
+
+# keep
+COUNTED_ROWS = [
+    "many sentences on one line",
+    "many short lines",
+    "one long sentence",
+    "many stops with no space after them",
+    "many stops with no space in one sentence, each in a word of its own",
+    "many addresses of a person in one sentence",
+    "one word of many stops",
+    "many semicolons",
+    "many phrasal verbs",
+    "many marketing adjectives",
+    "many nominalizations",
+    "many synonyms of one verb",
+    "one list item that ends with and",
+    "many references",
+    "many keys",
+    "many ids",
+    "one reference before many closing brackets",
+    "many incidents",
+    "many numbers of a pull request",
+    "many pull requests of a repository",
+    "many addresses of a pull request",
+    "many email addresses",
+    "many handles",
+    "many names of a person",
+    "many links",
+    "many titles",
+    "many images",
+    "many terms",
+    "many statements",
+    "many purpose lines of one id",
+    "many footnotes",
+    "many statements that refer to one long footnote",
+    "many term lines that refer to one long footnote",
+    "many component rows that refer to one long footnote",
+    "many purpose lines that refer to one long footnote",
+    "many statements that refer to one footnote of many links",
+    "many statements that refer to one chain of footnotes",
+    "many claims that refer to one long footnote of two verbs for one action",
+    "one statement that refers to a chain of footnotes",
+    "one statement that refers to many footnotes",
+    "one statement that refers to many footnotes, with no store",
+    "one long procedure sentence",
+    "one sentence of many spans of code",
+    "one sentence of many instructions",
+    "one sentence of many instructions after a condition",
+    "one sentence of many instructions after the condition that opens it",
+    "many definitions of two sentences",
+    "many definitions of one term",
+    "many definitions of terms that the list holds",
+    "many term lines outside Terms that name a defined term",
+    "many names of terms outside the alphabet",
+    "one name of a term of many characters outside the alphabet",
+    "many headings that read as Terms in another form",
+]
 
 go_library(
     name = "specform",
@@ -54,13 +112,14 @@ go_test(
         "visible_test.go",
         "work_test.go",
     ],
-    # The counted row is specform_counted_test's.
     args = [
         "-test.skip",
         anchored(COUNTED),
     ],  # keep
     data = glob(["testdata/**"]),
+    deadline = 300,  # keep
     embed = [":specform"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
@@ -72,17 +131,28 @@ go_test(
 )
 
 # keep
-go_test_part(
+[
+    go_test_part(
+        name = "specform_counted_row_%d_test" % (index + 1),
+        size = "small",
+        timeout = "short",
+        of = "specform_test",
+        args = [
+            "-test.run",
+            anchored([COUNTED[0]]) + "/" + anchored([row.replace(" ", "_")]),
+        ],
+        data = glob(["testdata/**"]) + [":specform_counted_binary"],
+        deadline = 60,
+        env = {"SPECFORM_COUNTED_BINARY": "$(rlocationpath :specform_counted_binary)"},
+        shared = True,
+    )
+    for index, row in enumerate(COUNTED_ROWS)
+]
+
+# keep
+test_suite(
     name = "specform_counted_test",
-    size = "small",
-    timeout = "short",
-    of = "specform_test",
-    args = [
-        "-test.run",
-        anchored(COUNTED),
-    ],
-    data = glob(["testdata/**"]) + [":specform_counted_binary"],
-    env = {"SPECFORM_COUNTED_BINARY": "$(rlocationpath :specform_counted_binary)"},
+    tests = [":specform_counted_row_%d_test" % (index + 1) for index in range(len(COUNTED_ROWS))],
 )
 
 # keep
