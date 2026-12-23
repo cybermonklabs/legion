@@ -18,33 +18,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// naming is fact, a settlement of settledAt or settledRunsAt, naming statuses: each a context, its
-// state and its created_at, as the decoder reads the listener's field.
 func naming(fact intake.Fact, statuses ...record.CommitStatus) intake.PullRequestChecks {
 	checks := fact.(intake.PullRequestChecks)
 	checks.Statuses = statuses
 	return checks
 }
 
-// statusAt is the created_at of a commit status these tests name: minute minutes past a fixed
-// hour, in UTC as the decoder keeps it, so a later minute is a newer status of its context.
 func statusAt(minute int) time.Time { return time.Date(2026, 11, 17, 5, minute, 0, 0, time.UTC) }
 
-// status is the commit status context in state created at minute, as a settlement names it.
 func status(context string, state record.CommitStatusState, minute int) record.CommitStatus {
 	return record.CommitStatus{Context: context, State: state, CreatedAt: statusAt(minute)}
 }
 
-// keptStatus is that status as the pull request keeps it, stamped with the head it was settled at.
 func keptStatus(context string, state record.CommitStatusState, minute int, head string) record.CommitStatus {
 	kept := status(context, state, minute)
 	kept.Head = head
 	return kept
 }
 
-// seedSettlingRound seeds LEGION-208 in testing, its pull request #42 open at head with no
-// settlement yet, and the implementer's and the tester's phases claimed: the issue each settlement
-// below is applied to, whose CI message reaches three roles (tell).
 func seedSettlingRound(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
@@ -55,9 +46,6 @@ func seedSettlingRound(t *testing.T, pool *pgxpool.Pool) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
 }
 
-// tell is messages with the CI message settled added for each role a settlement of
-// seedSettlingRound's issue is told to - the architect, the tester and the implementer - in the
-// order the daemon queues them.
 func tell(t *testing.T, messages []record.RoleMessage, settled string) []record.RoleMessage {
 	t.Helper()
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
@@ -180,7 +168,6 @@ func TestAFailedStatusMovesNoIssue(t *testing.T) {
 		{phase.Testing, "testing", []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
 		{phase.Reviewing, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
 		{phase.Accepting, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		// In merging the implementer is not told (cybermonklabs/legion#4979).
 		{phase.Merging, "retro", []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
 	} {
 		t.Run(string(tc.from), func(t *testing.T) {
@@ -231,8 +218,7 @@ func TestAStatusThatTurnsGreenLeavesNoRedName(t *testing.T) {
 	unread.StatusesUnread = true
 	messages := []record.RoleMessage{}
 	for i, step := range []struct {
-		fact intake.Fact
-		// settled is the line the roles are told, "" when the settlement says nothing new.
+		fact    intake.Fact
 		settled string
 		kept    []record.CommitStatus
 	}{
@@ -344,10 +330,7 @@ func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
 	t.Parallel()
 	build1, build2 := []record.AttemptRun{{Name: "build", ID: 1}}, []record.AttemptRun{{Name: "build", ID: 2}}
 	for _, tc := range []struct {
-		name string
-		// newerRuns and newer are the check runs and the statuses the newer settlement names, and
-		// told what the roles are told of it; olderRuns are the check runs of the settlement that
-		// arrives after it, and toldOlder what the roles are told of that one.
+		name                 string
 		newerRuns, olderRuns []record.AttemptRun
 		newer                []record.CommitStatus
 		told, toldOlder      string
@@ -365,9 +348,6 @@ func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedSettlingRound(t, pool)
-			// Each settlement is applied at a moment of its own after the record's own stamp, so a
-			// movement one of them marks is one no other could have written: the mark only ever
-			// moves forwards (record.Store.MarkIssueMoved).
 			base := issueRecord(t, pool, "LEGION-208").MovedAt.Add(time.Minute)
 			newer := intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", CheckRuns: tc.newerRuns,
 				Generation: 6, Snapshot: "head-6", Failing: []string{}, Cancelled: []string{"e2e"}, Statuses: tc.newer}
@@ -391,7 +371,6 @@ func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
 			applyRefusingNothing(t, pool, mergingEngineAt(base.Add(time.Minute)), older)
 			want := settled
 			want.Statuses = []record.CommitStatus{keptStatus("ci", "failure", 2, "head")}
-			// The head's remembered fence takes the same change (record.PullRequest.SettledHeads).
 			want.SettledHeads = slices.Clone(settled.SettledHeads)
 			for i := range want.SettledHeads {
 				if want.SettledHeads[i].Head == "head" {

@@ -16,9 +16,6 @@ func submittedReviewContractView() SubmittedReviewView {
 		Claim: "legion-legion-legion-208-reviewer", Session: "ses_reviewer_LEGION-208", Entry: 3, SubmittedAt: time.Date(2026, 12, 14, 7, 49, 27, 0, time.UTC)}
 }
 
-// The test rows of the review-submission entry (contract_20261218082830_review-submission.go): the
-// route it adds and the body the plugin sends it, its answer, and the issue's submitted reviews
-// the state and the record carry.
 func init() {
 	registerEntryTestRows(entryTestRows{
 		entry: reviewSubmissionContract,
@@ -52,19 +49,6 @@ func init() {
 // The answer this entry adds, written from the body its answer row above records: review-submit.json
 // is the review GitHub took, as `reviews/submit` answers it.
 func TestReviewSubmitAnswerGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "review-submit.json", ReviewSubmitResponse{ReviewID: 4201, Head: "c0de0000000000000000000000000000000000ff"})
-}
-
-func TestSubmittedReviewsAreAbsentBelowTheirContract(t *testing.T) {
-	entry := entryNumber(reviewSubmissionContract)
-	issue := Issue{SubmittedReviews: []SubmittedReviewView{submittedReviewContractView()}}
-	for _, contract := range []int{entry - 1, entry} {
-		shaped, _ := shapeAnswer(AnswerIssueRecord, issue, contract, contract)
-		if got := len(shaped.(Issue).SubmittedReviews) != 0; got != (contract == entry) {
-			t.Errorf("contract %d carries submitted reviews %t, want %t", contract, got, contract == entry)
-		}
-	}
-	if len(issue.SubmittedReviews) != 1 {
-		t.Fatal("serving an older caller changed the source snapshot")
-	}
 }

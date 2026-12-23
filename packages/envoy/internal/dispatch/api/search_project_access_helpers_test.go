@@ -12,16 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// everyProjectViewer is the server's viewer, which sees every project.
 var everyProjectViewer = *model.ServerViewer
 
-// withoutViewer removes the caller's viewer, the last argument of a search statement once its
-// snippet-origin flag and cut are removed (searchArgumentsWithoutOrigins).
 func withoutViewer[T any](arguments []T) []T {
 	return slices.Clone(arguments[:len(arguments)-1])
 }
 
-// seedMember creates a member and optionally adds them to a project's access list.
 func seedMember(t *testing.T, database *store.Store, deps Deps, email, kind, project string) {
 	t.Helper()
 	seedExec(t, database, "member "+email, `insert into people (email, member_kind) values ($1, $2)
@@ -36,7 +32,6 @@ func seedMember(t *testing.T, database *store.Store, deps Deps, email, kind, pro
 	})
 }
 
-// accessWrite commits one of the access package's writes in a transaction of its own.
 func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
@@ -53,10 +48,6 @@ func accessWrite(t *testing.T, database *store.Store, what string, write func(tx
 	}
 }
 
-// seedConversationFileComment stores a file of the conversation of conversationSession and a
-// comment on it holding "zebraquill", and answers the comment's id. No route writes a comment on a
-// conversation's file (ARTIFACT_AGENT_OWNED); a row an older binary left is what a search reads, as
-// TestArtifactReadsServeARowWithNoProject seeds it.
 func seedConversationFileComment(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var file string

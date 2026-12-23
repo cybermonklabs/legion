@@ -19,23 +19,18 @@ import (
 
 // Socket is an inherited listening TCP socket, as Inspect found it.
 type Socket struct {
-	// name is the variable that named the descriptor.
-	name string
-	fd   int
-	addr *net.TCPAddr
-	// inet6 is whether the socket is AF_INET6, which an IPv4-mapped address on it does not change.
+	name  string
+	fd    int
+	addr  *net.TCPAddr
 	inet6 bool
 }
 
 // Setting is one of a process's own settings for the address it serves on, which CheckAgainst
 // compares with an inherited socket's address.
 type Setting struct {
-	// Name is what a refusal calls the setting, such as DISPATCH_PORT or legion.yaml's port.
-	Name string
-	// Value is the setting's value, compared only when Set.
+	Name  string
 	Value string
-	// Set is whether the setting was given at all, as opposed to defaulted.
-	Set bool
+	Set   bool
 }
 
 // Inspect reads the descriptor value names, which the variable name holds, and returns it when it
@@ -43,8 +38,6 @@ type Setting struct {
 // whatever it returns, and only Adopt closes it. Each refusal names name and what is wrong; none
 // binds an address in the descriptor's place.
 func Inspect(name, value string) (Socket, error) {
-	// 31 bits, so the number fits an int on every platform; a sign, a space or any other character
-	// is refused with the rest.
 	n, err := strconv.ParseUint(value, 10, 31)
 	if err != nil {
 		return Socket{}, fmt.Errorf("%s=%q is not a descriptor number: it must be a decimal number of 3 or more", name, value)
@@ -131,7 +124,6 @@ func (s Socket) checkPort(port Setting) error {
 // the server starts inherits it. A Socket is adopted once: its descriptor number is closed after.
 func Adopt(s Socket) (net.Listener, error) {
 	if s.addr == nil {
-		// The zero Socket's descriptor 0 is standard input, which Adopt must not close.
 		return nil, errors.New("listenfd: adopt a Socket Inspect did not return")
 	}
 	file := os.NewFile(uintptr(s.fd), s.name)

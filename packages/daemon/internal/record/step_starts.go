@@ -624,11 +624,13 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
-		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role)
+		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role, block_id)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
-			$18::text, '', $19::boolean, $20::text, $21::integer, step_run_role($1, $2, $3, $4, $5)
+			$18::text, '', $19::boolean, $20::text, $21::integer, step_run_role($1, $2, $3, $4, $5),
+			coalesce((select block_id from plan_tasks
+				where issue = $1 and generation = $2 and task = $3), '')
 		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true

@@ -1160,7 +1160,7 @@ func (r *setupRig) git(args ...string) {
 	// TestLiveSetupIgnoresTheRoleEnvironmentGitVariables plants the maps setupRig.poisons returns,
 	// GIT_DIR and GIT_COMMON_DIR naming the repository the rig forges among them. GIT_DIR outranks
 	// the directory a command runs in, so a command with no Env of its own would write into that
-	// repository rather than into the rig's own (TestFixtureCommandsIgnoreAPlantedRepository). The
+	// repository rather than into the rig's own. The
 	// home is the rig's, so every fixture of one rig reads one git and jj configuration, and the
 	// environment is built for each call, so a variable the test plants after the rig was made is
 	// still left out.

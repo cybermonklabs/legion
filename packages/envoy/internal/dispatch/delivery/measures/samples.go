@@ -23,12 +23,9 @@ import (
 // rank: the lists hold no -0 and no NaN, and of the values left no two that compare equal differ in
 // their bits.
 type SortedSamples struct {
-	// merged is the sorted merge, nil where lists answers.
 	merged []float64
-	// lists is the parts' sorted lists, each non-empty, read by selection; nil where merged
-	// answers.
-	lists [][]float64
-	n     int
+	lists  [][]float64
+	n      int
 }
 
 // Len is how many samples s holds.
@@ -50,9 +47,6 @@ func (s SortedSamples) At(k int) float64 {
 	return value
 }
 
-// adjacent is the k-th and the (k+1)-th smallest samples (from 0) of s; k+1 is below Len. The
-// merged list answers both by index, and the lists by one selection (kth), where At would select
-// each rank across the lists again.
 func (s SortedSamples) adjacent(k int) (float64, float64) {
 	if s.lists == nil {
 		return s.merged[k], s.merged[k+1]
@@ -77,15 +71,6 @@ func (s SortedSamples) Quantile(p float64) float64 {
 	return interpolateQuantile(low, high, i-float64(lo))
 }
 
-// interpolateQuantile is the point frac of the way from low to high, frac in [0, 1). Where
-// high-low is a finite number it is Quantile's arithmetic and no other: the step is converted to
-// float64 before the sum it feeds, so a build that fuses them answers what one that does not
-// answers. Where high-low is not finite the plain step is wrong: it overflows to ±Inf for finite
-// samples of opposite sign near the float64 limit, and it is NaN for two equal infinities or, with
-// frac 0, for an infinity beside any other sample (±Inf × 0). There the rank itself decides:
-// frac 0 or two equal samples read low, an infinity beside a finite sample reads that infinity,
-// two opposite infinities read NaN, and finite samples whose difference overflowed are weighed
-// one by one.
 func interpolateQuantile(low, high, frac float64) float64 {
 	diff := high - low
 	if !math.IsInf(diff, 0) && !math.IsNaN(diff) {
@@ -134,9 +119,6 @@ func MergedSamples(parts []DayPart, series string) SortedSamples {
 	return SortedSamples{merged: merged, n: n}
 }
 
-// ascends reports whether samples are in ascending order and hold no -0 and no NaN
-// (SortableSamples): over samples with no NaN, which SortableSamples refuses, slices.IsSorted's
-// order is <.
 func ascends(samples []float64) bool {
 	return slices.IsSorted(samples) && SortableSamples(samples)
 }
@@ -155,34 +137,12 @@ func SortableSamples(samples []float64) bool {
 	return true
 }
 
-// kth is the k-th and the (k+1)-th smallest values (from 0) of the union of lists, each sorted
-// ascending and non-empty, k+1 below their total length, exactly: each round counts every list's
-// values below and equal to a pivot, the weighted median of the lists' middle values (so a round
-// leaves at least a quarter of what remains behind), by binary search, and keeps the side that
-// holds rank k, until the pivot's values hold it.
-//
-// That round answers rank k+1 too. The windows' values equal to the pivot hold their ranks less to
-// less+equal-1, so where k+1 < less+equal rank k+1 is the pivot again. Otherwise it is the smallest
-// value of the lists above the pivot: the smallest list[through] of the lists whose through is
-// below their length, since the values of each list before through are at most the pivot and
-// those from through on are above it. Within the list's window (lo to hi) that is what through
-// counts. A value before lo was dropped by a round that raised lo, as at most that round's pivot,
-// and that round left only values above its pivot in the windows, this pivot among them. A value
-// at hi or beyond was dropped by a round that lowered hi, as at least that round's pivot, and that
-// round left only values below its pivot in the windows, this pivot among them. The value at rank
-// k+1 is the one the sort puts there, bit for bit, for the reason SortedSamples gives.
 func kth(lists [][]float64, k int) (float64, float64) {
-	// One allocation holds every list's window, which a round sorts by its middle value: a fold of
-	// a range's quantiles selects for each of them, and garbage collection was 13 % of the CPU of a
-	// pass that rewrites the stored figures (dispatch://INFRA-2916, phase H). A window names its
-	// list by index and holds no pointer, so the collector has nothing to scan in it and a sort
-	// moves it without a write barrier.
 	windows := make([]listWindow, len(lists))
 	for i, list := range lists {
 		windows[i] = listWindow{list: i, hi: len(list)}
 	}
 	for {
-		// The windows that hold values come first, in the order of their middle values.
 		live, total := 0, 0
 		for i := range windows {
 			if w := windows[i]; w.hi > w.lo {
@@ -233,9 +193,6 @@ func kth(lists [][]float64, k int) (float64, float64) {
 	}
 }
 
-// listWindow is one list of a selection (kth), by its index among the lists: the values it still
-// holds (lo to hi), the ends of those below and up to the round's pivot (below, through), and its
-// middle value.
 type listWindow struct {
 	list, lo, hi, below, through int
 	middle                       float64

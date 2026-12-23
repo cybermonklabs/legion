@@ -301,7 +301,7 @@ type leftConn struct {
 	onPrompt func()
 }
 
-func (c *leftConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
+func (c *leftConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
 	c.mu.Lock()
 	hook := c.onPrompt
 	c.onPrompt = nil
@@ -309,7 +309,7 @@ func (c *leftConn) Prompt(ctx context.Context, deliveryID, message string) (stri
 	if hook != nil {
 		hook()
 	}
-	return c.Conn.Prompt(ctx, deliveryID, message)
+	return c.Conn.Prompt(ctx, send, message)
 }
 
 // beforeNextPrompt arms hook for the next prompt alone.

@@ -1,12 +1,4 @@
-// packages/envoy/internal/cipher/helper/enrolauthority_test.go
 //go:build linux
-
-// Which credential an enrolment is signed with, and which operator it states.
-//
-// These drive Broker's launcher calls against an httptest server directly: no unix socket, no
-// pidfd, so they run wherever Go runs even though the rest of this package's suite needs
-// SO_PEERPIDFD. The rule itself — the person signed in on this box, else the machine — is
-// locked in internal/cipherclient, whose whole suite runs anywhere (signinauthority_test.go).
 
 package helper
 
@@ -101,8 +93,6 @@ func newEnrolBroker(t *testing.T) *enrolBroker {
 		}
 		w.WriteHeader(204)
 	})
-	// The handlers read b.srv on the server's goroutines, so it is set before the server serves:
-	// built unstarted, assigned, then started.
 	b.srv = httptest.NewUnstartedServer(mux)
 	b.srv.Start()
 	t.Cleanup(b.srv.Close)
@@ -177,9 +167,7 @@ func machineIdentityBrokerOn(t *testing.T, f *enrolBroker, c clock.Clock) (*Brok
 	}
 	b := &Broker{
 		URL: cipheraddr.New(f.srv.URL), Identity: identity, HTTP: f.srv.Client(),
-		Clock: c,
-		// The file a machine login would read its approver from, which this machine has not
-		// got: a test that sees it read is a test that caught the bug.
+		Clock:        c,
 		OperatorFile: filepath.Join(t.TempDir(), "no-operator-here"),
 	}
 	t.Cleanup(b.Close)
@@ -346,8 +334,6 @@ func TestARevokedSignInEnrolsUnderTheMachineInTheSameCall(t *testing.T) {
 	b, _, machine := machineIdentityBroker(t, f)
 	person := signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
 	signIns := &stubSignIns{authority: person}
-	// The revoke reaches the box as the broker's refusal of the credential; the trade that
-	// follows is refused too, which is what leaves the box with no sign-in.
 	signIns.onRefused = func() { signIns.authority = nil }
 	b.SignIns = signIns
 	f.enrolRefusals, f.enrolStatus, f.enrolCode = 1, http.StatusUnauthorized, "LAUNCHER_INVALID"
@@ -381,7 +367,6 @@ func TestAPersonsCredentialRefusedTwiceIsTheEnrolmentsAnswer(t *testing.T) {
 	b, _, _ := machineIdentityBroker(t, f)
 	b.SignIns = &stubSignIns{authority: signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")}
 	f.enrolRefusals, f.enrolStatus, f.enrolCode = 2, http.StatusUnauthorized, "LAUNCHER_INVALID"
-	// The second call is refused too: the stub keeps answering the same authority.
 	_, _, err := b.EnrollSessionKey(context.Background(), "example-host:1234:77", "thumbprint", nil, nil)
 	var be *BrokerError
 	if !errors.As(err, &be) || be.Code != "LAUNCHER_INVALID" {
@@ -464,7 +449,6 @@ func TestBothKindsOfSessionFollowTheBoxAcrossASignIn(t *testing.T) {
 	signIns := &stubSignIns{}
 	b.SignIns = signIns
 
-	// Before the sign-in: the box offers no authority, so both enrol as this machine.
 	hostSession := func(t *testing.T, pid int) {
 		t.Helper()
 		sess, err := newSession(pid, 77, "example-host:"+strconv.Itoa(pid)+":77", "", nil, nil)
@@ -484,8 +468,6 @@ func TestBothKindsOfSessionFollowTheBoxAcrossASignIn(t *testing.T) {
 	hostSession(t, 1234)
 	box(t, 1)
 
-	// `agent-secrets login`: the person's sign-in is readable by the user the helper runs as,
-	// and the next session of either kind is theirs.
 	person := signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
 	signIns.mu.Lock()
 	signIns.authority = person
@@ -493,7 +475,6 @@ func TestBothKindsOfSessionFollowTheBoxAcrossASignIn(t *testing.T) {
 	hostSession(t, 5678)
 	box(t, 2)
 
-	// The person revokes the sign-in on Dispatch: the box has none again.
 	signIns.mu.Lock()
 	signIns.authority = nil
 	signIns.mu.Unlock()

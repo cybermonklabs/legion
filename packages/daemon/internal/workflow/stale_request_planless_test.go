@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// walkTodaysLineTo takes key, admitted at a new generation, through its first step, which stores
-// the project's default steps as every run of this release does, and along today's line to at:
-// accepting, or held from implementing.
 func walkTodaysLineTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, at phase.Phase) {
 	t.Helper()
 	firstStep(t, pool, engine, key)
@@ -41,9 +38,6 @@ func walkTodaysLineTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 // it acts.
 func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	t.Parallel()
-	// window is what commits between the route's read and the fact (between; nil for the
-	// control), and the refusal the fact then answers: its code, and the whole refusal from the
-	// fact, the issue as it stands after between and the run of the step it stands in then.
 	type window struct {
 		name    string
 		between func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
@@ -79,8 +73,6 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 			t.Run(request.name+": "+window.name, func(t *testing.T) {
 				pool := migratedPool(t)
 				engine := stepEngine(nil)
-				// The issue-plan way back removes the old run's plan rows; the step-run upgrade
-				// restores today's default plan before the route reads the issue.
 				if request.at == phase.Accepting {
 					seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 					rollForwardWithoutPlan(t, pool, "LEGION-208")

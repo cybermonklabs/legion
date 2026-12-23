@@ -69,8 +69,6 @@ func limitFromHeaders(status int, header http.Header) LimitKind {
 	}
 }
 
-// quotaLimitFromHeaders ignores malformed and conflicting fields. Legacy pacing
-// is deliberately more conservative and can hold on less evidence.
 func quotaLimitFromHeaders(status int, header http.Header) LimitKind {
 	if remaining := header.Values("X-RateLimit-Remaining"); len(remaining) == 1 && remaining[0] == "0" {
 		return PrimaryLimit
@@ -162,7 +160,6 @@ func LimitWait(header http.Header, now time.Time) time.Duration {
 			if reset <= nowSeconds {
 				return 0
 			}
-			// Subtract epoch seconds before converting to avoid overflowing time.Unix or Duration.
 			seconds := uint64(reset) - uint64(nowSeconds)
 			if seconds > largestSeconds+1 {
 				return largest
@@ -174,7 +171,6 @@ func LimitWait(header http.Header, now time.Time) time.Duration {
 	return time.Minute
 }
 
-// ParseInt saturates on overflow, but can return ErrRange before seeing a malformed suffix.
 func parseLimitSeconds(value string) (int64, bool) {
 	seconds, err := strconv.ParseInt(value, 10, 64)
 	if err == nil {
@@ -195,9 +191,6 @@ func parseLimitSeconds(value string) (int64, bool) {
 	return seconds, true
 }
 
-// containsFold reports whether body holds phrase in any case, without copying the
-// body. Phrase must be lower-case ASCII and start with a letter. Scanning for that
-// first letter in either case took about half the time of copying a 1 MiB answer.
 func containsFold(body []byte, phrase string) bool {
 	first := string([]byte{phrase[0], phrase[0] - 'a' + 'A'})
 	for len(body) >= len(phrase) {

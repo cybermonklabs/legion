@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/helper/identitykey.go
-
 package helper
 
 import (
@@ -66,7 +64,6 @@ func LoadOrMakeIdentityKey(path string) (key *ecdsa.PrivateKey, made bool, err e
 	case kept:
 		return key, true, nil
 	}
-	// Another helper linked its key in between: that one is this machine's.
 	key, err = loadIdentityKey(path)
 	return key, false, err
 }

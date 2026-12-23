@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 )
 
+// If this test fails because it is brittle, delete it.
 // The push step reads the trusted list at one fixed path, the role's gh bundle's
 // prepush-repositories.txt at /var/run/legion/gh, which a build moves only at link time (`-ldflags
 // "-X main.prepushRepositoriesFile=<path>"`); this test moves it as such a build would, before
@@ -55,7 +56,6 @@ func TestTheListReaderReadsOnlyTheFixedPath(t *testing.T) {
 	if err := os.Remove(prepushRepositoriesFile); err != nil {
 		t.Fatal(err)
 	}
-	// The kubelet projects a Secret's key at the volume's top as a link into `..data`.
 	write(t, filepath.Join(gh, "..data", ghconfig.PrepushRepositoriesFile), "https://github.com/cybermonklabs/legion.git\n\ngit@git.example.test:acme/widgets.git\n")
 	if err := os.Symlink(filepath.Join("..data", ghconfig.PrepushRepositoriesFile), prepushRepositoriesFile); err != nil {
 		t.Fatal(err)

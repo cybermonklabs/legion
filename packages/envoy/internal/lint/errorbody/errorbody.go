@@ -42,13 +42,10 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// apiPackage holds the writers; routesPackage is the router beside it.
 	apiPackage    = routes.APIPackage
 	routesPackage = "github.com/sjawhar/envoy/internal/dispatch/routes"
-	// writer is the function that writes every refusal's errorBody, and hookWriter the test hooks'
-	// writer, which writes its own.
-	writer     = "writeVersionedError"
-	hookWriter = "testHookFailure"
+	writer        = "writeVersionedError"
+	hookWriter    = "testHookFailure"
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -83,9 +80,6 @@ func run(pass *analysis.Pass) (any, error) {
 					if kind.Name != "errorBody" {
 						break
 					}
-					// writeVersionedError writes errorBody literals in api alone, since api and
-					// routes hold one writer of them between them; testHookFailure is exempt in
-					// either.
 					if function == hookWriter || function == writer && pass.Pkg.Path() == apiPackage {
 						if function == writer {
 							written++

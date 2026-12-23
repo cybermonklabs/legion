@@ -34,16 +34,15 @@ type Tree interface {
 
 // Graph is the tree with its workflows and actions parsed once.
 type Graph struct {
-	tree    Tree
-	Files   []string
-	Tracked map[string]bool
-	Modes   map[string]string
-	Dirs    map[string]bool
-	texts   map[string]string
-	docs    map[string]map[string]any
-	gh      []string
-	byName  map[string][]string
-	// Workflows are the files under .github/workflows/ that end .yaml or .yml.
+	tree      Tree
+	Files     []string
+	Tracked   map[string]bool
+	Modes     map[string]string
+	Dirs      map[string]bool
+	texts     map[string]string
+	docs      map[string]map[string]any
+	gh        []string
+	byName    map[string][]string
 	Workflows []string
 }
 
@@ -99,8 +98,6 @@ func (g *Graph) Doc(p string) map[string]any {
 	return d
 }
 
-// runLines gives, for each job of a workflow ("" for an action's steps), the file line on which
-// each step's run text starts, by step index; 0 for a step with no run text.
 func (g *Graph) runLines(p string) map[string][]int {
 	out := map[string][]int{}
 	var root yaml.Node
@@ -115,7 +112,6 @@ func (g *Graph) runLines(p string) map[string][]int {
 		for i, step := range seq.Content {
 			if run := mapValue(step, "run"); run != nil && run.Kind == yaml.ScalarNode {
 				lines[i] = run.Line
-				// A block scalar's text starts on the line after its | or >.
 				if run.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
 					lines[i]++
 				}
@@ -188,8 +184,6 @@ func (g *Graph) Events(wf string) []string {
 	return out
 }
 
-// orderedKeys gives a mapping's keys in the file's order where the mapping is a top-level key of
-// the text, else sorted.
 func orderedKeys(text, key string, m map[string]any) []string {
 	var node yaml.Node
 	if yaml.Unmarshal([]byte(text), &node) == nil && len(node.Content) == 1 {
@@ -402,8 +396,6 @@ func sortedKeys(m map[string]any) []string {
 	return keys
 }
 
-// normpath is Python's os.path.normpath for a relative path: "" and "." are ".", and a leading
-// ".." stays.
 func normpath(p string) string {
 	if p == "" {
 		return "."

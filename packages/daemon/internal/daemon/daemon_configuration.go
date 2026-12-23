@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -66,15 +67,11 @@ type overrides struct {
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
 	// it); zero is outboxLease.
 	outboxSweep time.Duration
-	// coreLimits are the limits the workflow core's composed step runs under
-	// (workflowcore.RunnerUnder); the zero value is coredaemon.DefaultLimits. A test that waits on
-	// the real clock for a work point to come due shortens its work limit. Production never sets
-	// it.
-	coreLimits coredaemon.Limits
 	// podLoadSettle is how long after its agent's registration a role's session load holds the
 	// next start into its issue pod (supervise.NewPodStartsSettling), for a rig whose role
 	// processes are stand-ins that load no session; zero is the gate's own (supervise.NewPodStarts).
 	podLoadSettle time.Duration
+	releaseTiming projectReleaseTiming
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
@@ -126,6 +123,7 @@ type overrides struct {
 	// admissionReconcileBound. A whole-daemon test shortens it to observe a PostgreSQL deadline
 	// refusal without waiting five minutes.
 	admissionReconcileBound time.Duration
+	bootTimeout             time.Duration
 	// bootCall is the bound of each dependency call of the boot's claim steps (plan.claimCallBound)
 	// and of the restore of the held catch-ups once it holds a connection (plan.heldCatchUpsRestore);
 	// zero is their production bound, bootCallBound for a claim-step call and bootTimeout for the
@@ -177,6 +175,7 @@ type overrides struct {
 	// zero is the production projectLockCheck. The hold's idle bound stays projectIdleBound
 	// whatever it is.
 	projectLockCheck time.Duration
+	projectLockClock legionclock.Clock
 	// exitProcess ends the process when a check finds another daemon holding the project
 	// (projectHold.check), with code and that daemon's application_name; nil, in production, is
 	// os.Exit(code). A test reads the call in its place.
@@ -528,6 +527,9 @@ type plan struct {
 	taskConfirmed func(c supervise.Claim)
 	// launchStarted records actual process starts and their step-run boundaries; nil without a workflow.
 	launchStarted func(c supervise.Claim) bool
+	workerEvent   func(context.Context, workerevent.Event) error
+	workerPrompt  func(context.Context, workerevent.Event, supervise.Delivery, string) error
+	workerRelease string
 	// sessionLost and sessionStoreFault tell the workflow that a claim forgot its recorded session
 	// and why, and that a start could not reach the session store at all; nil without a
 	// workflow, where neither is reported to anyone.
@@ -622,6 +624,7 @@ type plan struct {
 	bootCallBegan func(call string, began, deadline time.Time)
 	// podLoadSettle is the pod start gate's settle (overrides.podLoadSettle); zero is the gate's own.
 	podLoadSettle time.Duration
+	releaseTiming projectReleaseTiming
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
 	controllerRetry time.Duration
 	// claimIndexRetry is overrides.claimIndexRetry, or claimIndexPause where it is nil.
@@ -801,6 +804,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
+		releaseTiming:   o.releaseTiming,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,
 		beforeServingLatched:  o.beforeServingLatched,

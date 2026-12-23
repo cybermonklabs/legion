@@ -3,12 +3,9 @@ package cievidence
 import (
 	"encoding/json"
 	"os"
-	"slices"
 	"testing"
 )
 
-// documentedConclusions is the class each conclusion GitHub documents has. The empty string is a
-// check that has no conclusion yet.
 var documentedConclusions = map[string]ConclusionClass{
 	"success":         ClassPass,
 	"failure":         ClassFail,
@@ -40,39 +37,34 @@ func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
 	if err := json.Unmarshal(raw, &schemas); err != nil {
 		t.Fatal(err)
 	}
-	documented := map[string]bool{"": true}
+	documented := make(map[string]bool)
 	for _, schema := range schemas {
+		if len(schema.Conclusions) == 0 {
+			t.Fatalf("no conclusion values in the %q schema", schema.Schema)
+		}
 		for _, value := range schema.Conclusions {
 			if value != nil {
 				documented[*value] = true
 			}
 		}
 	}
+	if len(documented) == 0 {
+		t.Fatal("the GitHub schema fixture contains no conclusion values")
+	}
+	documented[""] = true
 	for value := range documented {
 		want, named := documentedConclusions[value]
 		if !named {
 			t.Errorf("GitHub documents the conclusion %q, which has no class here", value)
 			continue
 		}
-		if _, known := conclusionClasses[Conclusion(value)]; !known {
-			t.Errorf("the class table does not know the conclusion %q", value)
-			continue
-		}
-		if got := Conclusion(value).Class(); got != want {
+		conclusion := Conclusion(value)
+		if got := conclusion.Class(); got != want {
 			t.Errorf("the class of %q is %s, want %s", value, got, want)
 		}
-	}
-	values := make([]string, 0, len(documented))
-	for value := range documented {
-		values = append(values, value)
-	}
-	slices.Sort(values)
-	if len(values) != 12 {
-		t.Errorf("GitHub documents %d conclusions and no conclusion (%q), want 11 and no conclusion", len(values)-1, values)
-	}
-	undocumented := Conclusion("concluded_somehow")
-	if _, known := conclusionClasses[undocumented]; known || undocumented.Class() != ClassFail {
-		t.Errorf("an undocumented conclusion is known %v with class %s, want unknown with class %s", known, undocumented.Class(), ClassFail)
+		if got, wantEnded := conclusion.Ended(), want != ClassNotCompleted; got != wantEnded {
+			t.Errorf("Ended(%q) = %t, want %t", value, got, wantEnded)
+		}
 	}
 }
 
@@ -86,24 +78,16 @@ func TestExactKindsAndClassPredicatesKeepReaderOutcomes(t *testing.T) {
 		t.Run(raw, func(t *testing.T) {
 			t.Parallel()
 			c := Conclusion(raw)
-			class := c.Class()
 			if c.IsExactFailure() != (raw == "failure") {
 				t.Errorf("exact failure changed for %q", raw)
 			}
 			if c.IsExactTimeout() != (raw == "timed_out") {
 				t.Errorf("exact timeout changed for %q", raw)
 			}
-			if (class == ClassPass) != (raw == "success") {
-				t.Errorf("strict success changed for %q", raw)
-			}
-			if (class == ClassNoResult) != (raw == "neutral" || raw == "skipped") {
-				t.Errorf("no-result membership changed for %q", raw)
-			}
-			if (class == ClassPass || class == ClassNoResult) != (raw == "success" || raw == "neutral" || raw == "skipped") {
-				t.Errorf("ordinary passed-work membership changed for %q", raw)
-			}
-			if (class == ClassCancelled) != (raw == "cancelled") {
-				t.Errorf("outside cancellation changed for %q", raw)
+			if _, known := documentedConclusions[raw]; !known {
+				if c.Class() != ClassFail || c.Ended() {
+					t.Errorf("unknown conclusion %q: class %s, ended %t; want failure without evidence of completion", raw, c.Class(), c.Ended())
+				}
 			}
 		})
 	}

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/testbinary"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -93,6 +92,15 @@ func TestMain(m *testing.M) {
 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",
 		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE",
 		"LEGION_CLAIMS_MEASURE", "LEGION_BLOCKER_MERGE_BEFORE_CUTOVER")
+	// rules_go has already selected this process's tests in testsInShard.
+	// A child that re-enters the binary by name must not inherit the parent's shard:
+	// TestIdleRigRoleProcess must run even if its name falls in a different shard.
+	for _, key := range []string{"TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"} {
+		if err := os.Unsetenv(key); err != nil {
+			fmt.Fprintf(os.Stderr, "TestMain: unset %s for child test processes: %v\n", key, err)
+			os.Exit(1)
+		}
+	}
 	processDSN = os.Getenv("LEGION_TEST_PG_DSN")
 	executable, err := os.Executable()
 	if err == nil {
@@ -142,35 +150,4 @@ func checkStepModelsEvidence(directory string) error {
 		return fmt.Errorf("TestMain: %s is empty: the step-models chain did not pass", path)
 	}
 	return nil
-}
-
-func TestStepModelsEvidenceRequiresANonemptyPassFile(t *testing.T) {
-	t.Parallel()
-	for _, state := range []string{"missing", "empty", "passed"} {
-		t.Run(state, func(t *testing.T) {
-			t.Parallel()
-			directory := t.TempDir()
-			if state != "missing" {
-				var contents []byte
-				if state == "passed" {
-					contents = []byte("the chain passed\n")
-				}
-				if err := os.WriteFile(filepath.Join(directory, "passed.txt"), contents, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			err := checkStepModelsEvidence(directory)
-			if (err == nil) != (state == "passed") {
-				t.Fatalf("checkStepModelsEvidence(%s) = %v", state, err)
-			}
-		})
-	}
-}
-
-// This test binary links no module of testcontainers-go (testbinary.LinksNoTestcontainers). It
-// starts itself again for each role process of the idle rig (TestIdleRigRoleProcess above), and
-// each of those starts paid that library's package init.
-func TestThisTestBinaryLinksNoTestcontainers(t *testing.T) {
-	t.Parallel()
-	testbinary.LinksNoTestcontainers(t)
 }

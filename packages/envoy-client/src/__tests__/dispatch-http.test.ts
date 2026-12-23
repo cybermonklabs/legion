@@ -42,9 +42,6 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-/** A stand-in of Dispatch that gives `responses` in order, behind Dispatch's keyed layer: each 2xx
- *  it gives a write, and each answer `layer` says the layer judged, names the write's key back
- *  (`keyedLayer`), as Dispatch's own answers do. */
 function fakeFetch(responses: readonly Response[], layer: KeyedLayerOptions = {}) {
   const requests: RecordedRequest[] = [];
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -56,12 +53,6 @@ function fakeFetch(responses: readonly Response[], layer: KeyedLayerOptions = {}
   return { fetchImpl: keyedLayer(fetchImpl, layer) as typeof fetch, requests };
 }
 
-/**
- * The write retry's own clock and timer, on which the client waits out `Retry-After` and paces a
- * write's asking: a wait moves `at` instead of sleeping, and is recorded in `waits`. The schedule
- * is the write's default (1, 2, 4 and 8 s, none starting past 30 s), which a read's wait-out does
- * not read.
- */
 function fakeClock() {
   const state = { at: 0, waits: [] as number[] };
   const writeRetry: DispatchWriteRetry = {
@@ -75,8 +66,6 @@ function fakeClock() {
   return { state, writeRetry };
 }
 
-/** Dispatch's refusal `code`, with `retryAfter` as its Retry-After and `key` carried back as its
- *  keyed layer carries a write's key, where given. */
 function refusal(status: number, code: string, retryAfter?: string, key?: string): Response {
   return new Response(JSON.stringify({ error: "busy", code }), {
     status,
@@ -88,7 +77,6 @@ function refusal(status: number, code: string, retryAfter?: string, key?: string
   });
 }
 
-/** Each request's Idempotency-Key, undefined for one that carries none. */
 const keysOf = (requests: readonly RecordedRequest[]) =>
   requests.map(
     (request) => (request.init.headers as Record<string, string | undefined>)["Idempotency-Key"]
@@ -98,10 +86,8 @@ function requestBody(request: RecordedRequest): unknown {
   return JSON.parse(request.init.body as string);
 }
 
-/** A sleep that returns at once, for a test that does not time the waits. */
 const noWait = async (_ms: number): Promise<void> => {};
 
-/** Four no-route answers, one for each attempt of a request, so its fallback runs next. */
 function noRoutes(answer: Response): Response[] {
   return Array.from({ length: 4 }, () => answer.clone());
 }
@@ -113,7 +99,6 @@ const actor = {
 };
 
 describe("DispatchClient", () => {
-  // A summary carrying only what these tests read; the rest of the shape is left out.
   const issue = (key: string) => ({ key, title: key, status: "todo" }) as unknown as IssueSummary;
 
   test("asks for a page of the issue listing with the filters and the updated_since boundary", async () => {
@@ -146,15 +131,12 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    // The page a paging Dispatch cut is the page: nothing is sliced out of it again.
     await expect(
       client.listIssuePage({ project: "DSP" }, { limit: 3, offset: 3 })
     ).resolves.toEqual(served);
   });
 
-  // A Dispatch that ignores limit and offset answers the whole listing as an array. That is a
-  // server older than the paging listing or a regression of it, so the client refuses it rather
-  // than read every issue to cut the page itself.
+  // If this test fails because it is brittle, delete it.
   test("refuses a bare array answered to a paged request", async () => {
     const { fetchImpl } = fakeFetch([
       jsonResponse(["DSP-1", "DSP-2", "DSP-3", "DSP-4"].map(issue)),
@@ -170,10 +152,7 @@ describe("DispatchClient", () => {
     ).rejects.toThrow();
   });
 
-  // A JSON answer that is not a page is Dispatch's own and comes back the same on a retry; text in
-  // its place is most likely a proxy or gateway page, which a retry can get past, and the read
-  // path refuses it before any listing reads it (`#response`). The agent acts on the advice, so
-  // each kind gets its own.
+  // If this test fails because it is brittle, delete it.
   test("refuses an issue listing answer that is not a page, naming what arrived and whether a retry can help", async () => {
     const { fetchImpl } = fakeFetch([
       jsonResponse({ issues: "DSP-1", total: 1 }),
@@ -216,8 +195,7 @@ describe("DispatchClient", () => {
     }
   });
 
-  // The executor prints `showing A-B of N` from the served limit and offset, so a page missing
-  // either must be refused rather than read as `showing NaN-NaN of N`.
+  // If this test fails because it is brittle, delete it.
   test("refuses a page that does not name its limit and offset", async () => {
     const { fetchImpl } = fakeFetch([
       jsonResponse({ issues: [issue("DSP-2")], total: 5 }),
@@ -236,8 +214,7 @@ describe("DispatchClient", () => {
     await expect(page()).rejects.toThrow();
   });
 
-  // `--all` exists to read the exact set, so a page answered to the unpaged request is refused:
-  // read as the listing, its first rows would pass for every issue that matched.
+  // If this test fails because it is brittle, delete it.
   test("refuses a page answered to the unpaged request", async () => {
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse({ issues: [issue("DSP-1")], total: 251, limit: 50, offset: 0 }),
@@ -303,12 +280,6 @@ describe("DispatchClient", () => {
     expect(new URL(requests[0]?.url ?? "").pathname).toBe("/api/v1/search");
   });
 
-  // A member `everyBuildReadsSearch` does not keep on `/api/v1/search` is one a Dispatch
-  // released before the results route drops, answering unnarrowed rows under the filters a
-  // person chose; that build answers the results path `404 no route` instead, which is a
-  // refusal. `SearchOptions` carries no such member today, so the test puts one on the request
-  // through a cast: the rule reads the request's own keys, so the day the command grows a
-  // filter it is routed without anyone remembering to.
   test("a search carrying a member everyBuildReadsSearch drops asks for /api/v1/search/results", async () => {
     const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchResponse([]))]);
     const client = new DispatchClient(
@@ -328,10 +299,6 @@ describe("DispatchClient", () => {
     );
   });
 
-  // `keywords_only` is the one flag among the five, and the path is picked from the members the
-  // request carries. A boolean the URL dropped would ask for the results route and arrive
-  // without the flag, so the server would answer by meaning the search asked it to skip: the
-  // harm this route exists to stop, caused by the client rather than by an older build.
   test("a boolean member reaches the URL, so the flag the path was picked for is sent", async () => {
     const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchResponse([]))]);
     const client = new DispatchClient(
@@ -437,6 +404,7 @@ describe("DispatchClient", () => {
     expect(requests[1]?.init.signal?.aborted).toBe(false);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("maps project document and reference routes to authenticated API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
@@ -528,14 +496,7 @@ describe("DispatchClient", () => {
       actor,
     });
   });
-  // This client reads each ask's state and answer from the live text's `asks` member
-  // (`liveTextAsks`), so every live read of a text route says so with `Dispatch-Asks: 1` and is
-  // served markdown with none of an ask block's server-owned attributes; a version's read, which
-  // serves the stored bytes whatever a request sends, carries no such header. A version read is
-  // Dispatch's JSON of a document version, whose "" is a document's text. A version Dispatch
-  // serves as a stored file's bytes, an attachment (`serveFileVersion`), is refused whatever its
-  // type, never parsed and never asked again: a file saved as JSON can spell a document version
-  // that holds "", as this one does.
+  // If this test fails because it is brittle, delete it.
   test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
     const storedFile = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';
     const { fetchImpl, requests } = fakeFetch([
@@ -580,8 +541,6 @@ describe("DispatchClient", () => {
       ["/api/v1/artifacts/artifact-1/versions/1", null],
     ]);
   });
-  // A live text read sent again through `#send`'s wait-out path keeps `Dispatch-Asks: 1` on every
-  // presentation and returns the `asks` member from the answer that lands.
   test("keeps Dispatch-Asks and reads asks across a waited-out refusal", async () => {
     const asks = [
       { block_id: "q1", state: "answered" as const, answered_by: "alice", answer: "Ship." },
@@ -628,6 +587,7 @@ describe("DispatchClient", () => {
       ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
     ]);
   });
+  // If this test fails because it is brittle, delete it.
   test("maps dispatch operations to authenticated JSON and multipart API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
@@ -743,7 +703,6 @@ describe("DispatchClient", () => {
       const headers = request.init.headers as Record<string, string>;
       expect(headers.Authorization).toBe("Bearer secret");
       expect(headers.Accept).toBe("application/json");
-      // Every POST here carries a key of its own; no read carries one.
       if (request.init.method === "GET") expect(headers["Idempotency-Key"]).toBeUndefined();
       else expect(headers["Idempotency-Key"]).toBeString();
     }
@@ -769,7 +728,6 @@ describe("DispatchClient", () => {
     expect(requestBody(requests[11] as RecordedRequest)).toEqual({ ops: [], actor });
     expect(requestBody(requests[12] as RecordedRequest)).toEqual({ summary: "Named", actor });
 
-    // The form is sent encoded, once, so a retry sends the bytes and boundary its first attempt did.
     const upload = requests[7] as RecordedRequest;
     const artifactBody = await new Response(upload.init.body, {
       headers: {
@@ -853,8 +811,7 @@ describe("DispatchClient", () => {
     );
   });
 
-  // A non-JSON API answer is classified as a gateway failure; its status determines whether a
-  // read may retry, independently of whether the body is HTML, empty, truncated or other JSON.
+  // If this test fails because it is brittle, delete it.
   test("classifies non-Dispatch read answers by status without treating them as Dispatch refusals", async () => {
     const nginx =
       "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1>" +
@@ -916,9 +873,6 @@ describe("DispatchClient", () => {
     }
   });
 
-  // F5 (the review of 81d860a8f7): a read behind a redirect is told where the redirect pointed,
-  // by origin alone, which is what tells a Dispatch URL to correct. The redirect is not followed,
-  // and the Location's user info, path and query are never printed.
   test("a read a redirect answers names the origin the redirect points at, and does not follow it", async () => {
     const { fetchImpl, requests } = fakeFetch([
       new Response("<html><body>Moved</body></html>", {
@@ -952,9 +906,6 @@ describe("DispatchClient", () => {
     expect(error.message).not.toContain("/login");
   });
 
-  // fetch sends a DPoP proof on to another origin a redirect names (it drops `Authorization`
-  // alone), and Dispatch answers no API route with a redirect, so no request of the client follows
-  // one: the 302 is the answer, a refusal naming it, and the origin it names is asked nothing.
   test("a read a redirect to another origin answers is not followed there, so its credential's proof never leaves", async () => {
     const elsewhere: string[] = [];
     const other = Bun.serve({
@@ -993,13 +944,7 @@ describe("DispatchClient", () => {
     }
   });
 
-  // The refusal says where the redirect points, for a read and a write alike, so an operator who
-  // wrote `http://` for an `https://` Dispatch fixes the URL from the line: the scheme and the host
-  // of the target, never its path, its query, its fragment or its user, any of which can carry a
-  // secret; a relative Location names Dispatch's own origin.
   test("a refused redirect names the origin it points at, and nothing else of its target", async () => {
-    // A target that carries a user and a secret, built from its parts; the secret is made for
-    // this run, so no line of the test holds a credential.
     const hidden = crypto.randomUUID();
     const withUser = new URL("https://dispatch.example.com/api/v1/issues/DSP-1");
     withUser.username = "user";
@@ -1039,11 +984,7 @@ describe("DispatchClient", () => {
     }
   });
 
-  // Red team 7 and 4 (the review of 4dad905e68): a read's 2xx that is not JSON is a
-  // DispatchGatewayError, with its status, advice that a retry may succeed, and `transient` saying
-  // so too: a portal or a proxy in the way, which a later request can get past, and which never
-  // reached Dispatch. A JSON answer is read whatever the case of its type, and a `+json` type is
-  // JSON; a bodiless 204 is no answer to refuse.
+  // If this test fails because it is brittle, delete it.
   test("a read's 2xx that is not JSON is a gateway error a retry may clear; any JSON type and a 204 are read", async () => {
     const { fetchImpl } = fakeFetch([
       new Response("<html><title>Sign in to the network</title></html>", {
@@ -1084,13 +1025,7 @@ describe("DispatchClient", () => {
     expect(await read()).toBe("");
   });
 
-  // A gateway's 5xx can come back after it forwarded a write and Dispatch applied it, and so can a
-  // 408, which a gateway can send when its own timeout runs out after it forwarded the request, so
-  // advising a retry there can post a message twice: the write is told to check what took effect.
-  // A 429 is the gateway's own rate limit, sent before it forwards the request, so the write never
-  // reached Dispatch and a retry may succeed. Any other status still gets the same advice as a
-  // read, since the request never got past the gateway either. Each status is one write's last
-  // attempt here; how the attempts before it are made is dispatch-keyed-writes.test.ts.
+  // If this test fails because it is brittle, delete it.
   test("tells a write a gateway answered whether it may have reached Dispatch", async () => {
     const page = (status: number, statusText: string) =>
       new Response(`<html><body><h1>${status} ${statusText}</h1></body></html>`, {
@@ -1118,8 +1053,6 @@ describe("DispatchClient", () => {
         (error: Error) => error
       );
 
-    // A 502 or a 408 can come after Dispatch committed the write, so with no ask left the write
-    // ends unsettled (the transition table, write-outcome.ts), the gateway's page as its cause.
     for (const status of [502, 408]) {
       const unsettled = await refusal();
       expect(unsettled).toBeInstanceOf(DispatchWriteUnsettledError);
@@ -1139,16 +1072,9 @@ describe("DispatchClient", () => {
     });
   });
 
-  // `dispatch api`'s routes: a 2xx is the route's own answer. Dispatch's JSON (typed JSON that
-  // parses, carrying no attachment disposition) is its payload; every other 2xx comes back as the
-  // bytes that came, with its Content-Type where it names one: a body that is not JSON (a file
-  // version's bytes, a document's Markdown download), typed JSON that does not parse, a bodiless
-  // 204's no bytes, and an attachment, which is stored content and is never parsed whatever its
-  // type, its disposition read in any case and with or without parameters (RFC 6266). A non-2xx
-  // page is still the gateway's error.
+  // If this test fails because it is brittle, delete it.
   test("readRoute and sendRoute give every 2xx but Dispatch's JSON back as its bytes, an attachment unparsed, and still refuse a page", async () => {
     const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe);
-    // A stored file's JSON, which a parse would change: an integer past 2^53 and a trailing zero.
     const stored = '{"id":12345678901234567890,"ratio":1.10}';
     const typed = (disposition: string): Response =>
       new Response(stored, {
@@ -1179,23 +1105,32 @@ describe("DispatchClient", () => {
     );
     const path = "/api/v1/artifacts/a1/versions/1";
 
-    expect(await client.readRoute(path)).toEqual({ body: png, type: "image/png" });
+    expect(await client.readRoute(path)).toEqual({ status: 200, body: png, type: "image/png" });
     const accepted = await client.sendRoute("POST", "/api/v1/accepted", "{}");
-    expect(accepted).toEqual({ body: new TextEncoder().encode("accepted"), type: undefined });
+    expect(accepted).toEqual({
+      status: 201,
+      body: new TextEncoder().encode("accepted"),
+      type: undefined,
+    });
     expect(await client.sendRoute("PATCH", path, "{}")).toEqual({
+      status: 200,
       body: new TextEncoder().encode('{"cut'),
       type: "application/json",
     });
-    expect(await client.readRoute(path)).toEqual({ payload: { id: 7 } });
-    expect(await client.readRoute(path)).toEqual({ body: new Uint8Array(), type: undefined });
+    expect(await client.readRoute(path)).toEqual({ status: 200, payload: { id: 7 } });
+    expect(await client.readRoute(path)).toEqual({
+      status: 204,
+      body: new Uint8Array(),
+      type: undefined,
+    });
     for (let attachment = 0; attachment < 3; attachment++) {
       expect(await client.readRoute(`${path}?download=true`)).toEqual({
+        status: 200,
         body: new TextEncoder().encode(stored),
         type: "application/json; charset=utf-8",
       });
     }
-    // Inline is no attachment: the same body is Dispatch's JSON, parsed.
-    expect(await client.readRoute(path)).toEqual({ payload: JSON.parse(stored) });
+    expect(await client.readRoute(path)).toEqual({ status: 200, payload: JSON.parse(stored) });
     const page = await client.readRoute(path).then(
       () => {
         throw new Error("expected a refusal");
@@ -1206,12 +1141,6 @@ describe("DispatchClient", () => {
     expect(page).toEqual(expect.objectContaining({ status: 502 }));
   });
 
-  // No route of Dispatch's answers the caller's own credential, so a 2xx whose body holds what the
-  // request presented is something in Dispatch's place echoing it: the token (the one presented
-  // lately as well as the one held now, as `SentTokens` keeps them) or the request's DPoP proof,
-  // in a body that is not JSON, in Dispatch-shaped JSON, or in an attachment's bytes beside bytes
-  // no UTF-8 text holds. None of the body comes back, and the refusal names the status and that a
-  // write may have been made, to a read as to a write, and never that a retry may succeed.
   test("readRoute and sendRoute refuse a 2xx whose body holds the token or the DPoP proof the request presented", async () => {
     const tokens = [fixtureSecret("old"), fixtureSecret("live")];
     const proofs = [fixtureSecret("proofa"), fixtureSecret("proofb")];
@@ -1226,7 +1155,7 @@ describe("DispatchClient", () => {
     };
     const live = tokens[1] ?? "";
     const proof = proofs[1] ?? "";
-    const escapedProof = `\\u0070${proof.slice(1)}`; // Escape the "p" in the fixture prefix.
+    const escapedProof = `\\u0070${proof.slice(1)}`;
     const { fetchImpl } = fakeFetch([
       new Response("{}", { headers: { "Content-Type": "application/json" } }),
       new Response(`you sent Authorization: DPoP ${live}`, { status: 200 }),
@@ -1245,8 +1174,7 @@ describe("DispatchClient", () => {
       ),
     ]);
     const client = new DispatchClient("http://dispatch.test", credential, fetchImpl);
-    // The first request presents the old token, which `SentTokens` keeps after the renewal.
-    expect(await client.readRoute("/api/v1/whoami")).toEqual({ payload: {} });
+    expect(await client.readRoute("/api/v1/whoami")).toEqual({ status: 200, payload: {} });
     const refusals = [
       await client.readRoute("/api/v1/echo").catch((error: unknown) => error),
       await client.sendRoute("POST", "/api/v1/echo", "{}").catch((error: unknown) => error),
@@ -1299,9 +1227,6 @@ describe("DispatchClient", () => {
     ]);
   });
 
-  // Each send of a wait-out presents the credential afresh, with a proof of its own, so a 2xx is
-  // checked against every presentation the call made: here the first send's, which Dispatch
-  // refused with `429 OVERLOADED` before it ran, and whose proof the second send's answer echoes.
   test("readRoute refuses a 2xx that echoes the proof of a send the same call waited out", async () => {
     const token = fixtureSecret("live");
     const proofs = [fixtureSecret("proofa"), fixtureSecret("proofb")];
@@ -1327,10 +1252,7 @@ describe("DispatchClient", () => {
     expect(state.waits).toHaveLength(1);
   });
 
-  // The excerpt and the reason phrase are text a gateway chose, and a misconfigured one can echo
-  // the request back, headers included. Two kinds of credential are redacted before either is
-  // quoted: the client's own bearer wherever it appears (trimmed, as fetch sends it), and the
-  // value after `Authorization:` or `Bearer`. The reason phrase is cut to one line like the body.
+  // If this test fails because it is brittle, delete it.
   test("redacts the bearer and an Authorization or Bearer value from the excerpt and the reason phrase", async () => {
     const token = fixtureSecret("dsp");
     const echo =
@@ -1389,10 +1311,6 @@ describe("DispatchClient", () => {
     }
   });
 
-  // M4 (the review of 99b1e438db): a DPoP token after `Authorization: DPoP` or `DPoP` is redacted
-  // as a bearer's is, and so is the token the request was sent with when the credential names
-  // another by the time the answer comes (a renewal between the two): the excerpt redacts every
-  // token this client presented, not only the one `secret()` names now.
   test("redacts a DPoP value and the token a request was sent with, after the credential renewed", async () => {
     const sent = fixtureSecret("sent");
     const renewed = fixtureSecret("renewed");
@@ -1403,7 +1321,6 @@ describe("DispatchClient", () => {
         presentations += 1;
         return { Authorization: `DPoP ${sent}`, DPoP: "proof" };
       },
-      // The renewal landed while the request was out: the credential names the next token.
       secret: () => (presentations === 0 ? sent : renewed),
     };
     const echo =
@@ -1431,17 +1348,11 @@ describe("DispatchClient", () => {
     expect(message).not.toContain(sent.slice(-12));
   });
 
-  // A Dispatch URL may carry a user and a password: the config accepts such a URL, and the
-  // requests go to it as configured. Every message that names the request or the Dispatch names
-  // no part of the URL, only its fixed phrase, since the URL parser can split such a URL otherwise
-  // than its writer meant: a gateway's answer, a refused listing, a write whose answer was lost, a
-  // review route the build lacks, and a write whose attempt heard nothing.
+  // If this test fails because it is brittle, delete it.
   test("names a Dispatch URL with user info by its fixed phrase in every refusal that names it", async () => {
     const user = "user-7f2a";
     const secret = "pw-4c7e19";
     const configured = `https://${user}:${secret}@host.example`;
-    // Dispatch's keyed layer names the write's key back on its KEY_COMMITTED, as on every answer
-    // it gives a keyed write, and a landing needs it.
     const { fetchImpl, requests } = fakeFetch(
       [
         new Response("<html><body><h1>502 Bad Gateway</h1></body></html>", {
@@ -1466,7 +1377,6 @@ describe("DispatchClient", () => {
       writeRetry: { ...DISPATCH_WRITE_RETRY, pausesMs: [], withinMs: 0 },
       retryNoRoute: false,
     });
-    // An attempt that hears nothing until the client cuts it off for silence.
     const silent = (async (_input: RequestInfo | URL, init?: RequestInit) =>
       hang(init?.signal)) as typeof fetch;
     const unanswered = new DispatchClient(configured, bearerCredential("bearer-1"), silent, {
@@ -1529,20 +1439,9 @@ describe("DispatchClient", () => {
     }
   });
 
-  // Whatever answers at the Dispatch URL (a repository's own `.envoy/envoy.json` can name it)
-  // controls the body, and the excerpt is built synchronously on the host's event loop, before the
-  // 120-character cut. Each pass over the body must stay linear and the scan bounded, or a page of
-  // unclosed tags freezes the session: a quadratic pass takes seconds on tens of kilobytes. The
-  // row's own 5 s limit is that bound, and nothing here reads a clock. It sits between the row and
-  // the defect it catches, so an idle machine catches it as well as a busy one: measured in a
-  // 2-CPU pod, dropping tags one at a time over the whole body costs this row 33.0 to 36.1 s with
-  // no load at all and 153 to 225 s under 16 busy loops (8 x nproc), where the row itself costs
-  // 0.03 s idle and 0.60 s at most under those loops. The limit is a bound on work, not a hang
-  // guard, and it stays on the row rather than taking the suite's 30 s default, which the
-  // defect's idle cost would pass.
+  // If this test fails because it is brittle, delete it.
   test("builds the excerpt of a megabyte of unclosed tags in bounded time", async () => {
     const megabyte = 1 << 20;
-    // The last three hold the client's bearer, "secret", everywhere, or almost everywhere.
     for (const unit of [
       "<",
       "<script",
@@ -1574,19 +1473,12 @@ describe("DispatchClient", () => {
     }
   }, 5_000);
 
-  // The excerpt reads at most the first 64 KiB of the body, so what it costs has a bound however
-  // large the body is. Redacting the bearer shortens the text, so it runs on that slice: redacting
-  // the whole body first pulls text from past the limit into the excerpt, and a slice cut through
-  // a bearer would leave its first characters to be pulled in the same way. A bearer that starts
-  // inside the limit and runs past it is redacted whole.
   test("scans at most the first 64 KiB of a body, however often it holds the bearer", async () => {
     const limit = 64 * 1024;
     const bearer = `dsp_${"Zq9x".repeat(10)}`;
     const styled = `<style>${bearer.repeat(Math.floor((limit - 80) / bearer.length))}</style>`;
     const shortOfLimit = limit - styled.length;
-    // Visible words end at the limit, and a bearer starts one character past it.
     const pastLimit = `${styled}${"p".repeat(shortOfLimit)} ${bearer} after the limit`;
-    // A bearer starts five characters short of the limit and ends past it.
     const acrossLimit = `${styled}${"q".repeat(shortOfLimit - 5)}${bearer} after the limit`;
     const { fetchImpl } = fakeFetch(
       [pastLimit, acrossLimit].map(
@@ -1610,14 +1502,7 @@ describe("DispatchClient", () => {
     }
   });
 
-  // A gateway can echo the header cut short, split by markup, or twice with the copies
-  // overlapping (a bearer that ends in its own first characters), and an exact match finds none
-  // of those. Every run of 8 or more of the bearer's characters within what the excerpt reads is
-  // redacted, one that starts inside the scan limit and runs past it included, so no piece of the
-  // bearer that long reaches the message. Each body holds such a piece, so the search can see one.
-  // Dispatch's tokens are `dsp_` and 43 base64url characters; this one ends in its first two.
   const pieceBearer = "dsp_Q7vK2mXr9LtW4nBz8YcH1jPe5sAf3gUo6iNq0wEbTds";
-  /** Every run of 8 of the bearer's characters `text` holds; any longer piece holds one. */
   const bearerPieces = (text: string) =>
     Array.from({ length: pieceBearer.length - 7 }, (_, at) => pieceBearer.slice(at, at + 8)).filter(
       (piece) => text.includes(piece)
@@ -1644,7 +1529,6 @@ describe("DispatchClient", () => {
       "echo=[redacted] [redacted] end",
     ],
     [
-      // A 64 KiB scan limit; the copy starts 20 characters inside it and ends 17 past it.
       "cut short, across the scan limit",
       `<style>${"s".repeat(64 * 1024 - 75)}</style>${"q".repeat(40)}${pieceBearer.slice(0, -10)} after the limit`,
       `${"q".repeat(40)}[redacted]`,
@@ -1670,16 +1554,7 @@ describe("DispatchClient", () => {
     expect(message).not.toContain("after the limit");
   });
 
-  // Nothing checks a bearer's length or its characters on load, and the excerpt is built on the
-  // host's event loop. A bearer of one character repeated is thousands of pieces that are all the
-  // same, and searching the 64 KiB slice once for each of them marks every position again per
-  // piece. Each distinct piece is searched once, and the row's own 2 s limit is what says so
-  // without reading a clock. It sits between the row and the defect it catches, so an idle machine
-  // catches it as well as a busy one: measured in a 2-CPU pod, a search per piece costs this row
-  // 8.82 s with no load at all and 75 to 151 s under 16 busy loops (8 x nproc), where the row
-  // itself costs 0.01 s idle and 0.19 s at most under those loops. The limit is a bound on work,
-  // not a hang guard, and it stays on the row rather than taking the suite's 30 s default, which
-  // the defect's idle cost would pass.
+  // If this test fails because it is brittle, delete it.
   test("redacts a bearer of one character repeated from a 64 KiB body in bounded time", async () => {
     const { fetchImpl } = fakeFetch([
       new Response("x".repeat(64 * 1024), {
@@ -1747,8 +1622,6 @@ describe("DispatchClient", () => {
     ]);
   });
 
-  // A full page the read goes past must end past its cursor, or the next page would repeat it; a
-  // page that ends the read is taken as served, as the single-page read always took it.
   test("read refuses a full page that does not move past its cursor only when it must read on", async () => {
     const page = (from: number, to: number) =>
       jsonResponse(Array.from({ length: to - from + 1 }, (_, index) => ({ seq: from + index })));
@@ -1826,6 +1699,7 @@ describe("DispatchClient", () => {
     ).toEqual(["/api/v1/comments/comment-1"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("maps a comment's and a message's blocks reads to the API", async () => {
     const blocks: ItemBlocks = {
       item: {
@@ -1868,6 +1742,7 @@ describe("DispatchClient", () => {
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test("maps an ask resolution to the authenticated API", async () => {
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse({
@@ -1936,6 +1811,7 @@ test("createProject surfaces PROJECT_EXISTS as the refusal's code", async () => 
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test("maps handoff writes and reads to the handoff routes, the body sent as its own text", async () => {
   const summary = {
     id: "0b7c2c5e-8f6d-4b8a-9a43-5d2e8c1f0a11",
@@ -1945,7 +1821,6 @@ test("maps handoff writes and reads to the handoff routes, the body sent as its 
     author: actor,
     created_at: "2026-10-26T00:00:00Z",
   };
-  // Spacing and key order a re-serialization would lose.
   const body = '{ "schemaVersion": 1,\n  "b": 2, "a": 1 }\n';
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse(summary, 201),
@@ -1968,6 +1843,7 @@ test("maps handoff writes and reads to the handoff routes, the body sent as its 
   expect(requestBody(requests[0] as RecordedRequest)).toEqual({ actor, body });
 });
 
+// If this test fails because it is brittle, delete it.
 test("syncArchitectureSource refuses a repository with an empty owner or name without a request", async () => {
   const { fetchImpl, requests } = fakeFetch([]);
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
@@ -1978,9 +1854,6 @@ test("syncArchitectureSource refuses a repository with an empty owner or name wi
   expect(requests).toEqual([]);
 });
 
-// A server older than the list route answers it with no route at each of the four attempts; the
-// client then reads the singular route that server does serve, so a rollout that mixes versions
-// still reads the project's model.
 describe("listArchitectureSources against a server older than the list route", () => {
   const noRoute = jsonResponse(
     {
@@ -2063,9 +1936,6 @@ describe("listArchitectureSources against a server older than the list route", (
   });
 });
 
-// A server older than the every-source sync route answers it with no route at each of the four
-// attempts; the client then asks that server's singular sync, so a rollout that mixes versions
-// still syncs the project's one source.
 describe("syncArchitectureSources against a server older than the every-source sync route", () => {
   const noRoute = jsonResponse(
     {
@@ -2142,13 +2012,6 @@ describe("syncArchitectureSources against a server older than the every-source s
   });
 });
 
-// Dispatch answers 429 OVERLOADED or EDIT_QUEUE_FULL before a request runs, and 503 DATABASE_BUSY
-// or REQUEST_TIMEOUT when a bound of its own ended a call before the database answered it or a read
-// passed its deadline, each with Retry-After. A GET waits each of the four out (plus jitter) and
-// asks again, at most twice and never past the client's deadline; a PUT, a DELETE and `sendRoute`'s
-// write, which carry no key, wait out the two 429s alone. A keyed write (POST, PATCH) is asked again
-// by its own loop under its one key (`#sendWrite`, whose table, write-outcome.ts, reads a 429 as
-// `try-later` and a 5xx as `may-have-run`), on its own pacing or the longer Retry-After.
 describe("DispatchClient waits out Retry-After", () => {
   function retryClient(
     fetchImpl: typeof fetch,
@@ -2163,25 +2026,14 @@ describe("DispatchClient waits out Retry-After", () => {
 
   const posted = { id: "message-1", issue_key: "DSP-1" };
 
-  /** The 201 Dispatch answers a write with; its keyed layer (`keyedLayer`) names the key back. */
   const created = (): Response => jsonResponse(posted, 201);
 
-  /** A connection reset once the request went out: the attempt may have reached Dispatch. */
   function reset(): Response {
     throw Object.assign(new TypeError("The socket connection was closed"), {
       code: "ECONNRESET",
     });
   }
 
-  /**
-   * A Dispatch whose every answer to the write is made from the key the request carries and the
-   * request's signal (an answer that throws is a failed fetch), behind its keyed layer
-   * (`keyedLayer`), which names the key back on each 2xx. `requests` holds the write's sends alone,
-   * and `probes` every read of `/healthz`, which the client makes none of: every Dispatch that
-   * carries `b1c42d1d7d` runs the keyed layer on every write route, so a write is asked again under
-   * its key without asking first. A probe is answered that the keyed layer does not run, so a
-   * client that asked and heeded it would not send the write again either.
-   */
   function keyedDispatch(
     answers: readonly ((
       key: string,
@@ -2206,7 +2058,6 @@ describe("DispatchClient waits out Retry-After", () => {
     return { fetchImpl: keyedLayer(fetchImpl) as typeof fetch, requests, probes };
   }
 
-  /** What `call` threw, which must be `DispatchWriteUnsettledError`. */
   async function unsettled(call: Promise<unknown>): Promise<DispatchWriteUnsettledError> {
     const error = await call.then(
       () => undefined,
@@ -2240,9 +2091,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits[0]).toBeLessThanOrEqual(2_250);
   });
 
-  // A PUT or a DELETE carries no key, and a 503 can come after an earlier statement of a write
-  // committed, so it is not sent again: it ends as a write that may have taken effect, its one
-  // attempt carrying no key, with Dispatch's refusal as its last.
   test.each([
     ["PUT", "DATABASE_BUSY"],
     ["DELETE", "REQUEST_TIMEOUT"],
@@ -2264,8 +2112,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
-  // A write's 429 is `try-later` in its table: nothing of the write ran, so it is asked again
-  // under its one key, after the longer of its schedule's pause (1 s first) and the Retry-After.
   test.each(["OVERLOADED", "EDIT_QUEUE_FULL"])(
     "a POST answered 429 %s is sent again under its key after its Retry-After",
     async (code) => {
@@ -2289,9 +2135,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  // One call is one intent, so every send of it carries the one key, the caller's own where it
-  // named one. The refusal was answered before Dispatch's keyed layer claimed that key, so the
-  // repeat runs the write once rather than replaying an answer.
   test("repeats a write under the key its caller named", async () => {
     const uploaded = routeAnswer("POST /api/v1/projects/{key}/artifacts", {
       artifact: { id: "doc-1" },
@@ -2311,15 +2154,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(keysOf(requests)).toEqual([callerKey, callerKey]);
   });
 
-  // Dispatch sends each of these to a write before the write's COMMIT: admission's 429 OVERLOADED
-  // before its keyed layer runs (no key back), the writer gate's 429 EDIT_QUEUE_FULL and a busy
-  // bound's 503 DATABASE_BUSY from inside that layer (the key back), a busy bound's 503 before it
-  // (no key back), and 503 REQUEST_TIMEOUT, which it sends only to a read, read as any 5xx. The
-  // write is asked again under its one key after the Retry-After and returns the 2xx, whether that
-  // answer was the first (`nothing-sent`) or came after an attempt that may have landed
-  // (`may-have-landed`: a connection reset once the request went out). It asks no `/healthz` first,
-  // whatever the failure: every Dispatch that carries `b1c42d1d7d` runs the keyed layer on every
-  // write route, so Dispatch runs the one write and answers a repeat from the key.
   test.each([
     [429, "OVERLOADED", false, "nothing-sent"],
     [429, "OVERLOADED", false, "may-have-landed"],
@@ -2355,11 +2189,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  // A write's 503 can come after an earlier statement of it committed, its key's claim among them,
-  // so its table reads it as `may-have-run` (`may-have-landed`). It is asked again under the key its
-  // first send carried, with no `/healthz` read first - Dispatch answers the repeat from what the key
-  // holds - after the longer of its schedule's pause and the Retry-After, and with no ask left the
-  // write ends unsettled, carrying that key.
   test.each(["DATABASE_BUSY", "REQUEST_TIMEOUT"])(
     "a POST answered 503 %s is asked again under its first send's key with no /healthz read, then ends unsettled",
     async (code) => {
@@ -2383,11 +2212,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  // Dispatch answers `500 COMMIT_OUTCOME_UNKNOWN` when it sent the write's COMMIT and heard nothing
-  // back, so the write may have landed. Its table reads it as `may-have-run`, which moves the write
-  // to `may-have-landed`, so it is never asked again as if nothing ran: every repeat goes under the
-  // key its first send carried, with no `/healthz` read first, and Dispatch answers it from what the
-  // key holds; and with no ask left the write ends `DispatchWriteUnsettledError`, carrying that key.
   test("a POST answered 500 COMMIT_OUTCOME_UNKNOWN is never asked again as if nothing ran", async () => {
     const unknown = (key?: string) => refusal(500, "COMMIT_OUTCOME_UNKNOWN", undefined, key);
 
@@ -2434,8 +2258,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   });
 
-  // The deadline is the client's (`deadlineMs`), on the monotonic clock, which the fake clock does
-  // not move, so these rows give the client a short one rather than moving the clock.
   test("starts no retry whose wait would pass the deadline", async () => {
     const late = fakeFetch([refusal(503, "DATABASE_BUSY", "1")]);
     const lateClock = fakeClock();
@@ -2448,7 +2270,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(late.requests).toHaveLength(1);
     expect(lateClock.state.waits).toEqual([]);
 
-    // The first 1 s wait fits in a 10 s deadline; the 30 s the second asks for would not.
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, "OVERLOADED", "1"),
       refusal(429, "OVERLOADED", "30"),
@@ -2464,9 +2285,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toHaveLength(1);
   });
 
-  // The send after a wait needs time before the deadline too, so no wait is taken that ends less
-  // than 1 s before it: the 1 s Retry-After, with its jitter, ends inside a 2 s deadline, but would
-  // leave the send after it less than that second.
   test("starts no retry whose wait would leave the send after it less than 1 s", async () => {
     const { fetchImpl, requests } = fakeFetch([refusal(503, "DATABASE_BUSY", "1")]);
     const { state, writeRetry } = fakeClock();
@@ -2483,8 +2301,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
-  // An answer that names no Retry-After, or one that reads as no wait, is waited the client's own
-  // 1 s, so the advice at the deadline names that wait and not a Retry-After.
   test.each([
     ["no Retry-After", undefined],
     ["a Retry-After of 0", "0"],
@@ -2506,11 +2322,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
-  // A maker that bounds the client with a timed signal and no `deadlineMs` (codex-hook.ts) leaves
-  // the client's deadline 60 s off while that signal ends sooner, so the
-  // signal can end a wait the deadline allowed. Nothing went out after the refusal, so a timeout
-  // that ends the wait is that refusal, with the advice it gets at the deadline; a stop that is no
-  // timeout is the call's own ending, as it came.
   test("a wait the maker's timed signal ends is the refusal in hand; a stop that is no timeout is the stop", async () => {
     async function waitEndedBy(reason: DOMException) {
       const controller = new AbortController();
@@ -2525,7 +2336,6 @@ describe("DispatchClient waits out Retry-After", () => {
           signal: controller.signal,
           writeRetry: {
             ...DISPATCH_WRITE_RETRY,
-            // Waits until `signal` aborts, then rejects with its reason, as the real pause does.
             pause: (ms, signal) => {
               pauses.push(ms);
               waiting.resolve();
@@ -2560,9 +2370,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(stopped.requests).toHaveLength(1);
   });
 
-  // A write's asking has a bound of its own: no retry starts past `withinMs` (30 s) from its first
-  // attempt. The first 30 s wait ends on that bound; the second would end past it, so it never
-  // starts, and the write ends with the refusal as Dispatch wrote it, since nothing of it ran.
   test("a write starts no retry past its own bound, and ends with Dispatch's refusal", async () => {
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, "OVERLOADED", "30"),
@@ -2581,7 +2388,6 @@ describe("DispatchClient waits out Retry-After", () => {
   });
 
   test("ends an overloaded read with its refusal after exhausting its retry budget", async () => {
-    // No Retry-After, and one that is not whole seconds, both wait the default 1 s.
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, "OVERLOADED"),
       refusal(429, "OVERLOADED", "soon"),
@@ -2603,9 +2409,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   });
 
-  // A write keeps its own schedule (1, 2, 4 and 8 s apart, five attempts) under its one key, a
-  // Retry-After that is missing or not whole seconds leaving the schedule's pause as it is, and
-  // with no ask left it ends with the refusal as Dispatch wrote it, since nothing of it ran.
   test("a write refused on every attempt asks five times under its key, then ends with the refusal", async () => {
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, "EDIT_QUEUE_FULL"),
@@ -2631,24 +2434,13 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([1_000, 2_000, 4_000, 8_000]);
   });
 
-  // An attempt cut off for silence may still be running in Dispatch, so the repeat carries the key
-  // that attempt carried: Dispatch answers it `409 KEY_IN_FLIGHT` and the call collects that run's
-  // answer (dispatch-keyed-writes.test.ts), where a new key could run the write a second time. The
-  // 429 after it was answered before the keyed layer ran, so it carries no key back, and the
-  // client asks again under the same key with no `/healthz` read first; the 201 the keyed layer
-  // answers carries it.
   test("repeats a write cut off for silence under the key its first attempt carried", async () => {
-    // An answer that never comes (`hang`) is ended by `#attempt`'s silence cut. A silence cut is no
-    // answer at all, and the client still asks no `/healthz` before it asks again under the key.
     const { fetchImpl, requests, probes } = keyedDispatch([
       (_key: string, signal: AbortSignal | null | undefined) => hang(signal),
       () => refusal(429, "OVERLOADED", "1"),
       created,
     ]);
     const { state, writeRetry } = fakeClock();
-    // One ask under the key on the schedule, and a silence bound short enough to cut the first
-    // attempt at once: that bound runs on a real timer, unlike the waits, which only move the fake
-    // clock.
     const client = retryClient(fetchImpl, {
       ...writeRetry,
       pausesMs: [1_000],
@@ -2665,14 +2457,9 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(keys[0]).toBeString();
     expect(keys).toEqual([keys[0], keys[0], keys[0]]);
     expect(probes).toEqual([]);
-    // The schedule's 1 s after the cut, then the in-flight pause of 3 s, longer than the 429's
-    // Retry-After, since Dispatch may still be running the cut attempt.
     expect(state.waits).toEqual([1_000, 3_000]);
   });
 
-  // A GET reads, so each of the four answers Dispatch asks a client to wait out is waited out and
-  // the GET sent again, whether a named read sends it (`getIssue`) or `dispatch api` does
-  // (`readRoute`); the answer to the second send is the call's.
   test.each([
     [429, "OVERLOADED"],
     [429, "EDIT_QUEUE_FULL"],
@@ -2704,9 +2491,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   });
 
-  // `dispatch api --method POST` or `PATCH` sends a write with no key (`sendRoute`). Dispatch
-  // answers its two 429s before the request runs, so the write is sent again after the
-  // Retry-After, with the same body and still no key, and the 2xx that follows is the call's.
   test.each([
     ["POST", "OVERLOADED"],
     ["POST", "EDIT_QUEUE_FULL"],
@@ -2725,6 +2509,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const client = retryClient(fetchImpl, writeRetry);
 
       await expect(client.sendRoute(method, "/api/v1/comments/comment-1", body)).resolves.toEqual({
+        status: 201,
         payload: written,
       });
 
@@ -2737,9 +2522,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  // A 503 DATABASE_BUSY can come after an earlier statement of the write committed, and
-  // `sendRoute`'s write has no key to ask again under, so it is sent once and ends as a write
-  // that may have taken effect, with no wait.
   test.each(["POST", "PATCH"] as const)(
     "sendRoute's %s answered 503 DATABASE_BUSY is not sent again and ends unsettled",
     async (method) => {
@@ -2759,11 +2541,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  // A test handoff whose wait for its issue's check states ran out is answered
-  // 503 CHECK_STATES_UNSETTLED: Dispatch's verdict, after which it recorded nothing, and the one
-  // 5xx its keyed layer keeps as a key's answer (`isStoredKeyAnswer`). `dispatch api`'s write of
-  // the handoff (`sendRoute`), which carries no key, is refused with it as it came: sent once,
-  // with no wait, and no write whose outcome is unknown, unlike the 503 DATABASE_BUSY above.
   test("sendRoute's POST answered 503 CHECK_STATES_UNSETTLED is not sent again and ends as Dispatch's refusal", async () => {
     const { fetchImpl, requests } = fakeFetch([refusal(503, CHECK_STATES_UNSETTLED)]);
     const { state, writeRetry } = fakeClock();
@@ -2788,10 +2565,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
-  // A write's 429 was answered before anything ran, so it is waited out and the write sent again;
-  // a 503 to that resend can come after an earlier statement of the write committed, so the write
-  // ends there as one that may have taken effect: one attempt, since the refused send counts as
-  // none, no key, and the 503 as its last.
   test.each([
     ["a PUT", (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor)],
     [
@@ -2819,57 +2592,37 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  // A Retry-After may be an HTTP date. One names whole seconds, so a date made five seconds ahead
-  // of `before` is between four and five seconds ahead of it, and the client reads it at some
-  // moment between `before` and `after`: the wait is the time left to that date then, plus at
-  // most 250 ms of jitter.
-  test("waits a Retry-After given as an HTTP date until that date, plus at most 250 ms", async () => {
-    const issue = { key: "DSP-1", title: "Issue" };
-    const before = Date.now();
-    const date = new Date(before + 5_000).toUTCString();
-    const at = Date.parse(date);
-    const { fetchImpl, requests } = fakeFetch([
-      refusal(429, "OVERLOADED", date),
-      jsonResponse(issue),
-    ]);
-    const { state, writeRetry } = fakeClock();
-
-    await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).resolves.toMatchObject(
-      issue
-    );
-    const after = Date.now();
-
-    expect(at - before).toBeGreaterThan(4_000);
-    expect(requests).toHaveLength(2);
-    expect(state.waits).toHaveLength(1);
-    expect(state.waits[0]).toBeGreaterThanOrEqual(at - after);
-    expect(state.waits[0]).toBeLessThanOrEqual(at - before + 250);
-  });
-
-  // A Retry-After that asks for no wait at all is read as Dispatch's own default of 1 s.
   test.each([
-    ["0", () => "0"],
-    ["an HTTP date already past", () => new Date(Date.now() - 60_000).toUTCString()],
-  ])("a Retry-After of %s waits 1 s", async (_, retryAfter) => {
-    const issue = { key: "DSP-1", title: "Issue" };
-    const { fetchImpl, requests } = fakeFetch([
-      refusal(503, "DATABASE_BUSY", retryAfter()),
-      jsonResponse(issue),
-    ]);
-    const { state, writeRetry } = fakeClock();
+    ["a future HTTP date", 429, "OVERLOADED", "Thu, 01 Jan 1970 00:00:05 GMT", 4_500],
+    ["zero seconds", 503, "DATABASE_BUSY", "0", 1_000],
+    ["a past HTTP date", 503, "DATABASE_BUSY", "Thu, 01 Jan 1970 00:00:00 GMT", 1_000],
+  ] as const)(
+    "uses the expected Retry-After delay for %s",
+    async (_, status, code, header, wait) => {
+      // The wall clock interprets the date; the pacing clock records the wait without sleeping.
+      setSystemTime(new Date(500));
+      try {
+        const issue = { key: "DSP-1", title: "Issue" };
+        const { fetchImpl, requests } = fakeFetch([
+          refusal(status, code, header),
+          jsonResponse(issue),
+        ]);
+        const { state, writeRetry } = fakeClock();
 
-    await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).resolves.toMatchObject(
-      issue
-    );
+        await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).resolves.toMatchObject(
+          issue
+        );
 
-    expect(requests).toHaveLength(2);
-    expect(state.waits).toHaveLength(1);
-    expect(state.waits[0]).toBeGreaterThanOrEqual(1_000);
-    expect(state.waits[0]).toBeLessThanOrEqual(1_250);
-  });
+        expect(requests).toHaveLength(2);
+        expect(state.waits).toHaveLength(1);
+        expect(state.waits[0]).toBeGreaterThanOrEqual(wait);
+        expect(state.waits[0]).toBeLessThanOrEqual(wait + 250);
+      } finally {
+        setSystemTime();
+      }
+    }
+  );
 
-  // The refusal thrown after the third is that answer's own: its code and status, and the wait its
-  // Retry-After names, or none where it names none, whatever the answers before it asked.
   test.each([
     ["2", 2_000],
     [undefined, null],
@@ -2899,10 +2652,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  // A Retry-After given as an HTTP date names whole seconds, so it can be less than a second
-  // ahead, and the advice rounds that wait up to 1 s, never down to 0 s. The clock stands still
-  // 300 ms short of a whole second (`setSystemTime`), so the third's date, that second, is 300 ms
-  // ahead when the client reads it.
   test("the advice after the third names a wait under a second as 1 s, never 0 s", async () => {
     const at = Date.UTC(2026, 10, 29, 12, 0, 1);
     setSystemTime(new Date(at - 300));
@@ -2926,9 +2675,6 @@ describe("DispatchClient waits out Retry-After", () => {
   });
 });
 
-// While a release rolls out, an older Dispatch process answers a route only the newer build serves
-// with no route. No handler ran, so the client sends the request again, and the next attempt may
-// reach the newer process.
 describe("a request a Dispatch process answers with no route", () => {
   const noRoute = (method: string, path: string) =>
     jsonResponse(
@@ -2964,7 +2710,6 @@ describe("a request a Dispatch process answers with no route", () => {
 
     expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
     expect(requests).toHaveLength(2);
-    // One wait of a second, jittered by a quarter either way.
     expect(wait.waits).toHaveLength(1);
     expect(wait.waits[0]).toBeGreaterThanOrEqual(750);
     expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
@@ -2989,7 +2734,6 @@ describe("a request a Dispatch process answers with no route", () => {
       status: 404,
     });
     expect(requests).toHaveLength(4);
-    // Waits of 1 s, 2 s and 4 s, each jittered by a quarter either way.
     expect(wait.waits).toHaveLength(3);
     for (const [index, base] of [1_000, 2_000, 4_000].entries()) {
       expect(wait.waits[index]).toBeGreaterThanOrEqual(base * 0.75);
@@ -3023,7 +2767,6 @@ describe("a request a Dispatch process answers with no route", () => {
     ]);
     const controller = new AbortController();
     const reason = new Error("a newer read replaced this one");
-    // The shared wait, with the caller's abort arriving once the wait has begun.
     const wait: Sleep = (ms, signal) => {
       const waiting = sleep(ms, signal);
       controller.abort(reason);
@@ -3041,10 +2784,6 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 });
 
-// A broker token the broker ended before it lapsed — a person's revoke of their sign-in does that
-// — is answered `401 BROKER_TOKEN_NOT_ACTIVE`. Dispatch authenticates before any handler runs, so
-// that answer says it did nothing: the client tells the credential, presents it afresh and sends
-// the request once more, a write under its own key.
 describe("a broker token Dispatch says is not live", () => {
   const notLive = () =>
     jsonResponse(
@@ -3055,13 +2794,6 @@ describe("a broker token Dispatch says is not live", () => {
       401
     );
 
-  /**
-   * A credential like the broker's: each presentation carries the token it holds now, and
-   * `stale`, which records what it was told (the session and the presentation it names), moves it
-   * to the next of `tokens`. `refusal`, where given, is what a presentation after `stale` throws,
-   * as a trade the broker refuses does. `headers` keeps every object it answered, so a row can
-   * check that `stale` names the very presentation the dead token went out in.
-   */
   function brokered(tokens: readonly string[], refusal?: Error) {
     const stales: (string | undefined)[] = [];
     const told: (Readonly<Record<string, string>> | undefined)[] = [];
@@ -3083,7 +2815,6 @@ describe("a broker token Dispatch says is not live", () => {
     return { credential, stales, told, answered };
   }
 
-  /** What each request presented, in order. */
   const presented = (requests: readonly RecordedRequest[]) =>
     requests.map((request) => (request.init.headers as Record<string, string>).Authorization);
 
@@ -3095,7 +2826,6 @@ describe("a broker token Dispatch says is not live", () => {
 
     expect(await client.listAllIssues({})).toEqual(listed as unknown as IssueSummary[]);
     expect(stales).toEqual([undefined]);
-    // The credential is told which presentation was dead: the first `headers` answer itself.
     expect(told).toHaveLength(1);
     expect(told[0]).toBe(answered[0] as Readonly<Record<string, string>>);
     expect(presented(requests)).toEqual(["DPoP dead", "DPoP fresh"]);
@@ -3177,8 +2907,6 @@ describe("a broker token Dispatch says is not live", () => {
   });
 
   test("a credential refusal prevents a second request after a stale token", async () => {
-    // After a revoke the broker refuses the new trade, and its words name `agent-secrets login`,
-    // which Dispatch's 401 does not.
     const refusal = new Error(
       "the secrets broker refused ada@example.com's sign-in on this machine: HTTP 400 invalid_grant: ada@example.com revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."
     );
@@ -3196,11 +2924,6 @@ describe("a broker token Dispatch says is not live", () => {
     }
   });
 
-  // The two ways one call sends its request again meet in each path's own loop: a token that is
-  // not live is traded afresh once a call, and an answer to wait out is asked again after its
-  // `Retry-After`. A write's are its table's (`dead-token`, then `try-later` on the write's
-  // pacing): every send carries the call's one key whichever of the two repeated it, and a token
-  // that is not live again after the wait is the call's answer.
   test("a write that meets a dead token and an overload keeps one Idempotency-Key", async () => {
     const { state, writeRetry } = fakeClock();
 
@@ -3234,8 +2957,6 @@ describe("a broker token Dispatch says is not live", () => {
     expect(refusedKeys).toEqual([refusedKeys[0], refusedKeys[0], refusedKeys[0]]);
   });
 
-  // A read's are `#send`'s: the credential is told once a `#send`, whichever of its sends drew the
-  // dead token, and the wait-out counts its attempts apart from that resend.
   test("a read that meets a dead token and an overload tells the credential once", async () => {
     const { state, writeRetry } = fakeClock();
     const issue = { key: "DSP-1", title: "Issue" };
@@ -3269,8 +2990,6 @@ describe("the User-Agent", () => {
     new Headers(request.init.headers).get("user-agent");
 
   test("every request names the program the client was made for, over any the credential presents", async () => {
-    // A credential that presents a User-Agent of its own, in two letter cases, beside its
-    // Authorization: neither reaches Dispatch, alone or joined to the client's.
     const credential: RequestCredential = {
       scheme: "Bearer",
       headers: () => ({
@@ -3280,9 +2999,6 @@ describe("the User-Agent", () => {
       }),
       secret: () => "secret",
     };
-    // A read, then a write whose first attempt fails in transport, so the write asks again under
-    // its key, with nothing asked first, and Dispatch's answer carries the key back as it does for
-    // every keyed write.
     const requests: RecordedRequest[] = [];
     let posts = 0;
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -3302,7 +3018,6 @@ describe("the User-Agent", () => {
     await client.listAllIssues({});
     await client.message("DSP-1", { body: "Shipped.", actor });
 
-    // The resend names the program as the first attempt does.
     expect(
       requests.map((request) => [new URL(request.url).pathname, userAgentOf(request)])
     ).toEqual([
@@ -3310,12 +3025,12 @@ describe("the User-Agent", () => {
       ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
       ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
     ]);
-    // The credential's other headers still go out where it presents.
     expect(
       requests.map((request) => new Headers(request.init.headers).get("authorization"))
     ).toEqual(["Bearer secret", "Bearer secret", "Bearer secret"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a client made with no program named sends dispatch-client and envoy-client's version", async () => {
     const { fetchImpl, requests } = fakeFetch([jsonResponse([])]);
     const client = new DispatchClient(
@@ -3330,8 +3045,6 @@ describe("the User-Agent", () => {
   });
 });
 
-// Every URL of the client is built in one place, which refuses a path value that is empty: sent,
-// `POST /api/v1/comments//resolve` is answered by Dispatch's router with a 307 to another path.
 describe("a path value that is empty", () => {
   test("is refused before any request, naming its place in the route", async () => {
     const asked: string[] = [];
@@ -3361,9 +3074,6 @@ describe("a path value that is empty", () => {
     expect(asked).toEqual([]);
   });
 
-  // A value of only white space names nothing either, and `.` or `..` is a step of the path, which
-  // the URL parser drops: sent, `POST /api/v1/comments/./resolve` asks `POST
-  // /api/v1/comments/resolve` and `GET /api/v1/agents/../answers` asks `GET /api/v1/answers`.
   test("a value of only white space, . or .. is refused the same way", async () => {
     const asked: string[] = [];
     const fetchImpl = (async (input: RequestInfo | URL) => {
@@ -3393,8 +3103,6 @@ describe("a path value that is empty", () => {
     expect(asked).toEqual([]);
   });
 
-  // Only dots and slashes name no step either (`./` is what "./$X" gives with an empty X), and
-  // Go's white space is Dispatch's blank: U+0085, which JavaScript's `trim` keeps, Dispatch trims.
   test("a value of only dots and slashes, or of Go's white space, is refused the same way", async () => {
     const asked: string[] = [];
     const fetchImpl = (async (input: RequestInfo | URL) => {

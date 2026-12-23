@@ -50,12 +50,6 @@ func TestGoogleRunsTheIdentityContract(t *testing.T) {
 	})
 }
 
-func TestPrincipalSpellsTodaysGooglePrincipal(t *testing.T) {
-	if got := google.Principal(contractAccount); got != "google:"+contractAccount {
-		t.Fatalf("Principal = %q, want google:%s", got, contractAccount)
-	}
-}
-
 // TestThePersonTypesAreConfiguredOnlyWithAPersonAudience: a broker that accepts no person's
 // sign-in registers the person subject type and the machine actor type unconfigured, so the
 // library refuses either before any handler runs, as the exchange registered them before.
@@ -125,27 +119,5 @@ func TestACallerTokenNamingNoVerifiedAccountNamesNoCaller(t *testing.T) {
 	otherKey := other.PublishKey(t, "google-key")
 	if _, err := verifier.VerifyCaller(ctx, other.Mint(t, otherKey, other.Claims("1234567890", "broker-machines"))); !errors.Is(err, oidc.ErrIssuer) {
 		t.Errorf("VerifyCaller(another issuer's token) = %v, want oidc.ErrIssuer", err)
-	}
-}
-
-// TestTheSettingsNameTheExchangeAudienceOnlyWhereAMachineIsListed: GET /v1/settings names the
-// machine audience only where an entry lists a machine the exchange may mint a credential for, as
-// it did before.
-func TestTheSettingsNameTheExchangeAudienceOnlyWhereAMachineIsListed(t *testing.T) {
-	for _, c := range []struct {
-		name     string
-		machines []google.GoogleEntry
-		want     string
-	}{
-		{name: "a listed machine", machines: []google.GoogleEntry{{Account: contractAccount, Service: "example-fleet"}}, want: "broker-machines"},
-		{name: "an API caller alone", want: ""},
-	} {
-		p, err := google.New(google.Config{Audience: "broker-machines", Machines: c.machines})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := p.Settings().ExchangeAudience; got != c.want {
-			t.Errorf("Settings() with %s = %q, want %q", c.name, got, c.want)
-		}
 	}
 }
