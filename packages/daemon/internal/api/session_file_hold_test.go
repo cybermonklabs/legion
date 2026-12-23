@@ -68,8 +68,6 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: taker, By: supervise.SuspendedByOperator}); err != nil {
 			t.Fatal(err)
 		}
-		// A record a daemon before the hold wrote: the taker's own session id, and the holder's
-		// Oh My Pi session file, which a resume continues.
 		stored := h.stored(taker)
 		stored.SessionFile = holderFile
 		if err := h.store.PutClaim(h.ctx, stored); err != nil {
@@ -80,8 +78,6 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		resumes := len(h.runtime.CallsOf("Resume"))
 
 		recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(taker)+"/resume", nil)
-		// The answer is given once the start is written launching, and the start goes on past
-		// it (startUnderWay), so the runtime's calls are read once it has ended.
 		startEnded(h, taker)
 		for _, call := range h.runtime.CallsOf("Resume")[resumes:] {
 			if call.Spec.ResumeSessionFile == holderFile {

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// These fixture rows use the lowercase journal format, not the domain structs' JSON names.
 type stagingDayRankRow struct {
 	Known     bool   `json:"known"`
 	Unread    string `json:"unread,omitempty"`
@@ -109,7 +108,6 @@ func TestMergeBotStagingRouteShowsAnIntendedPushNotYetSent(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	// The prefix trigger reads this empty report fixture's members as a JSON array.
 	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{})
 	ref := "automation/merge-bot/" + id.String() + "/1"
 	seedExec(t, db, "intended push", `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,intended_at) values ('acme/widgets',$1,1,$2,'first',$3)`, id, ref, day.Add(time.Minute))
@@ -281,7 +279,6 @@ func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
 	handler, db := newTestHandlerWithStore(t)
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	members := []mergebot.Member{{Number: 9, Head: "head-nine"}}
-	// stagingDayRow ends each staging an hour after it starts.
 	overnight := stagingDayRow(t, db, "acme/widgets", day.Add(-30*time.Minute), members)
 	running := stagingDayRow(t, db, "acme/widgets", day.Add(time.Hour), members)
 	intoNextDay := stagingDayRow(t, db, "acme/widgets", day.Add(23*time.Hour+30*time.Minute), members)

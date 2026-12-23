@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// implementingRoot is the root at its implementer's step of the plan `implementer tester`, moved
-// there by its gate's opening, so the implementer's run holds the entry that move raised.
 func implementingRoot(t *testing.T, engine *Engine) (*pgxpool.Pool, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -122,9 +120,8 @@ func TestTheOperatorsRetryOfAStoppedTasksRoleIsRefusedAsItsStop(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		tasks []planTask
-		// at and hold are where the issue stands with b stopped.
-		at   phase.Phase
-		hold *record.Hold
+		at    phase.Phase
+		hold  *record.Hold
 	}{
 		{"task a runs at its implementer's step", []planTask{
 			{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},

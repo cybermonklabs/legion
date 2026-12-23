@@ -73,7 +73,6 @@ func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
 			overlapped := false
 			log := releaseDuringRetryLog{Handler: slog.NewTextHandler(h.serverLog, nil), overlap: func() {
 				overlapped = true
-				// Model the queued start running just before the project release reaches this claim.
 				if err := m.Handle(h.ctx, supervise.RequestAskedRetry{Claim: token, By: supervise.SuspendedByController}); err != nil {
 					t.Fatalf("apply queued retry: %v", err)
 				}
@@ -225,22 +224,8 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			}
 		},
 
-		// At the controller's own doors: the controller's resume of an agent it suspended, its
-		// retry of an agent its stop retired, and its pod update of an issue are refused 409
-		// PROJECT_RELEASED with a sentence naming the release (releaseRefused in resumeAgent's event
-		// builder, in retryAgent and in issuePodUpdate), and nothing is asked of a claim: no claim
-		// changes and the runtime is asked nothing. The controller's suspend and stop start nothing
-		// and still run. With the mark clear the same resume and retry start their agents, and the
-		// same pod update reaches this daemon's own answer.
-		//
-		// The negative control is any of the three releaseRefused calls undone: the resume and the
-		// retry reach the agent and are answered 202 with the claim launching, their starts under
-		// way, and the pod update is answered 404 NO_POD by this daemon, which runs no pod update
-		// rounds.
 		"the controller's resume, retry and pod update": func(t *testing.T) {
 			h, released := projectReleaseHarness(t)
-			// The implementer the controller suspended, which its resume would lift, and the tester
-			// its stop retired, which its retry would start.
 			implementer := controllerSuspendedImplementer(t, h)
 			tester, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
 			h.ready(tester, "ses_tester", 1)
@@ -272,7 +257,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 				t.Fatalf("the refused requests reached the runtime: %v", h.runtime.Methods()[calls:])
 			}
 
-			// A suspension and a stop start nothing, and still run: the controller's suspend and stop.
 			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleReviewer),
 				http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
 			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RolePlanner),
@@ -302,9 +286,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			token := idleOnTheLadder(t, h)
 			before := h.stored(token)
 			released.Store(true)
-			// The operator's door is the retry route, which refuses as the retry before its
-			// effect is reached; the controller's door reaches the effect, which refuses as the
-			// fresh session.
 			request := "fresh-session"
 			if strings.Contains(door.name, "retry") {
 				request = "retry"
@@ -344,7 +325,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		}
 	}
 
-	// refusedBy is each route the release refuses, with the cases above that drive its refusal.
 	refusedBy := map[string][]string{
 		"POST /legion/v1/operator/claims":                 {"spawn"},
 		"POST /legion/v1/operator/claims/{token}/deliver": {"deliver"},
@@ -357,7 +337,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/agents/retry":                    {"the controller's resume, retry and pod update"},
 		"POST /legion/v1/issues/pod-update":               {"the controller's resume, retry and pod update"},
 	}
-	// lets is each route the release lets answer, with why.
 	const (
 		reads     = "it reads, and starts or prompts no role"
 		rolesOwn  = "a role's own report or request: the machines hand no claim a task while the release holds, and a start of the fact it records waits in the outbox until the next boot (record.HeldByProjectRelease)"

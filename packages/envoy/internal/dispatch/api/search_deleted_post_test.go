@@ -27,7 +27,6 @@ func TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns(t *tes
 		"comment": searchComment(t, handler, issue.Key, "alice", "A remark about the "+word+", to withdraw."),
 		"message": searchIssueMessage(t, handler, issue.Key, "alice", "A message about the "+word+", to withdraw."),
 	}
-	// What the worker would have written by the time a person deletes a post they wrote.
 	drainSearchItems(t, ctx, database)
 	queries := []string{
 		"q=" + word + "&keywords_only=true", "q=" + word,
@@ -66,8 +65,6 @@ func TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns(t *tes
 	requireNoDeletedPost(t, handler, "after the search items worker rewrote their rows", queries, posts, before)
 }
 
-// requireNoDeletedPost fails t where a search of queries answers one of posts, kind to id, all of
-// them deleted, or counts other than the total it counted before the deletes less the posts.
 func requireNoDeletedPost(t *testing.T, handler http.Handler, when string, queries []string, posts map[string]string, before map[string]int) {
 	t.Helper()
 	for _, query := range queries {

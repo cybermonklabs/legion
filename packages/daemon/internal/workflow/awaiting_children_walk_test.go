@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// waitsOnItsChild walks LEGION-208, standing at admitted, through the plan of steps words to its
-// first step, then files LEGION-209 under it open, and moves it out of implementing as the
-// implementer's completion does: the move's start of the next step is held, so the root waits in
-// awaiting_children holding it (dispatch://INFRA-3320 R9). It answers the root as the store holds
-// it then.
 func waitsOnItsChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...string) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -32,9 +27,6 @@ func waitsOnItsChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...
 	return waiting
 }
 
-// returnsFromChildren ends the wait of key's open child and takes key back from awaiting_children,
-// as the admission pass does on the pass that finds its last open child gone, and ends the join of
-// any task whose return queued one (joinsEnd).
 func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	mirrorChild(t, pool, cwChild, key, "done", 2)
@@ -337,9 +329,6 @@ func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
 	if held, back := returns.Held.named(), returns.Back.named(); held != linterStep || back != checkerStep {
 		t.Fatalf("the held start is named %q and the start gone back to %q, want %q and %q", held, back, linterStep, checkerStep)
 	}
-	// backFirst fails unless text carries part whole, and part, the words goesBack or returnStarts
-	// wrote of the return, names the checker's step, which the return goes back to, before the
-	// linter's, the start it holds.
 	backFirst := func(what, text, part string) {
 		t.Helper()
 		back, held := strings.Index(part, checkerStep), strings.Index(part, linterStep)

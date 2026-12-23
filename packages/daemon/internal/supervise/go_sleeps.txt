@@ -1,0 +1,5 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+compact_test.go 1 pending
+handoff_admission_test.go 4 pending
+machine_test.go 1 pending
+pod_session_test.go 1 pending

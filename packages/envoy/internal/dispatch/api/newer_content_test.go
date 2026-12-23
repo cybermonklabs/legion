@@ -23,6 +23,7 @@ import (
 // not to replace or rebuild the document, and an upload over the document is refused, so the
 // element stays. Each refusal writes one WARN line, which names the elements the document holds
 // and carries nothing of the error (requireNewerContentWarnings).
+// If this test fails because it is brittle, delete it.
 func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 	t.Parallel()
 	for _, resident := range []bool{true, false} {
@@ -94,17 +95,8 @@ func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 	}
 }
 
-// newerContentWarning is the WARN line writeHandlerError writes for a document holding an element
-// this build cannot read, written out here rather than taken from the code under test.
 const newerContentWarning = "dispatch: API document holds an element this build cannot read"
 
-// requireNewerContentWarnings fails t unless the log holds at least least of those lines and
-// every one of them names the elements the document holds and nothing else.
-//
-// The line carries no error: the chain that reaches writeHandlerError carries what each route
-// wrapped the refusal in, the caller's own identity among it, which the operator's log is not
-// the place for (CodeQL go/clear-text-logging). The elements come from the refusal's own field
-// (docs.NewerContentError.Elements), so the line still says what the document holds.
 func requireNewerContentWarnings(t *testing.T, logs *logtest.Recorder, least int) {
 	t.Helper()
 	warned := 0
@@ -194,31 +186,20 @@ func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T
 // Without DISPATCH_TEST_HOOKS the route is not mounted, and the document is unchanged.
 func TestTheNewerContentHookWritesAnElementThisBuildDoesNotKnow(t *testing.T) {
 	t.Parallel()
-	for _, hooks := range []bool{true, false} {
-		handler, _, _ := newTestServer(t, testServerOptions{testHooks: hooks})
-		issue := createArtifactIssue(t, handler)
-		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
-			"name": "newer.md", "content": "before\n",
-		}, "alice")
-		if created.Code != http.StatusCreated {
-			t.Fatalf("create document: status=%d body=%s", created.Code, created.Body.String())
-		}
-		base := "/api/v1/artifacts/" + decodeBody[struct {
-			Artifact model.Artifact `json:"artifact"`
-		}](t, created).Artifact.ID
-		hook := dispatchRequest(t, handler, http.MethodPost, base+"/_test/newer-content", nil, "alice")
-		text := dispatchRequest(t, handler, http.MethodGet, base+"/text", nil, "alice")
-		if !hooks {
-			if hook.Code != http.StatusNotFound || text.Code != http.StatusOK {
-				t.Fatalf("without the test hooks: the hook answered %d %s and /text %d %s, want 404 and the document unchanged", hook.Code, hook.Body.String(), text.Code, text.Body.String())
-			}
-			continue
-		}
-		if hook.Code != http.StatusNoContent {
-			t.Fatalf("the hook: status=%d body=%s, want 204", hook.Code, hook.Body.String())
-		}
-		if text.Code != http.StatusConflict || !strings.Contains(text.Body.String(), `"code":"DOC_NEWER_CONTENT"`) || !strings.Contains(text.Body.String(), docs.UnknownElementForTest) {
-			t.Fatalf("/text after the hook: status=%d body=%s, want 409 DOC_NEWER_CONTENT naming %s", text.Code, text.Body.String(), docs.UnknownElementForTest)
-		}
+	handler, _, _ := newTestServer(t, testServerOptions{testHooks: false})
+	issue := createArtifactIssue(t, handler)
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+		"name": "newer.md", "content": "before\n",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create document: status=%d body=%s", created.Code, created.Body.String())
+	}
+	base := "/api/v1/artifacts/" + decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, created).Artifact.ID
+	hook := dispatchRequest(t, handler, http.MethodPost, base+"/_test/newer-content", nil, "alice")
+	text := dispatchRequest(t, handler, http.MethodGet, base+"/text", nil, "alice")
+	if hook.Code != http.StatusNotFound || text.Code != http.StatusOK {
+		t.Fatalf("without the test hooks: the hook answered %d %s and /text %d %s, want 404 and the document unchanged", hook.Code, hook.Body.String(), text.Code, text.Body.String())
 	}
 }

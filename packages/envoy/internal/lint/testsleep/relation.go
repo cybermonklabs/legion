@@ -178,13 +178,14 @@ func backward(file string, moves []move) []string {
 // records a move: a file that git alone renamed is a new file, and its old path's lines count for
 // no file the tree holds.
 type Groups struct {
-	tree   Scope
-	parent map[string]string
+	tree    Scope
+	parent  map[string]string
+	present map[string]bool
 }
 
 // Groups answers no joins yet over the tree.
 func (s Scope) Groups() *Groups {
-	return &Groups{tree: s, parent: map[string]string{}}
+	return &Groups{tree: s, parent: map[string]string{}, present: map[string]bool{}}
 }
 
 // Find answers the group of file, by one path of it.
@@ -214,13 +215,27 @@ func (g *Groups) Join(a, b string) {
 func (g *Groups) follow(counts ...map[string]int) {
 	for _, each := range counts {
 		for key := range each {
+			if g.tree.files[key] {
+				g.present[key] = true
+			}
 			for p := range g.tree.replay(key, g.tree.maps, g.tree.files[key]) {
 				if g.tree.files[p] {
 					g.Join(key, p)
+					g.present[p] = true
 				}
 			}
 		}
 	}
+}
+
+// holds is whether the tree holds a path of group, among the paths follow joined.
+func (g *Groups) holds(group string) bool {
+	for p := range g.present {
+		if g.Find(p) == group {
+			return true
+		}
+	}
+	return false
 }
 
 // sum answers counts by group.
@@ -232,14 +247,14 @@ func (g *Groups) sum(counts map[string]int) map[string]int {
 	return out
 }
 
-// named answers, for each group of the keys of firsts, its first key in path order, by which
-// findings name the group, and that key's value in firsts, the number of its first line.
-func (g *Groups) named(firsts map[string]int) (map[string]string, map[string]int) {
-	named, first := map[string]string{}, map[string]int{}
-	for _, key := range slices.Sorted(maps.Keys(firsts)) {
-		if group := g.Find(key); named[group] == "" {
-			named[group], first[group] = key, firsts[key]
+// firstLines answers, for each group of the keys of lines, the line of its first key in path order,
+// by which findings name the group.
+func (g *Groups) firstLines(lines map[string]Line) map[string]Line {
+	out := map[string]Line{}
+	for _, key := range slices.Sorted(maps.Keys(lines)) {
+		if group := g.Find(key); out[group].File == "" {
+			out[group] = lines[key]
 		}
 	}
-	return named, first
+	return out
 }

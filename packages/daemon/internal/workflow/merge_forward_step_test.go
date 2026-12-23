@@ -1,22 +1,5 @@
 package workflow
 
-// A merge forward is asked at step as at the phases of Legion's own workers that read the head: an
-// issue whose task runs a step of a role the issue's plan defines after the implementer, with its
-// head confirmed in conflict with its base, keeps its step, the implementer is asked to merge the
-// base forward, and the role of that step is told to hold (classify.MergeForwardStands,
-// record.MergeForwardWorker, record.MergeForwardReaches); the landing of the merge tells that role it
-// landed. Its completion at the head the merge replaced is then refused
-// HANDOFF_HEAD_MERGED_FORWARD, naming the head the merge left, as a tester's is
-// (the workflow core's mergedForwardRefusal), so no step passes on code the issue no longer stands on. The control is
-// the same task's tester step, whose tester, under an ask an earlier release made in testing (a
-// conflict no longer interrupts a tester's round), is told and refused the same way.
-//
-// The step of the type implementation is its agent's own wherever it runs, as implementing is the
-// implementer's: in `coder checker`, coder a role the plan defines of that type, the coder's step
-// runs as step, and a merge forward asked there is told, covered and dropped as one asked in
-// implementing is (TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone and the two tests
-// after it).
-
 import (
 	"fmt"
 	"reflect"
@@ -135,12 +118,8 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 			}
 
 			confirmsConflict(t, pool, requiresCI)
-			// The read's ask names the required check with no pass on the head; the ask an earlier
-			// release made names none.
 			checks := []string{"ci"}
 			if tc.at == phase.Testing {
-				// No conflict interrupts a tester's round (classify.ConflictDefersForRound), so the
-				// control stands on an ask an earlier release made in testing.
 				if got := toldWho(mergeForwardMessages(t, pool)); len(got) != 0 {
 					t.Fatalf("the confirmed conflict in testing queued %v, want nothing", got)
 				}
@@ -216,8 +195,6 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 			seedStandingEntry(t, pool, "LEGION-208", tc.role, record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 			return pool
 		}
-		// Every push of an issue in the workflow asks the read of its pull request (mergeStateOwed),
-		// named by its repository and number, at either place.
 		reads := []string{"sjawhar/legion#42"}
 
 		t.Run(tc.name+", a confirmed conflict", func(t *testing.T) {
@@ -257,9 +234,6 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 	}
 }
 
-// coderThen is the ownPlan of seedConflictIssueOn that writes the plan of the issue whose task a
-// has the steps `coder <then>`, coder a role the plan defines of the type implementation, with that
-// task running at step place: a seed at step stands on such a plan (recordtest.SeedAt).
 func coderThen(t *testing.T, pool *pgxpool.Pool, then string, place int) {
 	t.Helper()
 	seedStepsPlanDefining(t, pool, "LEGION-208", 1, map[string]plan.Type{"coder": plan.TypeImplementation}, "coder", then)
@@ -269,8 +243,6 @@ func coderThen(t *testing.T, pool *pgxpool.Pool, then string, place int) {
 	})
 }
 
-// toldOf is the merge-forward message step to role about conflictHead onto main, with the issue in
-// at, for why.
 func toldOf(role claim.Role, step record.MergeForwardStep, at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }

@@ -5,6 +5,7 @@ _LOCAL_GROUPS = {
     "context": ["context_files"],
     "go": ["go_files", "go_tree_srcs"],
     "imports": ["go_import_files"],
+    "sleeps": ["go_sleeps"],
 }
 _MODULE_BY_PACKAGE = dict(PACKAGES)
 

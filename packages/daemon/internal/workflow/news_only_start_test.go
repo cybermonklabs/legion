@@ -34,7 +34,6 @@ func TestAStartQueuedForNewsAloneIsNoStartOfItsPhase(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		queued []record.QueuedSupervise
-		// starts is whether the queued rows hold a start that brings the role its phase's work.
 		starts bool
 	}{
 		{name: "nothing queued"},

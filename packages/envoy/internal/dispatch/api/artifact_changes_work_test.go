@@ -11,27 +11,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// workGrowthStep and workLinearSlack are pmdoc's growthStep and linearSlack
-// (pmdoc/linear_test.go): the larger of TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize's two
-// versions is workGrowthStep times the smaller, and its cut may read at most workLinearSlack times
-// that growth more. A cut that reads the text once grows about eightfold, inside 3*8 = 24, and a
-// cut that reads the text once for each block grows about 8*8 = 64 times, past it.
 const (
 	workGrowthStep  = 8
 	workLinearSlack = 3
 )
 
-// requirementID is the id of the index-th requirement of requirementsVersion: its index's five
-// digits written backwards, all of one width so no id begins another, and out of order so the
-// cut's sort of what follows each `#` does all its work rather than find the text already sorted.
 func requirementID(index int) string {
 	digits := []byte(fmt.Sprintf("%05d", index))
 	slices.Reverse(digits)
 	return "r" + string(digits)
 }
 
-// requirementsVersion is a stored version of a spec holding blocks requirements under its title,
-// as the renderer writes them: each holds word, but the last, which holds last.
 func requirementsVersion(blocks int, word, last string) string {
 	var text strings.Builder
 	text.WriteString("# Spec\n")
@@ -115,6 +105,7 @@ func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 // once changes the work of that answer and not the answer. Each case is a text and the ids looked
 // up in it, among them an id that only begins the text after a `#`, an `id="` whose value ends at
 // the `"` of the next `id="`, and ids written `id="…"` because they hold a space, a `"` or an `&`.
+// If this test fails because it is brittle, delete it.
 func TestAWrittenIDIsFoundWhereASearchOfTheTextFindsIt(t *testing.T) {
 	t.Parallel()
 	ids := []string{"r1", "r", "r12", "q:1", "décision", "a b", `x"y`, "a&b", "aid=", "b c", "c", "", "zz"}

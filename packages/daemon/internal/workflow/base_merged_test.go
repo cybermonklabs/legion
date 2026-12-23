@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The issues of TestBaseMergedNotice: the root whose pull request merges (Y), a child of it (Z),
-// the root of another tree (X), and a root of a third tree (W).
 const (
 	bmY = "LEGION-300"
 	bmZ = "LEGION-301"
@@ -27,7 +25,6 @@ const (
 	bmW = "LEGION-420"
 )
 
-// bmBranch is the branch of Y's pull request, which the pull requests of X and Z are based on.
 const bmBranch = "legion/" + bmY
 
 // The merge of a pull request tells the architect of each open pull request the record holds on
@@ -65,10 +62,8 @@ const bmBranch = "legion/" + bmY
 func TestBaseMergedNotice(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// at is the phase Y stands in when its pull request merges.
-		at phase.Phase
-		// child seeds Z, Y's child, still in the workflow with its open pull request on Y's branch.
+		name  string
+		at    phase.Phase
 		child bool
 	}{
 		{name: "case 1: Y in merging alone waits in verifying", at: phase.Merging},
@@ -123,7 +118,6 @@ func TestBaseMergedNotice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// routes is, for each issue told, the issue whose architect owns its notice.
 			type route struct{ issue, owner string }
 			routes := []route{{issue: bmX, owner: bmX}}
 			if tc.child {
@@ -180,11 +174,6 @@ func TestBaseMergedNotice(t *testing.T) {
 	}
 }
 
-// seedBaseMergedRecords records the issues and pull requests of TestBaseMergedNotice: Y, a running
-// root in at, with its open pull request #12 on bmBranch, based on main; X and W, running roots of
-// trees of their own in implementing, each holding an admission slot, X's open pull request #34
-// based on bmBranch and W's #56 on main; and, where child is set, Z, a child of Y in implementing
-// holding a slot, its architect claim working, its open pull request #13 based on bmBranch.
 func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, child bool) {
 	t.Helper()
 	issue := func(key, tree string, parent *string, stands phase.Phase, rank string) record.Issue {
@@ -214,15 +203,12 @@ func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, chi
 	}
 }
 
-// bystanderState is what a base-merged notice must leave of an issue it is written on, or of one
-// it passes over: its phase, its hold and how many admission slots it holds.
 type bystanderState struct {
 	Phase phase.Phase
 	Hold  *record.Hold
 	Slots int
 }
 
-// bystanderOf is key's bystanderState as the record holds it now.
 func bystanderOf(t *testing.T, pool *pgxpool.Pool, key string) bystanderState {
 	t.Helper()
 	issue := storedIssue(t, pool, key)

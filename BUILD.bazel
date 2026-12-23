@@ -184,6 +184,11 @@ all_files()
 
 workspace_sources(name = "tree")
 
+workspace_sources(
+    name = "go_sleeps_tree",
+    kind = "sleeps",
+)
+
 # docs/testing.md and its per-rule guides under docs/testing, for the targets that read them all.
 filegroup(
     name = "testing_guides",

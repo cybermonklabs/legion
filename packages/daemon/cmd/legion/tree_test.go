@@ -20,14 +20,8 @@ import (
 
 var updateTree = flag.Bool("update", false, "rewrite testdata/tree.golden from newRoot")
 
-// treeGolden is `legion`'s whole command tree, one line per command (treeLines): a command that
-// moves, appears or goes, or a flag that changes, is a change to this file a reviewer reads.
 const treeGolden = "testdata/tree.golden"
 
-// treeLines is the tree under cmd, one line per command in the order cobra lists them: its path,
-// `hidden` for a command only a program runs, `words unread` for one that hands every word to the
-// program it wraps, then each flag it declares as `--name type`. A flag's default is left out: some
-// are read from the environment or from this build's contract, which are no part of the tree.
 func treeLines(cmd *cobra.Command) []string {
 	line := cmd.CommandPath()
 	if cmd.Hidden {
@@ -44,7 +38,6 @@ func treeLines(cmd *cobra.Command) []string {
 	return lines
 }
 
-// treeOf is the whole of treeLines for root, as the golden file holds it.
 func treeOf(root *cobra.Command) string {
 	return strings.Join(treeLines(root), "\n") + "\n"
 }
@@ -137,7 +130,6 @@ func TestLegionTreeGolden(t *testing.T) {
 	})
 }
 
-// legionRun runs `legion args…` in this process and answers what it exited with and printed.
 func legionRun(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errb bytes.Buffer

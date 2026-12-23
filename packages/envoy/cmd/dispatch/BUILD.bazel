@@ -773,8 +773,11 @@ go_test_part(
 # keep
 go_tagged_test(
     name = "dispatch_multiprocess_test",
+    size = "medium",
+    timeout = "moderate",
     of = "dispatch_test",
-    deadline = 1200,
+    deadline = 300,
+    shard_count = 8,
     tag = "multiprocess",
 )
 

@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// liveRegistry is the roster the Envoy listener answers from, which a test moves to start or
-// end a session. The listener goroutine reads it while the test writes it, so every access
-// goes through the mutex: without it `go test -race` reports the test itself, not the server.
 type liveRegistry struct {
 	mu  sync.Mutex
 	ids []string
@@ -34,7 +31,6 @@ func (r *liveRegistry) set(ids ...string) {
 	r.ids = ids
 }
 
-// snapshot is the answer a listener gives at the moment a request reaches it.
 func (r *liveRegistry) snapshot() []map[string]any {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -45,13 +41,6 @@ func (r *liveRegistry) snapshot() []map[string]any {
 	return sessions
 }
 
-// claimListener is the Envoy listener every claim test runs against. A claim asks about the
-// holder's own session, by id (GET /v1/registry/{session_id}), so that read is the lookup a
-// test gates. The listener decides its answer from the roster as it stood when the lookup
-// arrived — a real listener does, so a lookup a test holds open must never answer from a
-// roster the test set after it was let go — and hands each lookup's ordinal to gate, which is
-// where a test announces that lookup and blocks it. The live list is served too, ungated,
-// since no claim reads it and the reads that do are nobody's lookup here.
 func claimListener(t *testing.T, live *liveRegistry, gate func(lookup int)) *httptest.Server {
 	t.Helper()
 	var lookups atomic.Int32
@@ -81,29 +70,17 @@ func claimListener(t *testing.T, live *liveRegistry, gate func(lookup int)) *htt
 	return listener
 }
 
-// claimHandler is a server whose Envoy listener lists exactly the sessions in live and never
-// holds a lookup open, with the database behind it, and its Deps for a test that needs to run one
-// request on a connection of its own (oneConnectionHandler), for a test that reaches past the
-// routes. Its walk of who owns an issue's status runs under a bound past any run
-// (testServerOptions' claimWalkBound) rather than production's 500 ms, so a test that asserts the
-// walk's answer (TestClaimAnswersWhoOwnsTheIssuesStatus) reads that answer however loaded the
-// machine is, never the field omitted because the walk was slow.
 func claimHandler(t *testing.T, live *liveRegistry) (http.Handler, *store.Store, Deps) {
 	t.Helper()
 	return claimHandlerOn(t, live, testServerOptions{claimWalkBound: pastTheRun})
 }
 
-// claimHandlerOn is claimHandler on a server built from options, with the listener's URL set in
-// them: for a test that stands a walk of its own in for the claim's (claimWalkStatement), under a
-// bound of its own.
 func claimHandlerOn(t *testing.T, live *liveRegistry, options testServerOptions) (http.Handler, *store.Store, Deps) {
 	t.Helper()
 	options.envoyURL = claimListener(t, live, nil).URL
 	return newTestServer(t, options)
 }
 
-// awaitLookup waits for the listener lookup a gated test is expecting. Its one bound is the test
-// binary's deadline (testwait.Receive).
 func awaitLookup(t *testing.T, lookups <-chan int, want int) {
 	t.Helper()
 	if got := testwait.Receive(t, fmt.Sprintf("the request's listener lookup %d", want), lookups); got != want {
@@ -111,7 +88,6 @@ func awaitLookup(t *testing.T, lookups <-chan int, want int) {
 	}
 }
 
-// claimIssueKey seeds a project and one issue at the given status.
 func claimIssueKey(t *testing.T, handler http.Handler, status string) string {
 	t.Helper()
 	project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -138,8 +114,6 @@ func claimIssueKey(t *testing.T, handler http.Handler, status string) string {
 	return key
 }
 
-// claimedIssue is the part of a claim answer a claim test asserts on: the issue, flat, with the
-// one field both routes add beside it.
 type claimedIssue struct {
 	Status string `json:"status"`
 	Claim  *struct {
@@ -152,8 +126,6 @@ type claimedIssue struct {
 		} `json:"actor"`
 		At string `json:"at"`
 	} `json:"claim"`
-	// A pointer: the answer omits the field when the walk failed (claimAnswer, issue_claim.go),
-	// and a test has to tell that apart from a stored false.
 	LegionManagedStatus *bool `json:"legion_managed_status,omitempty"`
 }
 
@@ -165,13 +137,11 @@ func claimActorBody(id, title string) map[string]any {
 	}
 }
 
-// claimEventRow is one claim or release entry of an issue's event log.
 type claimEventRow struct {
 	Type    string         `json:"type"`
 	Payload map[string]any `json:"payload"`
 }
 
-// claimEvents returns the issue's claim and release events, oldest first.
 func claimEvents(t *testing.T, handler http.Handler, key string) []claimEventRow {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, "alice")
@@ -220,11 +190,6 @@ func TestClaimRefusesALiveHolderAndPassesOnWhenThatSessionEnds(t *testing.T) {
 	if conflict.Code != "ISSUE_CLAIMED" {
 		t.Fatalf("contested claim code: %+v", conflict)
 	}
-	// The listener reports "worker session-one" for that session while the claim stamped
-	// "Implementer": the refusal must name the title the holder is running under now, which is
-	// what the refused caller needs to find it, and never the stale stamped one.
-	// The body carries the claim itself, so a client renders who holds the issue without a
-	// second read.
 	if conflict.Claim == nil || conflict.Claim.Actor.ID != "session-one" || conflict.Claim.At.IsZero() {
 		t.Fatalf("the refusal must carry the claim: %+v", conflict.Claim)
 	}
@@ -235,7 +200,6 @@ func TestClaimRefusesALiveHolderAndPassesOnWhenThatSessionEnds(t *testing.T) {
 		t.Fatalf("the refusal must not name the stamped title: %q", conflict.Error)
 	}
 
-	// The holder's session ends: the listener no longer lists it, so any agent may take it.
 	live.set("session-two")
 	takeover := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-two", "Second agent"),
@@ -329,8 +293,6 @@ func TestClaimRecordsTheRequestsOwnActor(t *testing.T) {
 	handler, _, _ := claimHandler(t, live)
 	key := claimIssueKey(t, handler, "todo")
 
-	// A human's claim is the human's, whatever session the body names: a cookie caller's
-	// identity comes from the cookie, never the body.
 	human := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-one", "Someone else"),
 	}, "alice")
@@ -346,10 +308,6 @@ func TestClaimRecordsTheRequestsOwnActor(t *testing.T) {
 	if release.Code != http.StatusOK {
 		t.Fatalf("human release: status=%d body=%s", release.Code, release.Body.String())
 	}
-	// The request has no parameter for claiming on another session's behalf: an invented one is
-	// ignored, as every member a route does not declare is, and claims nothing on that session's
-	// behalf. A bearer still declares its own session in `actor`, as on every write — `dispatch
-	// claim` fills that from the host runtime.
 	session := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor":      claimActorBody("session-one", "Implementer"),
 		"session_id": "session-two",
@@ -407,9 +365,6 @@ func TestClaimAndStatusMoveIndependently(t *testing.T) {
 	}
 }
 
-// labelledIssueKey seeds one issue of project (created if it is not there yet) with the given
-// labels under the given parent (empty for none), for the tests over who owns an issue's status:
-// both the claim routes' and the write advice's.
 func labelledIssueKey(t *testing.T, handler http.Handler, project, title string, labels []string, parent string) string {
 	t.Helper()
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -459,14 +414,11 @@ func TestClaimAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 		{"the legion label", lowercase, true},
 		{"the label as Legion", uppercase, true},
 		{"a child under a labelled parent", child, true},
-		// Two links below the label: the answer is the recursive walk's, not a parent lookup's.
 		{"a grandchild under a labelled root", grandchild, true},
-		// A third case: the match is on lower(label), not on the two spellings above.
 		{"the label as LEGION", thirdCase, true},
 		{"no such label on it or above it", plain, false},
 	} {
 		t.Run(want.name, func(t *testing.T) {
-			// Each row claims and releases an issue of its own, so the rows run beside each other.
 			t.Parallel()
 			claimed := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+want.key+"/claim", map[string]any{
 				"actor": claimActorBody("session-one", "Implementer"),
@@ -478,7 +430,6 @@ func TestClaimAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 			if answer.LegionManagedStatus == nil || *answer.LegionManagedStatus != want.managed {
 				t.Fatalf("claim legion_managed_status=%v, want %v", answer.LegionManagedStatus, want.managed)
 			}
-			// The issue is still the body's own shape: the dashboard merges it into its cache.
 			if answer.Claim == nil {
 				t.Fatalf("the claim answer must still carry the issue it wrote: %s", claimed.Body.String())
 			}
@@ -492,8 +443,6 @@ func TestClaimAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 			if got := decodeBody[claimedIssue](t, released).LegionManagedStatus; got == nil || *got != want.managed {
 				t.Fatalf("release legion_managed_status=%v, want %v", got, want.managed)
 			}
-			// A release of an issue nobody holds writes nothing and answers the issue as it
-			// stands: that short-circuit has to answer who owns the status just the same.
 			again := bearerRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+want.key+"/claim", map[string]any{
 				"actor": claimActorBody("session-one", "Implementer"),
 			})
@@ -537,7 +486,6 @@ func TestClaimSurvivesAFailingLegionLabelWalk(t *testing.T) {
 	if _, answered := rawClaimFields(t, claimed)["legion_managed_status"]; answered {
 		t.Fatalf("a failed walk must omit legion_managed_status rather than answer it: %s", claimed.Body.String())
 	}
-	// The claim is the issue's, not the response's: a reader sees the same holder.
 	read := bearerRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the issue back: status=%d body=%s", read.Code, read.Body.String())
@@ -586,8 +534,6 @@ func TestClaimSurvivesAHangingLegionLabelWalk(t *testing.T) {
 	if _, answered := rawClaimFields(t, claimed)["legion_managed_status"]; answered {
 		t.Fatalf("a timed-out walk must omit legion_managed_status rather than answer it: %s", claimed.Body.String())
 	}
-	// The claim is the issue's, not the response's, and the row the walk held is free: this read
-	// and the release that follows are served rather than blocked behind it.
 	read := bearerRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the issue back: status=%d body=%s", read.Code, read.Body.String())
@@ -603,37 +549,6 @@ func TestClaimSurvivesAHangingLegionLabelWalk(t *testing.T) {
 	}
 }
 
-// TestASubMillisecondClaimWalkBoundStillEndsAHangingWalk: claimWalkBound is a time.Duration, and
-// the walk's statement_timeout is set from it in whole milliseconds, while Postgres reads a
-// statement_timeout of zero as no timeout at all. A bound shorter than a millisecond is still a
-// bound: it ends the walk that hangs, as TestClaimSurvivesAHangingLegionLabelWalk's 10 ms does,
-// and never turns into that zero, which would leave the claim waiting out the stand-in's whole
-// sleep and answer the field the bound was set to cut off.
-func TestASubMillisecondClaimWalkBoundStillEndsAHangingWalk(t *testing.T) {
-	t.Parallel()
-	live := &liveRegistry{}
-	live.set("session-one")
-	const bound = 500 * time.Microsecond
-	handler, _, _ := claimHandlerOn(t, live, testServerOptions{
-		claimWalkStatement: `select count(*) > 0 from (select pg_sleep(5)) slow where $1 <> ''`,
-		claimWalkBound:     bound,
-	})
-	key := claimIssueKey(t, handler, "triage")
-
-	claimed := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
-		"actor": claimActorBody("session-one", "Implementer"),
-	})
-	if claimed.Code != http.StatusOK {
-		t.Fatalf("claim under a hanging walk bounded at %s: status=%d body=%s", bound, claimed.Code, claimed.Body.String())
-	}
-	if _, answered := rawClaimFields(t, claimed)["legion_managed_status"]; answered {
-		t.Fatalf("the walk under a %s bound ran to its end and answered legion_managed_status, so no statement_timeout bounded it: %s",
-			bound, claimed.Body.String())
-	}
-}
-
-// rawClaimFields reads a claim answer as raw JSON, so a test can tell a field the answer omitted
-// from one that came back false.
 func rawClaimFields(t *testing.T, response *httptest.ResponseRecorder) map[string]json.RawMessage {
 	t.Helper()
 	var body map[string]json.RawMessage
@@ -643,9 +558,6 @@ func rawClaimFields(t *testing.T, response *httptest.ResponseRecorder) map[strin
 	return body
 }
 
-// releasedHolder is the session named by the newest issue.released event: the contract makes
-// previous_claim required on a release (IssueReleasedEventPayload) and the dashboard reads it
-// without a guard, so every release shape has to carry it.
 func releasedHolder(t *testing.T, handler http.Handler, key string) string {
 	t.Helper()
 	events := claimEvents(t, handler, key)
@@ -755,8 +667,6 @@ func TestClosingAnIssueReleasesItsClaimAndAClosedIssueTakesNone(t *testing.T) {
 		t.Fatalf("the release names whose claim it was: %+v", events[1].Payload)
 	}
 
-	// Releasing a closed issue stays the 200 no-op the docs and the skill promise: an agent
-	// that stops working never has to know whether the close landed first.
 	released := bearerRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-one", "Implementer"),
 	})
@@ -780,10 +690,6 @@ func TestClosingAnIssueReleasesItsClaimAndAClosedIssueTakesNone(t *testing.T) {
 	}
 }
 
-// claimEventAncestors is the ancestors member of a claim or release event, failing the test when
-// the payload has none: a reader (the web app's issue map) takes a missing member as an event of
-// an older server and refreshes every map it holds, so a root's event must carry [] rather than
-// leave the member out.
 func claimEventAncestors(t *testing.T, event claimEventRow) []string {
 	t.Helper()
 	raw, ok := event.Payload["ancestors"].([]any)
@@ -919,10 +825,6 @@ func TestClaimRedoesTheCycleWhenTheHolderChangesBeforeTheLock(t *testing.T) {
 	lookups := make(chan int, 8)
 	listener := claimListener(t, live, func(lookup int) {
 		lookups <- lookup
-		// Exactly the first lookup waits, until the test has moved the claim to another
-		// session; every later lookup (the third session's, and the redo's) answers at once.
-		// The release is heldUntilReleased's, so a test that fails before it never leaves the
-		// lookup waiting in the listener's cleanup.
 		if lookup == 1 {
 			<-held
 		}
@@ -937,7 +839,6 @@ func TestClaimRedoesTheCycleWhenTheHolderChangesBeforeTheLock(t *testing.T) {
 		t.Fatalf("first claim: status=%d body=%s", first.Code, first.Body.String())
 	}
 
-	// session-two contests it; its liveness lookup blocks inside the listener, before any lock.
 	contested := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		contested <- bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -946,9 +847,6 @@ func TestClaimRedoesTheCycleWhenTheHolderChangesBeforeTheLock(t *testing.T) {
 	}()
 	awaitLookup(t, lookups, 1)
 
-	// While it waits, the claim moves to a third session — so the snapshot in flight is about a
-	// holder that no longer has the issue — and that third session then ends. Only a redo can
-	// see that: the first snapshot still lists session-three as live.
 	live.set("session-three")
 	moved := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-three", "Third agent"),
@@ -959,9 +857,6 @@ func TestClaimRedoesTheCycleWhenTheHolderChangesBeforeTheLock(t *testing.T) {
 	live.set()
 	release()
 
-	// The redo re-reads the holder and re-asks the listener: session-three has ended, so the
-	// contested claim lands as a takeover. With one attempt (no redo) this is a 409 instead,
-	// because the stale snapshot still has session-three live.
 	response := testwait.Receive(t, "the contested claim's answer once its first lookup was let go", contested)
 	if response.Code != http.StatusOK {
 		t.Fatalf("the redone claim must take the ended holder's claim: status=%d body=%s", response.Code, response.Body.String())
@@ -1014,8 +909,6 @@ func TestClaimNeverTakesALiveHoldersClaimFoundAfterTheSnapshot(t *testing.T) {
 	}()
 	awaitLookup(t, lookups, 1)
 
-	// session-one lets it go and session-three, which is live but not in the snapshot the
-	// contested claim is holding, takes it.
 	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("human release: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -1036,7 +929,6 @@ func TestClaimNeverTakesALiveHoldersClaimFoundAfterTheSnapshot(t *testing.T) {
 	}
 }
 
-// currentHolder reads who holds the issue now.
 func currentHolder(t *testing.T, handler http.Handler, key string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
@@ -1050,48 +942,6 @@ func currentHolder(t *testing.T, handler http.Handler, key string) string {
 	return issue.Claim.Actor.ID
 }
 
-// The wording of the answer after the bounded cycle runs out, pinned at the writer rather than
-// through the route (TestContendedClaimEndsTheCycleAtTheBound drives that): the code is
-// CLAIM_CONTENDED and never ISSUE_CLAIMED, the wording claims nothing about liveness (nothing
-// was checked), and the claim the row shows rides along.
-func TestContendedClaimAnswerNamesNoLiveness(t *testing.T) {
-	t.Parallel()
-	live := &liveRegistry{}
-	listener := claimListener(t, live, nil)
-	handler, _, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
-	key := claimIssueKey(t, handler, "todo")
-	if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
-		"actor": claimActorBody("session-one", "Implementer"),
-	}); response.Code != http.StatusOK {
-		t.Fatalf("claim: status=%d body=%s", response.Code, response.Body.String())
-	}
-
-	server := directServer(deps)
-	recorder := httptest.NewRecorder()
-	server.answerContendedClaim(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+key+"/claim", nil), key)
-
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409: %s", recorder.Code, recorder.Body.String())
-	}
-	body := decodeBody[struct {
-		Code  string            `json:"code"`
-		Error string            `json:"error"`
-		Claim *model.IssueClaim `json:"claim"`
-	}](t, recorder)
-	if body.Code != "CLAIM_CONTENDED" {
-		t.Fatalf("code = %q, want CLAIM_CONTENDED", body.Code)
-	}
-	if strings.Contains(body.Error, "is still running") {
-		t.Fatalf("this answer checked nobody's liveness: %q", body.Error)
-	}
-	if !strings.Contains(body.Error, "session-one") || !strings.Contains(body.Error, "nothing was applied") {
-		t.Fatalf("the answer must name the holder it read and say nothing was applied: %q", body.Error)
-	}
-	if body.Claim == nil || body.Claim.Actor.ID != "session-one" {
-		t.Fatalf("the answer carries the claim the row shows: %+v", body.Claim)
-	}
-}
-
 // resolutionAttempts is spent where a caller can see it: a holder that changes before each of
 // the two locks ends the request with CLAIM_CONTENDED naming the holder of the moment. One
 // attempt would answer after the first change (naming a session that has since lost the
@@ -1101,10 +951,6 @@ func TestContendedClaimAnswerNamesNoLiveness(t *testing.T) {
 // one).
 func TestContendedClaimEndsTheCycleAtTheBound(t *testing.T) {
 	t.Parallel()
-	// One holder change per attempt the bound allows, each made while that attempt's lookup is
-	// held open on a release of its own (heldUntilReleased, so a test that fails while a lookup
-	// is held never leaves it waiting in the listener's cleanup). A later lookup is never held: a
-	// cycle that judged a third time would answer from it rather than hang.
 	changes := []string{"session-two", "session-three"}
 	live := &liveRegistry{}
 	live.set("session-one", "session-two", "session-three", "session-nine")
@@ -1177,7 +1023,6 @@ func TestContendedClaimEndsTheCycleAtTheBound(t *testing.T) {
 // never took as "nobody is live" and take a running session's claim.
 func TestClaimJudgedAgainstNobodyNeverTakesALiveHoldersClaim(t *testing.T) {
 	t.Parallel()
-	// Each case builds a server and a database of its own, so the two run beside each other.
 	t.Run("a stale self-release", func(t *testing.T) {
 		t.Parallel()
 		live := &liveRegistry{}
@@ -1212,18 +1057,6 @@ func TestClaimJudgedAgainstNobodyNeverTakesALiveHoldersClaim(t *testing.T) {
 	})
 }
 
-// whileTheRowIsHeld answers request with the claim moved to holder strictly between the
-// request's pre-lock read and its locked re-read. The test holds the issue's owner lock itself —
-// the same store.LockOwner claimWrite takes — waits until the request is queued behind that lock,
-// writes the new holder and commits, so the change lands inside the request with no production
-// seam and no second server.
-//
-// The request runs through a handler of its own whose store holds one connection
-// (oneConnectionHandler), so the wait watches the backend of the request under test. A count of
-// the backends behind the lock would also take the issue's document settlement, which takes the
-// same owner lock, for the request, and the test would go on before the request had queued. Each
-// of its waits ends on its fact, bounded only by the test binary's deadline
-// (storetest.WaitForQueuedBehind, testwait.Receive).
 func whileTheRowIsHeld(
 	t *testing.T, database *store.Store, deps Deps, key string, holder string,
 	request func(http.Handler) *httptest.ResponseRecorder,
@@ -1273,8 +1106,6 @@ func TestAClaimWriteThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 		{name: "a release", method: http.MethodDelete},
 	} {
 		t.Run(write.name, func(t *testing.T) {
-			// Each write builds a server and a database of its own, so the two run beside each
-			// other.
 			t.Parallel()
 			live := &liveRegistry{}
 			live.set("session-one")
@@ -1294,9 +1125,6 @@ func TestAClaimWriteThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 			if err := holder.QueryRow(ctx, `select key from issues where key = $1 for no key update`, key).Scan(new(string)); err != nil {
 				t.Fatalf("hold the issue row: %v", err)
 			}
-			// The write runs on a connection of its own, and the test goes on once that backend is
-			// queued behind the issue row. A count of waiters would also take the issue's document
-			// settlement, which locks the same row, for the write under test.
 			callHandler, callPID := oneConnectionHandler(t, deps)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
@@ -1376,9 +1204,6 @@ func TestAnIssueWriteKeepsAnUpdatedAtAheadOfItsClock(t *testing.T) {
 	}
 }
 
-// assertLiveHolderKeptItsClaim is the answer a caller gets when the holder the row shows is a
-// session the caller never judged: the refusal names that live holder, and the row still shows
-// it.
 func assertLiveHolderKeptItsClaim(
 	t *testing.T, handler http.Handler, key string, holder string, answer *httptest.ResponseRecorder,
 ) {

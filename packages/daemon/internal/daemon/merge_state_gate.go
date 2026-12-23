@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
@@ -29,11 +30,12 @@ type queryGate struct {
 	hold  time.Time
 	held  time.Duration
 	next  time.Time
+	clock legionclock.Clock
 }
 
 // newQueryGate is a gate whose queries keep GitHub at work share of the time.
 func newQueryGate(share float64) *queryGate {
-	return &queryGate{turn: make(chan struct{}, 1), share: share}
+	return &queryGate{turn: make(chan struct{}, 1), share: share, clock: legionclock.Real()}
 }
 
 // queryGate is the gate of the installation scope names, made the first time it is asked for.
@@ -85,24 +87,24 @@ func (g *queryGate) run(ctx context.Context, query func() error) error {
 		until = g.next
 	}
 	g.mu.Unlock()
-	if wait := time.Until(until); wait > 0 {
-		timer := time.NewTimer(wait)
+	if wait := until.Sub(g.clock.Now()); wait > 0 {
+		timer := g.clock.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
-		case <-timer.C:
+		case <-timer.C():
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	start := time.Now()
+	start := g.clock.Now()
 	err := query()
-	took := time.Since(start)
+	took := g.clock.Now().Sub(start)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.settle(err, took, time.Now())
+	g.settle(err, took, g.clock.Now())
 	return err
 }
 

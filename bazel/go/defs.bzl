@@ -20,6 +20,8 @@ of its own below it, and what those packages' Go targets read besides (`go_tree_
 The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
 Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
 
+The sleep list test reads `//:go_sleeps_tree`, the `go_sleeps.txt` files beside BUILD files.
+
 Every package calls all_files(), through these rules or in its BUILD file. A consumer
 that reads a directory tree declares workspace_sources() at that tree's root; it
 joins the package filegroups directly without a target on each intermediate package.
@@ -104,7 +106,7 @@ load("//bazel/go:vet.bzl", "vet_module", "vet_targets", "vet_twin")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
-load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test")
+load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test", SLEEP_LIST = "LIST")
 load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("//tools:source_checks.bzl", "tools_source_checks")
 
@@ -224,6 +226,12 @@ def all_files(include_sleep_rule = True):
             visibility = ["//visibility:public"],
         )
         _vet_package_inputs()
+    if not native.existing_rule("go_sleeps"):
+        native.filegroup(
+            name = "go_sleeps",
+            srcs = native.glob([SLEEP_LIST], allow_empty = True),
+            visibility = ["//visibility:public"],
+        )
     if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
     envoy_source_checks()
