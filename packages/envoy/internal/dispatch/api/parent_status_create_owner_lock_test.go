@@ -11,21 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestACreateUnderAnIssueTakesNoOwnerLockOfIt: a create under X takes no owner lock of X or of an
-// issue above it, so it can form no cycle with a write that takes X's owner lock beside another
-// lock, such as a rank move of X (the rank lock, then X's owner lock) or a mark of a thread on X
-// read (X's owner lock, then the project's). A close of an issue of a listed project is ordered
-// against the create by the deployment dependency lock instead (writeIssue's dependency write,
-// TestACreateRacingItsParentsCloseIsRefusedEitherWay).
-//
-// A transaction of the test's own holds the owner locks of X and of the issue above it, and the
-// create under X must answer 201 while that hold stands. A create that took either owner lock in
-// any mode would queue behind the hold, which fails the test at once (storetest.QueuedBehind).
-//
-// The test holds those owner locks alone, and starts no other write beside the create: a write
-// queued behind the hold would hold its own earlier locks, the rank lock among them, and the
-// create waits on that rank lock in every build, so the hold would read it as queued behind
-// itself, since waiting behind an earlier waiter counts too.
 func TestACreateUnderAnIssueTakesNoOwnerLockOfIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -1,14 +1,3 @@
-/**
- * A table whose shared cells store no alignment, open at once in this release's editor (Alice) and
- * in an editor of an earlier release (Bob, `readAsDeployed`), which fills a missing alignment with
- * "left". Alice reads such a cell as "none". Milkdown's `keepTableAlignPlugin` gives each body cell
- * its header cell's alignment in each editor, so where a body cell under a header cell that stores
- * no alignment comes to store one, each editor writes its own reading of that header into the body
- * cell. After a word typed into such a body cell, by either editor, the room must come to rest:
- * another round of relays brings no alignment write from either editor, and Alice writes no
- * alignment but "none".
- */
-
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
 import { createHeadlessProof } from "../src/lib-headless.js";
@@ -19,12 +8,8 @@ import { endOfText, placeCaret, storedCells } from "./paste";
 import { expectNothingStored, ROOM, readAsDeployed, seedParsedTable } from "./table-alignment-room";
 import { RELAY, type Room, withTwoEditors } from "./two-editors";
 
-/** Relay passes after the word, and again to see that the room is at rest: each pass lets the
- *  other editor answer what it was sent. */
 const ROUNDS = 6;
 
-/** Each alignment `ydoc`'s own editor writes from now on (never one the relay applied), as the
- *  cell's row and column and the value it stores. */
 function ownAlignmentWrites(ydoc: Y.Doc): string[] {
   const writes: string[] = [];
   ydoc.on("afterTransaction", (transaction: Y.Transaction) => {
@@ -43,8 +28,6 @@ function ownAlignmentWrites(ydoc: Y.Doc): string[] {
   return writes;
 }
 
-/** Relays and drains the room `ROUNDS` times, so that each editor sees and answers the other's
- *  writes, the table repair's microtask included. */
 async function settle(room: Room): Promise<void> {
   for (let round = 0; round < ROUNDS; round++) {
     room.sync();
@@ -66,7 +49,6 @@ for (const typist of ["alice", "bob"] as const) {
         const alice = ownAlignmentWrites(room.aliceDoc);
         const bob = ownAlignmentWrites(room.bobDoc);
         const view = typist === "alice" ? room.alice : room.bob;
-        // The body cell "d", under the header cell "b"; neither stores an alignment.
         placeCaret(view, endOfText(view.state.doc, "d"));
         typeText(view, "x");
         await settle(room);

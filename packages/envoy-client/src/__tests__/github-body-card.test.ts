@@ -2,8 +2,6 @@ import { describe, expect, test } from "bun:test";
 
 import { renderInbound } from "../delivery";
 
-/** A comment on a pull request as the listener publishes it, with GitHub's own body beside the
- *  capped payload where `body` is given (ENVOY_GITHUB_BODIES on). */
 function commentEnvelope(body?: { readonly github_event: string; readonly github_body: string }) {
   return {
     event_id: "github-comment-7",
@@ -20,11 +18,6 @@ function commentEnvelope(body?: { readonly github_event: string; readonly github
 }
 
 describe("a GitHub envelope with its body", () => {
-  // Until the card is made from the body, a card shows what it showed before bodies: the
-  // listener's capped payload and summary, and nothing of github_event or github_body, whose
-  // whole text a card must not hand an agent unread. The result's parsed envelope keeps every
-  // field it came with, as it keeps any field it does not know, for the host; the card is the
-  // rest of the result.
   test("renders the card the same envelope renders without its body", () => {
     const githubBody = JSON.stringify({
       action: "created",

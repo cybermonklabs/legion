@@ -66,11 +66,9 @@ a smaller cap on the node lets the kernel kill pod processes below their own lim
 
 No start in these scripts gives a service a secret in its command line, which every user of the machine reads for as long as the process runs (`ps` prints it).
 A database password, a bearer token, a signing key or a model key reaches a service through its environment ([`lib/rig.sh`](./lib/rig.md#librigsh)'s `start_with_settings`, and the `--setting` list of `start_held` and `start_kept`), and a `docker run` takes a generated password through an `--env-file` written under `umask 077`.
-`lib/start-settings.test.ts` reads every command of the scanned scripts and names the secret-named settings it finds in arguments and the forms it refuses.
-What its reader does not see is listed under [the reader's named limits](./lib/source-scan.md#limits-and-the-real-scripts).
 
 Every `legion.yaml` a proof writes for a Go daemon sets `worker_wakes_per_minute: 0`, which turns the daemon's wake pacing off (INFRA-976).
-A proof starts roles and waits on bounded times, and at the default of 8 wakes a minute every wake after the first would spend those waits queueing for its turn.
+A proof starts roles and waits on bounded times, without requiring any wake to wait for a pacing turn.
 The three kind proofs write no such file: the Go live tests they drive write theirs, and each launches through the Sandbox runtime itself, where no wake is paced.
 
 Every stage proof marks each process it starts with `LEGION_E2E_RUN=$work` once its transcript runs, and its teardown and its checks that no process remains take only the processes that carry the mark ([`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)'s `marked_processes`):

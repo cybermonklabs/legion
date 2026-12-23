@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Tests for module-proxy.sh's check of a tree's module files around the download, with a stand-in
-# go: in workspace mode a download that changes a go.mod, go.work or go.sum is refused, and in
-# released mode it is only reported; a download that changes nothing keeps its pinned zip. Released
-# mode downloads only the modules go.work uses, and workspace mode every module of its tree. In sums
-# mode the download fetches each module version the sums name. Run by //bazel/go:module_proxy_test
-# from the harness's copy of the runfiles' main tree.
 set -uo pipefail
 
 script=$PWD/bazel/go/module-proxy.sh
@@ -13,16 +7,6 @@ work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/module-proxy.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 failures=0
 
-# The stand-in go: `go mod download` writes example.com/m v1.0.0 into the module cache, as a real
-# download would, then runs $MODULE_PROXY_TEST_EDIT in the directory it was called in, where a case
-# changes a module file. module-proxy.sh calls it at the tree's root (go.work) and in each module's
-# directory. Like a real go 1.24 with GOTOOLCHAIN=local, it refuses a go.mod whose go line is
-# 1.99, a newer go than its own. `go list -m -f {{.Dir}}` prints the directory of each `use` line
-# of the go.work there, as go prints a workspace's modules.
-# `go mod download <module>@<version>...` writes the zip, go.mod and info of each version it names,
-# and `go list -m -json <module>@<version>...` the go.mod and info alone. Each refuses to run where
-# the go.sum is not the case's sums ($MODULE_PROXY_TEST_SUMS), since go would not hold the files to
-# them there.
 mkdir -p "$work/sdk/bin"
 cat > "$work/sdk/bin/go" <<'GO'
 #!/usr/bin/env bash
@@ -71,11 +55,6 @@ fi
 GO
 chmod +x "$work/sdk/bin/go"
 
-# run <name> <mode> <want exit> <want text or ""> <edit> [<unused module>]: a fresh tree of go.work,
-# go.work.sum, mod/go.mod and mod/go.sum, whose sums pin example.com/m v1.0.0, downloaded with
-# <edit>. With <unused module>, the tree also holds that directory's go.mod, which go.work does not
-# use and whose go line is 1.99, as a release's packages/envoy/infra/frontdoor-tailscale/servetest
-# is.
 run() {
   local name=$1 mode=$2 want=$3 text=$4 unused=${6:-} status=0 out case_dir
   case_dir=$(mktemp -d "$work/case.XXXXXX")
@@ -118,9 +97,6 @@ run "released: a module go.work does not use is not downloaded, so its newer go 
 run "workspace: every module of the tree is downloaded, so go refuses the newer go line" workspace 1 \
   "requires go >= 1.99" "" mod/servetest
 
-# run_sums <name> <sums> <want> <unwanted>: a tree whose one file is sub/go.sum holding <sums>, which
-# the stand-in go requires as the go.sum of the directory it fetches named versions in, downloaded
-# in sums mode: the proxy tree holds each path of <want> and none of <unwanted>.
 run_sums() {
   local name=$1 sums=$2 want=$3 unwanted=$4 status=0 out case_dir path missing=""
   case_dir=$(mktemp -d "$work/case.XXXXXX")
@@ -145,7 +121,6 @@ run_sums() {
   fi
 }
 
-# example.com/t v1.0.0 is named by its go.mod line alone.
 run_sums "sums: each version the sums name is fetched, and only the go.mod of one they name by it alone" \
   'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\nexample.com/t v1.0.0/go.mod h1:ghi=\n' \
   "example.com/m/@v/v1.0.0.zip example.com/m/@v/v1.0.0.mod example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"

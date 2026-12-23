@@ -1,7 +1,3 @@
-// Command registryinputs projects the Git facts the registry test needs. Of a move map an entry
-// adds it reads only the fields that name what lies outside the entry's two trees: patches_base,
-// a commit the test reads, and a module_merge map's sources, whose go mod tidy reads module
-// versions that their go.sum files, the root go.work.sum and the head's root go.sum name.
 package main
 
 import (
@@ -47,8 +43,6 @@ type comparison struct {
 }
 
 func (c comparison) MarshalJSON() ([]byte, error) {
-	// Preserve the original key order: head and main precede the new-map fields only
-	// when immutability diagnostics already needed them.
 	if c.Main != "" {
 		return json.Marshal(struct {
 			registryPaths
@@ -72,13 +66,9 @@ type projection struct {
 	Mode         string        `json:"mode,omitempty"`
 	Entries      *[]comparison `json:"entries,omitempty"`
 	ObjectFormat string        `json:"object_format,omitempty"`
-	// sums holds, by the SHA-256 of its bytes, each go.sum or go.work.sum that names module
-	// versions a module_merge map's go mod tidy can read; run writes them beside the comparison,
-	// and inputs.bzl downloads those versions into the declared module tree.
-	sums map[string][]byte
+	sums         map[string][]byte
 }
 
-// addedMap is what the projection reads of a map an entry adds.
 type addedMap struct {
 	Kind        string   `json:"kind"`
 	PatchesBase string   `json:"patches_base"`
@@ -121,8 +111,6 @@ func (r gitRepo) commit(ref string) (string, error) {
 	return r.line("rev-parse", "--verify", ref+"^{commit}")
 }
 
-// file returns the blob at path in rev, fetching it in a blobless checkout, and false where rev
-// has no regular file at path or path names nothing inside the repository.
 func (r gitRepo) file(rev, path string) ([]byte, bool, error) {
 	if !filepath.IsLocal(path) {
 		return nil, false, nil
@@ -142,8 +130,6 @@ func (r gitRepo) file(rev, path string) ([]byte, bool, error) {
 	return out, true, nil
 }
 
-// readAdded reads each added map at head. A map that is missing or does not parse adds nothing
-// here: the registry test reads it and refuses it with the map's own error.
 func (r gitRepo) readAdded(head string, added map[string]bool) ([]addedMap, error) {
 	var out []addedMap
 	for _, id := range slices.Sorted(maps.Keys(added)) {
@@ -250,7 +236,6 @@ func directoryID(path string) string {
 	return id
 }
 
-// Keep the traversal order of the log keys in the JSON object so existing inputs stay byte-identical.
 func (r gitRepo) orderingLogs(tip, stop string, candidates map[string]bool) (json.RawMessage, error) {
 	var logs strings.Builder
 	logs.WriteByte('{')
@@ -276,7 +261,6 @@ func (r gitRepo) orderingLogs(tip, stop string, candidates map[string]bool) (jso
 		fmt.Fprintf(&logs, "%q:%s", key, value)
 		var words []string
 		touched := map[string]bool{}
-		// A terminal field flushes the last commit's paths.
 		for field := range strings.SplitSeq(raw+"\x00end", "\x00") {
 			field = strings.TrimLeft(field, "\n")
 			if strings.HasPrefix(field, registry) {
@@ -400,8 +384,6 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 				return data, err
 			}
 			for _, m := range read {
-				// A patches_base that is no commit here, a tag of one included, is left to the
-				// test, which refuses it.
 				patchesBase := ""
 				if oid.MatchString(m.PatchesBase) {
 					if found, err := r.commit(m.PatchesBase); err == nil && found == m.PatchesBase {
@@ -411,10 +393,6 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 				if m.Kind != "module_merge" {
 					continue
 				}
-				// The test folds the sources on the entry's base and, for a patch's preimages, on
-				// patches_base. Each tidy starts from what those sources require, so it reads versions
-				// that their go.sum files name and, where the sources share a workspace, versions that
-				// the root go.work.sum names; the base's tidy ends at what the head's root go.sum names.
 				reads := [][2]string{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
 				if patchesBase != "" {
 					reads = append(reads, [2]string{patchesBase, "go.work.sum"})
@@ -430,7 +408,6 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 					if err != nil {
 						return data, err
 					}
-					// The downloader reads the files one after another, so each ends its last line.
 					if present && len(raw) > 0 {
 						if raw[len(raw)-1] != '\n' {
 							raw = append(raw, '\n')
@@ -458,13 +435,9 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 
 func (r gitRepo) writePack(out io.Writer, trees, commits map[string]bool) error {
 	ids := slices.Sorted(maps.Keys(trees))
-	// Each patches_base commit goes in with its complete tree and none of its history: --shallow
-	// stops the walk at it, so its parents stay out of the pack.
 	for _, commit := range slices.Sorted(maps.Keys(commits)) {
 		ids = append(ids, "--shallow "+commit, commit)
 	}
-	// The sandbox has no origin. Fetch missing blobs here in a blobless checkout, and
-	// include the complete trees so regenerating a move checks even files outside the map.
 	args := []string{"pack-objects", "--stdout", "--revs", "--threads=1", "--no-reuse-object", "--no-reuse-delta"}
 	cmd := r.command(args...)
 	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
@@ -546,8 +519,6 @@ func run(checkout, out string) error {
 	if err := errors.Join(err, pack.Close()); err != nil {
 		return err
 	}
-	// A directory named by its go.sum's own hash, not by a commit, keeps the module download's
-	// action key (inputs.bzl) the same for every head whose go.sum files are the same.
 	for key, content := range data.sums {
 		dir := filepath.Join(out, "modules", key)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -561,8 +532,6 @@ func run(checkout, out string) error {
 	if err != nil {
 		return err
 	}
-	// Preserve the previous JSON separators. Every string is an enum, object ID, base64
-	// value, or a pair of object IDs, so neither separator can appear inside a string.
 	spaced := strings.NewReplacer(",", ", ", ":", ": ").Replace(string(raw)) + "\n"
 	return os.WriteFile(filepath.Join(out, "comparison.json"), []byte(spaced), 0o644)
 }

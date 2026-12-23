@@ -34,6 +34,26 @@ func TestExtractRecognizesDispatchAndServerReferences(t *testing.T) {
 	}
 }
 
+func TestDocumentReferenceVersion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ref     string
+		version int
+		valid   bool
+	}{
+		{"dispatch://LEGION-1/artifact/design-md@v3", 3, true},
+		{"https://dispatch.example/issues/LEGION-1/artifacts/design-md?v=%34#b-a", 4, true},
+		{"https://dispatch.example/projects/LEGION/documents/design-md?version=5", 5, true},
+		{"https://dispatch.example/issues/LEGION-1/spec", 0, true},
+		{"https://dispatch.example/issues/LEGION-1/spec?v=0", 0, false},
+		{"https://dispatch.example/issues/LEGION-1/spec?v=latest", 0, false},
+	} {
+		if version, valid := DocumentReferenceVersion(tc.ref); version != tc.version || valid != tc.valid {
+			t.Errorf("%s: version=%d, valid=%t; want %d, %t", tc.ref, version, valid, tc.version, tc.valid)
+		}
+	}
+}
+
 func TestExtractPreservesUnrecognizedServerAndExternalURLs(t *testing.T) {
 	got := Extract("https://dispatch.example/not-a-route https://other.example/issues/LEGION-1", NewOrigins("https://dispatch.example"))
 	want := []Ref{
