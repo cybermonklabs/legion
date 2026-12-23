@@ -75,7 +75,7 @@ func TestTheOutboxRecordsAnUnfilledEvent(t *testing.T) {
 		t.Errorf("the expiry of a copy of issue.updated, which the key fill has not reached, holds project_key %s, want TT, its issue's project: its key trigger computes the key from the event's own columns", expiryKey)
 	}
 
-	item, err := envelope(updated, "")
+	item, err := envelope(updated, "", nil)
 	if err != nil {
 		t.Fatalf("build issue.updated's envelope: %v", err)
 	}
