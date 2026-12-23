@@ -121,9 +121,6 @@ func expireStoredRoster(t *testing.T, served *server) {
 	}
 }
 
-// Two reads inside the TTL make one listener call, and the second reads the first's answer
-// even though the listener's own answer has changed since: a route_status as old as the TTL is
-// the contract.
 func TestTwoIssueReadsWithinTheTTLMakeOneListenerCall(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -145,11 +142,6 @@ func TestTwoIssueReadsWithinTheTTLMakeOneListenerCall(t *testing.T) {
 	}
 }
 
-// A read after the TTL asks the listener again and reads its new answer. The answer is stored for
-// the answered TTL from its send, which the stored row shows, so a cache that kept an answered
-// roster for the silence TTL, the deployment's five seconds here, fails too. The TTL is past the
-// run, and the test moves the row past its expiry, which the database judges on its own clock,
-// rather than waiting the TTL out.
 func TestAnIssueReadAfterTheTTLAsksTheListenerAgain(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -176,9 +168,6 @@ func TestAnIssueReadAfterTheTTLAsksTheListenerAgain(t *testing.T) {
 	}
 }
 
-// A listener that fails is asked once within the silence window, and every read in it answers
-// as an unreachable listener always has: unknown on the detail, 503 for a judged filter. The
-// answered-roster TTL is zero here, so a cache that held a failure for that TTL would ask again.
 func TestAFailingListenerIsAskedOnceWithinTheSilenceWindow(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -202,12 +191,6 @@ func TestAFailingListenerIsAskedOnceWithinTheSilenceWindow(t *testing.T) {
 	}
 }
 
-// A cached failure lasts only its silence window: once it has passed, a read asks the listener
-// again and reads its answer. The failure is stored for its window of a minute from when it was
-// known, which the stored row shows, and not for the answered TTL, which is past the run: a cache
-// that held a failure for that TTL, or for ever, stores a window at least that long. The test then
-// moves the row past its expiry, which the database judges on its own clock, rather than waiting
-// the window out.
 func TestAListenerThatFailedIsAskedAgainOnceItsSilenceWindowPasses(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -236,18 +219,6 @@ func TestAListenerThatFailedIsAskedAgainOnceItsSilenceWindowPasses(t *testing.T)
 	}
 }
 
-// A listener that does not answer holds a fetch only for the fetch's own bound, and the reads
-// after it read unknown at once without asking again. The bound, routeRosterTimeout, is armed on
-// the server's clock, a fake the test moves to it once the call has reached the listener: a fetch
-// with no bound of its own on that clock arms nothing there, and the wait for that arm fails. The
-// listener client's window runs on the same clock and ends later, CallWindow from the call's
-// start, so the move ends the call by the fetch's bound alone, and the error says which ended it:
-// either end says "context deadline exceeded", and a call the window ended also names
-// envoy.ErrCallWindow, which the client adds only when its caller's context had not ended (a
-// read's error carries its cause as text). Whether a later read asked again is read off the
-// stored answer: a read that asked would have stored a silence of its own, sent later. Such a read
-// would first wait on a call the held listener never answers, under a bound on a clock that no
-// longer moves, so the later read runs inside the shared wait, which then fails it by name.
 func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(rosterTestStart)
@@ -280,13 +251,6 @@ func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) 
 	}
 }
 
-// An answer's TTL counts from the moment its call was sent, so a slow listener cannot stretch the
-// age of the answers a read is served past the TTL. The listener holds the call until the test has
-// read the database's clock past the send (sent_at, the database's now() on the read that found
-// the row stale, before the call), and the answer is still stored expiring exactly the TTL after
-// that send; a TTL counted from the answer would expire at least that much later. Once the answer
-// has expired, by the database's clock it expires on, a read asks again: the test moves the row
-// past its expiry rather than waiting the TTL out.
 func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	t.Parallel()
 	served, calls, release := heldRosterServer(t)
@@ -312,17 +276,6 @@ func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	}
 }
 
-// A failure's window counts from the moment the failure is known, so a listener that hangs is left
-// alone for the whole window after its call times out, not from when that call was sent. The
-// fetch's bound runs on the server's clock, a fake the test moves to the bound only once the call
-// has reached the listener and the test has read the database's clock past the send: the failure
-// is known after that reading, so the stored silence expires at least the window past it, where a
-// window counted from the send would expire before. And a read inside the window asks the listener
-// nothing: the window is past the run, so that read is inside it however slow the machine, and
-// the stored answer, still the first read's silence, says the read made no fetch of its own. A
-// read that made one would wait on a call the held listener never answers, under a bound on a
-// clock that no longer moves, so that read runs inside the shared wait, which then fails it by
-// name.
 func TestAFailuresWindowCountsFromWhenTheFailureIsKnown(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(rosterTestStart)
@@ -362,11 +315,6 @@ func TestAFailuresWindowCountsFromWhenTheFailureIsKnown(t *testing.T) {
 	}
 }
 
-// A shutdown ends a fetch in flight: it runs on the server's lifetime, so a read waiting on a
-// listener that hangs returns unknown once the lifetime ends. The server's clock stands still, so
-// neither the fetch's bound nor the client's window can end that call instead. What ended the
-// fetch is in the answer's error: the lifetime's cancel, where the fetch's bound or the client's
-// window would each read as a deadline.
 func TestAShutdownEndsAFetchInFlight(t *testing.T) {
 	t.Parallel()
 	lifetime, shutdown := context.WithCancel(t.Context())
@@ -385,12 +333,6 @@ func TestAShutdownEndsAFetchInFlight(t *testing.T) {
 	}
 }
 
-// Reads that miss a cold cache together share one listener call: each waits for the one fetch
-// rather than starting its own. The listener holds that call until every read waits on the fetch
-// (rosterCache.waiting), which a read that had not joined yet would not: it would read the stored
-// answer after the release and pass the count with no fetch shared. A cache without a shared fetch
-// has a second read call the listener while the first call is held, which fails that wait at once,
-// and the count of calls once all have answered.
 func TestConcurrentReadsOnAColdCacheMakeOneListenerCall(t *testing.T) {
 	t.Parallel()
 	served, calls, release := heldRosterServer(t)
@@ -418,11 +360,6 @@ func TestConcurrentReadsOnAColdCacheMakeOneListenerCall(t *testing.T) {
 	}
 }
 
-// A read whose request ends while it waits on the shared fetch returns at once, reading the
-// route as unknown, whether it started that fetch or joined it; the fetch runs on for the other
-// readers, and its answer is the one the cache keeps. The server's clock stands still and an
-// answer serves past the run (heldRosterServer), so no bound ends the held fetch and the last
-// read takes its answer however slow the machine.
 func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	t.Parallel()
 	served, calls, release := heldRosterServer(t)

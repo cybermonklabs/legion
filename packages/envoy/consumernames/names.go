@@ -10,49 +10,31 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// Operation names a step of the protocol, for the counters' callback (Config.Observe).
 type Operation string
 
 const (
-	// OperationSelect is the read that admits a call: its refusals are counted.
-	OperationSelect Operation = "select"
-	// OperationCreate is Ensure's create of a logical name with no current.
-	OperationCreate Operation = "create"
-	// OperationReplace is Replace.
-	OperationReplace Operation = "replace"
-	// OperationDelete is Delete.
-	OperationDelete Operation = "delete"
-	// OperationRecover is Step 0's settlement of an operation another call left open.
-	OperationRecover Operation = "recover"
-	// OperationMissingCurrent is the create of a current the server no longer holds.
+	OperationSelect         Operation = "select"
+	OperationCreate         Operation = "create"
+	OperationReplace        Operation = "replace"
+	OperationDelete         Operation = "delete"
+	OperationRecover        Operation = "recover"
 	OperationMissingCurrent Operation = "missing_current"
-	// OperationLastFloor is RecordLastFloor.
-	OperationLastFloor Operation = "last_floor"
-	// OperationCleanup is the delete of a retired name.
-	OperationCleanup Operation = "cleanup"
+	OperationLastFloor      Operation = "last_floor"
+	OperationCleanup        Operation = "cleanup"
 )
 
-// Outcome is how a step ended.
 type Outcome string
 
 const (
-	OutcomeOK Outcome = "ok"
-	// OutcomeAdopted is a candidate whose create's answer was lost, found by an info and
-	// published.
-	OutcomeAdopted Outcome = "adopted"
-	// OutcomeRetired is an open operation whose candidate never landed, retired.
-	OutcomeRetired Outcome = "retired"
-	// OutcomeRefused is a call refused before anything changed: the cutover, lost selection
-	// state, or no safe start.
-	OutcomeRefused Outcome = "refused"
-	// OutcomeConflict is a conditional write the store refused.
+	OutcomeOK       Outcome = "ok"
+	OutcomeAdopted  Outcome = "adopted"
+	OutcomeRetired  Outcome = "retired"
+	OutcomeRefused  Outcome = "refused"
 	OutcomeConflict Outcome = "conflict"
-	// OutcomeLimit is a create refused at the stream's max_consumers.
-	OutcomeLimit Outcome = "limit"
-	OutcomeError Outcome = "error"
+	OutcomeLimit    Outcome = "limit"
+	OutcomeError    Outcome = "error"
 )
 
-// Config is what Names runs on.
 type Config struct {
 	Store                Store
 	Server               Server
@@ -77,8 +59,6 @@ type Config struct {
 	Reserved             func(ctx context.Context, logical string, op Op) error
 }
 
-// StepError is a step of the protocol that failed on one physical name: a create, a delete, or the
-// read of a floor. Every error a call returns from such a step is one.
 type StepError struct {
 	Logical   string
 	Operation Operation
@@ -110,13 +90,10 @@ func (n *Names) reserved(ctx context.Context, sel Selection) error {
 	return n.cfg.Reserved(ctx, sel.Logical, *sel.Record.Op)
 }
 
-// Names runs the protocol for one family.
 type Names struct {
 	cfg Config
 }
 
-// New is Names over cfg. A cfg with no Prefix, no Fixed or no CreateBound is a program's error, so
-// New panics on it before any call reads a name.
 func New(cfg Config) *Names {
 	if cfg.Prefix == nil || cfg.Fixed == nil {
 		panic("consumernames: New needs Config.Prefix and Config.Fixed, its family's Naming")
@@ -136,7 +113,6 @@ func New(cfg Config) *Names {
 	return &Names{cfg: cfg}
 }
 
-// Selection is a logical name's record as a call settled it.
 type Selection struct {
 	Logical  string
 	Record   Record
@@ -153,16 +129,12 @@ func (s Selection) with(record Record, revision uint64) Selection {
 	return s
 }
 
-// CreateRequest is how Ensure creates a logical name with no current.
 type CreateRequest struct {
 	Create CreateFunc
 	First  func(ctx context.Context) (Start, error)
 	Lower  uint64
 }
 
-// MaxConflicts bounds how often one call reads the record again after a refused write. A caller
-// that runs its own loop over Names' steps, as the session family's restart does over
-// SelectExisting and Replace, takes the same bound.
 const MaxConflicts = 16
 
 const defaultSettleAge = 2 * time.Second
@@ -197,28 +169,14 @@ func (n *Names) observeErr(op Operation, err error) {
 	}
 }
 
-// Select settles logical's record and returns it: it admits the call (Admit, lost selection
-// state), runs Step 0 on an open operation, and reads the current consumer. A current the server
-// does not hold is created again at the start the record proves safe when create is given
-// (missing current), and is marked Missing otherwise; with no safe start the call stops with
-// ErrNoSafeStart. Select creates no consumer for a key with no current: Ensure does.
 func (n *Names) Select(ctx context.Context, logical string, create CreateFunc) (Selection, error) {
 	return n.selectRecord(ctx, logical, create, nil, 0, createMissing)
 }
 
-// SelectExisting is Select for a caller that settles an open operation with create but creates no
-// missing current: Step 0 runs with create as Select runs it, so an open create's or replace's
-// candidate is adopted when the server holds it and a fresh one is created at the saved start in
-// its place when it does not, and a current the server does not hold is then marked Missing, as
-// Select with no create marks it, rather than created again. The session family's restart calls
-// it: its fixed mode creates a consumer it finds missing only at a start an earlier restart left
-// pending, and the fresh mode's pending start is the record's open operation.
 func (n *Names) SelectExisting(ctx context.Context, logical string, create CreateFunc) (Selection, error) {
 	return n.selectRecord(ctx, logical, create, nil, 0, markMissing)
 }
 
-// Resolve is Select for a call that reads no consumer: it admits the call and runs Step 0 without
-// creating anything, and leaves Info unread, for a caller that holds the current's info already.
 func (n *Names) Resolve(ctx context.Context, logical string) (Selection, error) {
 	return n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
 }
@@ -378,14 +336,6 @@ func (n *Names) missingStart(ctx context.Context, sel Selection, first func(cont
 	return Start{Seq: start}, err
 }
 
-// Ensure returns logical's current consumer, and creates one when the record selects none: at the
-// saved start, or the caller's lower one; for a key with no record at replay_from while the store
-// is in replay mode, else at the family's first-create rule, no later than the cutover boundary
-// unless the rule is native and Config.NativeFirstCreate keeps it. A current the server no longer
-// holds is created again with Config.NativeMissingCurrent at the family's first-create rule when it
-// answers a native start, else at the start by sequence the rule answers for the caller's own start
-// (req.Lower) when there is one, else as Select creates it, at the start the record proves.
-// created says this call created the current.
 func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (Selection, bool, error) {
 	for conflicts := 0; ; {
 		sel, err := n.selectRecord(ctx, logical, req.Create, req.First, req.Lower, createMissing)
@@ -450,14 +400,6 @@ func (n *Names) reserve(ctx context.Context, sel Selection, start Start, create 
 	return n.launch(ctx, next, create, operation)
 }
 
-// Replace replaces sel's current with a fresh consumer at start: it reserves the replace with the
-// start, creates the candidate, publishes it and retires the predecessor, then deletes the
-// predecessor. A start of 0 reserves the replace with its start pending (Op.StartPending), keeping
-// the record's saved start, and the start is read from the predecessor's floor after the
-// reservation: such a replace has destroyed nothing, so a call that closes it without creating
-// leaves the saved start as it was (plan §2, Step 0's replace with no start yet). At the stream's
-// max_consumers it deletes the retired names the server holds and tries again, and then deletes the
-// predecessor, whose start is saved, and creates the candidate: the cap is never updated.
 func (n *Names) Replace(ctx context.Context, sel Selection, start uint64, create CreateFunc) (Selection, error) {
 	if sel.Record.Current == "" {
 		return sel, fmt.Errorf("consumer names: %s has no current to replace: %w", sel.Logical, ErrNotFound)
@@ -672,11 +614,6 @@ func (n *Names) settleRetired(ctx context.Context, logical string, record Record
 	return record
 }
 
-// Delete deletes logical's current consumer: it reserves the delete, reads the consumer's floor
-// (from listed when that is the current's info), records it (Config.RecordFloor) and writes the
-// start after it, deletes the consumer, and clears the current. The record and its start stay.
-// A floor that cannot be read stops the call, and is never taken as 0. It answers the floor it
-// recorded, 0 when it recorded none (no current, or a current the server no longer held).
 func (n *Names) Delete(ctx context.Context, logical string, listed *jetstream.ConsumerInfo) (uint64, error) {
 	for conflicts := 0; ; {
 		floor, err := n.deleteOnce(ctx, logical, listed)
@@ -732,10 +669,6 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 	return floor, nil
 }
 
-// RecordLastFloor writes floor, read from consumer name on the stream streamID, as logical's last
-// floor, when name is still the current and no operation is open. A floor of another name changes
-// nothing. A key the family's rule refuses (checkKey) is refused before anything is read, as at
-// every other entry point.
 func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor uint64, streamID string) error {
 	if err := n.checkKey(logical); err != nil {
 		return err
@@ -764,16 +697,6 @@ func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor
 	}
 }
 
-// Cleanup deletes logical's retired names that the server holds, and drops from the record each
-// retired name the server no longer holds. It answers how many it deleted. Only retired names are
-// deleted, never the current, never by name pattern, and never a consumer of another key (Owns),
-// which refuses the call as a malformed record. A retired candidate whose create may still land
-// (Record.Abandoned) is dropped only once it is read absent at or after the time its client's wait
-// for the create ends and this process's settle age after it (Config.SettleAge, the skew it allows
-// between the retirer's clock, which wrote that time, and its own); until then it stays named, so
-// a create that lands within its bound leaves a consumer the record names, which a later cleanup
-// deletes. A refused write of the record leaves the names for the next cleanup, which finds them
-// gone.
 func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 	sel, err := n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
 	if err != nil || len(sel.Record.Retired) == 0 {

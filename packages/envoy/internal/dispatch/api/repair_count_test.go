@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// envoy_dispatch_document_replacements_unguarded_total is the signal for bringing back the refusal
-// of a replacement that names no token, so it counts only those: a replacement of a document this
-// build reads, stored with no token, adds one to it. A repair of a document outside the Proof
-// schema, which has no token to name, adds nothing there: it adds one to
-// envoy_dispatch_document_repairs_total. Both series write a sample line at 0 from the server's
-// start, before any write. A replacement naming the live token, one naming a stale token
-// (refused), an upload over newer content (refused), a replacement and a repair whose write rolls
-// back, a document's creation and a role file's conversion add nothing to either, and the file
-// counter reads as it did. The names are written out here, not taken from the code under test.
 func TestAnUnguardedReplacementIsCountedApartFromARepair(t *testing.T) {
 	t.Parallel()
 	const (

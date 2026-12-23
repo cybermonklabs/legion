@@ -256,12 +256,6 @@ func approvalStateAndKind(t *testing.T, handler http.Handler, artifactID string)
 	return artifact.Approval.State + "/" + artifact.Approval.Kind
 }
 
-// The replay tests of the approval reader inventory read what this build's real routes answer
-// about a document's review, its approval and its artifact.approved payload, never a hand-written
-// body. This test writes those answers into packages/contracts/fixtures/approval-readers under
-// -update, and otherwise holds each fixture to this build's answer, so a change of any of the
-// three shapes fails it until the fixtures are captured again and each replay that reads them is
-// run on the new answers.
 // If this test fails because it is brittle, delete it.
 func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 	t.Parallel()

@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The dashboard reads a failed attempt row that carries an envelope id as one its session answered
-// with an error (rowAnsweredWithError in packages/dispatch/web/src/features/conversation/delivery.ts),
-// and offers it no same-mode Retry. That holds only while every failure sendResolvedDelivery reports
-// comes with no envelope id: one beside a failure would read as the session's own error answer.
 func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 	t.Parallel()
 	session := "s1"
@@ -131,12 +127,6 @@ func keptForPlanner() ResolvedMention {
 	}
 }
 
-// A publish for a role's holder reports the session the listener's answer names as the one it
-// reached, which its attempt records: the role's stopped agent its 200 names as the recipient the
-// role's daemon was handed it for, and the live holder its 200 names as the one that took it. A
-// 200 that names neither, as an older listener's may, reaches no session the attempt can name,
-// and a 202 kept the message for whichever session holds the role next, whatever lapsed holder it
-// names, so it reaches none either.
 func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -183,12 +173,6 @@ func testDelivery(target ResolvedMention, route string) resolvedDelivery {
 	}
 }
 
-// A role kept for its next holder is published with the failures a send's are worded with: the
-// listener's own text for a publish it kept nothing of, the receipt-timeout cause for one whose
-// answer missed the window, since the listener keeps the copy before it answers, and the
-// unconfirmed-store cause for a 503 coded maybe_stored (listenerwire.CodeMaybeStored). A listener
-// that answers at once gets a window past the run (pastTheRun), and the late one answers only once
-// the client's short window has ended its request, as in the table above.
 // If this test fails because it is brittle, delete it.
 func TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre(t *testing.T) {
 	t.Parallel()
@@ -233,9 +217,6 @@ func TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre(t *testing.T) {
 	}
 }
 
-// A connected-only send asks for a session that is running now, and a role no live session holds
-// has none, so it is not kept: nothing is published, and the attempt settles with the listener's
-// own no-holder answer as refused, as a stopped session refuses it.
 func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -254,23 +235,6 @@ func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
 	}
 }
 
-// A session whose read said a Legion daemon takes a send to it is sent to so that its daemon
-// answers the message, and the listener answers a send it hands to that daemon with no state. A
-// send it answers stopped it only stored for the stopped session, having handed it to no daemon -
-// the project said it stopped answering after the read - and that session does not run again to
-// read it. So it settles as the listener's refusal does: the listener's own answer for the route,
-// refused, with no envelope and nothing queued, and so does a take-over's repeat of it, which the
-// stream recognises as a duplicate. A session the listener resolved itself and stored the send for
-// is queued as ever ("the listener stored the send for a stopped session" above).
-//
-// Each send is made on its own route and carries no role mark, a role route's included - the
-// recheck of the session a role route's attempt is pinned to, which the read says is handed off:
-// the listener hands a send to that session to the agent's daemon on its session id. Like every
-// send, it carries the source dispatch and is made on Dispatch's own identity, which this client
-// presents: a client that presents none refuses every send (envoy.ErrNoListenerIdentity). A
-// recheck that finds the listener's record of that session names no redirect, and its send is
-// marked; the listener hands that one off on the role token (handOffOrKeepRoleSend in
-// cmd/listener).
 // If this test fails because it is brittle, delete it.
 func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAnswer(t *testing.T) {
 	t.Parallel()
@@ -326,10 +290,6 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 	}
 }
 
-// A listener 503 coded maybe_stored (listenerwire.CodeMaybeStored) is a send it published and could
-// not confirm stored, which may have reached the session: the attempt records that cause in its own
-// words (storeUnconfirmedText), not the receipt timeout's, and it is retryable under its key, as a
-// receipt timeout is. The control is the same 503 with no code: an ordinary unreachable failure.
 // If this test fails because it is brittle, delete it.
 func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *testing.T) {
 	t.Parallel()
@@ -359,12 +319,6 @@ func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *t
 	}
 }
 
-// A send the listener answers with an outage - a 408 or a 429 from something in front of it (the
-// listener answers no 408, and its own 429s reach no Bearer caller such as Dispatch), a 502, or a
-// 501 or 505 from whatever sits in front of it - is a failure a later try can outlast: the
-// attempt records it under listenerUnreachablePrefix, and the take-over retry asks again
-// (retryableDeliveryFailure). The listener's own 500 (listenerwire.FaultStatus) and its 400 are
-// its answers, which settle the attempt at once.
 func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	session := "s1"

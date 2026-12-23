@@ -190,7 +190,7 @@ export function NewTokenDialog({
         <legend className={groupLegend}>Scopes</legend>
         <TokenScopeChoices
           chosen={scopes}
-          disabled={minting}
+          held={minting}
           offered={offered}
           onChoose={setScopes}
           subject="new token"
@@ -249,7 +249,7 @@ export function NewTokenDialog({
           Cancel
         </button>
         <button aria-disabled={minting || undefined} className={submitButton} type="submit">
-          Create token
+          {minting ? "Creating token…" : "Create token"}
         </button>
       </div>
     </ModalForm>

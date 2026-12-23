@@ -12,22 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The reviewer's probe of round 4, driven through a real admission pass rather than through
-// decideAwait alone: a root re-admitted and never promoted holds no slot, and the architect of
-// the generation before it handed a question back in is still on the record until the linger's
-// suspend runs, so the hand-back makes the mark non-zero again. Such a root must not enter
-// awaiting_person — only a root that holds its slot waits on a person (record.CanWaitOnPerson),
-// and this root holds none — and it must
-// not be taken out of the workflow either, since it is waiting in the line for its first slot.
-//
-// The architect's claim is seeded as the old generation leaves it — suspended, holding the task
-// it took and confirmed — so that every later rule of decideAwait is satisfied: its architect
-// owes it nothing (rule 5 reads owed, which a claim that has taken its task answers no for), its
-// tree has no other member, and it could resume. Rule 0 is then the only rule standing between
-// this root and the wait, which is what this test is for.
-//
-// What the pass must leave: the root at admitted, with no wait recorded, its status untouched,
-// no slot, and its place in the line.
 func TestAReadmittedRootWithAHandBackNeitherWaitsOnAPersonNorLeavesTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -1,9 +1,3 @@
-// priority_id_fixture_test.go holds the id a priority create derives from its title to
-// packages/contracts/fixtures/priority-ids.json, the one list of the cases of that rule, which the
-// dashboard's browser row reads too. TestPriorityIDFromTitle reads
-// priorityIDFromTitle itself and opens no store; TestPriorityIDFromTitleThroughTheRoute reads
-// what POST /api/v1/priorities writes for each title, against the database storetest.Open clones
-// (newTestHandlerWithStore). Every failure names the title of its case.
 package api
 
 import (
@@ -60,8 +54,6 @@ func readPriorityIDCases(t *testing.T) []priorityIDCase {
 	return fixture.Cases
 }
 
-// TestPriorityIDFromTitle holds priorityIDFromTitle to every case of the shared list: each title
-// derives its id, which priorityIDRefusal lets through.
 func TestPriorityIDFromTitle(t *testing.T) {
 	t.Parallel()
 	for _, priorityCase := range readPriorityIDCases(t) {
@@ -76,12 +68,6 @@ func TestPriorityIDFromTitle(t *testing.T) {
 	}
 }
 
-// TestPriorityIDFromTitleThroughTheRoute sends each title of the shared list to
-// POST /api/v1/priorities with no id. Each is 201 under its id, with the title written whole. A
-// create that names an id one past the bound is 400 PRIORITY_INPUT, since only a derived id is
-// cut, and one that names none or any is 400 PRIORITY_INPUT, since the issue listing reads each
-// as a keyword. The refused writes leave the store as it was: it holds the cases' priorities and
-// nothing else.
 func TestPriorityIDFromTitleThroughTheRoute(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

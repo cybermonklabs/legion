@@ -20,33 +20,6 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-// A user whose whole publish grant is natsgrant.KVRead("envoy_presence"), the bucket's stream info
-// and its stream message get, reads a session's presence with ReadSession on a three-server
-// cluster and changes nothing. That grant holds no consumer and no direct get, so a read through
-// either is refused here. Each read follows its writes at once, with no wait for the stream's
-// copies, which only a read at the stream's leader is sure to see:
-//   - a session with no entry reads absent;
-//   - a session with two instances and a client with no instance id reads each one's instance, the
-//     revision its write answered and a stored time between the moments around that write;
-//   - a key whose last entry is a delete or a purge marker holds no entry, and a session whose one
-//     key's last entry is the delete a stopped StopIf wrote reads absent;
-//   - a key whose last message is a subject delete marker, which names its reason in
-//     Nats-Marker-Reason and no KV-Operation, holds no entry;
-//   - a session id at the native session-id bound reads its entry, and one a byte past it is refused;
-//   - a key that is no presence key of the session, which no writer through Write makes, is passed
-//     over, and the session's own entry is read beside it;
-//   - the user's put and delete of a key are each refused naming the key's subject, and the key
-//     keeps its entry;
-//   - the control, a user holding the stream info alone, has its read refused naming the stream
-//     message get;
-//   - a read on a closed connection is an outage;
-//   - against a stand-in of the stream's JetStream API (standInRead), a later stream info page
-//     whose request fails, a page that names no leader, pages that name fewer distinct subjects
-//     than the total they count, and pages read while the stream stored and removed a message,
-//     which shifts a key past the page that would hold it with the total unchanged, each answer an
-//     outage, never a session with fewer keys;
-//   - against the stand-in, a read whose stream info goes unanswered is an outage though the same
-//     connection draws a permissions violation of another request of the bucket's stream.
 func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	read := natsgrant.KVRead(native.PresenceBucket)
 	infoOnly := slices.DeleteFunc(slices.Clone(read), func(entry string) bool { return strings.Contains(entry, ".STREAM.MSG.GET.") })

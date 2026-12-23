@@ -17,6 +17,7 @@ CODE_RULES = [
     "decisionblock",
     "decisionsdoc",
     "deletedwriters",
+    "dispatchboundary",
     "errorbody",
     "eventinsert",
     "eventtypes",

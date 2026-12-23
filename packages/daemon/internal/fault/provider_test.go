@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
-// Test status labels only match text owned by the policy, never provider prose.
 func TestTheProviderPolicySortsEachTurnStatus(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

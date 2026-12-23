@@ -77,25 +77,6 @@ type runReads struct {
 	bodies      []string
 }
 
-// TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas is c-interaction-page
-// (spec requirement r-interaction). Two people read the issue's references both
-// ways, its backlink count and the backlink count of alice's person node. Alice's run is recorded
-// with two frames; under the run's header and with her credential a comment is written on the
-// issue, the issue's labels are changed through its PATCH, an open ask of the issue is answered,
-// a second is followed, and the words of a third and of a second comment are edited; and the run
-// is ended. Alice then reads, of the comment, of the issue, of each of the three asks and of the
-// second comment, one changed_by_run to the interaction of her run, which answers its kind, her
-// words cut at the 240 runes an edge's excerpt keeps and its own address. At that address, read
-// both ways, the interaction answers her words whole as its text, its one authored_by to her
-// person node and its frames in sequence, the two it appended and then the terminal one. At the
-// far end of that authored_by, read into her person node (the read behind ?to=), the run answers
-// her words cut at 240 runes and no frame. The issue's count moves alike for both, since each
-// tuple points away from the node the run changed, her person node's count is one more for her,
-// its authored_by, and bob reads nothing of the run anywhere. Last, under the same run, she
-// removes an untouched document an earlier run of hers made, which holds that earlier run's
-// changed_by_run, and a document is made again under its title with no run header, which takes
-// the removed document's node: neither document's references hold a changed_by_run, to either
-// run.
 func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -399,11 +380,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	}
 }
 
-// A write that names a run it may not write for is refused before it runs, as the stream refuses
-// a run nobody holds, and stores nothing: another person's run, a run past its window, a run the
-// record does not hold and a header that names no uuid each answer 404 GOING_REQUEST_NOT_FOUND,
-// the issue holds no comment more, and no tuple points at the run. The refusal claims no
-// Idempotency-Key: the same request under the same key, without the header, then writes.
 func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -479,13 +455,7 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 }
 
 // A request whose run withinGoingRun refused reaches the key layer only to be answered from its
-// key (answerRefusedRun), and that layer never runs its handler for it, whatever the key holds by
 // the time the layer reads it: withinGoingRun's look at the key and the layer's are two
-// statements, and the key can stop answering between them. A key that holds nothing - its first
-// request released it after a 5xx - is answered the run's refusal and claims no key; a first
-// request still running is 409 KEY_IN_FLIGHT; one whose lease lapsed with nothing committed is
-// answered the run's refusal and is not taken over; and one that answered is replayed, with the
-// run header part of what the repeat is judged by. The rig is the key layer alone, with the
 // refusal put on each refused request's context as withinGoingRun puts it there.
 func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 	t.Parallel()
@@ -562,16 +532,7 @@ func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 	}
 }
 
-// A run named in the header in another of the spellings uuid.Parse admits - RFC 4122's URN form,
-// the braced form, upper case - is the run its canonical id names, and a write made for it is
 // admitted exactly as one naming that id is. withinGoingRun sends the parsed uuid's own spelling
-// on, to the lookup and to the context, and never the header's: sent as written, the URN form
-// reaches readLiveGoingRun's $1::uuid, which Postgres refuses ("invalid input syntax for type
-// uuid", SQLSTATE 22P02), and the write answers 500 where the canonical id answers 201; and a
-// spelling put on the context would be the far end of every changed_by_run the write appends,
-// which names no interaction node. Each comment written for the run, under each spelling, answers
-// 201 and holds the one changed_by_run its write appended, to the run's canonical id, and no
-// tuple points at the spelling as the header wrote it.
 func TestAWriteNamingARunInAnotherUuidSpellingIsAdmittedAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -612,8 +573,6 @@ func TestAWriteNamingARunInAnotherUuidSpellingIsAdmittedAsTheCanonicalID(t *test
 	}
 }
 
-// A version written for a run names as changed by it each block whose words it changed and each
-// block it dropped, and not a block it left as it was.
 func TestAVersionWrittenForARunNamesTheBlocksItChanged(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})

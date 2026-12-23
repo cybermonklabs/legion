@@ -236,14 +236,6 @@ func jjOnceOnlyCases(t *testing.T) []jjOnceOnlyCase {
 	return cases
 }
 
-// The filter of what a jj command of legion jj's own prints on standard error drops each warning jj
-// prints on every command, each with the lines jj prints as its parts, and jj's note of a key a
-// read names and no configuration sets, and keeps every other line: each of jjOnceOnlyCases gives
-// what it wants, every capture of jj 0.38.0, 0.45.1-sami and 0.46.0 among them, a block with jj's
-// colours read as it reads with none, and the colours of a block it keeps kept. A line of no
-// heading right after a line it drops, such as the snapshot's line of the descendants it rebased,
-// is kept. jj's error, each of jjOnceOnlyErrors after those blocks, and every line after it, are
-// dropped.
 func TestTheFilterOfJJsOutputDropsOnlyTheWarningsJJPrintsOnEveryCommand(t *testing.T) {
 	t.Parallel()
 	for _, c := range jjOnceOnlyCases(t) {
@@ -254,13 +246,6 @@ func TestTheFilterOfJJsOutputDropsOnlyTheWarningsJJPrintsOnEveryCommand(t *testi
 }
 
 // If this test fails because it is brittle, delete it.
-// The pod's wrapper's filter of what jj prints on standard error for one of its reads
-// (packages/daemon/docker/jj's once_only) is legion jj's (jjOnceOnly), one rule in two languages:
-// read out of the script, from `once_only() {` to the `}` that closes it, with `set -u`, as the
-// wrapper runs it, and run under /bin/sh, it prints for each of jjOnceOnlyCases, every capture of
-// jj's releases and the lines on each side of the edges of what it drops among them, what
-// jjOnceOnly gives for the same text, and what the case wants; and with the argument `error`, what
-// the case wants with jj's error kept.
 func TestThePodWrappersFilterOfJJsOutputIsLegionJJs(t *testing.T) {
 	t.Parallel()
 	read, err := os.ReadFile(filepath.Join("..", "..", "docker", "jj"))
