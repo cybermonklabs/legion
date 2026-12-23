@@ -80,8 +80,9 @@ var touchedIndexPatterns = []*regexp.Regexp{
 // and lock table, and the table a foreign key references. A table a statement only reads (insert
 // … select from, create view … as) is left out: its ACCESS SHARE waits only behind an ACCESS
 // EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
-// comments, its string literals or the body of a function it defines, and a DO block's body as
-// statements; it lowercases and strips a public. qualifier and quotes. The forms are the ones
+// comments, its string literals or the body of a function it defines as a literal ($$ … $$ or
+// '…'), and a dollar-quoted DO block's body and an SQL-standard function body (begin atomic … end)
+// as statements; it lowercases and strips a public. qualifier and quotes. The forms are the ones
 // the repository's migrations use. It is not the runner's first lock, which FirstLockTables
 // answers from the same touches; firstLockNames says what the first lock leaves out and adds.
 func TouchedTables(sql string) []string {

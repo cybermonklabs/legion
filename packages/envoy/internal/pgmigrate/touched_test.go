@@ -9,9 +9,10 @@ import (
 
 // Every statement form the repository's migrations take a lock with names its table, once, with
 // a public. qualifier, quotes and case removed; a statement inside a comment or a string literal
-// names nothing, and one inside a DO block is read like any other. A function's body is defined by
-// the migration, not run, so a statement inside it names nothing. A foreign key locks the table it
-// references (SHARE ROW EXCLUSIVE), so a table that is only referenced is touched too.
+// names nothing, and one inside a DO block is read like any other. A function's body written as a
+// literal is defined by the migration, not run, so a statement inside it names nothing. A foreign
+// key locks the table it references (SHARE ROW EXCLUSIVE), so a table that is only referenced is
+// touched too.
 func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]string{
@@ -64,7 +65,8 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 }
 
 // RowWrittenTables names the tables whose rows a statement writes, by any form a migration could
-// write them with, and none a statement only locks, indexes or names in a function's body.
+// write them with, and none a statement only locks or indexes, or names in a function's body
+// written as a literal; a begin atomic body is read as statements.
 func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]string{
@@ -82,6 +84,7 @@ func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.
 		"select id into issues_history from events;":                                                                                            {"issues_history"},
 		"insert into public . issues_history (event_id) select id from events;":                                                                 {"issues_history"},
 		"copy (select id from events) to stdout; select id from events;":                                                                        nil,
+		"create function f() returns void language sql begin atomic insert into tester_history (event_id) values (1); end;":                     {"tester_history"},
 		"create table tester_history with (fillfactor = 90) as table events;":                                                                   {"tester_history"},
 		"create temp table tester_history on commit drop tablespace pg_default as select id from events;":                                       {"tester_history"},
 		"create table tester_history as select id from events with no data;":                                                                    nil,
