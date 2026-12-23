@@ -7,38 +7,36 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The sweep's teller reads a held claim's published view, then asks whether the stale-plugin lane
-// takes the claim, which can read the store, and only then tells (tellHeldRefreshes). A task the
-// machine takes between that view and the telling is not in the claim the teller was handed, so
-// the telling names no task; it is a waiting task that no telling named, and once it has waited
-// past the limit a telling of its own names it. Here the task arrives inside the lane's read, a
-// second after the sweep took its clock.
+// The sweep's teller reads a held claim's published view, then tells in a transaction of the
+// workflow's store (tellHeldRefreshes, plan.enqueueDecided). A task the machine takes between that
+// view and the telling is not in the claim the teller was handed, so the telling names no task; it
+// is a waiting task that no telling named, and once it has waited past the limit a telling of its
+// own names it. Here the task arrives as the telling's transaction is asked for, a second after the
+// sweep took its clock.
 func TestATaskTakenAfterTheSweepReadItsHeldClaimIsToldByATellingOfItsOwn(t *testing.T) {
 	t.Parallel()
 	worker := claim.RoleImplementer
-	planRead := roleBackends(config.Config{}.BackendFor, nil)
 	var armed atomic.Bool
-	var rig *podUpdateRig
 	posts := &stalePosts{triggers: map[claim.Token][]string{}}
-	rig = newPodUpdateRigWith(t, podUpdateRigOptions{
-		beforeDecision: posts.note,
-		backends: func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error) {
-			if armed.CompareAndSwap(true, false) {
-				rig.clock.advance(time.Second)
-				rig.handle(worker, supervise.RequestDeliver{Claim: rig.tokens[worker], Task: "implement the plan", ID: tellerTask,
-					Phase: phase.Implementing, Generation: 1})
-			}
-			return planRead(ctx, issue, role)
-		},
-	}, staleIdle(worker))
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{beforeDecision: posts.note}, staleIdle(worker))
 	tellsHeldRefreshes(rig)
+	enqueue := rig.s.plan.enqueueDecided
+	rig.s.plan.enqueueDecided = func(ctx context.Context, issue string, decide func(context.Context, pgx.Tx, record.Store) (record.OutboxPayload, error)) (bool, error) {
+		if armed.CompareAndSwap(true, false) {
+			rig.clock.advance(time.Second)
+			rig.handle(worker, supervise.RequestDeliver{Claim: rig.tokens[worker], Task: "implement the plan", ID: tellerTask,
+				Phase: phase.Implementing, Generation: 1})
+		}
+		return enqueue(ctx, issue, decide)
+	}
 	rig.reportsBackgroundWork(worker, "async-job")
 	rig.reregistersStale(worker)
 	rig.wantPublished(worker, supervise.HoldBackground)
@@ -48,7 +46,7 @@ func TestATaskTakenAfterTheSweepReadItsHeldClaimIsToldByATellingOfItsOwn(t *test
 	armed.Store(true)
 	rig.sweepTells()
 	if armed.Load() {
-		t.Fatal("the sweep never read whether the lane takes the held claim, so no task arrived between its view and its telling")
+		t.Fatal("the sweep never asked for the telling's transaction, so no task arrived between its view and its telling")
 	}
 	told := rig.tellings()
 	if len(told) != 1 || !strings.Contains(told[0].notice.Reason, "No task waits for the refresh.") {

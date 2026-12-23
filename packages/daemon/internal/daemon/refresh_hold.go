@@ -254,10 +254,9 @@ const heldRefreshWarnLine = "supervise: the telling of a held stale-plugin refre
 //
 // A claim the stale-plugin lane does not take (laneTakes) is told nothing: one with no session, no
 // process or no capability, and one in a pod update round, whose round serves it on its contract
-// and has a bound and a telling of its own; the sweep reads it again once that round ends. A read of
-// the lane's rule that fails tells nothing for that claim and writes one Warn line. A supervision
-// that neither queues a telling (plan.enqueueDecided) nor keeps a hold in the daemon's own store
-// (the supervisor's), which a test builds by hand over the pass alone, tells nothing.
+// and has a bound and a telling of its own; the sweep reads it again once that round ends. A
+// supervision that neither queues a telling (plan.enqueueDecided) nor keeps a hold in the daemon's
+// own store (the supervisor's), which a test builds by hand over the pass alone, tells nothing.
 func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.Claim) {
 	if s.plan.enqueueDecided == nil && (s.supervisor == nil || s.supervisor.store == nil) {
 		return
@@ -276,15 +275,7 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
 			continue
 		}
 		c := view.Claim
-		takes, err := s.laneTakes(ctx, c)
-		if err != nil {
-			if ctx.Err() == nil {
-				s.log.Warn("supervise: the sweep could not read whether the stale-plugin lane takes this held claim, so it tells nothing of its hold; the next sweep reads it again",
-					"claim", c.Token, "hold", view.RefreshHold, "error", err)
-			}
-			continue
-		}
-		if !takes {
+		if !s.laneTakes(c) {
 			continue
 		}
 		s.refreshHeldAt(ctx, c, supervise.RefreshHeld{Hold: view.RefreshHold, Generation: view.RefreshHoldGeneration}, now)

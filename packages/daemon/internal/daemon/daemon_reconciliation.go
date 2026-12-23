@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -191,12 +190,7 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // A claim in a turn is in none of that count: nothing refused it, and it is left to no later
 // sweep of this pass but to the end of its own turn.
 //
-// A claim whose read of whether its launch installs a plugin fails is decided nothing by this
-// pass: no relaunch is posted and no line says it is stale, since nothing established either.
-// One Warn line names the claim and the read's error, and the next sweep reads it again. Each
-// read is bounded on its own (stalePluginReadBound), whatever the pass's context allows. A read
-// that fails because ctx ended, the daemon stopping, says nothing of the store: the pass writes
-// no line for it and ends there, since no sweep follows a stop.
+// The pass ends where ctx ends, the daemon's stop, since no sweep follows a stop.
 //
 // The project controller's claim is posted whatever the gate holds, and takes no credit: its
 // relaunch is exempt from the pacing altogether (supervise's reserveWake, claim.IsController), so
@@ -221,33 +215,21 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 	parked, refreshes := s.parkedWakes()
 	s.refreshGate.Correct(refreshes)
 	refused, posted, credited := 0, 0, 0
-	left := 0
-	for i, row := range claims {
+	for _, row := range claims {
 		if ctx.Err() != nil {
-			left = len(claims) - i
 			break
 		}
 		c := row
 		if m, supervised := s.supervisor.Machine(row.Token); supervised {
 			c = withRowActivity(m.Published(), row)
 		}
-		// A claim a parked wake holds is passed over before its read on a daemon that can relaunch
-		// onto a plugin: nothing below posts it. A daemon that can relaunch onto none still reads
-		// every claim, and logs a read that fails (TestTheStalePluginPassLogsAFailedReadOnlyWhileTheDaemonRuns).
+		// A claim a parked wake holds is passed over on a daemon that can relaunch onto a plugin:
+		// nothing below posts it. A daemon that can relaunch onto none still judges every claim,
+		// for the line its boot writes of each stale one.
 		if s.plan.pluginRelaunchable && parked[c.Token] {
 			continue
 		}
-		stale, err := s.laneTakes(ctx, c)
-		if err != nil {
-			if ctx.Err() != nil {
-				left = len(claims) - i
-				break
-			}
-			s.log.Warn("supervise: the stale-plugin pass could not read whether this claim's launch installs a plugin, so it decides nothing for the claim; the next sweep reads it again",
-				"claim", c.Token, "trigger", trigger, "pluginContract", c.PluginContract, "daemonApiVersion", api.DaemonAPIVersion(), "error", err)
-			continue
-		}
-		if !stale {
+		if !s.laneTakes(c) {
 			continue
 		}
 		if !s.plan.pluginRelaunchable {
@@ -290,12 +272,6 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 		s.log.Info("daemon: the stale-plugin pass posted its claims",
 			"trigger", trigger, "posted", posted, "credited", credited, "uncredited", posted-credited)
 	}
-	// A pass whose own bound ended (bootStalePlugins) says how many claims it left unread; a pass
-	// the daemon's stop ended says nothing, since no sweep follows a stop.
-	if left > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		s.log.Warn("supervise: the stale-plugin pass's bound ended before it read every claim; the next sweep reads the rest",
-			"claims", left, "trigger", trigger)
-	}
 }
 
 // raiseStaleRefresh posts token's claim its stale-plugin refresh, with trigger and no credit of the
@@ -313,28 +289,12 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 // whose pacing the credits are, and the machine asks the gate itself where it lets the replacement
 // through. A claim already holding a wake is posted all the same, and its machine decides the post
 // nothing (refreshPlugin).
-//
-// ctx is the reporting request's own. A read of whether the claim's launch installs a plugin that
-// fails decides nothing: nothing is posted, one Warn line names the claim and the read's error
-// unless ctx ended, and the lane's next sweep reads the claim again (refreshStalePlugins).
-func (s *supervision) raiseStaleRefresh(ctx context.Context, token claim.Token, trigger string) {
+func (s *supervision) raiseStaleRefresh(_ context.Context, token claim.Token, trigger string) {
 	if !s.plan.pluginRelaunchable {
 		return
 	}
 	m, supervised := s.supervisor.Machine(token)
-	if !supervised {
-		return
-	}
-	c := m.Published()
-	takes, err := s.laneTakes(ctx, c)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Warn("supervise: the stale-plugin raise could not read whether this claim's launch installs a plugin, so it posts nothing; the next sweep reads it again",
-				"claim", token, "trigger", trigger, "pluginContract", c.PluginContract, "daemonApiVersion", api.DaemonAPIVersion(), "error", err)
-		}
-		return
-	}
-	if !takes {
+	if !supervised || !s.laneTakes(m.Published()) {
 		return
 	}
 	s.supervisor.post(token, supervise.StalePlugin{Claim: token, Trigger: trigger})
@@ -343,14 +303,9 @@ func (s *supervision) raiseStaleRefresh(ctx context.Context, token claim.Token, 
 // laneTakes is whether the stale-plugin lane takes c, read through the lane's one predicate over
 // this deployment's configuration (staleForTheLane, noPluginInstall): the rule the pass and the
 // raise both read (refreshStalePlugins, raiseStaleRefresh), so neither can read it differently
-// from the other. Its read of whether c's launch installs a plugin is bounded on its own
-// (stalePluginReadBound), whatever ctx allows, and one that fails is the error.
-func (s *supervision) laneTakes(ctx context.Context, c supervise.Claim) (bool, error) {
-	return staleForTheLane(ctx, c, func(ctx context.Context, c supervise.Claim) (bool, error) {
-		read, end := context.WithTimeout(ctx, stalePluginReadBound())
-		defer end()
-		return noPluginInstall(read, s.cfg, s.backends, c)
-	})
+// from the other.
+func (s *supervision) laneTakes(c supervise.Claim) bool {
+	return staleForTheLane(c, noPluginInstall(s.cfg))
 }
 
 // staleForTheLane is the stale-plugin lane's own stale claim, in the five terms its three readers
@@ -388,17 +343,11 @@ func (s *supervision) laneTakes(ctx context.Context, c supervise.Claim) (bool, e
 // hand holds: serve gives the state's source the rule over this deployment's configuration, and
 // the lane's own pass and its raise read it over the same configuration at every call (laneTakes),
 // so no daemon reads this term as nil, a tmux daemon included (noPluginInstall, serve, laneTakes).
-// The install term is read last, under ctx, once the cheap terms find c stale: it can read the
-// plan of c's issue.
-//
-// A read of whether c's launch installs a plugin that fails is the error, and the claim is then
-// neither in the set nor out of it: each reader decides nothing of it and says why, the pass and
-// the raise each in a line of its own and the count by ending the state's read with the error.
-func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall func(context.Context, supervise.Claim) (bool, error)) (bool, error) {
+func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
 	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
-		return false, nil
+		return false
 	}
-	return supervise.InstallsPlugin(ctx, c, noPluginInstall)
+	return supervise.InstallsPlugin(c, noPluginInstall)
 }
 
 // claimsToRefresh is how many of claims the stale-plugin lane still has to relaunch onto this
@@ -422,23 +371,14 @@ func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall fun
 // Error line per stale claim at boot, and this count is what that gap costs, standing at the
 // claims the lane cannot act on beside those lines. A count zeroed there would read as a lane
 // with nothing left, which is the one thing such a daemon is not.
-//
-// A claim whose read of the plan fails is the error, and no count: State runs inside its
-// snapshot's transaction, which a failure of the server has already ended, so the read ends there
-// with the error that ended it rather than at the next read of the snapshot, which would fail on
-// the aborted transaction and hide the cause.
-func claimsToRefresh(ctx context.Context, claims []supervise.Claim, noPluginInstall func(context.Context, supervise.Claim) (bool, error)) (int, error) {
+func claimsToRefresh(claims []supervise.Claim, noPluginInstall func(supervise.Claim) bool) int {
 	left := 0
 	for _, c := range claims {
-		stale, err := staleForTheLane(ctx, c, noPluginInstall)
-		if err != nil {
-			return 0, err
-		}
-		if stale {
+		if staleForTheLane(c, noPluginInstall) {
 			left++
 		}
 	}
-	return left, nil
+	return left
 }
 
 // parkedWakes is every claim of this daemon whose machine holds a waiting wake of any kind,

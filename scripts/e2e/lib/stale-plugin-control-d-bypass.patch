@@ -1,23 +1,15 @@
 diff --git a/packages/daemon/internal/api/claims.go b/packages/daemon/internal/api/claims.go
-index 9adb3d9341..74f2b00d9c 100644
+index fadc545a77b..b642137f166 100644
 --- a/packages/daemon/internal/api/claims.go
 +++ b/packages/daemon/internal/api/claims.go
-@@ -844,18 +844,8 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
- // because the caller hung up says nothing of the store, and no line is written for it. The next
- // call is judged again.
- func (s *server) staleClaim(ctx context.Context, c supervise.Claim) (int, bool) {
+@@ -926,10 +926,8 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
+ // asked has answered it already: a pending delivery is handed to no claim that is not ready or
+ // idle (supervise's staleRefusesClaim, sendPending).
+ func (s *server) staleClaim(c supervise.Claim) (int, bool) {
 -	if c.State == supervise.StateWorking {
 -		return c.PluginContract, false
 -	}
--	stale, err := supervise.StaleRefusesCalls(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
--	if err != nil {
--		if ctx.Err() == nil {
--			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin",
--				"claim", c.Token, "pluginContract", c.PluginContract, "daemonApiVersion", DaemonAPIVersion(), "error", err)
--		}
--		return c.PluginContract, false
--	}
--	return c.PluginContract, stale
+-	return c.PluginContract, supervise.StaleRefusesCalls(c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
 +	// Control arm d-bypass: no claim is stale to the routes.
 +	return c.PluginContract, false
  }

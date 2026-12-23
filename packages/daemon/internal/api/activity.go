@@ -33,15 +33,6 @@ import (
 // is written by the route directly (storeActivity) and raises nothing, since it decides nothing
 // about the claim.
 //
-// The rule asks whether the claim's launch installs a plugin only of a claim its cheap terms find
-// stale, under the request's own context, and that read can fail: it can read the plan of the
-// claim's issue. A read that fails judges the claim as one whose launch installs a plugin, as the
-// registration's refusal of a role outside Legion's six does (refusedDeploymentRole): its report
-// goes to the machine, which writes any live claim's report in the order of its decisions and
-// fences it by its session. Nothing is raised on it, since a read that failed decides nothing: the
-// lane's next sweep reads the rule again (refreshStalePlugins). One Warn line names the claim and
-// the read's error, unless the caller hung up.
-//
 // A retired claim answers 409 CLAIM_RETIRED, even after its machine has left memory. Retirement
 // clears the capability, so after authentication fails the machine's state decides the refusal,
 // or the stored claim does when no machine exists. Other unknown claims and wrong secrets answer
@@ -80,20 +71,11 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
 		return
 	}
-	stale, err := supervise.StaleRefusesCalls(r.Context(), held, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
-	readFailed := err != nil
-	if readFailed {
-		if r.Context().Err() == nil {
-			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so its activity report goes to its machine as a stale claim's and raises no refresh",
-				"claim", req.ClaimToken, "pluginContract", held.PluginContract, "daemonApiVersion", DaemonAPIVersion(), "error", err)
-		}
-		stale = true
-	}
-	if stale {
+	if supervise.StaleRefusesCalls(held, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall) {
 		if !s.storeStaleActivity(w, r, m, held.Generation, req) {
 			return
 		}
-		if !readFailed && !req.Activity.BackgroundWork.Running && s.raiseStaleRefresh != nil {
+		if !req.Activity.BackgroundWork.Running && s.raiseStaleRefresh != nil {
 			s.raiseStaleRefresh(r.Context(), req.ClaimToken, "activity")
 		}
 	} else if !s.storeActivity(w, r, held.Generation, req) {
