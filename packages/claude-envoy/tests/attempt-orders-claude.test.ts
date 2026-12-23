@@ -187,6 +187,39 @@ for (const [name, labels] of [
   })
 }
 
+// In a pane, a Send the bridge holds untaken when the process restarts may still be taken: the
+// bridge keeps its line under the attempt's own id. A Stop after the restart before any frame
+// decides it withdraws and names nothing, and leaves it unknown, resting on that line's own row. A
+// frame of it then asks nothing, and a pass posts its cannot-tell reply, its bound having passed,
+// a pass that began before the Stop too, since no wait for a row of its words holds it. The row
+// never comes, so the transcript's row sync finds nothing to supersede the reply with. Controls: a
+// reference whose Stop withdraws such a Send, and a driver whose turn state syncs no row, which
+// takes the unread row as written.
+for (const [name, labels] of [
+  ["before any frame of it", ["stop@1.1", "stop-answer@1.1"]],
+  [
+    "while a pass that began before it asks Dispatch",
+    ["pass@1.1", "stop@1.1", "recover(1/recover/1)", "reply(1/reply/1)", "stop-answer@1.1"],
+  ],
+] as const) {
+  test(`in a pane, a Stop after a restart leaves a Send the bridge held untaken before it unknown, and it gets the cannot-tell reply: ${name}`, async () => {
+    const variant = { kind: "plain", mode: "bridge" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart@0.1",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none" },
+    })
+  })
+}
+
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
     const order = labelledOrder({ host: "claude", ...variant }, [

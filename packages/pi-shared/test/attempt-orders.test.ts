@@ -281,7 +281,11 @@ test("Stop before a host effect stays schedulable, including before the restored
       initialOrderState()
     );
     expect(state.passes).toEqual([0, 2]);
-    expect(modelExpectation(settleOrderState(state, variant), variant.kind).sees).toBe("not-run");
+    // Claude Code's bridge may still hold the line it was handed before the restart, so the Stop
+    // leaves that Send unknown and a pass posts its cannot-tell reply; Oh My Pi's Stop withdraws it.
+    expect(modelExpectation(settleOrderState(state, variant), variant.kind)).toMatchObject(
+      host === "pi" ? { sees: "not-run" } : { sees: "stop-failed", replyPosts: 1, written: 0 }
+    );
   }
 });
 
