@@ -24,3 +24,4 @@ import Engine.Proofs.R9A.ReadyOrigin
 import Engine.Proofs.R9A.SessionRecovery
 import Engine.Proofs.R9A.FreshNativeId
 import Engine.Proofs.R9A.ReaderDeparture
+import Engine.Proofs.R9A.ArchitectEnable

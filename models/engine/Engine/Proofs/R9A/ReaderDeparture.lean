@@ -15,8 +15,13 @@ private def ended (s : TimedFleet.State) : TimedFleet.State :=
   s.afterBase endLabel.project { s.fleet with engine := { s.fleet.engine with world := {
     w with daemon := { w.daemon with attempts := put w.daemon.attempts reader (some ⟨key, .architect, .ended⟩) } } } }
 
+private def readerEnded (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := afterChoice merge
+  let t := ended s.fleet
+  { s with fleet := t, native := s.native.captureFleet s.fleet endLabel t }
+
 private theorem readerEnds (merge : OpaqueMerge.State) :
-    ∃ after, RuleRunner.Step Original (afterChoice merge) .daemon (.fleet endLabel) after ∧ after.fleet = ended (timed (afterChoice merge)) := by
+    RuleRunner.Step Original (afterChoice merge) .daemon (.fleet endLabel) (readerEnded merge) := by
   let s := afterChoice merge
   let t := ended s.fleet
   have core : Move (world s) .daemon (.attemptEnded reader) (NativeDrain.world t) :=
@@ -31,12 +36,13 @@ private theorem readerEnds (merge : OpaqueMerge.State) :
       cases kind <;> cases found
     · rintro i ⟨kind, id⟩ found
       cases kind <;> cases found
-  exact ⟨_, .fleet s (.native stepped) (RuleRunner.State.keepsModeAtOfKeepsMode (by intro _ no; cases no))
-    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ cap, rfl⟩
+  exact .fleet s (.native stepped) (RuleRunner.State.keepsModeAtOfKeepsMode (by intro _ no; cases no))
+    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ cap
 
 /-- The configured connect and durable source are real prefix events. Its
 first reader may leave before reading, retaining the exact open row and
-clock, or it may take the genuine same-ID receipt on the other branch. -/
+clock and a replacement remains owed. The matching branch takes the genuine
+same-ID receipt. -/
 theorem readyReaderCanDepartBeforeFirstRead (merge : OpaqueMerge.State) :
     let s := afterChoice merge
     ∃ after,
@@ -48,25 +54,37 @@ theorem readyReaderCanDepartBeforeFirstRead (merge : OpaqueMerge.State) :
       ¬ (world after).currentArchitect key reader ∧
       (world after).dispatch.obligations duty = some ⟨key, 0, 1⟩ ∧
       DutyClock after (.work duty) = DutyClock s (.work duty) ∧
+      ArchitectOwed after key ∧
       RuleRunner.Step Original s .daemon (.dutyInput (.work duty) reader) (Proofs.R12a.workerTapeState merge 10) ∧
       (Proofs.R12a.workerTapeState merge 10).native.duties.reads (.work duty, reader) = some key := by
-  obtain ⟨after, endStep, fleetEq⟩ := readerEnds merge
+  let after := readerEnded merge
   have readAt : RuleRunner.Step Original (afterChoice merge) .daemon (.dutyInput (.work duty) reader)
       (Proofs.R12a.workerTapeState merge 10) := (Proofs.R12a.workerTapeStep merge 9 (by decide)).1
   have connects := (Proofs.R12a.workerTapeStep merge 7 (by decide)).1
   have opened := (Proofs.R12a.workerTapeStep merge 8 (by decide)).1
-  refine ⟨after, connects, opened, ⟨rfl, rfl⟩, rfl, endStep, ?_, ?_, ?_, readAt, rfl⟩
+  refine ⟨after, connects, opened, ⟨rfl, rfl⟩, rfl, readerEnds merge, ?_, rfl, rfl, ?_, readAt, rfl⟩
   · intro still
     have row := still.2
-    change after.fleet.fleet.engine.world.daemon.attempts reader = some ⟨key, .architect, .running⟩ at row
-    rw [fleetEq] at row
-    cases row
-  · change after.fleet.fleet.engine.world.dispatch.obligations duty = _
-    rw [fleetEq]
-    rfl
-  · change (after.fleet.fleet.engine.world.dispatch.obligations duty).map _ = _
-    rw [fleetEq]
-    rfl
+    change put (put (fun _ : SessionId => (none : Option Attempt)) reader
+      (some ⟨key, .architect, .running⟩)) reader (some ⟨key, .architect, .ended⟩) reader =
+        some ⟨key, .architect, .running⟩ at row
+    simp [put] at row
+  · let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+    refine ⟨?_, ?_, ⟨row, rfl, rfl, rfl, rfl, rfl⟩⟩
+    · refine ⟨row, ⟨3, key, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl,
+        ?_, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+      rintro ⟨ask, intent, absent, _⟩
+      cases absent
+    · rintro ⟨id, a, known, _, _, phase⟩
+      change put (put (fun _ : SessionId => (none : Option Attempt)) reader
+        (some ⟨key, .architect, .running⟩)) reader (some ⟨key, .architect, .ended⟩) id = some a at known
+      by_cases same : id = reader
+      · subst id
+        simp only [put, if_true] at known
+        have exactAttempt := Option.some.inj known
+        subst a
+        cases phase <;> contradiction
+      · simp [put, same] at known
 
 #print axioms readyReaderCanDepartBeforeFirstRead
 

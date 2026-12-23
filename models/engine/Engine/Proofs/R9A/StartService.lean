@@ -1,4 +1,7 @@
 import Engine.Proofs.R9A.StartSettlement
+import Engine.Proofs.R9A.ReleaseService
+import Engine.Proofs.R9A.SendOrigin
+import Engine.Proofs.FairContinuation.ClockFrame
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -155,6 +158,41 @@ theorem refusalSettlesExactTicket (r : Runner Original) (input : InputTrace) (n 
   subst actual
   exact Or.inr (Or.inr ⟨noPriorFailure, ended, Or.inr ⟨seen, sent, recorded⟩⟩)
 
+/-- A sent and unprotected pending ticket cannot remain pending forever.
+Time, reconnect and exact timeout service suffice; drain boot is irrelevant. -/
+theorem sentUnprotectedCannotRemainPending (r : Runner Original) (service : Temporal r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    (n id : Nat) (ticket : StartClock) (sent : (timed (r.state n)).sent id = some ())
+    (keeps : ∀ j ≥ n, (r.state j).keepsMode (timed (r.state j)))
+    (unprotected : ∀ j ≥ n, ¬ (r.state j).protectedReady id) :
+    ∃ j ≥ n, ¬ (timed (r.state j)).pending id ticket := by
+  apply Classical.byContradiction
+  intro never
+  have stays (j : Nat) (later : n ≤ j) : (timed (r.state j)).pending id ticket :=
+    Classical.byContradiction fun lost => never ⟨j, later, lost⟩
+  have monotone (a b : Nat) (later : a ≤ b) : (timed (r.state a)).now ≤ (timed (r.state b)).now := by
+    obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le later
+    clear later
+    induction offset with
+    | zero => exact Nat.le_refl _
+    | succ d prior => exact prior.trans (FairContinuation.composedClockMonotone (r.valid (a + d)))
+  obtain ⟨m, after, fired⟩ := recurringSentTimerFires r service.1 n id ticket (by
+    intro k fromStart
+    obtain ⟨ready, afterK, elapsed⟩ := service.2.2.2.1 k ticket.dueAt
+    have afterN := fromStart.trans afterK
+    obtain ⟨j, afterReady, quiet, connected⟩ := quietConnectedSample r limits service.2.2.1
+      (fun j => (r.configurationIsImmutable j).trans configured) ready
+      (fun j later => keeps j (afterN.trans later))
+    have later := afterN.trans afterReady
+    exact ⟨j, afterK.trans afterReady, stays j later, sentBitPersists r n id sent j later,
+      elapsed.trans (monotone ready j afterReady), unprotected j later, quiet, keeps j later, connected⟩)
+  obtain ⟨actual, old, _, ended⟩ := failureAt r m (.timeout id) fired
+  have same : actual = ticket := Option.some.inj (old.1.symm.trans (stays m after).1)
+  subst actual
+  have distinct := Option.some.inj (ended.symm.trans (stays (m + 1) (by omega)).2.2)
+  cases distinct
+
+#print axioms sentUnprotectedCannotRemainPending
 #print axioms refusalSettlesExactTicket
 #print axioms timeoutSettlesExactTicket
 #print axioms TimerOpportunity
