@@ -175,6 +175,12 @@ func TestARegistrationBelowAHeldTasksFloorIsAcceptedAndTheTaskStaysHeld(t *testi
 	}
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantState(StateLaunching)
+	// The outbox hands the start's task to the claim after StartedBy, which queues none itself: the
+	// task is held while the agent starts, and its send comes at the ready.
+	h.must(task)
+	if p := h.pending(); p.Task != markedTask || p.MinPluginContract != floorContract {
+		t.Fatalf("while the agent starts the claim holds %+v, want the marked task with its floor", p)
+	}
 	h.connect()
 
 	if err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,

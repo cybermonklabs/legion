@@ -125,11 +125,12 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 		t.Fatalf("the planner's first turn left it holding %+v, want %s confirmed by it", c.Pending, first)
 	}
 	rig.handle(planned, planner, supervise.StreamTurnEnd{Claim: plannerToken})
-	if c := rig.claimOf(planned, planner); c.Pending != nil || c.State == supervise.StateWorking {
-		t.Fatalf("the planner once its first turn ended = %s holding %+v, want its start prompt's task retired", c.State, c.Pending)
+	if c := rig.claimOf(planned, planner); c.State == supervise.StateWorking || c.Pending == nil || c.Pending.ID != first || c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the planner once its first turn ended = %s holding %+v, want it between turns, %s still held as the task its turn took", c.State, c.Pending, first)
 	}
-	// Its next authorized request is the delivery that is dropped: Oh My Pi acknowledges the
-	// prompt and no turn takes it.
+	// Its next authorized request is the delivery that is dropped. It takes the place of the task
+	// the turn took (supervise's TestANewerTaskTakesThePlaceOfOneATurnHasTaken), Oh My Pi
+	// acknowledges its prompt, and no turn takes it.
 	rig.handle(planned, planner, supervise.RequestDeliver{Claim: plannerToken, Task: "Plan " + planned + " again: the plan must name its tests.",
 		ID: later, Phase: phase.Planning, Generation: 1})
 	rig.sent(planned, planner)
