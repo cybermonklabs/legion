@@ -42,12 +42,12 @@ private theorem fleetKeepsReply {f g : Fleet.State} {p e} (edge : Fleet.Step f p
   cases edge <;> try exact had
   case work =>
     cases a with
-    | work id => exact workKeepsReply (by assumption) id had
+    | work id => exact workKeepsReply (‹WorkStep _ _ _ _›) id had
     | terminal => exact had
   case terminal =>
     cases a with
     | work => exact had
-    | terminal id => exact terminalKeepsReply (by assumption) id had
+    | terminal id => exact terminalKeepsReply (‹TerminalStep _ _ _ _›) id had
 
 private theorem mappedRefusalAddress {α : Type} {x : Option α} {encode : α → EscalationKey}
     {expected actual : RefusalAddress} {key : EscalationKey}
