@@ -48,6 +48,7 @@ go_test(
         "status_receipt_test.go",
         "store_clock_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/receiver/receiver_test.tsv",
     data = glob(["testdata/**"]) + ["//packages/envoy/scripts:files_fixtures_slack_any"],  # keep
     embed = [":receiver"],
     deps = [
@@ -72,5 +73,4 @@ go_test(
         "@org_golang_x_net//http2",
         "@org_golang_x_net//http2/hpack",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/receiver/receiver_test.tsv",
 )

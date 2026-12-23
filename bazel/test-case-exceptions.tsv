@@ -61177,6 +61177,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/cipher/proxyrules/proxyrulestest:proxyrulestest_test	go	["TestTheGitHubStandsAnswerIsSetWhileItRuns"]	300	-
 //packages/envoy/internal/cipher/proxyrules/proxyrulestest:proxyrulestest_test	go	["TestTheModelStandAnswersEachCaseARunCanMeet"]	300	-
 //packages/envoy/internal/cipher/proxyrules/proxyrulestest:proxyrulestest_test	go	["TestTheModelStandObeysTheGuidanceInACall"]	300	-
+//packages/envoy/internal/cipher/proxyrules:formal_model_airlock	go	["FuzzAirlock"]	1500	-
+//packages/envoy/internal/cipher/proxyrules:formal_model_airlock	go	["TestModelAgreesOnHostShapes"]	1500	-
+//packages/envoy/internal/cipher/proxyrules:formal_model_airlock	go	["TestTheModelRefusesAHostlessEntry"]	1500	-
 //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test	go	["FuzzAirlock"]	300	-
 //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test	go	["TestModelAgreesOnHostShapes"]	300	-
 //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test	go	["TestTheModelRefusesAHostlessEntry"]	300	-
@@ -79101,7 +79104,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/migrationid:migrationid_test	go	["TestClosedAtIsTheClosingNumberOfTheSeriesTheSetHolds"]	300	-
 //packages/envoy/migrationid:migrationid_test	go	["TestEachSeriesClosesOnce"]	300	-
 //packages/envoy/modelreplay/deliverypromise:deliverypromise_test	go	["TestEachOutcomeTraceDecodes"]	300	-
+//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise	go	["TestEachOutcomeTraceDecodes"]	1500	-
 //packages/envoy/modelreplay/fixturelock:fixturelock_test	go	["TestTheLockAgreesWithTheFixtureModel"]	300	-
+//packages/envoy/modelreplay/fixturelock:formal_model_fixture	go	["TestTheLockAgreesWithTheFixtureModel"]	1500	-
 //packages/envoy/modelreplay:modelreplay_test	go	["TestReplayStopsAtFirstDifference"]	300	-
 //packages/envoy/modelreplay:modelreplay_test	go	["TestRepoRootStaysInsideTheRunfiles"]	300	-
 //packages/envoy/natsconn:natsconn_test	go	["TestConnectionClass"]	300	-

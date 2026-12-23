@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "bodies_test",
     srcs = ["bodies_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/bodies/bodies_test.tsv",
     deps = select({
         "@rules_go//go/platform:aix": [
             ":bodies",
@@ -91,5 +92,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/bodies/bodies_test.tsv",
 )

@@ -50,6 +50,7 @@ go_test(
         "tokencommand_role_test.go",
         "tokencommand_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/appauth/appauth_test.tsv",
     data = [
         "//:docs/deployment.md",  # keep
     ],
@@ -71,5 +72,4 @@ go_test(
         "//packages/envoy/githubrate",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/appauth/appauth_test.tsv",
 )

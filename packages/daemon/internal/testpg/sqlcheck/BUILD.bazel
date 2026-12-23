@@ -29,6 +29,6 @@ go_library(
 go_test(
     name = "sqlcheck_test",
     srcs = ["classify_test.go"],
-    embed = [":sqlcheck"],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testpg/sqlcheck/sqlcheck_test.tsv",
+    embed = [":sqlcheck"],
 )

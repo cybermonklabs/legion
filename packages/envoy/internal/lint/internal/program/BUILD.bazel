@@ -28,6 +28,7 @@ go_library(
 go_analysis_test(
     name = "program_test",
     srcs = ["program_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/internal/program/program_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":program",
@@ -35,5 +36,4 @@ go_analysis_test(
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/internal/program/program_test.tsv",
 )

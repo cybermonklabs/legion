@@ -15,8 +15,8 @@ go_library(
 go_test(
     name = "programbound_test",
     srcs = ["programbound_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/programbound/programbound_test.tsv",
     deadline = 900,  # keep
     embed = [":programbound"],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/programbound/programbound_test.tsv",
 )

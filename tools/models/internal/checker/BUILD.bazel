@@ -16,7 +16,7 @@ go_test(
         "capture_test.go",
         "server_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/checker/checker_test.tsv",
     deadline = 900,  # keep
     embed = [":checker"],
-    case_caps = "//bazel/casecap/fragments:tools/models/internal/checker/checker_test.tsv",
 )

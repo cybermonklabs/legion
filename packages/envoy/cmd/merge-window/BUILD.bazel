@@ -20,6 +20,7 @@ go_binary(
 go_test(
     name = "merge-window_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/merge-window/merge-window_test.tsv",
     data = [":merge-window"],  # keep
     embed = [":merge-window_lib"],
     # The test starts the command Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
@@ -34,5 +35,4 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/merge-window/merge-window_test.tsv",
 )

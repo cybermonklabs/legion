@@ -24,6 +24,7 @@ go_test(
         "export_test.go",
         "grant_policy_retry_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/brokertokens/brokertokens_test.tsv",
     embed = [":brokertokens"],
     deps = [
         "//packages/envoy/internal/cipherclient/accountsessiontest",
@@ -31,5 +32,4 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/brokertokens/brokertokens_test.tsv",
 )

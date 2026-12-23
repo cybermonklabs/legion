@@ -37,6 +37,7 @@ go_test(
     ],
     # These tests spend most of their time waiting for the race-instrumented gh stand-in to exit.
     args = ["-test.parallel=8"],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghtool/ghtool_test.tsv",
     data = [
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
     ],
@@ -62,5 +63,4 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testexec",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghtool/ghtool_test.tsv",
 )

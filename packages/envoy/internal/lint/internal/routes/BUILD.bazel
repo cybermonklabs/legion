@@ -15,6 +15,7 @@ go_library(
 go_analysis_test(
     name = "routes_test",
     srcs = ["routes_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/internal/routes/routes_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":routes",
@@ -22,5 +23,4 @@ go_analysis_test(
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/internal/routes/routes_test.tsv",
 )

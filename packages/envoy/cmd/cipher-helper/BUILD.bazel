@@ -74,6 +74,7 @@ go_test(
         "testmain_other_test.go",
         "version_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipher-helper/cipher-helper_test.tsv",
     data = [
         ":cipher-helper",  # keep
         ":cipher-helper_test_release",  # keep
@@ -135,5 +136,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipher-helper/cipher-helper_test.tsv",
 )

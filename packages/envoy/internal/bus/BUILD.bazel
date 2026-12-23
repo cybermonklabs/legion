@@ -354,6 +354,7 @@ go_test(
         "-test.skip",
         anchored(CENSUS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/bus/bus_test.tsv",
     data = glob(["testdata/**"]),  # keep
     deadline = 1800,  # keep
     embed = [":bus"],
@@ -409,7 +410,6 @@ go_test(
         "@com_github_stretchr_testify//require",
         "@org_golang_x_crypto//chacha20poly1305",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/bus/bus_test.tsv",
 )
 
 # The tests of bus_test's //go:build natslive files, in its build with that tag.
@@ -417,6 +417,7 @@ go_test(
 go_tagged_test(
     name = "bus_natslive_test",
     of = "bus_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/bus/bus_natslive_test.tsv",
     deadline = 600,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     tag = "natslive",
@@ -424,7 +425,6 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/bus/bus_natslive_test.tsv",
 )
 
 # CENSUS, on bus_test's race binary (shared), with the module's go.mod and every Go file of it
@@ -437,13 +437,13 @@ go_test_part(
         "-test.run",
         anchored(CENSUS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/bus/bus_census_test.tsv",
     data = [
         "//packages/envoy:go.mod",
         "//packages/envoy:go_tree",
     ],
     deadline = 600,
     shared = True,
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/bus/bus_census_test.tsv",
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

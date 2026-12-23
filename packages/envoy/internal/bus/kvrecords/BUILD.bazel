@@ -22,6 +22,7 @@ go_test(
         "kvrecords_walk_test.go",
         "rotation_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/bus/kvrecords/kvrecords_test.tsv",
     data = [
         "//packages/envoy/infra:README.md",  # keep
     ],
@@ -36,5 +37,4 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/bus/kvrecords/kvrecords_test.tsv",
 )

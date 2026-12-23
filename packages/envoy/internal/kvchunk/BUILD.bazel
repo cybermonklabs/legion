@@ -26,6 +26,7 @@ go_test(
         "kvchunk_test.go",
         "purge_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/kvchunk/kvchunk_test.tsv",
     embed = [":kvchunk"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -36,5 +37,4 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/kvchunk/kvchunk_test.tsv",
 )

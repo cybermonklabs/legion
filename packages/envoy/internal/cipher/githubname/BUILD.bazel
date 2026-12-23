@@ -10,10 +10,10 @@ go_library(
 go_test(
     name = "githubname_test",
     srcs = ["githubname_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/githubname/githubname_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":githubname",
         "//packages/envoy/internal/cipher/githubname/githubnametest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/githubname/githubname_test.tsv",
 )

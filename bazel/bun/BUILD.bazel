@@ -43,10 +43,10 @@ bun_test(
     name = "git_index_commit_test",
     srcs = ["git-index-commit.test.ts"],
     before = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
+    case_caps = "//bazel/casecap/fragments:bazel/bun/git_index_commit_test.tsv",
     git_index = "objects",
     install = False,
     script = None,
-    case_caps = "//bazel/casecap/fragments:bazel/bun/git_index_commit_test.tsv",
 )
 
 # A `git_index = "ids"` target (git-index-ids.test.ts): its index lists the declared files with
@@ -54,11 +54,11 @@ bun_test(
 bun_test(
     name = "git_index_ids_test",
     srcs = ["git-index-ids.test.ts"],
+    case_caps = "//bazel/casecap/fragments:bazel/bun/git_index_ids_test.tsv",
     data = ["testdata/git-index-payload.txt"],
     git_index = "ids",
     install = False,
     script = None,
-    case_caps = "//bazel/casecap/fragments:bazel/bun/git_index_ids_test.tsv",
 )
 
 # The case and hook clocks in this fixture use real Bun time, with under 2 s of deliberate work.
@@ -71,7 +71,7 @@ harness_test(
         "case-command.ts",
         "runner.sh",
         "//bazel/casecap:check",
-        "@bun//:bun",
+        "@bun",
     ],
     env = {
         "BUN_CAP_TEST_BUN": "$(rlocationpath @bun//:bun)",

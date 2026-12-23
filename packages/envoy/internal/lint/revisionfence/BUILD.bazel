@@ -16,10 +16,10 @@ go_library(
 go_analysis_test(
     name = "revisionfence_test",
     srcs = ["revisionfence_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/revisionfence/revisionfence_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":revisionfence",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/revisionfence/revisionfence_test.tsv",
 )

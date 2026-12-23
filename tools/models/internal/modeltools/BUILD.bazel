@@ -11,7 +11,7 @@ go_library(
 go_test(
     name = "modeltools_test",
     srcs = ["install_test.go"],
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/modeltools/modeltools_test.tsv",
     deadline = 900,  # keep
     embed = [":modeltools"],
-    case_caps = "//bazel/casecap/fragments:tools/models/internal/modeltools/modeltools_test.tsv",
 )

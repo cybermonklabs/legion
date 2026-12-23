@@ -16,6 +16,7 @@ go_library(
 go_test(
     name = "importtest_test",
     srcs = ["imports_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/importtest/importtest_test.tsv",
     data = [":commands_go_srcs"],  # keep
     embed = [":importtest"],
     tools = [
@@ -23,7 +24,6 @@ go_test(
         "source_tree",
     ],
     deps = ["//packages/envoy/testcheckout"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/importtest/importtest_test.tsv",
 )
 
 # The sources of the two commands imports_test.go lists the imports of, and of every package of

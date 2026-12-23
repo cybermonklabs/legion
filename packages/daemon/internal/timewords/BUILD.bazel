@@ -10,8 +10,8 @@ go_library(
 go_test(
     name = "timewords_test",
     srcs = ["timewords_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/timewords/timewords_test.tsv",
     deadline = 900,  # keep
     embed = [":timewords"],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/timewords/timewords_test.tsv",
 )

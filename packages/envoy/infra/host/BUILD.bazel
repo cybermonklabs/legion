@@ -30,6 +30,7 @@ go_test(
         "listener_test.go",
         "live_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/host/host_test.tsv",
     # Its plain build constructs the components over Pulumi's in-process mocks and reads nothing
     # outside the sandbox; the live tests (live_test.go, //go:build pulumilive) are
     # host_pulumilive_test's.
@@ -55,7 +56,6 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/host/host_test.tsv",
 )
 
 # Every test of host_test in its build with the pulumilive tag, which adds live_test.go's tests
@@ -71,6 +71,7 @@ go_test_part(
     name = "host_pulumilive_test",
     of = "host_test",
     args = ["-test.v"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/host/host_pulumilive_test.tsv",
     data = [
         "//:go_work",
         # The plugin the live tests run, which pulumitest.Plugin finds by its runfile path.
@@ -93,5 +94,4 @@ go_test_part(
         "resources:memory:3900",
         "x86_64",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/host/host_pulumilive_test.tsv",
 )

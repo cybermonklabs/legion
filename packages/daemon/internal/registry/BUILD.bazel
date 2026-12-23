@@ -14,9 +14,9 @@ go_library(
 go_test(
     name = "registry_test",
     srcs = ["registry_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/registry/registry_test.tsv",
     deadline = 900,  # keep
     embed = [":registry"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/registry/registry_test.tsv",
 )

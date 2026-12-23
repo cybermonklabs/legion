@@ -32,6 +32,7 @@ go_test(
         "runes_test.go",
         "unicode_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/leancopy/leancopy_test.tsv",
     # TestUnicodeTablesCurrent reads the Lean module of Go's tables.
     data = ["//packages/daemon/internal/core/lean:Cores/Close/UnicodeTables.lean"] + glob(["testdata/**"]),
     embed = [":leancopy"],
@@ -44,5 +45,4 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/record",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/leancopy/leancopy_test.tsv",
 )

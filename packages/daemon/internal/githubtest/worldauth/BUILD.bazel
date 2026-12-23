@@ -14,10 +14,10 @@ go_library(
 go_test(
     name = "worldauth_test",
     srcs = ["worldauth_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/githubtest/worldauth/worldauth_test.tsv",
     embed = [":worldauth"],
     deps = [
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/githubtest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/githubtest/worldauth/worldauth_test.tsv",
 )

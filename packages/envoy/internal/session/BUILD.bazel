@@ -91,6 +91,7 @@ go_test(
         "stop_scope_test.go",
         "stopwatch_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/session/session_test.tsv",
     deadline = 1800,  # keep
     embed = [":session"],
     race = "on",  # keep
@@ -116,7 +117,6 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/session/session_test.tsv",
 )
 
 # The moved stale-bound test ten times under -race, in session_test's race binary (shared), in the
@@ -130,6 +130,6 @@ go_test_part(
         "-test.run",
         anchored(["TestAStaleStoreLeavesTheCountsOutPastItsBound"]),
     ],
-    shared = True,
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/session/session_stale_bound_ten_runs_test.tsv",
+    shared = True,
 )

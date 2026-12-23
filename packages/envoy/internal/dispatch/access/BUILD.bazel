@@ -47,6 +47,7 @@ go_test(
         "slack_channels_test.go",
         "store_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/access/access_test.tsv",
     embed = [":access"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
@@ -63,5 +64,4 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/access/access_test.tsv",
 )

@@ -83,6 +83,7 @@ bun_test(
     srcs = [_INBOX_TEST],
     before = _SAME_TEST_SCRIPT,
     bun_args = ["web/src/features/inbox/Inbox.test.tsx"],
+    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_web_inbox.tsv",
     data = _LANE_DATA,
     overlay = API_GENERATED,
     script = "test:web",
@@ -90,7 +91,6 @@ bun_test(
         "cpu:1",
         "resources:memory:2800",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_web_inbox.tsv",
 )
 
 bun_test(
@@ -106,6 +106,7 @@ bun_test(
     ),
     before = _SAME_TEST_SCRIPT,
     bun_args = ["web/src"],
+    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_web_main.tsv",
     data = _WEB_DATA,
     overlay = API_GENERATED,
     script = "test:web",
@@ -113,7 +114,6 @@ bun_test(
         "cpu:4",
         "resources:memory:2800",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_web_main.tsv",
 )
 
 test_suite(
@@ -135,10 +135,10 @@ bun_test(
     bun_args = [
         "web/src/app-sign-out.test.tsx",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_web_sign_out.tsv",
     data = _WEB_DATA + glob(_WEB_TEST_PATTERNS),
     overlay = API_GENERATED,
     script = "test:web",
-    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_web_sign_out.tsv",
 )
 
 # Job test-arm64: the harness lane (`bun run test:harness e2e/__tests__`), four workers in random
@@ -192,6 +192,7 @@ bun_test(
     ),
     before = _SAME_TEST_SCRIPT,
     bun_args = ["e2e/__tests__"],
+    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_harness_cached.tsv",
     data = _LANE_DATA + glob([
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
@@ -234,7 +235,6 @@ bun_test(
         "cpu:4",
         "resources:memory:3100",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_harness_cached.tsv",
 )
 
 # These rows need TEST-NET-1 to drop connections, not refuse them. The test starts its own
@@ -251,6 +251,7 @@ bun_test(
         "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
         "e2e/__tests__/outside-path-reach-blackhole.test.ts",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_harness_blackhole.tsv",
     data = _LANE_DATA + [_BLACKHOLE_NETWORK],
     env = {"DISPATCH_REQUIRE_BLACKHOLE": "1"},
     script = "test:harness:blackhole",
@@ -258,7 +259,6 @@ bun_test(
         "block-network",
         "requires-userns",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_harness_blackhole.tsv",
 )
 
 bun_test(
@@ -266,11 +266,11 @@ bun_test(
     srcs = _PREVIEW_POSTGRES_TESTS,
     before = _SAME_TEST_SCRIPT,
     bun_args = ["e2e/__tests__/preview-postgres.test.ts"],
+    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_preview_postgres.tsv",
     data = _LANE_DATA,
     env = {"DISPATCH_REQUIRE_PREVIEW_POSTGRES": "1"},
     script = "test:harness",
     tools = ["postgresql_server"],
-    case_caps = "//bazel/casecap/fragments:packages/dispatch/bun_test_preview_postgres.tsv",
 )
 
 # The population index's own test (e2e/population.bzl writes the index; the macro call is at the
@@ -283,12 +283,12 @@ bun_test(
     srcs = ["e2e/population.test.ts"],
     before = _SAME_TEST_SCRIPT,
     bun_args = ["e2e/population.test.ts"],
+    case_caps = "//bazel/casecap/fragments:packages/dispatch/population_test.tsv",
     data = _LANE_DATA + [
         ":e2e_population",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
     ],
     script = "test:harness",
-    case_caps = "//bazel/casecap/fragments:packages/dispatch/population_test.tsv",
 )
 
 # The harness lane's one label: Bazel's tests() expands it to its three tests, leaving the rest of

@@ -32,6 +32,7 @@ go_test(
         "procgroup_unix_test.go",
         "supervisor_linux_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/procgroup/procgroup_test.tsv",
     embed = [":procgroup"],
     deps = select({
         "@rules_go//go/platform:android": [
@@ -42,5 +43,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/procgroup/procgroup_test.tsv",
 )

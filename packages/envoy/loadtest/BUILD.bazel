@@ -11,8 +11,8 @@ go_test(
         "accept_test.go",
         "recovery_test.go",
     ],
-    embed = [":loadtest_lib"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_accept_recovery_test.tsv",
+    embed = [":loadtest_lib"],
 )
 
 go_library(
@@ -156,8 +156,8 @@ go_test(
         "main_test.go",
         "sse_test.go",
     ],
-    embed = [":loadtest_lib"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_stream_observation_test.tsv",
+    embed = [":loadtest_lib"],
 )
 
 go_binary(
@@ -178,9 +178,9 @@ go_test(
         "replay_plan_test.go",
         "replay_reconstruction_fixture_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_replay_plan_test.tsv",
     embed = [":loadtest_lib"],
     deps = ["//packages/envoy/internal/dispatch/model"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_replay_plan_test.tsv",
 )
 
 go_test(
@@ -200,6 +200,7 @@ go_test(
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
     ],
@@ -228,7 +229,6 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_test.tsv",
 )
 
 # Report tests use synthetic profile and delivery inputs.
@@ -241,9 +241,9 @@ go_test(
         "codepaths_test.go",
         "delivery_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_report_test.tsv",
     embed = [":loadtest_lib"],
     deps = ["@com_github_google_pprof//profile"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_report_test.tsv",
 )
 
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
@@ -263,12 +263,12 @@ go_test(
         "replay_anchor_test.go",
         "replay_edit_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_replay_edits_test.tsv",
     embed = [":loadtest_lib"],
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_replay_edits_test.tsv",
 )
 
 # common.sh, which each script under test sources, and the stack.sh its functions run, which
@@ -303,8 +303,8 @@ harness_test(
 go_test(
     name = "loadtest_marker_test",
     srcs = ["marker_test.go"],
-    embed = [":loadtest_lib"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_marker_test.tsv",
+    embed = [":loadtest_lib"],
 )
 
 # gazelle:exclude marker_trigger_test.go
@@ -312,13 +312,13 @@ go_test(
 go_test(
     name = "loadtest_marker_trigger_test",
     srcs = ["marker_trigger_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_marker_trigger_test.tsv",
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_marker_trigger_test.tsv",
 )
 
 # Job test-x86_64: cluster.sh's seven parts (fakes kubectl, gh and curl; no cluster): harness.sh
@@ -351,8 +351,8 @@ harness_test(
 go_test(
     name = "loadtest_xact_sampler_test",
     srcs = ["xactsampler_test.go"],
-    embed = [":loadtest_lib"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_xact_sampler_test.tsv",
+    embed = [":loadtest_lib"],
 )
 
 # Job test-x86_64: vm.sh's seven parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
@@ -382,13 +382,13 @@ go_test(
         "fence_cases_test.go",
         "key_cases_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_text_cases_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     ],
     embed = [":loadtest_lib"],
     deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_text_cases_test.tsv",
 )
 
 # cluster.sh, which stored_order_export_delta_test.go of //packages/envoy/internal/dispatch/store
@@ -409,6 +409,6 @@ go_test(
         "cgroup_fixture_test.go",
         "curves_test.go",
     ],
-    embed = [":loadtest_lib"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_curves_test.tsv",
+    embed = [":loadtest_lib"],
 )

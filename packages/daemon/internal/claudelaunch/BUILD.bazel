@@ -17,9 +17,9 @@ go_test(
         "claudelaunch_test.go",
         "role_profile_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/claudelaunch/claudelaunch_test.tsv",
     deadline = 900,  # keep
     embed = [":claudelaunch"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/claim"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/claudelaunch/claudelaunch_test.tsv",
 )

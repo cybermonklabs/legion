@@ -18,9 +18,9 @@ go_test(
         "pacer_test.go",
         "wakepace_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/wakepace/wakepace_test.tsv",
     deadline = 900,  # keep
     embed = [":wakepace"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/wakepace/wakepace_test.tsv",
 )

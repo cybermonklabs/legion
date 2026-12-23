@@ -49,6 +49,7 @@ go_test(
     ],
     # Bound the number of independent fixtures that can start Oh My Pi at once.
     args = ["-test.parallel=4"],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/answer/answer_test.tsv",
     deadline = 900,  # keep
     embed = [":answer"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
@@ -96,5 +97,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/answer/answer_test.tsv",
 )

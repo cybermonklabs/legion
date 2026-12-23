@@ -31,6 +31,7 @@ go_test(
         "ownserver_test.go",
         "url_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/store/storetest/storetest_test.tsv",
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     # The pinned PostgreSQL 18 its own-server tests run (BROKER_TEST_POSTGRES), and the migrations
@@ -53,5 +54,4 @@ go_test(
         "//packages/envoy/testservicetiming",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/store/storetest/storetest_test.tsv",
 )

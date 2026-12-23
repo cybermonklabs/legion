@@ -23,6 +23,7 @@ go_test(
         "manifest_test.go",
         "pathspec_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/manifest/manifest_test.tsv",
     deadline = 900,  # keep
     # TestMatchRegistryUnchanged reads the checkout's full HEAD tree and registry through TestMain.
     tags = ["no-sandbox"],  # keep
@@ -33,5 +34,4 @@ go_test(
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/moves/internal/manifest/manifest_test.tsv",
 )

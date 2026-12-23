@@ -71,6 +71,7 @@ go_test(
         "-test.skip",
         anchored(_HOST_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/xidwindowtest/xidwindowtest_test.tsv",
     deadline = 1800,  # keep
     embed = [":xidwindowtest"],
     race = "on",  # keep
@@ -94,7 +95,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/xidwindowtest/xidwindowtest_test.tsv",
 )
 
 # The host rows without the race detector, alone (exclusive-if-local), where their trace and gap
@@ -108,12 +108,12 @@ go_test_part(
         "-test.run",
         anchored(_HOST_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/xidwindowtest/xidwindowtest_host_test.tsv",
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/xidwindowtest/xidwindowtest_host_test.tsv",
 )
 
 # The rest of the package without the race detector, alone (exclusive-if-local) in the plain
@@ -127,11 +127,11 @@ go_test_part(
         "-test.skip",
         anchored(_HOST_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/xidwindowtest/xidwindowtest_alone_test.tsv",
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/xidwindowtest/xidwindowtest_alone_test.tsv",
 )

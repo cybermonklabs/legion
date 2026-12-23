@@ -13,6 +13,6 @@ go_test(
         "authority_test.go",
         "deadlines_test.go",
     ],
-    embed = [":githubauthority"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubauthority/githubauthority_test.tsv",
+    embed = [":githubauthority"],
 )

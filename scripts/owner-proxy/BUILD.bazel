@@ -19,10 +19,10 @@ bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/owner-proxy/"],
+    case_caps = "//bazel/casecap/fragments:scripts/owner-proxy/bun_test.tsv",
     data = _DATA,
     directory = "",
     script = None,
-    case_caps = "//bazel/casecap/fragments:scripts/owner-proxy/bun_test.tsv",
 )
 
 # Job test-arm64: the graph_items scripts' lint (`bunx biome check --error-on-warnings

@@ -15,6 +15,7 @@ go_library(
 go_test(
     name = "wake_test",
     srcs = ["envoy_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/wake/wake_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":wake"],
     deps = [
@@ -22,5 +23,4 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/listenerwire",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/wake/wake_test.tsv",
 )

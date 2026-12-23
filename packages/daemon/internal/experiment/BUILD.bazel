@@ -24,6 +24,7 @@ go_test(
         "hash_test.go",
         "launch_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/experiment/experiment_test.tsv",
     deadline = 900,  # keep
     embed = [":experiment"],
     tags = ["x86_64"],
@@ -34,5 +35,4 @@ go_test(
         "//packages/daemon/internal/runtime",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/experiment/experiment_test.tsv",
 )

@@ -56,6 +56,7 @@ go_test(
         "source_recorded_test.go",
         "store_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/aws/aws_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
     embed = [":aws"],
@@ -75,5 +76,4 @@ go_test(
         "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",
         "@com_github_aws_smithy_go//:smithy-go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/aws/aws_test.tsv",
 )

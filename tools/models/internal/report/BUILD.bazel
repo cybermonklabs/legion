@@ -18,6 +18,7 @@ go_test(
         "go_test.go",
         "report_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/report/report_test.tsv",
     deadline = 900,  # keep
     embed = [":report"],
     deps = [
@@ -25,5 +26,4 @@ go_test(
         "//tools/models/internal/selection",
         "//tools/models/internal/verdict",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/models/internal/report/report_test.tsv",
 )

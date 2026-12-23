@@ -10,11 +10,11 @@ go_library(
 go_test(
     name = "diag_test",
     srcs = ["diag_test.go"],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/diag/diag_test.tsv",
     deadline = 900,  # keep
     deps = [
         ":diag",
         "//tools/quality/internal/report",
         "//tools/quality/internal/run",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/quality/internal/diag/diag_test.tsv",
 )

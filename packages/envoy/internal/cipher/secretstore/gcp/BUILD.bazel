@@ -89,6 +89,7 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/gcp/gcp_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/cipherclient:all_files",  # keep
@@ -138,7 +139,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/gcp/gcp_test.tsv",
 )
 
 # keep
@@ -150,11 +150,11 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/gcp/gcp_alone_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 600,
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/gcp/gcp_alone_test.tsv",
 )

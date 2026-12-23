@@ -18,11 +18,11 @@ go_test(
         "gitx_test.go",
         "selection_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/gitx/gitx_test.tsv",
     deadline = 900,  # keep
     deps = [
         ":gitx",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/moves/internal/gitx/gitx_test.tsv",
 )

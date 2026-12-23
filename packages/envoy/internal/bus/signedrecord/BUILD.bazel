@@ -10,6 +10,6 @@ go_library(
 go_test(
     name = "signedrecord_test",
     srcs = ["signedrecord_test.go"],
-    deps = [":signedrecord"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/bus/signedrecord/signedrecord_test.tsv",
+    deps = [":signedrecord"],
 )

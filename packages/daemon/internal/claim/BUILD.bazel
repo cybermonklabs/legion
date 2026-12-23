@@ -31,6 +31,7 @@ go_test(
         "token_test.go",
         "tree_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/claim/claim_test.tsv",
     data = [
         "//packages/contracts:fixtures/project-tokens.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
@@ -38,5 +39,4 @@ go_test(
     deadline = 900,  # keep
     embed = [":claim"],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/claim/claim_test.tsv",
 )

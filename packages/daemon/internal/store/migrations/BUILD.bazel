@@ -18,9 +18,9 @@ go_test(
         "next_number_test.go",
         "way_back_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/store/migrations/migrations_test.tsv",
     deadline = 900,  # keep
     embed = [":migrations"],
     tags = ["x86_64"],
     deps = ["//packages/envoy/migrationid"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/store/migrations/migrations_test.tsv",
 )

@@ -22,9 +22,9 @@ go_test(
         "words_test.go",
         "writer_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/redact/redact_test.tsv",
     deadline = 900,  # keep
     embed = [":redact"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testport"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/redact/redact_test.tsv",
 )

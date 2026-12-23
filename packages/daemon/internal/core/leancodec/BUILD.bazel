@@ -23,6 +23,7 @@ go_test(
         "lean_test.go",
         "leancodec_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/core/leancodec/leancodec_test.tsv",
     embed = [":leancodec"],
     visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
     deps = [
@@ -30,5 +31,4 @@ go_test(
         "//packages/daemon/internal/core/leancopy",
         "//packages/daemon/internal/core/leanlink",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/core/leancodec/leancodec_test.tsv",
 )

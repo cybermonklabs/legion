@@ -68,6 +68,7 @@ go_test(
         "store_test.go",
         "token_issuer_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/store/store_test.tsv",
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":store"],
@@ -91,7 +92,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/store/store_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

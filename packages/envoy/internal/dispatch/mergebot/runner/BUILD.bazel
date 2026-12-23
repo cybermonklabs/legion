@@ -26,25 +26,25 @@ go_library(
 go_test(
     name = "checks_inventory_test",
     srcs = ["checks_inventory_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/checks_inventory_test.tsv",
     data = ["//:.github/workflows/ci.yaml"],
     embed = [":runner"],
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/checks_inventory_test.tsv",
 )
 
 # keep
 go_test(
     name = "compare_test",
     srcs = ["compare_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/compare_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":runner"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/compare_test.tsv",
 )
 
 go_test(
     name = "runner_test",
     srcs = ["events_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/runner_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":runner"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/runner_test.tsv",
 )

@@ -57,6 +57,7 @@ go_test(
         "writes_since_test.go",
         "written_before_read_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/kvwatch/kvwatch_test.tsv",
     deadline = 1800,  # keep
     embed = [":kvwatch"],
     race = "on",  # keep
@@ -72,5 +73,4 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/kvwatch/kvwatch_test.tsv",
 )

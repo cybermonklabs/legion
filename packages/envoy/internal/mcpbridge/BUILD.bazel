@@ -37,6 +37,7 @@ go_test(
         "mock_test.go",
         "server_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mcpbridge/mcpbridge_test.tsv",
     data = glob(["testdata/**"]) + [":mcpbridge_test_mock_server"],  # keep
     embed = [":mcpbridge"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
@@ -47,5 +48,4 @@ go_test(
         }],
     })},  # keep
     deps = ["//packages/envoy/internal/cmdtest"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mcpbridge/mcpbridge_test.tsv",
 )

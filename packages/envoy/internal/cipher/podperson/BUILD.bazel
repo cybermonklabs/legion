@@ -27,6 +27,7 @@ go_test(
         "podperson_test.go",
         "snapshot_identity_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/podperson/podperson_test.tsv",
     deps = [
         ":podperson",
         "//packages/envoy/internal/cipher/groups/groupstest",
@@ -34,5 +35,4 @@ go_test(
         "//packages/envoy/internal/cipher/podperson/podpersontest",
         "@org_golang_x_oauth2//:oauth2",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/podperson/podperson_test.tsv",
 )

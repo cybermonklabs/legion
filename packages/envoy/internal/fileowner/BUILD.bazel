@@ -13,6 +13,6 @@ go_library(
 go_test(
     name = "fileowner_test",
     srcs = ["fileowner_unix_test.go"],
-    embed = [":fileowner"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/fileowner/fileowner_test.tsv",
+    embed = [":fileowner"],
 )

@@ -20,8 +20,8 @@ go_test(
         "lookup_error_test.go",
         "proof_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/proof/proof_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":proof"],
     deps = ["@com_github_go_jose_go_jose_v4//:go-jose"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/proof/proof_test.tsv",
 )

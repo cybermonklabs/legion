@@ -11,7 +11,7 @@ go_library(
 go_test(
     name = "testgit_test",
     srcs = ["testgit_test.go"],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/testgit/testgit_test.tsv",
     deadline = 900,  # keep
     deps = [":testgit"],
-    case_caps = "//bazel/casecap/fragments:tools/quality/internal/testgit/testgit_test.tsv",
 )

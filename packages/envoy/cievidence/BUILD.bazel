@@ -35,6 +35,7 @@ go_test(
         "-test.skip",
         anchored(CONCLUSION_TABLE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cievidence/cievidence_test.tsv",
     data = [
         # TestTheNamesAreTheSpecs reads internal/bus's name of the CI store (stream.go), and
         # TestTheEvidenceCheckCarriesEveryFieldResultsCIReads ciRun of results_ci.go.
@@ -42,7 +43,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
     ],
     embed = [":cievidence"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cievidence/cievidence_test.tsv",
 )
 
 # CONCLUSION_TABLE, with every Go file of the module (go_tree): the one cievidence target a change
@@ -55,6 +55,6 @@ go_test_part(
         "-test.run",
         anchored(CONCLUSION_TABLE),
     ],
-    data = ["//packages/envoy:go_tree"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cievidence/cievidence_conclusion_table_test.tsv",
+    data = ["//packages/envoy:go_tree"],
 )

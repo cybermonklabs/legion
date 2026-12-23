@@ -10,7 +10,7 @@ go_library(
 go_test(
     name = "textout_test",
     srcs = ["textout_test.go"],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/textout/textout_test.tsv",
     deadline = 900,  # keep
     embed = [":textout"],
-    case_caps = "//bazel/casecap/fragments:tools/quality/internal/textout/textout_test.tsv",
 )

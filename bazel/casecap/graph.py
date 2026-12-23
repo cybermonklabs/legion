@@ -15,7 +15,7 @@ HEADER = "public_target\trunner\tcase_id\tcap_seconds\tfrom"
 CHECKER = "//bazel/casecap:check"
 GO_WRAPPER = "//bazel/go:wrapper.sh"
 SEED_COMMIT = "7a2ab6a57357e8ab3cd229889a93718950ebc7fd"
-SEED_BLOB = "5a98648f676db8a316cc87a7f2b04afe399df8e9"
+SEED_BLOB = "133f8aa7c153e1862a1015c3ae6829888aa867fd"
 DEFAULT = 60
 
 Key = tuple[str, str, str]

@@ -111,6 +111,7 @@ go_test(
         "webhooklistener_defaults_test.go",
         "webhooklistener_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/aws/aws_test.tsv",
     data = glob(["testdata/**"]) + [
         # TestTheComponentsBundleIsTheImagesBundle compares the embedded bundle with the image's.
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
@@ -140,5 +141,4 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/aws/aws_test.tsv",
 )

@@ -21,6 +21,7 @@ go_binary(
 go_test(
     name = "architecture-check_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/architecture-check/architecture-check_test.tsv",
     data = [
         ":architecture-check",  # keep
         "//packages/envoy/internal/dispatch/architecture/notes:files_testdata_all",  # keep
@@ -46,7 +47,6 @@ go_test(
         "//packages/envoy/internal/dispatch/architecture/notes/notestest",
         "//packages/envoy/testcheckout",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/architecture-check/architecture-check_test.tsv",
 )
 
 # Job test-x86_64: "Check this repository's architecture notes with the composite action" and "Read

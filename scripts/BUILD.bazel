@@ -135,13 +135,13 @@ bun_test(
         "scripts/third-party-notices.test.ts",
         "scripts/bundled-dependencies.test.ts",
     ],
+    case_caps = "//bazel/casecap/fragments:scripts/bun_test_third_party_notices.tsv",
     data = [
         "bundled-dependencies.ts",
         "third-party-notices.ts",
     ],
     directory = "",
     script = None,
-    case_caps = "//bazel/casecap/fragments:scripts/bun_test_third_party_notices.tsv",
 )
 
 # Job test-arm64: the semantic line-break checker's test (`bun test
@@ -150,10 +150,10 @@ bun_test(
     name = "bun_test_semantic_line_breaks",
     srcs = ["semantic-line-breaks.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.test.ts"],
+    case_caps = "//bazel/casecap/fragments:scripts/bun_test_semantic_line_breaks.tsv",
     data = ["semantic-line-breaks.ts"],
     directory = "",
     script = None,
-    case_caps = "//bazel/casecap/fragments:scripts/bun_test_semantic_line_breaks.tsv",
 )
 
 # Job test-arm64: the comment-only diff checker's test (`bun test scripts/same-code.test.ts` from
@@ -163,13 +163,13 @@ bun_test(
     name = "bun_test_same_code",
     srcs = ["same-code.test.ts"],
     bun_args = ["scripts/same-code.test.ts"],
+    case_caps = "//bazel/casecap/fragments:scripts/bun_test_same_code.tsv",
     data = [
         "same-code.ts",
         "//packages/test-fixtures:srcs",
     ],
     directory = "",
     script = None,
-    case_caps = "//bazel/casecap/fragments:scripts/bun_test_same_code.tsv",
 )
 
 # Job test-arm64: checks the guides' semantic line breaks. Its data names each guide it reads, each
@@ -180,6 +180,7 @@ bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     srcs = ["semantic-line-breaks.guides.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
+    case_caps = "//bazel/casecap/fragments:scripts/bun_test_semantic_line_breaks_guides.tsv",
     data = [
         "e2e/README.md",
         "markdown-tree.ts",
@@ -204,7 +205,6 @@ bun_test(
     ],
     directory = "",
     script = None,
-    case_caps = "//bazel/casecap/fragments:scripts/bun_test_semantic_line_breaks_guides.tsv",
 )
 
 # Job test-arm64: links in the live proofs' guides. :e2e_files stops at subpackages,
@@ -216,6 +216,7 @@ bun_test(
         "--timeout=60000",
         "scripts/e2e-guide-links.test.ts",
     ],
+    case_caps = "//bazel/casecap/fragments:scripts/bun_test_e2e_guide_links.tsv",
     data = [
         "e2e/README.md",
         "markdown-tree.ts",
@@ -224,7 +225,6 @@ bun_test(
     ],
     directory = "",
     script = None,
-    case_caps = "//bazel/casecap/fragments:scripts/bun_test_e2e_guide_links.tsv",
 )
 
 # Job test-arm64: the tests of the drivers beside scripts/e2e/lib (`bun test` of each
@@ -237,6 +237,7 @@ bun_test(
     name = "bun_test_e2e_drivers",
     srcs = glob(["e2e/*.test.ts"]),
     bun_args = ["--timeout=60000"] + ["scripts/" + test for test in glob(["e2e/*.test.ts"])],
+    case_caps = "//bazel/casecap/fragments:scripts/bun_test_e2e_drivers.tsv",
     data = [
         ":e2e_files",
         "//packages/test-fixtures:srcs",
@@ -244,7 +245,6 @@ bun_test(
     ],
     directory = "",
     script = None,
-    case_caps = "//bazel/casecap/fragments:scripts/bun_test_e2e_drivers.tsv",
 )
 
 # Job test-arm64: the typecheck for the guide layout and link tests.

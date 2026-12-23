@@ -102,6 +102,7 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_test.tsv",
     data = [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
     ],
@@ -130,7 +131,6 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_test.tsv",
 )
 
 # The tests of cistore_test's //go:build memory files, in its build with that tag.
@@ -138,9 +138,9 @@ go_test(
 go_tagged_test(
     name = "cistore_memory_test",
     of = "cistore_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_memory_test.tsv",
     deadline = 2400,
     tag = "memory",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_memory_test.tsv",
 )
 
 # keep
@@ -152,10 +152,10 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_alone_test.tsv",
     deadline = 600,
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_alone_test.tsv",
 )

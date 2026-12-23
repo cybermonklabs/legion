@@ -246,6 +246,16 @@ go_test(
         "-test.skip",
         anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
+    case_caps = {
+        "api_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
+        "api_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_2.tsv",
+        "api_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_3.tsv",
+        "api_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_4.tsv",
+        "api_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_5.tsv",
+        "api_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_6.tsv",
+        "api_test_shard_7": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_7.tsv",
+        "api_test_shard_8": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_8.tsv",
+    },
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -525,7 +535,6 @@ go_test(
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@org_golang_x_sync//semaphore",
     ],
-    case_caps = {"api_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv", "api_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_2.tsv", "api_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_3.tsv", "api_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_4.tsv", "api_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_5.tsv", "api_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_6.tsv", "api_test_shard_7": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_7.tsv", "api_test_shard_8": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_8.tsv"},
 )
 
 # The memory the parts that take a Postgres reserve: the largest resident binary of
@@ -545,11 +554,11 @@ go_test_part(
         "-test.run",
         anchored(ACCESS_PLAN),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_access_plan_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
     shared = True,
     tags = _API_PART_TAGS,
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_access_plan_test.tsv",
 )
 
 # The dispatch command's test (DISPATCH_CLI) on api_test's race binary (shared) and Postgres: the
@@ -564,6 +573,7 @@ go_test_part(
         "-test.run",
         anchored(DISPATCH_CLI),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_dispatch_cli_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
         "//packages/contracts:srcs",
@@ -578,7 +588,6 @@ go_test_part(
         "bun_checkout",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_dispatch_cli_test.tsv",
 )
 
 # BOARD_TELEMETRY on api_test's race binary (shared) and Postgres (its postgres service, which a
@@ -597,6 +606,7 @@ go_test_part(
         "-test.run",
         anchored(BOARD_TELEMETRY),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_board_telemetry_containers_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["//packages/envoy/internal/eventstoreimage"],
     deadline = 900,
@@ -616,7 +626,6 @@ go_test_part(
         "requires-docker",
         "resources:memory:5500",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_board_telemetry_containers_test.tsv",
 )
 
 # CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with
@@ -630,6 +639,7 @@ go_test_part(
         "-test.run",
         anchored(CORPUS_MEASUREMENTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_corpus_measurement_test.tsv",
     env_inherit = [
         "DISPATCH_ASOF_CORPUS_URL",
         "DISPATCH_ASOF_SYNTHETIC_URL",
@@ -649,7 +659,6 @@ go_test_part(
         "ci-excluded",
         "manual",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_corpus_measurement_test.tsv",
 )
 
 # The tests that open no database, run no command and read no checkout (NO_DATABASE), on
@@ -665,6 +674,7 @@ go_test_part(
         "-test.run",
         anchored(NO_DATABASE),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_no_database_test.tsv",
     check = "//packages/envoy/scripts:api_no_database_skips_check",
     env = dict(
         _API_ENV,
@@ -676,7 +686,6 @@ go_test_part(
     shared = True,
     # Its race binary reached 2,588 MB in run 50191670816; no external tag, so it stays cached.
     tags = ["resources:memory:4000"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_no_database_test.tsv",
 )
 
 # The package's plain binary, compiled and linked once: this part runs it with three tests the
@@ -701,11 +710,11 @@ go_test_part(
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
         ]),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_norace_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 480,
     shared_inner = True,
     tags = _API_PART_TAGS,
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_norace_test.tsv",
 )
 
 # The rows the race build cannot judge, alone (exclusive-if-local) on the plain binary (shared):
@@ -720,6 +729,7 @@ go_test_part(
         "-test.run",
         "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestTheListsBoundFailsAPlanThatScansEveryIssue|TestTheListsBufferBoundFailsEachPlantedRead|TestAPriorityListAnswersWhileAWriterHoldsItsTables|TestXidWindow.*)$$",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_alone_test.tsv",
     deadline = 600,
     env = dict(
         _API_ENV,
@@ -730,7 +740,6 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_alone_test.tsv",
 )
 
 # The tests over the corpus of production's counts (seedPrioritiesReadCorpus,
@@ -762,6 +771,7 @@ go_test_part(
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_pg_stat_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 480,
     env = dict(
@@ -771,7 +781,6 @@ go_test_part(
     services = ["postgres_pg_stat"],
     shared = True,
     tags = _API_PART_TAGS,
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_pg_stat_test.tsv",
 )
 
 # The walks use the prebuilt counted binary and read no checkout files at run time: the store's
@@ -784,6 +793,7 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_norace_counted_test.tsv",
     data = [":api_counted_walk_binary"],
     deadline = 480,
     env = _API_ENV | {
@@ -791,7 +801,6 @@ go_test_part(
     },
     shared = True,
     tags = ["resources:memory:1200"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_norace_counted_test.tsv",
 )
 
 # The plain test's sources and those of every package it imports in this repository.
@@ -829,6 +838,7 @@ go_test_part(
         ]),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_claim_model_test.tsv",
     deadline = 2400,
     shared = True,
     tags = [
@@ -836,7 +846,6 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_claim_model_test.tsv",
 )
 
 # The text guards on the plain binary (shared), in //go:build !race files: they read the module's
@@ -855,6 +864,7 @@ go_test_part(
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
         ]),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_source_guards_test.tsv",
     data = [
         ":source_guard_files",
     ],
@@ -862,7 +872,6 @@ go_test_part(
     services = [],
     shared = True,
     tags = [],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_source_guards_test.tsv",
 )
 
 # The source guards read .js, .py, .sh, .sql and .ts files in readModuleText and the store's

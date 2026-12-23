@@ -34,6 +34,7 @@ go_test(
         "refusals_test.go",
         "routes_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipher-refgen/cipher-refgen_test.tsv",
     # It parses the non-test Go files of the packages its pages name and of every Envoy package
     # they import (source.go, codes.go), from the module's directory: the module's go_tree, every
     # non-test Go file of it and every file its packages embed, so a change to a test file, or to
@@ -42,7 +43,6 @@ go_test(
         "//packages/envoy:go_tree",  # keep
     ],
     embed = [":cipher-refgen_lib"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipher-refgen/cipher-refgen_test.tsv",
 )
 
 # What --refusals prints from the broker's source, which cipher-refgen_test holds to that source:

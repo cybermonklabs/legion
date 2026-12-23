@@ -143,6 +143,7 @@ go_test(
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
@@ -218,7 +219,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
 )
 
 # The one test the race build cannot run (//go:build !race), in a build without the race detector:
@@ -235,6 +235,7 @@ go_test_part(
         "-test.run",
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_norace_test.tsv",
     data = [":listed_go_srcs"],
     deadline = 900,
     # It lays out no role, so it needs no HOME of the runner's, which linux-sandbox mounts
@@ -251,7 +252,6 @@ go_test_part(
         "go",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_norace_test.tsv",
 )
 
 # The sources of this package and of every package of this repository it imports, which

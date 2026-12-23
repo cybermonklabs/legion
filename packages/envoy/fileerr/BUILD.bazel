@@ -10,6 +10,6 @@ go_library(
 go_test(
     name = "fileerr_test",
     srcs = ["fileerr_test.go"],
-    embed = [":fileerr"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/fileerr/fileerr_test.tsv",
+    embed = [":fileerr"],
 )

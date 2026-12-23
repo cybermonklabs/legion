@@ -32,6 +32,7 @@ go_test(
         "check_test.go",
         "inspect_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/listenfd/listenfd_test.tsv",
     embed = [":listenfd"],
     deps = select({
         "@rules_go//go/platform:android": [
@@ -52,5 +53,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/listenfd/listenfd_test.tsv",
 )

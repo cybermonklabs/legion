@@ -10,6 +10,6 @@ go_library(
 go_test(
     name = "migrationid_test",
     srcs = ["migrationid_test.go"],
-    embed = [":migrationid"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/migrationid/migrationid_test.tsv",
+    embed = [":migrationid"],
 )

@@ -10,7 +10,7 @@ go_library(
 go_test(
     name = "serviceboot_test",
     srcs = ["serviceboot_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/serviceboot/serviceboot_test.tsv",
     embed = [":serviceboot"],
     deps = ["//packages/envoy/internal/testwait"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/serviceboot/serviceboot_test.tsv",
 )

@@ -42,6 +42,7 @@ go_test(
         "sweep_test.go",
         "sweep_wait_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/redeliver/redeliver_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":redeliver"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -68,5 +69,4 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/redeliver/redeliver_test.tsv",
 )

@@ -17,8 +17,8 @@ go_library(
 go_test(
     name = "rulehost_test",
     srcs = ["rulehost_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/rulehost/rulehost_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":rulehost"],
     deps = ["//packages/envoy/internal/cipher/proxyrules"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/rulehost/rulehost_test.tsv",
 )

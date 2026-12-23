@@ -103,6 +103,7 @@ go_test(
         "verify_test.go",
         "workspace_dir_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/tmux/tmux_test.tsv",
     data = glob(["testdata/**"]) + [
         ":omp_standin",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
@@ -159,7 +160,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/tmux/tmux_test.tsv",
 )
 
 # The stand-in OMP of the real-tmux tests (standins), as `omp`.

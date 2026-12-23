@@ -19,7 +19,7 @@ go_library(
 go_test(
     name = "pgmigratetest_test",
     srcs = ["pgmigratetest_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pgmigrate/pgmigratetest/pgmigratetest_test.tsv",
     embed = [":pgmigratetest"],
     deps = ["//packages/envoy/internal/pgmigrate"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pgmigrate/pgmigratetest/pgmigratetest_test.tsv",
 )

@@ -10,7 +10,7 @@ go_library(
 go_test(
     name = "gitfs_test",
     srcs = ["gitfs_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pgmigrate/gitfs/gitfs_test.tsv",
     embed = [":gitfs"],
     deps = ["//packages/envoy/internal/fixtureenv"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pgmigrate/gitfs/gitfs_test.tsv",
 )

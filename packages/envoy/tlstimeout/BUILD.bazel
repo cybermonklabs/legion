@@ -57,6 +57,7 @@ go_test(
         "record_unix_test.go",
         "tlstimeout_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/tlstimeout/tlstimeout_test.tsv",
     embed = [":tlstimeout"],
     deps = [
         "//packages/envoy/internal/logtest",
@@ -100,5 +101,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/tlstimeout/tlstimeout_test.tsv",
 )

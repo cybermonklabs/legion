@@ -30,11 +30,11 @@ go_test(
         "window_idle_test.go",
         "window_schedule_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/githubrate/githubrate_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":githubrate"],
     deps = [
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/githubrate/githubrate_test.tsv",
 )

@@ -92,6 +92,7 @@ go_test(
         "subject_index_test.go",
         "topic_matcher_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/store/store_test.tsv",
     data = [
         "//packages/contracts:fixtures/github-named-only-follow.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
@@ -121,5 +122,4 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/store/store_test.tsv",
 )

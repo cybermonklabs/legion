@@ -28,6 +28,7 @@ go_test(
         "settings_test.go",
         "workflow_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/github/github_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":github",
@@ -38,5 +39,4 @@ go_test(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/oidc",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/github/github_test.tsv",
 )

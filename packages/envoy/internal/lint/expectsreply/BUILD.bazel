@@ -14,10 +14,10 @@ go_library(
 go_analysis_test(
     name = "expectsreply_test",
     srcs = ["expectsreply_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/expectsreply/expectsreply_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":expectsreply",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/expectsreply/expectsreply_test.tsv",
 )

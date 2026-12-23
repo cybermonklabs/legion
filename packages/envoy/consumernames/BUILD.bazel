@@ -52,6 +52,7 @@ go_test(
         "store_contract_test.go",
         "store_write_check_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/consumernames/consumernames_test.tsv",
     embed = [":consumernames"],
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
@@ -65,5 +66,4 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/consumernames/consumernames_test.tsv",
 )

@@ -29,6 +29,7 @@ go_test(
         "refusal_test.go",
         "reset_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghbranch/ghbranch_test.tsv",
     deadline = 900,  # keep
     embed = [":ghbranch"],
     tags = ["x86_64"],
@@ -42,5 +43,4 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghbranch/ghbranch_test.tsv",
 )

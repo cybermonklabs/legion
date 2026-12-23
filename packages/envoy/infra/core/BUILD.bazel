@@ -61,6 +61,7 @@ go_test(
         "seedinputs_test.go",
         "task_bucket_grants_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/core/core_test.tsv",
     # Its plain build runs NATS servers in the process and its start scripts under the runner's sh,
     # and reads only the files declared here, so it runs in the sandbox and Bazel can reuse its
     # result. The natslive files, which build Dispatch and the listener, are core_natslive_test's.
@@ -100,7 +101,6 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/core/core_test.tsv",
 )
 
 # The tests of core_test's //go:build natslive files, in its build with that tag. They build
@@ -111,6 +111,7 @@ go_test(
 go_tagged_test(
     name = "core_natslive_test",
     of = "core_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/core/core_natslive_test.tsv",
     data = glob(["testdata/**"]) + [
         ":core",
         "//packages/envoy:dispatch_listener_go_srcs",
@@ -124,5 +125,4 @@ go_tagged_test(
         "requires-network",
         "resources:memory:2100",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/core/core_natslive_test.tsv",
 )

@@ -22,6 +22,7 @@ go_binary(
 go_test(
     name = "dispatch-migrate_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-migrate/dispatch-migrate_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
@@ -34,5 +35,4 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-migrate/dispatch-migrate_test.tsv",
 )

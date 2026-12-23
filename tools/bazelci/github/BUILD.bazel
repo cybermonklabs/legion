@@ -15,6 +15,6 @@ go_library(
 go_test(
     name = "github_test",
     srcs = ["lists_test.go"],
-    embed = [":github"],
     case_caps = "//bazel/casecap/fragments:tools/bazelci/github/github_test.tsv",
+    embed = [":github"],
 )

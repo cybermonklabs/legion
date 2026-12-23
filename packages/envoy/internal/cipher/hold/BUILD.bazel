@@ -26,6 +26,7 @@ go_test(
         "hold_test.go",
         "verdict_internal_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/hold/hold_test.tsv",
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":hold"],
@@ -44,5 +45,4 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/hold/hold_test.tsv",
 )

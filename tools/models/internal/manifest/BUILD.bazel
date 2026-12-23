@@ -26,6 +26,7 @@ go_test(
         "manifest_test.go",
         "reads_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/manifest/manifest_test.tsv",
     data = [
         # The workspace and module files: TestRepositoryManifest validates the repository's
         # manifest, whose walk of each Go test's workspace reads the modules the root go.work uses.
@@ -49,5 +50,4 @@ go_test(
     deadline = 900,  # keep
     embed = [":manifest"],
     deps = ["//tools/internal/testcheckout"],
-    case_caps = "//bazel/casecap/fragments:tools/models/internal/manifest/manifest_test.tsv",
 )

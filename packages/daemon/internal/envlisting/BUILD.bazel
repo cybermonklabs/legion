@@ -10,8 +10,8 @@ go_library(
 go_test(
     name = "envlisting_test",
     srcs = ["envlisting_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/envlisting/envlisting_test.tsv",
     deadline = 900,  # keep
     embed = [":envlisting"],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/envlisting/envlisting_test.tsv",
 )

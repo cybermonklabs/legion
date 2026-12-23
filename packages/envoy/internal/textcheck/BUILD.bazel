@@ -29,6 +29,7 @@ go_test(
         "-test.skip",
         "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_test.tsv",
     data = [
         ":envoy_go_files",  # keep
         "//packages/daemon:tree",  # keep
@@ -43,7 +44,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_test.tsv",
 )
 
 # The module check (test_support_test.go), which runs go list ./... from packages/envoy with the
@@ -58,6 +58,7 @@ go_test_part(
         "-test.run",
         "^TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram$$",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_go_list_test.tsv",
     data = ["//:tree"],
     deadline = 900,
     tags = [],
@@ -65,7 +66,6 @@ go_test_part(
         "go",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_go_list_test.tsv",
 )
 
 # The test support rules over fixture modules in temporary directories, and the agent-secrets
@@ -82,6 +82,7 @@ go_test_part(
         "-test.run",
         "^(TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_cipher_deps_test.tsv",
     data = [
         ":cipher_go_srcs",
         "//packages/pi-legion:scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt",
@@ -89,7 +90,6 @@ go_test_part(
     deadline = 900,
     tags = [],
     tools = ["go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_cipher_deps_test.tsv",
 )
 
 # What go list -deps ./cmd/cipher reads: the command's sources and those of every package of this

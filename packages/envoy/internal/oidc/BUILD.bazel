@@ -58,6 +58,7 @@ go_test(
         "workspace_fold_test.go",
         "workspace_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/oidc/oidc_test.tsv",
     deadline = 1800,  # keep
     embed = [":oidc"],
     race = "on",  # keep
@@ -70,5 +71,4 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@org_golang_x_oauth2//:oauth2",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/oidc/oidc_test.tsv",
 )

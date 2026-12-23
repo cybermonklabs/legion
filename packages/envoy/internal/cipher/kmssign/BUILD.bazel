@@ -24,6 +24,7 @@ go_test(
         "kmssign_test.go",
         "sealer_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/kmssign/kmssign_test.tsv",
     embed = [":kmssign"],
     tags = ["native-envoy-go"],
     deps = [
@@ -34,5 +35,4 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/kmssign/kmssign_test.tsv",
 )

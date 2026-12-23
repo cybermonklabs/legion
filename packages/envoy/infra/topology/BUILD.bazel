@@ -27,6 +27,7 @@ go_test(
         "export_test.go",
         "list_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/topology/topology_test.tsv",
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 1800,  # keep
     embed = [":topology"],
@@ -197,5 +198,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/topology/topology_test.tsv",
 )

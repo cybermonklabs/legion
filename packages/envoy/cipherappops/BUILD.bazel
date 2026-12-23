@@ -11,9 +11,9 @@ go_library(
 go_test(
     name = "cipherappops_test",
     srcs = ["cipherappops_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cipherappops/cipherappops_test.tsv",
     deps = [
         ":cipherappops",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cipherappops/cipherappops_test.tsv",
 )

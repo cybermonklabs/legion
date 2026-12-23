@@ -15,15 +15,15 @@ go_library(
 go_analysis_test(
     name = "threadwrites_test",
     srcs = ["threadwrites_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/threadwrites/threadwrites_test.tsv",
     # The census test, which stats each file or package directory of the module the analyzer's
     # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
     census = ["TestEveryEntryNamesAFileOfTheModule"],  # keep
+    census_case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/threadwrites/threadwrites_census_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":threadwrites"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/threadwrites/threadwrites_test.tsv",
-    census_case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/threadwrites/threadwrites_census_test.tsv",
 )

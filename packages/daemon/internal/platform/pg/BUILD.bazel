@@ -74,6 +74,7 @@ go_test(
         "-test.skip",
         anchored(_SOURCE_WALK + _TYPE_WALK),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_test.tsv",
     embed = [":pg"],
     services = ["postgres"],
     deps = [
@@ -90,7 +91,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_tools//go/packages",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_test.tsv",
 )
 
 # The source checks, in the tree of the files declared here (source_tree_git, testcheckout), a git
@@ -109,13 +109,13 @@ go_test_part(
         "-test.run",
         anchored(_SOURCE_WALK),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_source_walk_test.tsv",
     data = [
         "//packages/daemon:tree",
         "//packages/envoy/internal/dispatch/store:go_files",
     ],
     tags = [],
     tools = ["source_tree_git"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_source_walk_test.tsv",
 )
 
 # The connection-open scan loads every package of the daemon module and everything it imports from
@@ -133,6 +133,7 @@ go_test_part(
         "-test.run",
         anchored(_TYPE_WALK),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_type_walk_test.tsv",
     data = [
         "//packages/daemon:tree",
         "//packages/envoy:go_tree",
@@ -143,5 +144,4 @@ go_test_part(
         "go",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_type_walk_test.tsv",
 )

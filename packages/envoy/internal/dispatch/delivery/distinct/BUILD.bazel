@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "distinct_test",
     srcs = ["distinct_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/delivery/distinct/distinct_test.tsv",
     # Its counting test runs a child `go test` of this package with coverage, with the declared go
     # and module proxy, in the tree of the files declared here (source_tree, testcheckout): this
     # package's sources and tests and testcheckout's, which the test imports.
@@ -23,7 +24,6 @@ go_test(
         "source_tree",
     ],  # keep
     deps = ["//packages/envoy/testcheckout"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/delivery/distinct/distinct_test.tsv",
 )
 
 # The sources the counting child's `go test` compiles: this package's and the test's import.

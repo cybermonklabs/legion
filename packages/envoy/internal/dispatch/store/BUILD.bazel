@@ -343,6 +343,14 @@ go_test(
         "-test.skip",
         anchored(MEASUREMENTS),
     ],  # keep
+    case_caps = {
+        "store_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
+        "store_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_2.tsv",
+        "store_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_3.tsv",
+        "store_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_4.tsv",
+        "store_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_5.tsv",
+        "store_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_6.tsv",
+    },
     data = glob(["testdata/**"]) + [
         # version_text_inventory_test.go reads the module's non-test Go source and module path.
         "//packages/envoy:go.mod",  # keep
@@ -438,7 +446,6 @@ go_test(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
     ],
-    case_caps = {"store_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv", "store_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_2.tsv", "store_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_3.tsv", "store_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_4.tsv", "store_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_5.tsv", "store_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_6.tsv"},
 )
 
 # MEASUREMENTS, by hand only: tagged manual and ci-excluded, so no CI selection names it.
@@ -450,6 +457,7 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_measurements_test.tsv",
     env_inherit = [
         "DISPATCH_CARRIES_VERSION_SIZE_URL",
         "DISPATCH_SESSION_TITLES_SCALE_LOAD",
@@ -461,7 +469,6 @@ go_test_part(
         "ci-excluded",
         "manual",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_measurements_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

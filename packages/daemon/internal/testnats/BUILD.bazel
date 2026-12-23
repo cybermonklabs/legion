@@ -48,6 +48,7 @@ go_test(
         "-test.skip",
         anchored(_CONTAINER_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testnats/testnats_test.tsv",
     deadline = 900,
     embed = [":testnats"],
     env_inherit = [],
@@ -57,7 +58,6 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testnats/testnats_test.tsv",
 )
 
 # The container row loads the image for testnats.Release, which the image helper starts by
@@ -70,6 +70,7 @@ go_test_part(
         "-test.run",
         anchored(_CONTAINER_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testnats/testnats_container_test.tsv",
     data = ["//packages/envoy/internal/testnats/cmd/natsimage"],
     env = {
         "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
@@ -81,5 +82,4 @@ go_test_part(
     images = ["//bazel/images:ci_nats_2_15_4_alpine"],
     services = [],
     tags = ["requires-docker"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testnats/testnats_container_test.tsv",
 )

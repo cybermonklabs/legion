@@ -21,11 +21,11 @@ bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/dispatch"],
+    case_caps = "//bazel/casecap/fragments:scripts/dispatch/bun_test.tsv",
     data = _DATA,
     directory = "",
     overlay = API_GENERATED,
     script = None,
-    case_caps = "//bazel/casecap/fragments:scripts/dispatch/bun_test.tsv",
 )
 
 # Job test-arm64: the Dispatch census script's lint (`bunx biome check --error-on-warnings

@@ -11,7 +11,7 @@ go_library(
 go_test(
     name = "listenerclient_test",
     srcs = ["listenerclient_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/listenerclient/listenerclient_test.tsv",
     embed = [":listenerclient"],
     deps = ["//packages/envoy/listenerwire"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/listenerclient/listenerclient_test.tsv",
 )

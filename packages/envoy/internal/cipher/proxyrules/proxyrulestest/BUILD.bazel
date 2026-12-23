@@ -31,6 +31,7 @@ go_test(
         "github_routes_test.go",
         "github_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/proxyrules/proxyrulestest/proxyrulestest_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":proxyrulestest"],
     deps = [
@@ -44,5 +45,4 @@ go_test(
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/proxyrules/proxyrulestest/proxyrulestest_test.tsv",
 )

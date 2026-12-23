@@ -31,6 +31,7 @@ go_test(
         "drain_test.go",
         "settings_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/intake-receiver/intake-receiver_test.tsv",
     data = [":intake-receiver"],  # keep
     embed = [":intake-receiver_lib"],
     # Its tests start the receiver Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build,
@@ -59,5 +60,4 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/intake-receiver/intake-receiver_test.tsv",
 )

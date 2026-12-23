@@ -56,6 +56,7 @@ go_test(
         "verdict_suite_filter_test.go",
         "webhook_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/webhook/webhook_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
@@ -79,7 +80,6 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/webhook/webhook_test.tsv",
 )
 
 # The nested models command validates this path in the committed manifest.

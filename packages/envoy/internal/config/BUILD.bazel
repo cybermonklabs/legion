@@ -17,11 +17,11 @@ go_library(
 go_test(
     name = "config_test",
     srcs = ["config_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/config/config_test.tsv",
     embed = [":config"],
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fixtureenv",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/config/config_test.tsv",
 )

@@ -22,9 +22,9 @@ go_test(
         "scan_reads_test.go",
         "verbose_buffers_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/explaintest/explaintest_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":explaintest"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/explaintest/explaintest_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

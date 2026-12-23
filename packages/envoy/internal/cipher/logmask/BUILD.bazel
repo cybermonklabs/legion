@@ -18,6 +18,7 @@ go_test(
         "logmask_test.go",
         "prefixes_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/logmask/logmask_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":logmask"],
     deps = [
@@ -26,5 +27,4 @@ go_test(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/logmask/logmask_test.tsv",
 )

@@ -27,9 +27,9 @@ go_test(
         "links_test.go",
         "render_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/going/chips/chips_test.tsv",
     data = [
         "//packages/contracts:fixtures/rendered-answers.json",  # keep
     ],
     embed = [":chips"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/going/chips/chips_test.tsv",
 )

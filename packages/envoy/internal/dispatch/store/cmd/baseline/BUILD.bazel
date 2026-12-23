@@ -53,6 +53,7 @@ go_test(
             "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
         ]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
     embed = [":baseline_lib"],
     services = ["postgres"],  # keep
     # Crafted source commits compile a standard-library-only driver; schema comparisons use pg_dump.
@@ -67,7 +68,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
 )
 
 # The proof reads the checkout's history and builds its pinned commits with the host Go cache.
@@ -83,6 +83,7 @@ go_test_part(
             "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
         ]),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_prove_test.tsv",
     deadline = 1800,
     tags = [
         "no-sandbox",
@@ -92,5 +93,4 @@ go_test_part(
         "go",
         "postgresql",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_prove_test.tsv",
 )

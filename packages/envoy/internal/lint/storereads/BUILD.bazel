@@ -15,11 +15,11 @@ go_library(
 go_analysis_test(
     name = "storereads_test",
     srcs = ["storereads_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/storereads/storereads_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":storereads",
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/storereads/storereads_test.tsv",
 )

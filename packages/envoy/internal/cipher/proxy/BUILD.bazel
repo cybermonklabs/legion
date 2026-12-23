@@ -111,6 +111,7 @@ go_test(
         "upgrade_test.go",
         "zone_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/proxy/proxy_test.tsv",
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]),
@@ -169,5 +170,4 @@ go_test(
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_oauth2//:oauth2",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/proxy/proxy_test.tsv",
 )

@@ -25,6 +25,7 @@ go_test(
         "head_test.go",
         "replacements_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/check/check_test.tsv",
     deadline = 900,  # keep
     # The joined-map test runs the host go, which writes the build cache that GOCACHE names:
     # outside the sandbox, which mounts the runner's HOME read-only (.bazelrc).
@@ -42,5 +43,4 @@ go_test(
         "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/moves/internal/check/check_test.tsv",
 )

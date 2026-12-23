@@ -47,27 +47,27 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _HARD_BREAK_TESTS + _MARKDOWN_TESTS,
     ),
+    case_caps = "//bazel/casecap/fragments:packages/proof-editor/bun_test_main.tsv",
     data = _TEST_DATA,
     tags = ["resources:memory:1200"],
-    case_caps = "//bazel/casecap/fragments:packages/proof-editor/bun_test_main.tsv",
 )
 
 bun_test(
     name = "bun_test_hard_break_before_html",
     size = "medium",
     srcs = _HARD_BREAK_TESTS,
+    case_caps = "//bazel/casecap/fragments:packages/proof-editor/bun_test_hard_break_before_html.tsv",
     data = _TEST_DATA,
     tags = ["resources:memory:1200"],
-    case_caps = "//bazel/casecap/fragments:packages/proof-editor/bun_test_hard_break_before_html.tsv",
 )
 
 bun_test(
     name = "bun_test_markdown",
     size = "large",  # The CPU-cost rows have their own 300 s ceiling.
     srcs = _MARKDOWN_TESTS,
+    case_caps = "//bazel/casecap/fragments:packages/proof-editor/bun_test_markdown.tsv",
     data = _TEST_DATA,
     tags = ["resources:memory:1200"],
-    case_caps = "//bazel/casecap/fragments:packages/proof-editor/bun_test_markdown.tsv",
 )
 
 test_suite(

@@ -16,11 +16,11 @@ go_library(
 go_test(
     name = "approvalload_test",
     srcs = ["classify_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/approvalload/approvalload_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":approvalload"],
     deps = [
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/requests",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/approvalload/approvalload_test.tsv",
 )

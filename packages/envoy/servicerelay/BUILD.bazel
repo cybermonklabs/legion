@@ -6,6 +6,7 @@ go_test(
         "relay_test.go",
         "route_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/servicerelay/servicerelay_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":servicerelay"],
     services = ["postgres"],
@@ -21,7 +22,6 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/servicerelay/servicerelay_test.tsv",
 )
 
 go_library(

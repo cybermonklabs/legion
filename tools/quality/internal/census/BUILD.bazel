@@ -17,11 +17,11 @@ go_test(
         "census_test.go",
         "testmain_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/census/census_test.tsv",
     data = [
         "//:.gitattributes",  # keep
     ],
     deadline = 900,  # keep
     embed = [":census"],
     deps = ["//tools/quality/internal/testgit"],
-    case_caps = "//bazel/casecap/fragments:tools/quality/internal/census/census_test.tsv",
 )

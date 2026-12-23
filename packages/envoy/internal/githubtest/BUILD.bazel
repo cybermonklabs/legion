@@ -54,7 +54,7 @@ go_test(
         "server_test.go",
         "webhook_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/githubtest/githubtest_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":githubtest"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/githubtest/githubtest_test.tsv",
 )

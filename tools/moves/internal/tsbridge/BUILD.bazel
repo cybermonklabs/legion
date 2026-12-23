@@ -26,6 +26,7 @@ go_test(
         "resolve_test.go",
         "tsbridge_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/tsbridge/tsbridge_test.tsv",
     deadline = 900,  # keep
     embed = [":tsbridge"],
     # Its tests start a bridge in Bun, which installs the bridge's TypeScript with
@@ -35,5 +36,4 @@ go_test(
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/moves/internal/tsbridge/tsbridge_test.tsv",
 )

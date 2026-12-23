@@ -28,6 +28,7 @@ go_test(
         "retention_builds_test.go",
         "texttreefill_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/texttreefill/texttreefill_test.tsv",
     embed = [":texttreefill"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
@@ -44,5 +45,4 @@ go_test(
         "//packages/envoy/internal/logtest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/texttreefill/texttreefill_test.tsv",
 )

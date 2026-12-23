@@ -10,8 +10,8 @@ go_library(
 go_test(
     name = "reviewround_test",
     srcs = ["reviewround_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/reviewround/reviewround_test.tsv",
     deadline = 900,  # keep
     embed = [":reviewround"],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/reviewround/reviewround_test.tsv",
 )

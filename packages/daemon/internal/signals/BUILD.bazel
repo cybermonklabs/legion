@@ -20,8 +20,8 @@ go_test(
         "reducers_test.go",
         "signals_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/signals/signals_test.tsv",
     deadline = 900,  # keep
     embed = [":signals"],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/signals/signals_test.tsv",
 )

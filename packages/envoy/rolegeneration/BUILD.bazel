@@ -23,6 +23,7 @@ go_test(
         "object_test.go",
         "rig_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/rolegeneration/rolegeneration_test.tsv",
     race = "on",  # keep
     deps = [
         ":rolegeneration",
@@ -32,5 +33,4 @@ go_test(
         "@org_golang_google_api//option",
         "@org_golang_google_api//transport/http",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/rolegeneration/rolegeneration_test.tsv",
 )

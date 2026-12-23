@@ -10,6 +10,6 @@ go_library(
 go_test(
     name = "serverwait_test",
     srcs = ["serverwait_test.go"],
-    embed = [":serverwait"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/serverwait/serverwait_test.tsv",
+    embed = [":serverwait"],
 )

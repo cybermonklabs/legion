@@ -11,7 +11,7 @@ go_library(
 go_test(
     name = "jobstart_test",
     srcs = ["jobstart_test.go"],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/jobstart/jobstart_test.tsv",
     deadline = 900,  # keep
     embed = [":jobstart"],
-    case_caps = "//bazel/casecap/fragments:tools/quality/internal/jobstart/jobstart_test.tsv",
 )

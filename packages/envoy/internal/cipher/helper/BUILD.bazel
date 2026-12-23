@@ -104,6 +104,7 @@ go_test(
         "unsaved_test.go",
         "urlcredential_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/helper/helper_test.tsv",
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":helper"],
@@ -158,5 +159,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/helper/helper_test.tsv",
 )

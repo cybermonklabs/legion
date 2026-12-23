@@ -54,6 +54,7 @@ go_test(
         "systemprompt_test.go",
         "variant_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/runtime_test.tsv",
     deadline = 900,  # keep
     embed = [":runtime"],
     tags = ["x86_64"],
@@ -65,5 +66,4 @@ go_test(
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/podsafety",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/runtime_test.tsv",
 )

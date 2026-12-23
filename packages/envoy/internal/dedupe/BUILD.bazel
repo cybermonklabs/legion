@@ -10,6 +10,6 @@ go_library(
 go_test(
     name = "dedupe_test",
     srcs = ["dedupe_test.go"],
-    embed = [":dedupe"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dedupe/dedupe_test.tsv",
+    embed = [":dedupe"],
 )

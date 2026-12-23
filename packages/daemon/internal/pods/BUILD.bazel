@@ -19,6 +19,7 @@ go_test(
         "idle_decline_test.go",
         "pods_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/pods/pods_test.tsv",
     deadline = 900,  # keep
     embed = [":pods"],
     tags = ["x86_64"],
@@ -26,5 +27,4 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/supervise",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/pods/pods_test.tsv",
 )

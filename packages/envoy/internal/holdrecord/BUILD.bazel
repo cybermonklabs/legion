@@ -49,6 +49,7 @@ go_test(
         "model_transitions_test.go",
         "table_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/holdrecord/holdrecord_test.tsv",
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
@@ -71,5 +72,4 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/holdrecord/holdrecord_test.tsv",
 )

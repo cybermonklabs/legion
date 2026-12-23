@@ -19,6 +19,7 @@ go_binary(
 go_test(
     name = "genviews_test",
     srcs = ["genviews_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/genviews/genviews_test.tsv",
     # TestTheBlockViewsAreTheGeneratorsOutput generates the views from ../schema/blocks.json and
     # holds ../block_views_generated.go to them.
     data = [
@@ -26,5 +27,4 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",  # keep
     ],
     embed = [":genviews_lib"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/genviews/genviews_test.tsv",
 )

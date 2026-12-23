@@ -29,6 +29,7 @@ go_test(
         "projectaccess_test.go",
         "slack_channels_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/projectaccess/projectaccess_test.tsv",
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":projectaccess"],
@@ -44,5 +45,4 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/projectaccess/projectaccess_test.tsv",
 )

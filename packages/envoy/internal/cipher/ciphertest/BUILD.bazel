@@ -55,6 +55,7 @@ go_test(
         "rig_test.go",
         "store_check_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/ciphertest/ciphertest_test.tsv",
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":ciphertest"],
@@ -70,5 +71,4 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/ciphertest/ciphertest_test.tsv",
 )

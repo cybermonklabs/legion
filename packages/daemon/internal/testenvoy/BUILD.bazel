@@ -22,6 +22,7 @@ go_test(
         "pinned_internal_test.go",
         "pinned_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testenvoy/testenvoy_test.tsv",
     data = [
         "//packages/envoy/cmd/listener:listener_test_plain",  # keep
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",  # keep
@@ -43,5 +44,4 @@ go_test(
         "//packages/daemon/internal/testnats",
         "//packages/envoy/testexec",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testenvoy/testenvoy_test.tsv",
 )

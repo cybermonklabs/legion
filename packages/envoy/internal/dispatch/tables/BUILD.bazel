@@ -38,6 +38,7 @@ go_test(
         "-test.skip",
         anchored(REPOSITORY),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/tables/tables_test.tsv",
     # Its tests run the declared go (go list) over fixture trees in their temporary directories,
     # with the declared module proxy, and read the module notes of the checkout (testcheckout) in
     # the tree of the files declared here (source_tree), so they run in the sandbox and Bazel can
@@ -56,7 +57,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/tables/tables_test.tsv",
 )
 
 # REPOSITORY, with every file of the module (packages/envoy:tree), the module notes and the
@@ -70,6 +70,7 @@ go_test_part(
         "-test.run",
         anchored(REPOSITORY),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/tables/tables_repository_test.tsv",
     data = [
         "//:dispatch_architecture",
         "//:go_work",
@@ -79,5 +80,4 @@ go_test_part(
         "go",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/tables/tables_repository_test.tsv",
 )

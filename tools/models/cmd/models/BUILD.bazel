@@ -34,6 +34,7 @@ go_test(
         "ci_test.go",
         "main_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/models/cmd/models/models_test.tsv",
     deadline = 900,  # keep
     embed = [":models_lib"],
     deps = [
@@ -41,5 +42,4 @@ go_test(
         "//tools/models/internal/manifest",
         "//tools/models/internal/runner",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/models/cmd/models/models_test.tsv",
 )

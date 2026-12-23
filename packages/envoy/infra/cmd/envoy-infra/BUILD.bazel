@@ -38,6 +38,7 @@ go_test(
         "generation_test.go",
         "main_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/cmd/envoy-infra/envoy-infra_test.tsv",
     # TestRolesGenerationCommandNeedsNoNATS's go list -deps of package roles runs the declared go
     # with its module proxy in the tree of the files declared here (source_tree, testcheckout): this
     # module's Go files and go.mod files (infra_go_files), the sources of roles and of the Envoy
@@ -93,7 +94,6 @@ go_test(
         "//packages/envoy/rolegeneration/rolegenerationtest",
         "//packages/envoy/testcheckout",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/cmd/envoy-infra/envoy-infra_test.tsv",
 )
 
 # The sources of roles and of every package of this repository it imports, which

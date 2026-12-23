@@ -16,6 +16,7 @@ go_library(
 go_test(
     name = "render_test",
     srcs = ["render_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/render/render_test.tsv",
     deadline = 1800,  # keep
     deps = [
         ":render",
@@ -27,5 +28,4 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/render/render_test.tsv",
 )

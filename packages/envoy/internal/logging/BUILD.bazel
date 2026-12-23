@@ -13,7 +13,7 @@ go_test(
         "byte_log_helpers_test.go",
         "logging_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/logging/logging_test.tsv",
     embed = [":logging"],
     deps = ["//packages/envoy/internal/logtest"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/logging/logging_test.tsv",
 )

@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "go_test", "model_go_case_cap")
+load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 # The replay runs the declared Quint (bazel/tools/defs.bzl's quint tool): with-tools.sh puts the
@@ -8,20 +9,33 @@ load("//bazel/sh:defs.bzl", "step_test")  # keep
 go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/deliverypromise_test.tsv",
     data = [
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
     deps = ["//packages/envoy/modelreplay"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/deliverypromise_test.tsv",
+)
+
+# keep
+go_srcs(
+    name = "model_go_sources",
+    testonly = True,
+    deps = [":deliverypromise_test_inner"],
+)
+
+# keep
+_MODEL_GO_CAP = model_go_case_cap(
+    "formal_model_delivery_promise",
+    "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/formal_model_delivery_promise.tsv",
 )
 
 # Job test-arm64: the delivery-promise model's run as tests/models/matrix-leg.sh runs it: `models
 # run delivery-promise --depth ci --enforce-limit` with the settings `models select` gives (Java
 # among them), from the root: Quint's tests, simulation and exhaustive check, the trace replay of
 # this package, and each fault patch, which must break its property, in a copy of the tree. Its
-# data are deliverypromise_test, this package's files, the code path the manifest lists
+# data hold the Go replay's sources, this package's files, the code path the manifest lists
 # (listenerwire/native), the manifest and models under tests/models and the models command;
 # exclusive-if-local, so it runs alone, with a 25-minute deadline.
 # keep
@@ -34,9 +48,9 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise",
     ],
-    data = [
+    data = _MODEL_GO_CAP.data + [
         ":all_files",
-        ":deliverypromise_test",
+        ":model_go_sources",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -45,9 +59,11 @@ step_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
+    env = _MODEL_GO_CAP.env,
     tags = [
         "cpu:16",
         "exclusive-if-local",
+        "go-case-cap",
         "no-sandbox",
         "requires-network",
     ],
@@ -71,7 +87,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -106,7 +121,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -140,7 +154,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -174,7 +187,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -209,7 +221,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -244,7 +255,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -279,7 +289,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -315,7 +324,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -352,7 +360,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -390,7 +397,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -428,7 +434,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -466,7 +471,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -501,7 +505,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -537,7 +540,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -574,7 +576,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -611,7 +612,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -646,7 +646,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",
@@ -681,7 +680,6 @@ step_test(
     ],
     data = [
         ":all_files",
-        ":deliverypromise_test",
         "//.github/actions/install-model-tools:all_files",
         "//:go_work",
         "//packages/envoy/listenerwire/native:all_files",

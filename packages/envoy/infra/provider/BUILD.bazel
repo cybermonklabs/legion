@@ -25,6 +25,7 @@ go_test(
         "integers_test.go",
         "provider_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/provider/provider_test.tsv",
     # After its tests pass, the component-input proof over this run's test.xml (check).
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     deadline = 1800,  # keep
@@ -39,5 +40,4 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/provider/provider_test.tsv",
 )

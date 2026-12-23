@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part", "model_go_case_cap")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
@@ -20,11 +20,11 @@ go_test(
         "airlock_test.go",
         "scope_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/proxyrules/proxyrules_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
     embed = [":proxyrules"],
     deps = ["//packages/envoy/internal/fold"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/proxyrules/proxyrules_test.tsv",
 )
 
 # The airlock model's comparison rows over the Lean model's binary, which AIRLOCK_MODEL names;
@@ -75,6 +75,12 @@ go_srcs(
     deps = [":proxyrules_test"],
 )
 
+# keep
+_MODEL_GO_CAP = model_go_case_cap(
+    "formal_model_airlock",
+    "//bazel/casecap/fragments:packages/envoy/internal/cipher/proxyrules/formal_model_airlock.tsv",
+)
+
 # Job test-arm64: the airlock model's build, proofs and axioms, Go comparison rows, 120 s fuzz,
 # and each mutant patch, run by the models command. The tool wrapper supplies the pinned Lean and
 # Go toolchains and a writable copy of the declared sources; the runner makes its own scratch trees.
@@ -95,7 +101,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "airlock",
     ],
-    data = [
+    data = _MODEL_GO_CAP.data + [
         ":all_files",
         ":formal_model_go_srcs",
         "//:.github/ci-tools.yaml",
@@ -116,9 +122,11 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
+    env = _MODEL_GO_CAP.env,
     tags = [
         "cpu:16",
         "exclusive-if-local",
+        "go-case-cap",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [

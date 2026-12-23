@@ -27,10 +27,10 @@ go_test(
         "print_test.go",
         "store_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/secretstore_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":secretstore",
         "//packages/envoy/cipheraddr",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/secretstore_test.tsv",
 )

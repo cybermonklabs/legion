@@ -19,6 +19,7 @@ go_test(
         "live_internal_test.go",
         "mustguard_internal_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fixtureenv/fixtureenv_test.tsv",
     data = [
         "//packages/daemon:tree",  # keep
     ],
@@ -30,5 +31,4 @@ go_test(
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fixtureenv/fixtureenv_test.tsv",
 )

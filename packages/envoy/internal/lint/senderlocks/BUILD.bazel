@@ -16,11 +16,11 @@ go_library(
 go_analysis_test(
     name = "senderlocks_test",
     srcs = ["senderlocks_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/senderlocks/senderlocks_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":senderlocks",
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/senderlocks/senderlocks_test.tsv",
 )

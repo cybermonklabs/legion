@@ -30,6 +30,7 @@ go_test(
         "ensemble_test.go",
         "eventstore_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":eventstore",
@@ -41,7 +42,6 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
 )
 
 # The tests of eventstore_test's //go:build clickhouselive files, in its build with that tag, by
@@ -55,6 +55,7 @@ go_test(
 go_tagged_test(
     name = "eventstore_clickhouselive_test",
     of = "eventstore_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_clickhouselive_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/telemetry:testdata",
     ],
@@ -66,5 +67,4 @@ go_tagged_test(
         "manual",
         "no-sandbox",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_clickhouselive_test.tsv",
 )

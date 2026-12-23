@@ -18,6 +18,6 @@ go_library(
 go_analysis_test(
     name = "sqltext_test",
     srcs = ["printf_test.go"],
-    deps = [":sqltext"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/internal/sqltext/sqltext_test.tsv",
+    deps = [":sqltext"],
 )

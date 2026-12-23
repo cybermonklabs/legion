@@ -53,6 +53,6 @@ go_binary(
 go_test(
     name = "eventstoreimage_test",
     srcs = ["main_test.go"],
-    embed = [":eventstoreimage_lib"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/eventstoreimage/eventstoreimage_test.tsv",
+    embed = [":eventstoreimage_lib"],
 )

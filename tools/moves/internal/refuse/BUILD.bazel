@@ -10,7 +10,7 @@ go_library(
 go_test(
     name = "refuse_test",
     srcs = ["refuse_test.go"],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/refuse/refuse_test.tsv",
     deadline = 900,  # keep
     deps = [":refuse"],
-    case_caps = "//bazel/casecap/fragments:tools/moves/internal/refuse/refuse_test.tsv",
 )

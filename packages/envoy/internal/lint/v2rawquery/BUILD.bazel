@@ -16,9 +16,11 @@ go_library(
 go_analysis_test(
     name = "v2rawquery_test",
     srcs = ["v2rawquery_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/v2rawquery/v2rawquery_test.tsv",
     # The census test, which stats each file or package directory of the module the analyzer's
     # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
     census = ["TestEveryEntryNamesAFileOfTheModule"],  # keep
+    census_case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/v2rawquery/v2rawquery_census_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":v2rawquery"],
     # resources:memory: its processes held 1,570 MB at once (run 50592398535's test-arm64 (6), its
@@ -28,6 +30,4 @@ go_analysis_test(
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/v2rawquery/v2rawquery_test.tsv",
-    census_case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/v2rawquery/v2rawquery_census_test.tsv",
 )

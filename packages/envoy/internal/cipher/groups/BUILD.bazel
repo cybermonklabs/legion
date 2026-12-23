@@ -23,6 +23,7 @@ go_test(
         "reader_test.go",
         "token_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/groups/groups_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":groups"],
     deps = [
@@ -30,5 +31,4 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@org_golang_x_oauth2//:oauth2",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/groups/groups_test.tsv",
 )

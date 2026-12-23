@@ -1,5 +1,6 @@
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "model_go_case_cap")
+load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/tools:defs.bzl", "tool_step_test")  # keep
 
 go_library(
@@ -16,6 +17,7 @@ go_library(
 go_test(
     name = "fixturelock_test",
     srcs = ["lock_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/fixturelock/fixturelock_test.tsv",
     data = [
         "//tests/models:fixture/fixture.qnt",  # keep
     ],
@@ -26,7 +28,19 @@ go_test(
         ":fixturelock",
         "//packages/envoy/modelreplay",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/fixturelock/fixturelock_test.tsv",
+)
+
+# keep
+go_srcs(
+    name = "model_go_sources",
+    testonly = True,
+    deps = [":fixturelock_test_inner"],
+)
+
+# keep
+_MODEL_GO_CAP = model_go_case_cap(
+    "formal_model_fixture",
+    "//bazel/casecap/fragments:packages/envoy/modelreplay/fixturelock/formal_model_fixture.tsv",
 )
 
 # The rows of .github/ci-tools.yaml that the two models targets below and stall-notice-envoy's two
@@ -60,7 +74,7 @@ ci_tools_excerpt(
 # --depth ci --enforce-limit` with the settings `models select` gives (Java among them), from the
 # root: Quint's tests, simulation and exhaustive check, the replay of the model against this
 # package's lock, and the fault patch, which must break its property, in a copy of the tree. Its
-# data are fixturelock_test, the manifest and models under tests/models, the models command, and
+# data hold the Go replay's sources, the manifest and models under tests/models, the models command and
 # the model tools' install script, its helper and the excerpt of the rows it reads
 # (:model_tools_rows). The installer uses the declared PyYAML. The test is exclusive-if-local
 # with a 25-minute deadline.
@@ -74,8 +88,9 @@ tool_step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "fixture",
     ],
-    data = [
-        ":fixturelock_test",
+    data = _MODEL_GO_CAP.data + [
+        ":all_files",
+        ":model_go_sources",
         ":model_tools_rows",
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",
@@ -85,9 +100,11 @@ tool_step_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
+    env = _MODEL_GO_CAP.env,
     tags = [
         "cpu:16",
         "exclusive-if-local",
+        "go-case-cap",
         "no-sandbox",
         "requires-network",
     ],
@@ -118,7 +135,7 @@ tool_step_test(
         "12",
     ],
     data = [
-        ":fixturelock_test",
+        ":all_files",
         ":model_tools_rows",
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",

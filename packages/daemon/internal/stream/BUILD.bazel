@@ -29,6 +29,7 @@ go_test(
         "outcome_test.go",
         "paneuser_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/stream/stream_test.tsv",
     data = [
         "//packages/daemon/cmd/legion",  # keep
     ],
@@ -55,5 +56,4 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testcheckout",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/stream/stream_test.tsv",
 )

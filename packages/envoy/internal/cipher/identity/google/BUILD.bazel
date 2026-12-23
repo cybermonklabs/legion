@@ -40,6 +40,7 @@ go_test(
         "subject_test.go",
         "verify_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/google/google_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":google"],
     deps = [
@@ -49,5 +50,4 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/google/google_test.tsv",
 )

@@ -32,6 +32,7 @@ go_test(
         "main_test.go",
         "provision_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/stores/stores_test.tsv",
     data = [":stores_test_provision"],  # keep
     # Its tests run the provisioning command Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host
     # go build, against NATS servers they start in the process, so they run in the sandbox and Bazel
@@ -200,5 +201,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/stores/stores_test.tsv",
 )

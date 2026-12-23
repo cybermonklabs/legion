@@ -17,6 +17,7 @@ go_library(
 go_analysis_test(
     name = "storewriters_test",
     srcs = ["storewriters_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/storewriters/storewriters_test.tsv",
     data = glob(["testdata/**"]) + [
         # The census test stats each file the analyzer's data names and lists each driver's
         # directory for a _test.go file: the test_files of each of those packages, which hold
@@ -37,5 +38,4 @@ go_analysis_test(
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/storewriters/storewriters_test.tsv",
 )

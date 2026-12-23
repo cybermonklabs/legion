@@ -35,6 +35,7 @@ go_test(
         "plan_cache_test.go",
         "rows_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testpg/testpg_test.tsv",
     deadline = 900,  # keep
     embed = [":testpg"],
     services = ["postgres"],
@@ -47,5 +48,4 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testpg/testpg_test.tsv",
 )

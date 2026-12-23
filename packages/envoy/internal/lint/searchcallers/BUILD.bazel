@@ -16,11 +16,11 @@ go_library(
 go_analysis_test(
     name = "searchcallers_test",
     srcs = ["searchcallers_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/searchcallers/searchcallers_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":searchcallers",
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/searchcallers/searchcallers_test.tsv",
 )

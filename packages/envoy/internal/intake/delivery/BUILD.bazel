@@ -22,6 +22,7 @@ go_test(
         "identity_test.go",
         "status_receipt_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/delivery/delivery_test.tsv",
     deps = select({
         "@rules_go//go/platform:aix": [
             ":delivery",
@@ -113,5 +114,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/delivery/delivery_test.tsv",
 )

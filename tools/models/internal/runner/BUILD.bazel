@@ -69,6 +69,7 @@ go_test(
         "-test.skip",
         anchored(["TestActualNestedModelCommand"]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":runner"],
@@ -82,7 +83,6 @@ go_test(
         "//tools/models/internal/selection",
         "//tools/models/internal/verdict",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
 )
 
 # The host Go commands list the replay's packages and build the real nested command from
@@ -110,6 +110,7 @@ go_test_part(
         "-test.run",
         anchored(["TestActualNestedModelCommand"]),
     ],
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_nested_command_test.tsv",
     data = [
         ":nested_fixture_go_srcs",
         ":nested_models_go_srcs",
@@ -134,5 +135,4 @@ go_test_part(
         "go",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_nested_command_test.tsv",
 )

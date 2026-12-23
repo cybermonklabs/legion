@@ -15,6 +15,7 @@ go_library(
 go_test(
     name = "fakegcs_test",
     srcs = ["fake_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/repocache/fakegcs/fakegcs_test.tsv",
     data = glob(["testdata/**"]) + [
         "@com_google_cloud_go_storage//internal/test/conformance:service-account",
         "@com_google_cloud_go_storage//internal/test/conformance:v4_signatures.json",
@@ -35,5 +36,4 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_google_cloud_go_storage//:storage",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/repocache/fakegcs/fakegcs_test.tsv",
 )

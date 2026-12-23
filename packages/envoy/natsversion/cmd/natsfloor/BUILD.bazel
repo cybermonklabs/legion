@@ -17,9 +17,9 @@ go_binary(
 go_test(
     name = "natsfloor_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/natsversion/cmd/natsfloor/natsfloor_test.tsv",
     embed = [":natsfloor_lib"],
     deps = [
         "//packages/envoy/natsversion",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/natsversion/cmd/natsfloor/natsfloor_test.tsv",
 )

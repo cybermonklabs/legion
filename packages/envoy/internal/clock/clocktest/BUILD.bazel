@@ -21,10 +21,10 @@ go_test(
         "clocktest_test.go",
         "export_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/clock/clocktest/clocktest_test.tsv",
     embed = [":clocktest"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/clock/clocktest/clocktest_test.tsv",
 )

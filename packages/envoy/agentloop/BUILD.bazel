@@ -47,6 +47,7 @@ go_test(
         "strict_test.go",
         "transport_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/agentloop/agentloop_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":agentloop"],
     deps = [
@@ -60,5 +61,4 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_grafana_ai_sdk//:ai-sdk",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/agentloop/agentloop_test.tsv",
 )

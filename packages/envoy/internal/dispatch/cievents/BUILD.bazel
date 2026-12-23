@@ -35,6 +35,7 @@ go_test(
         "runs_order_test.go",
         "runs_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cievents/cievents_test.tsv",
     # The recorded check_run deliveries its tests apply.
     data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep
     embed = [":cievents"],
@@ -48,5 +49,4 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cievents/cievents_test.tsv",
 )

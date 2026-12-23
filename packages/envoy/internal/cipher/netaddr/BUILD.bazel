@@ -17,7 +17,7 @@ go_test(
         "destination_test.go",
         "netaddr_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/netaddr/netaddr_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":netaddr"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/netaddr/netaddr_test.tsv",
 )

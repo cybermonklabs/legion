@@ -46,10 +46,10 @@ go_library(
 go_test(
     name = "fixturegit_test",
     srcs = ["gitcache_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fixturegit/fixturegit_test.tsv",
     deadline = 900,  # keep
     embed = [":fixturegit"],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fixturegit/fixturegit_test.tsv",
 )
 
 # Check the Bazel fixture's pin lookup independently of the Git cache tests.
@@ -57,6 +57,6 @@ go_test(
 go_test(
     name = "jj_pin_lookup_test",
     srcs = ["jj_pin_lookup_test.go"],
-    embed = [":fixturegit"],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fixturegit/jj_pin_lookup_test.tsv",
+    embed = [":fixturegit"],
 )

@@ -42,6 +42,7 @@ go_test(
         "search_test.go",
         "token_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/going/going_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":going"],
     deps = [
@@ -52,7 +53,6 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/going/going_test.tsv",
 )
 
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data.

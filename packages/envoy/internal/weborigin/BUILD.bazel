@@ -15,9 +15,9 @@ go_library(
 go_test(
     name = "weborigin_test",
     srcs = ["weborigin_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/weborigin/weborigin_test.tsv",
     deps = [
         ":weborigin",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/weborigin/weborigin_test.tsv",
 )

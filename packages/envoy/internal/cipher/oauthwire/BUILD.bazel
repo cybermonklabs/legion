@@ -23,7 +23,7 @@ go_test(
         "sha256_test.go",
         "valid_for_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/oauthwire/oauthwire_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deps = [":oauthwire"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/oauthwire/oauthwire_test.tsv",
 )

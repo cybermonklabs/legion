@@ -23,6 +23,7 @@ go_test(
         "run_callers_test.go",
         "run_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/testwait/testwait_test.tsv",
     data = [
         "//packages/daemon:gofmt_files",  # keep
         "//packages/envoy:gofmt_files",  # keep
@@ -30,7 +31,6 @@ go_test(
         "//tools:gofmt_files",  # keep
     ],
     embed = [":testwait"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/testwait/testwait_test.tsv",
 )
 
 # The planted hang alarm.test.sh runs under bazel/sh/deadline.sh (testdata/hang/hang_test.go says
@@ -41,6 +41,7 @@ go_test(
 go_test(
     name = "hang_test",
     srcs = ["testdata/hang/hang_test.go"],
+    fixture_binary = True,
     tags = [
         "ci-inner",
         "manual",

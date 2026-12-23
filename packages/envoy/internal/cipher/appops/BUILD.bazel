@@ -20,6 +20,7 @@ go_test(
         "appops_test.go",
         "callof_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/appops/appops_test.tsv",
     embed = [":appops"],
     deps = [
         "//packages/envoy/internal/cipher/policy",
@@ -28,5 +29,4 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/wire",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/appops/appops_test.tsv",
 )

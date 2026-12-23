@@ -47,6 +47,7 @@ go_test(
         "-test.skip",
         anchored(BOUNDARY),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/boot/boot_test.tsv",
     # TestStoredPrincipalsStayValid replays stored principals on the Postgres server its services
     # start (BROKER_TEST_DATABASE_URL), and the database-skip count runs after the tests, so a
     # database test that skips fails the target.
@@ -80,7 +81,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/boot/boot_test.tsv",
 )
 
 # BOUNDARY lists every package of the envoy module with go list ./..., the declared go and module
@@ -97,6 +97,7 @@ go_test_part(
         "-test.run",
         anchored(BOUNDARY),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/boot/boot_boundary_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = [
         "//:go_work",
@@ -108,5 +109,4 @@ go_test_part(
         "go",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/boot/boot_boundary_test.tsv",
 )

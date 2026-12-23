@@ -80,6 +80,7 @@ go_test(
         "verdict_time_test.go",
         "writer_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/merge-bot-check/merge-bot-check_test.tsv",
     data = glob(["testdata/**"]) + ["job-minutes.sh"],
     embed = [":merge-bot-check_lib"],
     deps = [
@@ -89,7 +90,6 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/testexec",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/merge-bot-check/merge-bot-check_test.tsv",
 )
 
 # Shared by the whole-process staging proof.

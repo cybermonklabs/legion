@@ -312,6 +312,7 @@ go_test(
         "window_unread_ways_test.go",
         "xid_window_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/delivery/delivery_test.tsv",
     data = glob(["testdata/**"]) + [
         # TestCapturePullRequestEnvelopeFixtures delivers these captured normalized webhooks.
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
@@ -385,7 +386,6 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/delivery/delivery_test.tsv",
 )
 
 # The xid window rows the race build cannot judge, alone (exclusive-if-local) in the plain build, by
@@ -400,13 +400,13 @@ go_test_part(
         "-test.run",
         "^TestXidWindow",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/delivery/delivery_alone_test.tsv",
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/delivery/delivery_alone_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

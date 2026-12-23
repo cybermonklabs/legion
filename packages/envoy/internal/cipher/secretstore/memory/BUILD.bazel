@@ -38,10 +38,10 @@ go_test(
         "write_unix_test.go",
         "writer_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/memory/memory_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":memory",
         "//packages/envoy/internal/cipher/secretstore",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/memory/memory_test.tsv",
 )

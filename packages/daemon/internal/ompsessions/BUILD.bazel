@@ -52,6 +52,7 @@ go_test(
         "-test.skip",
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ompsessions/ompsessions_test.tsv",
     # The pinned servers its owned-server tests start as child processes of their own
     # (searchpath_test.go): PostgreSQL 16.16 and 18.7, each with initdb and psql beside its postgres,
     # and PgBouncer 1.25.2 with its lib/.
@@ -92,7 +93,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ompsessions/ompsessions_test.tsv",
 )
 
 # The session client under PostgreSQL 16's, PostgreSQL 18's and PgBouncer's left settings, with
@@ -108,6 +108,7 @@ go_test_part(
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ompsessions/ompsessions_left_settings_test.tsv",
     # The pinned trees of the base's data alone: listed_go_srcs is for the statement check, which
     # this part does not run.
     data = [
@@ -121,7 +122,6 @@ go_test_part(
     deadline = 900,
     services = [],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ompsessions/ompsessions_left_settings_test.tsv",
 )
 
 # The sources of the repository packages the statement check gives to go list -deps -export,

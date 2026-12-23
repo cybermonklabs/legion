@@ -12,6 +12,7 @@ go_test(
         "subject_not_deployed_test.go",
     ],
     args = ["-test.v"],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/smoke/smoke_test.tsv",
     data = [
         ":commands_go_srcs",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
@@ -47,7 +48,6 @@ go_test(
         "@com_github_testcontainers_testcontainers_go//wait",
         "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/smoke/smoke_test.tsv",
 )
 
 # The systemroots probe rdsbundle_test.go builds with the host go (cmdtest.BuildCommand), as its

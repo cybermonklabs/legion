@@ -11,10 +11,10 @@ go_library(
 go_test(
     name = "envconf_test",
     srcs = ["envconf_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/envconf/envconf_test.tsv",
     deps = [
         ":envconf",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/session",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/envconf/envconf_test.tsv",
 )

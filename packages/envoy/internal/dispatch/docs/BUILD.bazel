@@ -567,6 +567,40 @@ go_test(
         "-test.skip",
         anchored(_NORACE_TESTS + _ROOM_HEAP + _SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _EDIT_REBUILD_TESTS + BLOCK_PATH + MEASUREMENTS),
     ],  # keep
+    case_caps = {
+        "docs_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
+        "docs_test_shard_10": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_10.tsv",
+        "docs_test_shard_11": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_11.tsv",
+        "docs_test_shard_12": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_12.tsv",
+        "docs_test_shard_13": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_13.tsv",
+        "docs_test_shard_14": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_14.tsv",
+        "docs_test_shard_15": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_15.tsv",
+        "docs_test_shard_16": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_16.tsv",
+        "docs_test_shard_17": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_17.tsv",
+        "docs_test_shard_18": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_18.tsv",
+        "docs_test_shard_19": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_19.tsv",
+        "docs_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_2.tsv",
+        "docs_test_shard_20": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_20.tsv",
+        "docs_test_shard_21": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_21.tsv",
+        "docs_test_shard_22": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_22.tsv",
+        "docs_test_shard_23": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_23.tsv",
+        "docs_test_shard_24": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_24.tsv",
+        "docs_test_shard_25": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_25.tsv",
+        "docs_test_shard_26": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_26.tsv",
+        "docs_test_shard_27": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_27.tsv",
+        "docs_test_shard_28": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_28.tsv",
+        "docs_test_shard_29": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_29.tsv",
+        "docs_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_3.tsv",
+        "docs_test_shard_30": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_30.tsv",
+        "docs_test_shard_31": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_31.tsv",
+        "docs_test_shard_32": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_32.tsv",
+        "docs_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_4.tsv",
+        "docs_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_5.tsv",
+        "docs_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_6.tsv",
+        "docs_test_shard_7": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_7.tsv",
+        "docs_test_shard_8": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_8.tsv",
+        "docs_test_shard_9": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_9.tsv",
+    },
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         # The corpus tests read these paths in the sibling pmdoc package.
@@ -668,7 +702,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = {"docs_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv", "docs_test_shard_10": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_10.tsv", "docs_test_shard_11": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_11.tsv", "docs_test_shard_12": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_12.tsv", "docs_test_shard_13": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_13.tsv", "docs_test_shard_14": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_14.tsv", "docs_test_shard_15": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_15.tsv", "docs_test_shard_16": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_16.tsv", "docs_test_shard_17": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_17.tsv", "docs_test_shard_18": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_18.tsv", "docs_test_shard_19": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_19.tsv", "docs_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_2.tsv", "docs_test_shard_20": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_20.tsv", "docs_test_shard_21": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_21.tsv", "docs_test_shard_22": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_22.tsv", "docs_test_shard_23": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_23.tsv", "docs_test_shard_24": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_24.tsv", "docs_test_shard_25": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_25.tsv", "docs_test_shard_26": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_26.tsv", "docs_test_shard_27": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_27.tsv", "docs_test_shard_28": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_28.tsv", "docs_test_shard_29": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_29.tsv", "docs_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_3.tsv", "docs_test_shard_30": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_30.tsv", "docs_test_shard_31": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_31.tsv", "docs_test_shard_32": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_32.tsv", "docs_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_4.tsv", "docs_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_5.tsv", "docs_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_6.tsv", "docs_test_shard_7": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_7.tsv", "docs_test_shard_8": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_8.tsv", "docs_test_shard_9": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_9.tsv"},
 )
 
 # MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
@@ -680,12 +713,12 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_measurements_test.tsv",
     env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
     tags = [
         "ci-excluded",
         "manual",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_measurements_test.tsv",
 )
 
 # The block-path test, in the race build as the race-docs job ran it, which builds this package's
@@ -702,6 +735,7 @@ go_test_part(
         "-test.run",
         anchored(BLOCK_PATH),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_block_path_test.tsv",
     data = [
         ":block_path_go_srcs",
         "//:go_work",
@@ -715,7 +749,6 @@ go_test_part(
         "go",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_block_path_test.tsv",
 )
 
 # What docs_block_path_test's `go test -c` of this package compiles: docs_test's sources and those
@@ -738,6 +771,7 @@ go_test_part(
         "^TestXidWindow",
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_alone_test.tsv",
     deadline = 600,
     env = {
         "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
@@ -748,7 +782,6 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_alone_test.tsv",
 )
 
 # The plain tests share one binary, but run in separate processes so heap measurements do not mix.
@@ -763,13 +796,13 @@ go_test_part(
         anchored(_NORACE_TESTS),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_test.tsv",
     deadline = 480,
     shared_inner = True,
     tags = [
         "cpu:4",
         "resources:memory:2500",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_test.tsv",
 )
 
 # keep
@@ -781,8 +814,8 @@ go_test_part(
         anchored(_SETTLEMENT_STRESS),
         "-test.v",
     ],
-    shared = True,
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_settlement_test.tsv",
+    shared = True,
 )
 
 # keep
@@ -794,8 +827,8 @@ go_test_part(
         anchored(_DECODE_CAP_REBUILDS),
         "-test.v",
     ],
-    shared = True,
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_rebuild_test.tsv",
+    shared = True,
 )
 
 # keep
@@ -807,8 +840,8 @@ go_test_part(
         anchored(_PLACEMENT_REBUILD),
         "-test.v",
     ],
-    shared = True,
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_placement_test.tsv",
+    shared = True,
 )
 
 # keep
@@ -820,8 +853,8 @@ go_test_part(
         anchored(_ROOM_HEAP),
         "-test.v",
     ],
-    shared = True,
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_heap_test.tsv",
+    shared = True,
 )
 
 # keep
@@ -833,8 +866,8 @@ go_test_part(
         anchored(_RENDER_STORMS),
         "-test.v",
     ],
-    shared = True,
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
+    shared = True,
 )
 
 # The tests of _EDIT_REBUILD_TESTS, which the race build cannot run: docs_test skips them, so this
@@ -850,11 +883,11 @@ go_test_part(
         anchored(_EDIT_REBUILD_TESTS),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
     deadline = 300,
     # Its own tags, as docs_norace_test's: a plain build, which takes neither docs_test's race-build
     # memory nor a sandbox exit, and starts the Postgres server docs_test's services name.
     tags = [],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
 )
 
 # The concurrent_witness planted faults of packages/dispatch patch this file, so the check that

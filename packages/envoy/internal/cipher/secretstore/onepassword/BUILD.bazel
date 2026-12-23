@@ -81,6 +81,7 @@ go_test(
         "-test.skip",
         anchored(["TestTheOnePasswordPackageBuildsForEachClientTarget"]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/onepassword/onepassword_test.tsv",
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]),
@@ -125,7 +126,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/onepassword/onepassword_test.tsv",
 )
 
 # build_test.go builds the package with the declared go and module proxy for each client GOOS and
@@ -139,6 +139,7 @@ go_test_part(
         "-test.run",
         anchored(["TestTheOnePasswordPackageBuildsForEachClientTarget"]),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/onepassword/onepassword_build_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = [
         ":build_go_srcs",
@@ -150,7 +151,6 @@ go_test_part(
         "go",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/onepassword/onepassword_build_test.tsv",
 )
 
 # The package onepassword_build_test builds with the host go for each client target, as its sources

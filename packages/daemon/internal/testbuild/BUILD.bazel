@@ -11,7 +11,7 @@ go_library(
 go_test(
     name = "testbuild_test",
     srcs = ["prebuilt_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testbuild/testbuild_test.tsv",
     embed = [":testbuild"],
     tools = ["go"],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testbuild/testbuild_test.tsv",
 )

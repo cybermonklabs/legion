@@ -32,6 +32,7 @@ go_test(
         "session_test.go",
         "transport_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/notify/notify_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
@@ -43,5 +44,4 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/envoy/listenerwire",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/notify/notify_test.tsv",
 )

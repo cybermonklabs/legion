@@ -41,6 +41,7 @@ go_test(
         "pods_test.go",
         "settings_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/kubernetes/kubernetes_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":kubernetes"],
     deps = [
@@ -52,7 +53,6 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/kubernetes/kubernetes_test.tsv",
 )
 
 # Job test-arm64: the control patch of issue-create-receiver.sh that mutates this package, applied

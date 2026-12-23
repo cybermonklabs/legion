@@ -10,7 +10,7 @@ go_library(
 go_test(
     name = "leasetime_test",
     srcs = ["leasetime_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/leasetime/leasetime_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":leasetime"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/leasetime/leasetime_test.tsv",
 )

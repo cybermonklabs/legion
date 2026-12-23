@@ -93,6 +93,7 @@ go_test(
         "userdata_test.go",
         "value_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/policy/policy_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
     embed = [":policy"],
@@ -133,5 +134,4 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/policy/policy_test.tsv",
 )

@@ -257,6 +257,7 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipherd/cipherd_test.tsv",
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -418,7 +419,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipherd/cipherd_test.tsv",
 )
 
 # The tests of cipherd_test's //go:build multiprocess files, in its build with that tag. They take
@@ -433,8 +433,8 @@ go_test(
 go_tagged_test(
     name = "cipherd_multiprocess_test",
     of = "cipherd_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipherd/cipherd_multiprocess_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     tag = "multiprocess",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipherd/cipherd_multiprocess_test.tsv",
 )

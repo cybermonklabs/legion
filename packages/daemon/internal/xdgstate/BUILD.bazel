@@ -10,6 +10,6 @@ go_library(
 go_test(
     name = "xdgstate_test",
     srcs = ["xdgstate_test.go"],
-    embed = [":xdgstate"],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/xdgstate/xdgstate_test.tsv",
+    embed = [":xdgstate"],
 )

@@ -16,6 +16,7 @@ go_test(
         "gcp_imports_test.go",
         "test_executables_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/internal/textcheck/textcheck_test.tsv",
     # Its go list -deps of core and gcp runs the declared go with its module proxy in the tree of
     # the files declared here (source_tree, testcheckout): this module's Go files and go.mod files,
     # which the fork lock check also walks (infra_go_files), the sources of the Envoy packages core
@@ -37,7 +38,6 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/internal/textcheck/textcheck_test.tsv",
 )
 
 # The sources of core and gcp and of every package of this repository they import, which

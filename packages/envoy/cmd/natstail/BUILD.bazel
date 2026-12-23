@@ -21,6 +21,7 @@ go_binary(
 go_test(
     name = "natstail_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/natstail/natstail_test.tsv",
     embed = [":natstail_lib"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -28,5 +29,4 @@ go_test(
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/natstail/natstail_test.tsv",
 )

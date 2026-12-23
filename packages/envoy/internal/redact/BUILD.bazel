@@ -24,6 +24,7 @@ go_test(
         "url_test.go",
         "walk_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/redact/redact_test.tsv",
     embed = [":redact"],
     deps = [
         "//packages/envoy/cipheraddr",
@@ -31,5 +32,4 @@ go_test(
         "//packages/envoy/tlsalert/tlsalerttest",
         "@org_golang_x_oauth2//:oauth2",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/redact/redact_test.tsv",
 )

@@ -235,6 +235,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # bazel/test-inventory.sh's lock-inputs check holds the install's inputs to every Bun target
         # but these.
         tags.append("bun-no-install")
+
     # The manifest of the directory the command runs in, where it is one of the install's.
     run_directory = (directory if directory != None else native.package_name()) or "."
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
@@ -277,8 +278,10 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if git_index == "ids":
             options.append("--git-index-ids")
         data = data + [":" + tracked]
+
         # The list is read under TEST_SRCDIR; the copy does not hold it.
         env["BUN_RUNNER_RUNFILE_ONLY_GIT_INDEX"] = "$(rlocationpath :%s)" % tracked
+
     # Each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, and its kind, which the runner reads
     # before it leaves the file out of its copy.
     runfile_only = []

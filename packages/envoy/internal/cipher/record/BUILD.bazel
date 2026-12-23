@@ -33,6 +33,7 @@ go_test(
         "record_test.go",
         "stored_text_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/record/record_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":record"],
     deps = [
@@ -41,5 +42,4 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/record/record_test.tsv",
 )

@@ -16,6 +16,7 @@ go_library(
 go_test(
     name = "report_test",
     srcs = ["report_test.go"],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/report/report_test.tsv",
     deadline = 900,  # keep
     embed = [":report"],
     deps = [
@@ -24,5 +25,4 @@ go_test(
         "//tools/quality/internal/gitx",
         "//tools/quality/internal/run",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/quality/internal/report/report_test.tsv",
 )

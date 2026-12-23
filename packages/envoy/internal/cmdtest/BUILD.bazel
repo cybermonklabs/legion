@@ -75,6 +75,7 @@ go_test(
         "-test.skip",
         anchored(HOST_GO),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cmdtest/cmdtest_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":cmdtest"],
     deps = [
@@ -115,7 +116,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cmdtest/cmdtest_test.tsv",
 )
 
 # The host-build tests (HOST_GO): the declared go and module proxy build testdata/hello in the tree
@@ -128,13 +128,13 @@ go_test_part(
         "-test.run",
         anchored(HOST_GO),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cmdtest/cmdtest_host_go_test.tsv",
     data = glob(["testdata/**"]) + [":commands_go_srcs"],
     tags = [],
     tools = [
         "go",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cmdtest/cmdtest_host_go_test.tsv",
 )
 
 # keep

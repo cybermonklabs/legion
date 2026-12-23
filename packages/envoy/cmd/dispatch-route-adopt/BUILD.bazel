@@ -25,9 +25,9 @@ go_test(
     name = "dispatch-route-adopt_test",
     timeout = "long",  # keep
     srcs = ["adopt_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-route-adopt/dispatch-route-adopt_test.tsv",
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":dispatch-route-adopt_lib"],
     deps = ["//packages/envoy/testexec"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-route-adopt/dispatch-route-adopt_test.tsv",
 )

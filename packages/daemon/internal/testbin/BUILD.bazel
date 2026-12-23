@@ -27,6 +27,7 @@ go_test(
         "dispatchjs_test.go",
         "gh_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testbin/testbin_test.tsv",
     # TestDispatchJSIsTheDispatchCommand runs the dispatch command's bundle (DispatchJS) with the
     # declared Bun.
     data = ["//packages/envoy-client:dispatch_js"],  # keep
@@ -39,5 +40,4 @@ go_test(
         "gh",
     ],  # keep
     deps = ["//packages/envoy/testexec"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testbin/testbin_test.tsv",
 )

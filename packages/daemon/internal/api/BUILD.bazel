@@ -493,6 +493,7 @@ go_test(
         "-test.skip",
         anchored(PLAN_ROUTE_CENSUS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
@@ -582,7 +583,6 @@ go_test(
         "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/types/typeutil",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv",
 )
 
 # The skill-scenario rig runs this executable with its own -test.run selection.
@@ -632,6 +632,7 @@ go_test_part(
         "-test.run",
         anchored(PLAN_ROUTE_CENSUS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_census_test.tsv",
     data = ["//:tree"],
     deadline = 900,
     services = [],
@@ -640,7 +641,6 @@ go_test_part(
         "no-sandbox",
         "requires-network",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_census_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

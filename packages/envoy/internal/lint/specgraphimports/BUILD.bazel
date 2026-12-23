@@ -14,10 +14,10 @@ go_library(
 go_analysis_test(
     name = "specgraphimports_test",
     srcs = ["specgraphimports_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/specgraphimports/specgraphimports_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":specgraphimports",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/specgraphimports/specgraphimports_test.tsv",
 )

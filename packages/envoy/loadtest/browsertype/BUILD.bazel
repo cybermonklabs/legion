@@ -26,7 +26,7 @@ go_test(
         "keystroke_test.go",
         "main_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/browsertype/browsertype_test.tsv",
     embed = [":browsertype_lib"],
     deps = ["@com_github_reearth_ygo//crdt"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/browsertype/browsertype_test.tsv",
 )

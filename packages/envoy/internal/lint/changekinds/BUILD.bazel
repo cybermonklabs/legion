@@ -15,11 +15,11 @@ go_library(
 go_analysis_test(
     name = "changekinds_test",
     srcs = ["changekinds_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/changekinds/changekinds_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":changekinds",
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/changekinds/changekinds_test.tsv",
 )

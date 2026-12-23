@@ -34,6 +34,7 @@ go_binary(
 go_test(
     name = "dev-oidc-issuer_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dev-oidc-issuer/dev-oidc-issuer_test.tsv",
     embed = [":dev-oidc-issuer_lib"],
     deps = [
         "//packages/envoy/internal/cipher/identity",
@@ -44,5 +45,4 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dev-oidc-issuer/dev-oidc-issuer_test.tsv",
 )

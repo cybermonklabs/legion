@@ -70,6 +70,7 @@ go_test(
         "waiting_line_test.go",
         "whole_read_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/legion_test.tsv",
     data = [
         "//packages/contracts:fixtures/daemon-api/observed-state.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
@@ -106,5 +107,4 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/legion_test.tsv",
 )

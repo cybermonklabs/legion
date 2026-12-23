@@ -14,7 +14,7 @@ go_test(
         "series_test.go",
         "stalled_scrape_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/metrics/metrics_test.tsv",
     embed = [":metrics"],
     deps = ["//packages/envoy/internal/testwait"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/metrics/metrics_test.tsv",
 )

@@ -10,6 +10,6 @@ go_library(
 go_test(
     name = "ratelimit_test",
     srcs = ["ratelimit_test.go"],
-    embed = [":ratelimit"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/ratelimit/ratelimit_test.tsv",
+    embed = [":ratelimit"],
 )

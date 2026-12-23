@@ -54,6 +54,7 @@ go_test(
         "-test.skip",
         anchored(CONTAINERS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/event-jobs/event-jobs_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":event-jobs_lib"],
     deps = [
@@ -62,7 +63,6 @@ go_test(
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/testexec",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/event-jobs/event-jobs_test.tsv",
 )
 
 # One store, with the ClickHouse, NATS and Redpanda Connect images used by telemetry's parts.
@@ -76,6 +76,10 @@ go_test(
             "-test.run",
             anchored(cases),
         ],
+        case_caps = {
+            "event_jobs_code_survival_containers_test": "//bazel/casecap/fragments:packages/envoy/cmd/event-jobs/event_jobs_code_survival_containers_test.tsv",
+            "event_jobs_git_facts_containers_test": "//bazel/casecap/fragments:packages/envoy/cmd/event-jobs/event_jobs_git_facts_containers_test.tsv",
+        }.get(name),
         data = ["//packages/envoy/internal/eventstoreimage"],
         env = {
             "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
@@ -92,7 +96,6 @@ go_test(
             "requires-docker",
             "resources:memory:1500",
         ],
-        case_caps = {"event_jobs_code_survival_containers_test": "//bazel/casecap/fragments:packages/envoy/cmd/event-jobs/event_jobs_code_survival_containers_test.tsv", "event_jobs_git_facts_containers_test": "//bazel/casecap/fragments:packages/envoy/cmd/event-jobs/event_jobs_git_facts_containers_test.tsv"}.get(name),
     )
     for name, cases in CONTAINER_PARTS.items()
 ]

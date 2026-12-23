@@ -15,15 +15,15 @@ go_library(
 go_analysis_test(
     name = "revieworder_test",
     srcs = ["revieworder_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/revieworder/revieworder_test.tsv",
     # The census test, which stats each file or package directory of the module the analyzer's
     # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
     census = ["TestTheExceptionNamesAFileOfTheModule"],  # keep
+    census_case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/revieworder/revieworder_census_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":revieworder",
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/revieworder/revieworder_test.tsv",
-    census_case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/revieworder/revieworder_census_test.tsv",
 )

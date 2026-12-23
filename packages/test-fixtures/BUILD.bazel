@@ -6,11 +6,11 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 bun_test(
     name = "bun_test",
     srcs = glob(["src/**/*.test.ts"]),
+    case_caps = "//bazel/casecap/fragments:packages/test-fixtures/bun_test.tsv",
     data = glob(
         ["**"],
         exclude = ["src/**/*.test.ts"],
     ),
-    case_caps = "//bazel/casecap/fragments:packages/test-fixtures/bun_test.tsv",
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`), with the checks of the sleep rule,

@@ -16,10 +16,10 @@ go_library(
 go_test(
     name = "websearch_test",
     srcs = ["websearch_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/websearch/websearch_test.tsv",
     embed = [":websearch"],
     deps = [
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/store",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/websearch/websearch_test.tsv",
 )

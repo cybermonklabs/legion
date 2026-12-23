@@ -11,7 +11,7 @@ go_library(
 go_test(
     name = "natsconn_test",
     srcs = ["connection_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/natsconn/natsconn_test.tsv",
     embed = [":natsconn"],
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/natsconn/natsconn_test.tsv",
 )

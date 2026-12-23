@@ -18,10 +18,10 @@ bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/owner-proxy-audit"],
+    case_caps = "//bazel/casecap/fragments:scripts/owner-proxy-audit/bun_test.tsv",
     data = _DATA,
     directory = "",
     script = None,
-    case_caps = "//bazel/casecap/fragments:scripts/owner-proxy-audit/bun_test.tsv",
 )
 
 # Job test-arm64: the owner-proxy audit's lint (`bunx biome check --error-on-warnings

@@ -172,6 +172,7 @@ bun_test(
         "--path-ignore-patterns",
         _BUILD_INPUTS_TEST,
     ],
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test.tsv",
     data = _TEST_DATA + _PACKS + [
         _BUILD_INPUTS_TEST,
         ":built",
@@ -188,7 +189,6 @@ bun_test(
         "requires-network",
     ],
     tmpdir_left_empty = True,
-    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test.tsv",
 )
 
 # The real-host and open-asks files run in separate Bun workers under the same four-CPU
@@ -201,6 +201,7 @@ bun_test(
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
     data = _TEST_DATA,
     script = "test:alone",
     services = ["nats"],
@@ -212,7 +213,6 @@ bun_test(
         "claude",
         "codex",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
 )
 
 # Job test-arm64: the check that the Claude Code plugin's build input list covers what the build
@@ -226,11 +226,11 @@ bun_test(
     name = "bun_test_build_inputs",
     srcs = [_BUILD_INPUTS_TEST],
     bun_args = [_BUILD_INPUTS_TEST],
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_build_inputs.tsv",
     data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
     tmpdir_left_empty = True,
-    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_build_inputs.tsv",
 )
 
 # Job test-arm64: the release's two packs, the Claude Code plugin and the Codex plugin
@@ -267,6 +267,7 @@ bun_script_test(
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_stall.tsv",
     data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
     deadline = 900,
     env = {
@@ -281,7 +282,6 @@ bun_test(
         "requires-network",
     ],
     tmpdir_left_empty = True,
-    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_stall.tsv",
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the

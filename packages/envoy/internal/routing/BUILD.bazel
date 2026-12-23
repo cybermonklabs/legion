@@ -10,6 +10,6 @@ go_library(
 go_test(
     name = "routing_test",
     srcs = ["match_test.go"],
-    embed = [":routing"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/routing/routing_test.tsv",
+    embed = [":routing"],
 )

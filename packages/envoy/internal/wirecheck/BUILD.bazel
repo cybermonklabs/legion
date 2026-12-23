@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "wirecheck_test",
     srcs = ["wirecheck_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/wirecheck/wirecheck_test.tsv",
     deadline = 600,  # keep
     # Its tests run the declared go and module proxy (go list -deps -export) over fixture modules
     # they write in their temporary directories, with go's caches there too, in the sandbox.
@@ -20,5 +21,4 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [":wirecheck"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/wirecheck/wirecheck_test.tsv",
 )

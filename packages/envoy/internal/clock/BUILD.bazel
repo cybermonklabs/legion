@@ -18,10 +18,10 @@ go_test(
         "deadline_test.go",
         "ticker_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/clock/clock_test.tsv",
     deps = [
         ":clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/clock/clock_test.tsv",
 )

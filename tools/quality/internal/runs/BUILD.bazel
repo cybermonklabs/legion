@@ -17,6 +17,7 @@ go_library(
 go_test(
     name = "runs_test",
     srcs = ["cancellation_linux_test.go"],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/runs/runs_test.tsv",
     deadline = 900,  # keep
     embed = [":runs"],
     deps = select({
@@ -32,5 +33,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:tools/quality/internal/runs/runs_test.tsv",
 )

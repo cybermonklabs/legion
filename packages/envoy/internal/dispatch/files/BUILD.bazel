@@ -41,6 +41,7 @@ go_test(
         "s3_server_test.go",
         "s3_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/files/files_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/files/filestest:all_files",  # keep
     ],
@@ -58,5 +59,4 @@ go_test(
         "//packages/envoy/internal/tests3",
         "@org_golang_google_api//option",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/files/files_test.tsv",
 )

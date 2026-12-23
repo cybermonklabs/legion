@@ -17,10 +17,10 @@ go_binary(
 go_test(
     name = "dispatch-grant_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-grant/dispatch-grant_test.tsv",
     embed = [":dispatch-grant_lib"],
     deps = [
         "//packages/envoy/natsgrant",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-grant/dispatch-grant_test.tsv",
 )

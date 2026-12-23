@@ -15,6 +15,6 @@ go_library(
 go_test(
     name = "linearhistory_test",
     srcs = ["linearhistory_test.go"],
-    embed = [":linearhistory"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/delivery/linearhistory/linearhistory_test.tsv",
+    embed = [":linearhistory"],
 )

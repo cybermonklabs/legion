@@ -27,6 +27,7 @@ go_test(
         "pullrequest_test.go",
         "transport_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/githubrest/githubrest_test.tsv",
     deadline = 900,  # keep
     embed = [":githubrest"],
     tags = ["x86_64"],
@@ -36,5 +37,4 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/envoy/githubrate",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/githubrest/githubrest_test.tsv",
 )

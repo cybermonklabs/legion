@@ -25,11 +25,11 @@ go_test(
         "stages_test.go",
         "workspace_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/selection/selection_test.tsv",
     deadline = 900,  # keep
     embed = [":selection"],
     deps = [
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/models/internal/selection/selection_test.tsv",
 )

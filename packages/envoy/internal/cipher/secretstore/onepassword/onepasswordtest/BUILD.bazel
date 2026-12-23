@@ -25,7 +25,7 @@ go_library(
 go_test(
     name = "onepasswordtest_test",
     srcs = ["guard_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest/onepasswordtest_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deps = [":onepasswordtest"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest/onepasswordtest_test.tsv",
 )

@@ -18,6 +18,7 @@ go_test(
         "workerbin_fork_test.go",
         "workerbin_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/workerbin/workerbin_test.tsv",
     data = [
         "//packages/daemon:docker/gh",  # keep
     ],
@@ -30,5 +31,4 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testexec",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/workerbin/workerbin_test.tsv",
 )

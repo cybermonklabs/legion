@@ -38,6 +38,7 @@ go_test(
         "patch_test.go",
         "specifiers_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/cmd/legion-carry/legion-carry_test.tsv",
     # TestASignalEndsTheCommandThroughItsDeferredCalls and TestApplyMakesTheMoveAndTakesMainForward
     # run the command Bazel built, from their runfiles (testrepo.LegionCarry), and
     # TestSpecifiersPrintsTheFixturesResolutions copies the specifier pass's fixture from
@@ -66,5 +67,4 @@ go_test(
         "@org_golang_x_mod//module",
         "@org_golang_x_mod//zip",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/moves/cmd/legion-carry/legion-carry_test.tsv",
 )

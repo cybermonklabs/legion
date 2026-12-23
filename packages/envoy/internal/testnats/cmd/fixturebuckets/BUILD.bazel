@@ -38,11 +38,11 @@ go_binary(
 go_test(
     name = "fixturebuckets_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/testnats/cmd/fixturebuckets/fixturebuckets_test.tsv",
     embed = [":fixturebuckets_lib"],
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/testnats/cmd/fixturebuckets/fixturebuckets_test.tsv",
 )

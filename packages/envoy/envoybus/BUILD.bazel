@@ -20,6 +20,7 @@ go_test(
         "recorder_test.go",
         "rooms_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/envoybus/envoybus_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         "@com_github_stretchr_testify//require",
@@ -213,5 +214,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/envoybus/envoybus_test.tsv",
 )

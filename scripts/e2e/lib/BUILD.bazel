@@ -31,6 +31,7 @@ bun_test(
         # Bun command with --update-timings. The estimates do not select or skip any file.
         "--timings=scripts/e2e/lib/bun-test-timings.json",
     ],
+    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test.tsv",
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"],
@@ -76,7 +77,6 @@ bun_test(
         "pyyaml",
         "shfmt",
     ],
-    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test.tsv",
 )
 
 # The live exit-window row reads the executing kernel's /proc layout. Keep the suite in
@@ -86,6 +86,7 @@ bun_test(
     timeout = "moderate",
     srcs = ["unread-proc.test.ts"],
     bun_args = ["scripts/e2e/lib/unread-proc.test.ts"],
+    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test_unread_proc.tsv",
     data = [
         "leftovers.sh",
         "loopback-dsn.sh",
@@ -105,7 +106,6 @@ bun_test(
     directory = "",
     script = None,
     tags = ["no-cache"],
-    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test_unread_proc.tsv",
 )
 
 # These rows need passwordless `sudo -n unshare` and `setpriv` on the runner. The first mounts
@@ -120,6 +120,7 @@ bun_test(
         "60000",
         "scripts/e2e/lib/unread-proc-sudo.test.ts",
     ],
+    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test_unread_proc_sudo.tsv",
     data = [
         "leftovers.sh",
         "loopback-dsn.sh",
@@ -139,7 +140,6 @@ bun_test(
         "external",
         "no-sandbox",
     ],
-    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test_unread_proc_sudo.tsv",
 )
 
 # Job test-arm64: the test of the worker image's tar patch applier and tar-check.sh (`bun test
@@ -152,6 +152,7 @@ bun_test(
     name = "bun_test_worker_tar",
     srcs = ["worker-tar.test.ts"],
     bun_args = ["scripts/e2e/lib/worker-tar.test.ts"],
+    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test_worker_tar.tsv",
     data = glob(["testdata/worker-tar/**"]) + [
         "script-functions.ts",
         "//packages/daemon:reads_scripts_e2e_lib",
@@ -159,7 +160,6 @@ bun_test(
     ],
     directory = "",
     script = None,
-    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test_worker_tar.tsv",
 )
 
 # Job test-arm64: the typecheck of the e2e scripts and their tests (`bunx tsc --noEmit -p

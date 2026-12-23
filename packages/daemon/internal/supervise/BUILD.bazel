@@ -249,6 +249,7 @@ go_test(
         "-test.skip",
         anchored(TABLE_PINS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
     data = [
         ":outcome_go_srcs",  # keep
         "//packages/daemon/internal/claudebridge:all_files",  # keep
@@ -306,7 +307,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
 )
 
 # The two pins read the package's own source as the build compiles it, type-checked with the source
@@ -323,6 +323,7 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_table_pins_test.tsv",
     data = [":table_go_srcs"],
     deadline = 900,
     # It opens no database: no Postgres of supervise_test's.
@@ -333,7 +334,6 @@ go_test_part(
         "go",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_table_pins_test.tsv",
 )
 
 # The sources of this package and of every package of this repository it imports, which

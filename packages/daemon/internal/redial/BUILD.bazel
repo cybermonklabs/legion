@@ -10,8 +10,8 @@ go_library(
 go_test(
     name = "redial_test",
     srcs = ["redial_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/redial/redial_test.tsv",
     deadline = 900,  # keep
     embed = [":redial"],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/redial/redial_test.tsv",
 )

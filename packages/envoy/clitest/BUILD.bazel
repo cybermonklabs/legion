@@ -22,6 +22,7 @@ go_test(
         "clitest_test.go",
         "clitest_unix_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/clitest/clitest_test.tsv",
     embed = [":clitest"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
@@ -64,5 +65,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/clitest/clitest_test.tsv",
 )

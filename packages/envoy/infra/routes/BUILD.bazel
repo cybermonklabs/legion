@@ -22,9 +22,9 @@ go_test(
         "record_test.go",
         "routes_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/routes/routes_test.tsv",
     deadline = 1800,  # keep
     embed = [":routes"],
     race = "on",  # keep
     deps = ["@com_github_stretchr_testify//require"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/routes/routes_test.tsv",
 )

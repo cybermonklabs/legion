@@ -142,6 +142,7 @@ go_test(
         "-test.skip",
         PREPUSH_STEP_HARNESS,
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/daemon:files_docker_all",  # keep
         "//packages/daemon/cmd/legion:testdata/gh-help/api.txt",  # keep
@@ -190,7 +191,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_test.tsv",
 )
 
 # The push step's harness uses the compiled Legion test binary, running its real entrypoint.
@@ -202,6 +202,7 @@ go_test_part(
         "-test.run",
         PREPUSH_STEP_HARNESS,
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_prepush_step_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/daemon:files_docker_all",
         "//packages/daemon/cmd/legion:legion_prepush_fixture",
@@ -217,5 +218,4 @@ go_test_part(
         "git",
         "prepush_strace",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_prepush_step_test.tsv",
 )

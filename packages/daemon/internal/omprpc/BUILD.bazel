@@ -18,6 +18,7 @@ go_library(
 go_test(
     name = "omprpc_test",
     srcs = ["omprpc_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/omprpc/omprpc_test.tsv",
     embed = [":omprpc"],
     # The pinned Oh My Pi its real-binary test runs (testbin.OMP): the path names the bytes, and its
     # release's only Linux build is linux-x64 (x86_64).
@@ -29,5 +30,4 @@ go_test(
         "//packages/daemon/internal/testwait",
         "@org_golang_x_sys//unix",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/omprpc/omprpc_test.tsv",
 )

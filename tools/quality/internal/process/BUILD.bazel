@@ -22,6 +22,7 @@ go_test(
         "session_linux_test.go",
         "session_orphan_linux_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/process/process_test.tsv",
     deadline = 900,  # keep
     embed = [":process"],
     deps = select({
@@ -37,5 +38,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:tools/quality/internal/process/process_test.tsv",
 )

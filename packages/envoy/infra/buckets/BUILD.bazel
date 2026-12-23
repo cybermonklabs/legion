@@ -22,6 +22,7 @@ go_test(
         "recreate_test.go",
         "restore_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/buckets/buckets_test.tsv",
     deadline = 1800,  # keep
     embed = [":buckets"],
     deps = [
@@ -35,5 +36,4 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/buckets/buckets_test.tsv",
 )

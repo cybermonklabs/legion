@@ -23,6 +23,7 @@ go_test(
         "run_test.go",
         "testmain_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/run/run_test.tsv",
     deadline = 900,  # keep
     embed = [":run"],
     deps = [
@@ -31,5 +32,4 @@ go_test(
         "//tools/quality/internal/gitx",
         "//tools/quality/internal/testgit",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/quality/internal/run/run_test.tsv",
 )

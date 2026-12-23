@@ -14,9 +14,9 @@ go_library(
 go_test(
     name = "dispatchread_test",
     srcs = ["dispatchread_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/dispatchread/dispatchread_test.tsv",
     deps = [
         ":dispatchread",
         "//packages/envoy/internal/ciphertoken",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/dispatchread/dispatchread_test.tsv",
 )

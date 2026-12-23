@@ -17,6 +17,7 @@ go_library(
 go_test(
     name = "pgdsn_test",
     srcs = ["pgdsn_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/pgdsn/pgdsn_test.tsv",
     data = [
         "//packages/envoy/scripts:fixtures/pg-url.json",  # keep
     ],
@@ -25,5 +26,4 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/pgdsn/pgdsn_test.tsv",
 )

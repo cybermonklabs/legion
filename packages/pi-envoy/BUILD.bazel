@@ -89,6 +89,7 @@ bun_test(
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
     ),
     before = _SAME_TEST_SCRIPT,
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test.tsv",
     data = _TEST_DATA + _PACKS,
     env = {
         "LEGION_E2E": "1",
@@ -103,7 +104,6 @@ bun_test(
         "x86_64",
     ],
     tools = ["omp"],
-    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test.tsv",
 )
 
 # Job test-x86_64: `bun run test:answers-omp`, the real-binary rows of what a session reads before
@@ -114,12 +114,12 @@ bun_test(
     timeout = "long",
     srcs = _ANSWERS_OMP,
     before = _SAME_TEST_SCRIPT,
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_answers_omp.tsv",
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = "test:answers-omp",
     tags = ["x86_64"],
     tools = ["omp"],
-    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_answers_omp.tsv",
 )
 
 # Job test-x86_64: `bun run test:delivery-omp`, the real-binary rows that deliver through a NATS
@@ -134,6 +134,7 @@ bun_test(
     timeout = "long",
     srcs = _DELIVERY_OMP,
     before = _SAME_TEST_SCRIPT,
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_delivery_omp.tsv",
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = "test:delivery-omp",
@@ -143,7 +144,6 @@ bun_test(
         "omp",
         "tmux",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_delivery_omp.tsv",
 )
 
 # Job test-x86_64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
@@ -198,6 +198,7 @@ bun_test(
         "-t",
         "\"NATS path freezes\"",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_stall.tsv",
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
@@ -208,7 +209,6 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_stall.tsv",
 )
 
 # Job test-arm64: role topics across a relaunch (the test:main script on
@@ -217,6 +217,7 @@ bun_test(
     name = "bun_test_role_topics",
     srcs = ["extensions/role-topics.test.ts"],
     bun_args = ["extensions/role-topics.test.ts"],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_role_topics.tsv",
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
@@ -226,7 +227,6 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_role_topics.tsv",
 )
 
 # Job test-arm64: the role takeover smoke (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh`

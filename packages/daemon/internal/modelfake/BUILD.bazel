@@ -15,6 +15,7 @@ go_library(
 go_test(
     name = "modelfake_test",
     srcs = ["modelfake_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/modelfake/modelfake_test.tsv",
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     tags = ["x86_64"],  # keep
@@ -26,5 +27,4 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/modelfake/modelfake_test.tsv",
 )

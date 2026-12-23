@@ -41,6 +41,7 @@ go_test(
         "rig_test.go",
         "websearch_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/answerloop/answerloop_test.tsv",
     deadline = 900,  # keep
     embed = [":answerloop"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
@@ -78,5 +79,4 @@ go_test(
         "//packages/daemon/internal/websearch",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/answerloop/answerloop_test.tsv",
 )

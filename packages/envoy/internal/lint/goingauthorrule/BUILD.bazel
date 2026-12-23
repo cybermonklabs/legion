@@ -16,10 +16,10 @@ go_library(
 go_analysis_test(
     name = "goingauthorrule_test",
     srcs = ["goingauthorrule_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/goingauthorrule/goingauthorrule_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":goingauthorrule",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/goingauthorrule/goingauthorrule_test.tsv",
 )

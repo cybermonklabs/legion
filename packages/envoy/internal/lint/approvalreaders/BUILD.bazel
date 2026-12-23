@@ -15,12 +15,14 @@ go_library(
 go_analysis_test(
     name = "approvalreaders_test",
     srcs = ["approvalreaders_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/approvalreaders/approvalreaders_test.tsv",
     # The census tests, which stat each file or package directory of the module the analyzer's
     # data names: they run on this test's binary with the module's paths alone (go_analysis_test).
     census = [
         "TestEveryAnchorNamesAFileOfTheModule",
         "TestEveryExcludedPackageIsAPackageOfTheModule",
     ],  # keep
+    census_case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/approvalreaders/approvalreaders_census_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":approvalreaders"],
     deps = [
@@ -28,6 +30,4 @@ go_analysis_test(
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/approvalreaders/approvalreaders_test.tsv",
-    census_case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/approvalreaders/approvalreaders_census_test.tsv",
 )

@@ -15,11 +15,11 @@ go_library(
 go_test(
     name = "reopenreport_test",
     srcs = ["report_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/reopenreport/reopenreport_test.tsv",
     embed = [":reopenreport"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/record",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/reopenreport/reopenreport_test.tsv",
 )

@@ -43,6 +43,7 @@ go_test(
         "-test.skip",
         anchored(SERVICE_KINDS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/topology/topology_test.tsv",
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     embed = [":topology"],
     # Its isolation tests start the calloutd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a
@@ -154,7 +155,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/topology/topology_test.tsv",
 )
 
 # The service-kinds test (SERVICE_KINDS): go list -deps -export of cipher/config with the declared
@@ -168,6 +168,7 @@ go_test_part(
         "-test.run",
         anchored(SERVICE_KINDS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/topology/topology_service_kinds_test.tsv",
     data = [
         ":commands_go_srcs",
         "//packages/envoy/internal/testnats/cmd/calloutd",
@@ -177,7 +178,6 @@ go_test_part(
         "go",
         "source_tree",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/topology/topology_service_kinds_test.tsv",
 )
 
 # The sources topology_service_kinds_test's go list reads.

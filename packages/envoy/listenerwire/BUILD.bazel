@@ -25,6 +25,7 @@ go_test(
         "legion_handoff_test.go",
         "outage_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/listenerwire_test.tsv",
     # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
     # which compiles the clients' export data) in the tree of the files declared here (source_tree,
     # testcheckout): this package, the six client packages' sources (commands_go_srcs), the load
@@ -47,7 +48,6 @@ go_test(
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/testcheckout",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/listenerwire_test.tsv",
 )
 
 # The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts

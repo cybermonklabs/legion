@@ -114,6 +114,7 @@ go_test(
         "-test.skip",
         anchored(OTHER_GROUP),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_test.tsv",
     data = glob(["testdata/**"]) + [
         ":spec-check",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
@@ -182,7 +183,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_test.tsv",
 )
 
 # OTHER_GROUP, outside the sandbox: each test needs one of the process's groups other than its own,
@@ -199,12 +199,12 @@ go_test_part(
         "-test.run",
         anchored(OTHER_GROUP),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_groups_test.tsv",
     env = {},
     tags = [
         "no-sandbox",
         "x86_64",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_groups_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -268,6 +268,6 @@ harness_test(
 go_test(
     name = "spec-check_scanner_test",
     srcs = ["cifiles_test.go"],
-    embed = [":spec-check_lib"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_scanner_test.tsv",
+    embed = [":spec-check_lib"],
 )

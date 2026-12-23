@@ -28,6 +28,7 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pglisten/pglisten_test.tsv",
     embed = [":pglisten"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
@@ -40,7 +41,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pglisten/pglisten_test.tsv",
 )
 
 # keep
@@ -52,11 +52,11 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pglisten/pglisten_alone_test.tsv",
     deadline = 600,
     # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server pglisten_test's services name.
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pglisten/pglisten_alone_test.tsv",
 )

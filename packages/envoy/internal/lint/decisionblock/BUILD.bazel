@@ -15,6 +15,7 @@ go_library(
 go_analysis_test(
     name = "decisionblock_test",
     srcs = ["decisionblock_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/decisionblock/decisionblock_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":decisionblock"],
     # resources:memory: its processes held 1,380 MB at once (run 50592398535's test-arm64 (9), its
@@ -24,5 +25,4 @@ go_analysis_test(
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/decisionblock/decisionblock_test.tsv",
 )

@@ -21,11 +21,11 @@ go_test(
         "contract_mutants_test.go",
         "writer_mutants_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/secretstoretest/secretstoretest_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":secretstoretest",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/clock/clocktest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/secretstoretest/secretstoretest_test.tsv",
 )

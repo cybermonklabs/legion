@@ -20,7 +20,7 @@ go_binary(
 go_test(
     name = "merge-groups_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/merge-groups/merge-groups_test.tsv",
     embed = [":merge-groups_lib"],
     deps = ["//packages/envoy/internal/dispatch/mergebot/cleangroups"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/merge-groups/merge-groups_test.tsv",
 )

@@ -36,6 +36,7 @@ go_test(
         "read_test.go",
         "statement_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/inbox/inbox_test.tsv",
     # After its tests pass, the database-skip count over this run's log, as api_test's.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":inbox"],
@@ -62,5 +63,4 @@ go_test(
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/inbox/inbox_test.tsv",
 )

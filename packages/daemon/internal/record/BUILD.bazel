@@ -371,6 +371,7 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS + COPY_WRITERS + FENCE_READ_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_test.tsv",
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         # TestEveryRecordStatementThatReadsClaimsUsesItsIndex reads the store's list of callers.
@@ -415,7 +416,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_test.tsv",
 )
 
 # The store test a check names, under one name at every head, and its one run in a CI run:
@@ -429,13 +429,13 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_check_states_test.tsv",
     data = [
         "//packages/contracts:check_state_contract",
         "//packages/contracts:files_fixtures_dispatch_results_any",
         "//packages/daemon/internal/store:testdata/claims-statements.txt",
     ],
     deadline = 300,
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_check_states_test.tsv",
 )
 
 # keep
@@ -446,6 +446,7 @@ go_test_part(
         "-test.run",
         anchored(COPY_WRITERS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_copy_writers_test.tsv",
     data = ["//packages/daemon:tree"],
     # The census reads files alone, and testpg.Main opens no database until a test clones one, so
     # it starts no Postgres.
@@ -453,7 +454,6 @@ go_test_part(
         "no-test-services",
         "x86_64",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_copy_writers_test.tsv",
 )
 
 # keep
@@ -464,7 +464,7 @@ go_test_part(
         "-test.run",
         anchored(FENCE_READ_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_fence_reads_test.tsv",
     data = ["//packages/daemon:tree"],
     services = ["postgres"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_fence_reads_test.tsv",
 )

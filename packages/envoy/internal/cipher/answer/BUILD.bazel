@@ -17,6 +17,7 @@ go_test(
         "answer_test.go",
         "export_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/answer/answer_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":answer"],
     deps = [
@@ -27,5 +28,4 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/answer/answer_test.tsv",
 )

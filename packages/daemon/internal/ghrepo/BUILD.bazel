@@ -16,8 +16,8 @@ go_test(
         "ghrepo_test.go",
         "renames_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghrepo/ghrepo_test.tsv",
     deadline = 900,  # keep
     embed = [":ghrepo"],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghrepo/ghrepo_test.tsv",
 )

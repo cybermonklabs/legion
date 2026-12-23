@@ -11,9 +11,9 @@ go_library(
 go_test(
     name = "yamlerr_test",
     srcs = ["yamlerr_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/yamlerr/yamlerr_test.tsv",
     deadline = 900,  # keep
     embed = [":yamlerr"],
     tags = ["x86_64"],
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/yamlerr/yamlerr_test.tsv",
 )

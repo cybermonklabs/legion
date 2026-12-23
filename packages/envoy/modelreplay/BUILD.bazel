@@ -35,7 +35,7 @@ go_test(
         "itf_test.go",
         "quint_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/modelreplay_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":modelreplay"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/modelreplay_test.tsv",
 )

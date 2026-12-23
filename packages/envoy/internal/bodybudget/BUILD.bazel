@@ -17,7 +17,7 @@ go_test(
         "budget_test.go",
         "refusal_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/bodybudget/bodybudget_test.tsv",
     embed = [":bodybudget"],
     deps = ["@com_github_stretchr_testify//require"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/bodybudget/bodybudget_test.tsv",
 )

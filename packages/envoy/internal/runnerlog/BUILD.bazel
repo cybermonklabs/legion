@@ -10,8 +10,8 @@ go_library(
 go_test(
     name = "runnerlog_test",
     srcs = ["runnerlog_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/runnerlog/runnerlog_test.tsv",
     deadline = 600,  # keep
     embed = [":runnerlog"],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/runnerlog/runnerlog_test.tsv",
 )

@@ -10,7 +10,7 @@ go_library(
 go_test(
     name = "shellword_test",
     srcs = ["shellword_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/shellword/shellword_test.tsv",
     embed = [":shellword"],
     deps = ["//packages/envoy/testexec"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/shellword/shellword_test.tsv",
 )

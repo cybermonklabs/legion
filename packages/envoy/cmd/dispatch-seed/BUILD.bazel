@@ -88,6 +88,7 @@ go_test(
         "write_lock_steps_test.go",
         "write_object_nodes_lock_steps_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-seed/dispatch-seed_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
@@ -125,5 +126,4 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//errgroup",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-seed/dispatch-seed_test.tsv",
 )

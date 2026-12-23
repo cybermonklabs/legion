@@ -36,6 +36,7 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/legionagents/legionagents_test.tsv",
     embed = [":legionagents"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -47,7 +48,6 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/legionagents/legionagents_test.tsv",
 )
 
 # keep
@@ -59,10 +59,10 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/legionagents/legionagents_alone_test.tsv",
     deadline = 600,
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/legionagents/legionagents_alone_test.tsv",
 )

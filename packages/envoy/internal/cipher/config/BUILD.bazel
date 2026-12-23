@@ -67,6 +67,7 @@ go_test(
         "proxy_chain_test.go",
         "result_entry_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/config/config_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
@@ -97,5 +98,4 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/config/config_test.tsv",
 )

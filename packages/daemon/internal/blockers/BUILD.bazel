@@ -36,6 +36,7 @@ go_test(
         "slots_test.go",
         "waited_on_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/blockers/blockers_test.tsv",
     data = [
         "//packages/daemon/internal/intake:all_files",  # keep
     ],
@@ -58,5 +59,4 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/blockers/blockers_test.tsv",
 )

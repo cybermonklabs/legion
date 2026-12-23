@@ -251,6 +251,7 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/sandbox/sandbox_test.tsv",
     # After its tests pass, the memory-guard-kill-retry proof over this run's test.xml (check).
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -361,7 +362,6 @@ go_test(
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/sandbox/sandbox_test.tsv",
 )
 
 # The check sandbox_test runs after its tests pass (its `check`, bazel/go/defs.bzl): the

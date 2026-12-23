@@ -42,6 +42,7 @@ go_test(
         "validate_test.go",
         "words_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/plan/plan_test.tsv",
     data = ["//packages/contracts:fixtures/whole-plan-refusals.json"],  # keep
     deadline = 900,  # keep
     embed = [":plan"],
@@ -60,5 +61,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/plan/plan_test.tsv",
 )

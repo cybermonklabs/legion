@@ -52,6 +52,7 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/architecture/architecture_test.tsv",
     data = [
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
@@ -84,7 +85,6 @@ go_test(
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/architecture/architecture_test.tsv",
 )
 
 # keep
@@ -96,11 +96,11 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/architecture/architecture_alone_test.tsv",
     deadline = 600,
     # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server architecture_test's services name.
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/architecture/architecture_alone_test.tsv",
 )

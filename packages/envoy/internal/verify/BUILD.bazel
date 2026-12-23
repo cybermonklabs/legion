@@ -16,6 +16,6 @@ go_test(
         "github_test.go",
         "slack_test.go",
     ],
-    embed = [":verify"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/verify/verify_test.tsv",
+    embed = [":verify"],
 )

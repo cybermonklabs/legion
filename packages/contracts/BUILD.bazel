@@ -34,6 +34,7 @@ _GENERATED = [
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
+    case_caps = "//bazel/casecap/fragments:packages/contracts/bun_test.tsv",
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"] + _GENERATED,
@@ -45,7 +46,6 @@ bun_test(
         "//skills:tree",
     ],
     overlay = API_GENERATED,
-    case_caps = "//bazel/casecap/fragments:packages/contracts/bun_test.tsv",
 )
 
 # What the typecheck reads: every file but the generated ones, which gen-api.ts writes again, and

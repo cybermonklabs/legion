@@ -38,6 +38,7 @@ go_test(
         "load_test.go",
         "main_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dev-proxy-stands/dev-proxy-stands_test.tsv",
     data = [":dev-proxy-stands"],  # keep
     embed = [":dev-proxy-stands_lib"],
     # Its tests start the command Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
@@ -57,5 +58,4 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dev-proxy-stands/dev-proxy-stands_test.tsv",
 )

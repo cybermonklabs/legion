@@ -16,6 +16,7 @@ go_library(
 go_analysis_test(
     name = "testsleep_test",
     srcs = ["testsleep_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/testsleep/testsleep_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":testsleep"],
     deps = [
@@ -23,5 +24,4 @@ go_analysis_test(
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/testsleep/testsleep_test.tsv",
 )

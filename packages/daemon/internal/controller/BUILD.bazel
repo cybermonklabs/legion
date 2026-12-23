@@ -26,6 +26,7 @@ go_library(
 go_test(
     name = "controller_test",
     srcs = ["liveness_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/controller/controller_test.tsv",
     deadline = 900,  # keep
     embed = [":controller"],
     tags = ["x86_64"],
@@ -33,5 +34,4 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/testport",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/controller/controller_test.tsv",
 )

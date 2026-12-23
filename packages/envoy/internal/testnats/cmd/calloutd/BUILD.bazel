@@ -25,6 +25,7 @@ go_binary(
 go_test(
     name = "calloutd_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/testnats/cmd/calloutd/calloutd_test.tsv",
     data = [":calloutd"],  # keep
     embed = [":calloutd_lib"],
     # Its tests start the calloutd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
@@ -159,5 +160,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/testnats/cmd/calloutd/calloutd_test.tsv",
 )

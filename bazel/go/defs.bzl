@@ -96,7 +96,6 @@ of its own (each wrapper names the inner in its args).
 wrapper.sh runs every public Go test's cases and checks its target-local caps.
 """
 
-load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
@@ -111,6 +110,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
+load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
 # read too).
@@ -331,11 +331,13 @@ def go_binary(**kwargs):
 # Go stops reading flags at the first argument that is not one.
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, case_caps = None, **kwargs):
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, case_caps = None, fixture_binary = False, **kwargs):
     """A Go test with its package's test_files and //:bazel_pins in data.
 
     The public shell test runs one ci-inner Go test. case_caps is a target-local fragment label
     (or a map from public shard names to their own fragment labels).
+    fixture_binary builds a raw, manual ci-inner executable for a harness that tests the runner
+    itself. The inventory requires a separate owning public test; it is not a standalone run.
     The public test passes the test args and environment to the inner and owns the execution
     tags. Every Go test binary takes -test.paniconexit0 first, as go test passes it. shared_inner
     leaves the args on the public test alone, so a go_test_part with shared runs the same binary
@@ -354,9 +356,17 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh)."""
     all_files()
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
+    data = merge_data(data, [":test_files", "//:bazel_pins"])
+    if fixture_binary:
+        if "manual" not in tags or "ci-inner" not in tags:
+            fail("%s: fixture_binary needs manual and ci-inner tags" % name)
+        if deadline != None or check or tagged or tools or services or images or shared_inner or shards or race_memory_limit_kb != None or case_caps:
+            fail("%s: fixture_binary cannot set runner attributes" % name)
+        _go_test(name = name, data = data, tags = tags, **kwargs)
+        return
     _go_test_or_wrapper(
         name = name,
-        data = merge_data(data, [":test_files", "//:bazel_pins"]),
+        data = data,
         tags = tags,
         deadline = deadline,
         check = check,
@@ -429,6 +439,19 @@ def go_case_cap(name, env, data, case_caps, mixed = False):
             prefix + "CAP_CHECK": "$(rlocationpath %s)" % _CASE_CHECKER,
         },
         data = merge_data(data, [_CASE_CHECKER] + ([case_caps] if case_caps else [])),
+    )
+
+def model_go_case_cap(name, case_caps):
+    """Declare caps for the Go replay stage of a model action."""
+    adapter = "@rules_go//go/tools/bzltestutil/caprunner"
+    return go_case_cap(
+        name,
+        {
+            "LEGION_MODELS_GO_EXEC": "$(rlocationpath %s)" % _GO_WRAPPER,
+            "LEGION_GO_CASE_ADAPTER": "$(rlocationpath %s)" % adapter,
+        },
+        [_GO_WRAPPER, adapter],
+        case_caps,
     )
 
 def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None, case_caps = None):

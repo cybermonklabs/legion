@@ -16,6 +16,6 @@ go_test(
         "natsurl_test.go",
         "reach_test.go",
     ],
-    embed = [":natsurl"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/natsurl/natsurl_test.tsv",
+    embed = [":natsurl"],
 )

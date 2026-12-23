@@ -20,6 +20,7 @@ go_test(
         "pg_test.go",
         "pgstore_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/consumernames/pgstore/pgstore_test.tsv",
     embed = [":pgstore"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
@@ -31,5 +32,4 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/consumernames/pgstore/pgstore_test.tsv",
 )

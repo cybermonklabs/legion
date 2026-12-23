@@ -66,6 +66,7 @@ go_test(
         "testmain_test.go",
         "touched_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pgmigrate/pgmigrate_test.tsv",
     data = glob(["testdata/**"]) + [
         ":pgmigrate_test_trapchild",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
@@ -97,5 +98,4 @@ go_test(
         "@com_github_wasilibs_go_pgquery//parser",
         "@org_golang_google_protobuf//reflect/protoreflect",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pgmigrate/pgmigrate_test.tsv",
 )

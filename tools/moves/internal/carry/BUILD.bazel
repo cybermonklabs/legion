@@ -34,6 +34,7 @@ go_test(
         "split_test.go",
         "typescript_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/carry/carry_test.tsv",
     # The split recovery tests run the command Bazel built, from their runfiles
     # (testrepo.LegionCarry).
     data = ["//tools/moves/cmd/legion-carry"],  # keep
@@ -58,5 +59,4 @@ go_test(
         "//tools/moves/internal/transform",
         "//tools/moves/internal/vcs",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/moves/internal/carry/carry_test.tsv",
 )

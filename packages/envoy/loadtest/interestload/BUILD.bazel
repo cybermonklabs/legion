@@ -21,11 +21,11 @@ go_binary(
 go_test(
     name = "interestload_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/interestload/interestload_test.tsv",
     embed = [":interestload_lib"],
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/interestload/interestload_test.tsv",
 )

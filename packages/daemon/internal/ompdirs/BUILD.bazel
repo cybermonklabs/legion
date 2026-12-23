@@ -10,8 +10,8 @@ go_library(
 go_test(
     name = "ompdirs_test",
     srcs = ["ompdirs_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ompdirs/ompdirs_test.tsv",
     deadline = 900,  # keep
     embed = [":ompdirs"],
     tags = ["x86_64"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ompdirs/ompdirs_test.tsv",
 )

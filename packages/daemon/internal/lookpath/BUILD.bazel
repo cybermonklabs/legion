@@ -10,9 +10,9 @@ go_library(
 go_test(
     name = "lookpath_test",
     srcs = ["lookpath_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/lookpath/lookpath_test.tsv",
     deadline = 900,  # keep
     embed = [":lookpath"],
     tags = ["x86_64"],
     deps = ["//packages/envoy/testexec"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/lookpath/lookpath_test.tsv",
 )

@@ -30,6 +30,7 @@ go_test(
         "stage_test.go",
         "worker_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/conflicts/conflicts_test.tsv",
     embed = [":conflicts"],
     deps = [
         "//packages/envoy/internal/clock",
@@ -41,5 +42,4 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/conflicts/conflicts_test.tsv",
 )

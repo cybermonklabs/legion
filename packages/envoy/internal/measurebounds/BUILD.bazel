@@ -7,6 +7,7 @@ go_test(
         "measure_test.go",
         "withheld_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/measurebounds/measurebounds_test.tsv",
     # Its withheld rows time real request bounds on the wall clock, so it is exclusive-if-local: its leg
     # runs it with no other test target beside it.
     tags = [
@@ -20,5 +21,4 @@ go_test(
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/measurebounds/measurebounds_test.tsv",
 )

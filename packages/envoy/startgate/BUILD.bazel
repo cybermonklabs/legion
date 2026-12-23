@@ -15,6 +15,7 @@ go_test(
         "startgate_live_test.go",
         "startgate_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/startgate/startgate_test.tsv",
     embed = [":startgate"],
     deps = [
         "//packages/envoy/internal/logtest",
@@ -23,7 +24,6 @@ go_test(
         "@com_github_docker_docker//api/types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/startgate/startgate_test.tsv",
 )
 
 # The tests of startgate_test's //go:build natslive file, in its build with that tag. They start
@@ -32,6 +32,7 @@ go_test(
 go_tagged_test(
     name = "startgate_natslive_test",
     of = "startgate_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/startgate/startgate_natslive_test.tsv",
     deadline = 600,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     tag = "natslive",
@@ -39,5 +40,4 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/startgate/startgate_natslive_test.tsv",
 )

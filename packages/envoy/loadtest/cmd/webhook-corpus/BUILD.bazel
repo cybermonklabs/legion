@@ -39,6 +39,7 @@ go_test(
         "mixbuild_test.go",
         "slack_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/cmd/webhook-corpus/webhook-corpus_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
@@ -48,5 +49,4 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/webhooksig",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/cmd/webhook-corpus/webhook-corpus_test.tsv",
 )

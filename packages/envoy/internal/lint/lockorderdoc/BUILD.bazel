@@ -17,10 +17,10 @@ go_library(
 go_analysis_test(
     name = "lockorderdoc_test",
     srcs = ["lockorderdoc_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/lockorderdoc/lockorderdoc_test.tsv",
     data = glob(["testdata/**"]),
     deps = [
         ":lockorderdoc",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/lockorderdoc/lockorderdoc_test.tsv",
 )
