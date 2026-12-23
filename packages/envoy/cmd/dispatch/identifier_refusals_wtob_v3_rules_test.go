@@ -61,6 +61,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-41", wtobV3TestWB41)
 	t.Run("WB-42", wtobV3TestWB42)
 	t.Run("WB-43", wtobV3TestWB43)
+	t.Run("WB-43-capture", wtobV3TestWB43Capture)
 	t.Run("WB-44", wtobV3TestWB44)
 	t.Run("WB-45", wtobV3TestWB45)
 	t.Run("WB-48", wtobV3TestWB48)
@@ -3114,4 +3115,67 @@ func wtobV3TestWB55Head(t *testing.T) {
 		wtobFxAnswers(compareWToB, heads(list("2027-03-16T12:01:00.5Z"), len(list("2027-03-16T12:01:00.5Z"))), wtobWB55Answer))
 	wtobV3ExpectNamed(t, "B's HEAD length off its paired GET", "outside allowed lengths",
 		wtobFxAnswers(compareWToB, heads(list(expires), len(list(expires))+1), wtobWB55Answer))
+}
+
+// wtobV3TestWB43Capture holds WB-43's design-gate tables in a capture, which W's schema lacks, to
+// B's design-gate write, as r01-other-2 recorded refusal-build/r01-put-api-v1-issues-key-design-gates-actor-id
+// at H 3d119549 (run 20261223T060800Z-3d1195491db5-1d97): B's one publication row and one change
+// row, and the open and published_at of B's answer; and an empty table of a request that writes no
+// gate, as r01-patch-api-v2-issues-key-actor-id-plain recorded it.
+func wtobV3TestWB43Capture(t *testing.T) {
+	at := wtobFxRWin.Start.Add(time.Second).UTC()
+	stamp := func(at time.Time) string { return at.Format("2006-01-02T15:04:05.999999") + "+00:00" }
+	gate := wtobFxRow("issue=K-1,step=spec", "added", nil, map[string]any{"issue": "K-1", "step": "spec", "artifact_id": "a-1", "holds": nil})
+	publication := func(issue string, published time.Time, open any) r4TableRow {
+		return wtobFxRow("issue="+issue, "added", nil, map[string]any{"issue": issue, "published_at": stamp(published), "open": open, "open_present": false,
+			"published_by": map[string]any{"kind": "session", "id": "s-1"}})
+	}
+	change := wtobFxRow("id=3", "added", nil, map[string]any{"id": wtobFxNum(3), "issue": "K-1", "changed_at": stamp(at)})
+	const body = `{"actor":{"kind":"session","id":"s-1"},"gates":[{"step":"spec","artifact_id":"a-1"}]}`
+	put := func(answered time.Time, wTables, bTables map[string][]r4TableRow) identifierWToBCase {
+		const route, path = "/api/v1/issues/{key}/design-gates", "/api/v1/issues/K-1/design-gates"
+		sent := &identifierSentRequest{Method: http.MethodPut, Pattern: route, Path: path, Body: []byte(body)}
+		return identifierWToBCase{Mode: compareWToB, Answer: "answer",
+			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: route, Path: path, Body: []byte(body)},
+			W:       wtobFxAnswer(http.MethodPut, http.StatusOK, `{"issue":"K-1","gates":[]}`+"\n", nil, wtobFxDelta(wtobFxLWin, wTables, nil, nil), sent),
+			B: wtobFxAnswer(http.MethodPut, http.StatusOK, `{"issue":"K-1","gates":[],"open":null,"published_at":"`+answered.Format(time.RFC3339Nano)+`"}`+"\n", nil,
+				wtobFxDelta(wtobFxRWin, bTables, nil, nil), sent)}
+	}
+	written := func(publications ...r4TableRow) map[string][]r4TableRow {
+		return map[string][]r4TableRow{"design_gates": {gate}, "design_gate_publications": publications, "design_gate_changes": {change}}
+	}
+	w := map[string][]r4TableRow{"design_gates": {gate}}
+	recorded := put(at, w, written(publication("K-1", at, nil)))
+	wtobFxExpect(t, "B's publication and change rows and its answer's publication", true, wtobFxAnswers(compareWToB, recorded, wtobWB43Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB43Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+
+	const patchRoute, patchPath = "/api/v2/issues/{key}", "/api/v2/issues/K-1"
+	patch := func(body string, bTables map[string][]r4TableRow) identifierWToBCase {
+		sent := &identifierSentRequest{Method: http.MethodPatch, Pattern: patchRoute, Path: patchPath, Body: []byte(body)}
+		return identifierWToBCase{Mode: compareWToB, Answer: "answer",
+			Request: identifierWToBRequest{Method: http.MethodPatch, Pattern: patchRoute, Path: patchPath, Body: []byte(body)},
+			W:       wtobFxAnswer(http.MethodPatch, http.StatusOK, `{"key":"K-1"}`+"\n", nil, wtobFxDelta(wtobFxLWin, nil, nil, nil), sent),
+			B:       wtobFxAnswer(http.MethodPatch, http.StatusOK, `{"key":"K-1"}`+"\n", nil, wtobFxDelta(wtobFxRWin, bTables, nil, nil), sent)}
+	}
+	empty := map[string][]r4TableRow{"design_gate_publications": {}, "design_gate_changes": {}}
+	wtobFxExpect(t, "empty tables of a patch that writes no gate", true, wtobFxAnswers(compareWToB, patch(`{"title":"t"}`, empty), wtobWB43Answer))
+	wtobFxExpect(t, "empty tables with no rule", false, wtobFxAnswers(compareWToB, patch(`{"title":"t"}`, empty)))
+
+	later := wtobFxRWin.End.Add(time.Hour)
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"a publication of another issue": {put(at, w, written(publication("K-2", at, nil))), "names issue"},
+		"a publication after B's window": {put(later, w, written(publication("K-1", later, nil))), "is outside B's window"},
+		"a publication holding open":     {put(at, w, written(publication("K-1", at, true))), "where a writer that is not the issue's daemon stores null"},
+		"two publications":               {put(at, w, written(publication("K-1", at, nil), publication("K-1", at, nil))), "where a design-gate write writes one of its issue"},
+		"an answer's other time":         {put(at.Add(time.Millisecond), w, written(publication("K-1", at, nil))), "not its row's"},
+		"a change with no gate changed": {put(at, nil, map[string][]r4TableRow{"design_gate_publications": {publication("K-1", at, nil)}, "design_gate_changes": {change}}),
+			"whose design_gates rows the window did not change"},
+		"rows of a patch that writes no gate": {patch(`{"title":"t"}`, written(publication("K-1", at, nil))), "which writes no design gate"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB43Answer))
+	}
 }

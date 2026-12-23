@@ -2641,7 +2641,147 @@ func wtobWB43Records(tables []string) []identifierBindingRecord {
 	return out
 }
 
-func wtobWB43Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+// wtobWB43DesignGateTables are WB-43's two design-gate tables, ee0fdefc9c's design_gate_publications
+// (20261213172823) and 550aa6cfa5's design_gate_changes (20261217165231), which the harness
+// captures on the routes that write design gates (identifierDesignGateWrites) and W's schema lacks.
+var wtobWB43DesignGateTables = []string{"design_gate_changes", "design_gate_publications"}
+
+// wtobWB43Answer takes each of WB-43's design-gate tables out of B's capture where W's capture lacks
+// it, as W's schema does: whole where B's window changed none of its rows, and, on a design-gate
+// write B answered 2xx, once its rows are B's writeDesignGates' (wtobWB43DesignGateRow,
+// api/issue_design_gates.go:248-327 at B ccd91893). It also takes the publication B's PUT answers
+// with out of B's answer (wtobWB43Publication). Any other row of those tables fails naming WB-43.
+func wtobWB43Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	var published map[string]any
+	for _, table := range wtobWB43DesignGateTables {
+		rows, bHas := b.Tables[table]
+		if _, wHas := w.Tables[table]; wHas || !bHas {
+			continue
+		}
+		if len(rows) > 0 {
+			row, err := wtobWB43DesignGateRow(c, b, table, rows)
+			if err != nil {
+				return fmt.Errorf("WB-43: B's %s: %w", table, err)
+			}
+			if table == "design_gate_publications" {
+				published = row
+			}
+		}
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-43", Side: 1, Table: table, WholeTable: true,
+			Source: "WB-43: W's schema lacks the table, and B's rows are its design-gate write's"})
+	}
+	if identifierWToBRoute(c, http.MethodPut, "/api/v1/issues/{key}/design-gates") && wtobFxSucceeded(c.B) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-43", "$", wtobWB43Publication(published)))
+	}
+	return nil
+}
+
+// wtobWB43DesignGateRow holds B's rows of table, which W's schema lacks, to the design-gate write
+// of c's request that B answered 2xx: PUT /api/v1/issues/{key}/design-gates, or PATCH
+// /api/v2/issues/{key} naming design_gates (api/issue_patch.go:1055 at B ccd91893). The write
+// upserts the issue's one design_gate_publications row (:309-320): published_at its
+// clock_timestamp(), inside B's window; open null and open_present false for a writer that is not
+// the issue's daemon; published_by an actor, the body's where it names one. It appends one
+// design_gate_changes row of the issue, changed_at inside B's window, exactly where the record it
+// leaves differs from the one it found (:291-296), which the harness's design-gate writes are where
+// B's window changed a design_gates row of the issue. It answers the one row's after image.
+func wtobWB43DesignGateRow(c *identifierWToBCase, b *identifierRequestEffectDelta, table string, rows []r4TableRow) (map[string]any, error) {
+	var body map[string]any
+	_ = json.Unmarshal(c.Request.Body, &body)
+	_, gates := body["design_gates"]
+	writes := identifierWToBRoute(c, http.MethodPut, "/api/v1/issues/{key}/design-gates") || identifierWToBRoute(c, http.MethodPatch, "/api/v2/issues/{key}") && gates
+	issue, named := wtobFxParam(c.Request, "key")
+	switch {
+	case !writes || !named:
+		return nil, fmt.Errorf("the window changed %d rows on %s %s, which writes no design gate", len(rows), c.Request.Method, c.Request.Pattern)
+	case !wtobFxSucceeded(c.B):
+		return nil, fmt.Errorf("the window changed %d rows on a design-gate write B answered %d", len(rows), c.B.Status)
+	case len(rows) != 1:
+		return nil, fmt.Errorf("the window changed %d rows, where a design-gate write writes one of its issue", len(rows))
+	}
+	row := rows[0]
+	image := wtobFxImage(row, "after")
+	inside := func(column string) bool {
+		at, ok := wtobFxTime(image[column])
+		return ok && b.Window.contains(at)
+	}
+	switch {
+	case image == nil:
+		return nil, fmt.Errorf("row %s was %s, where a design-gate write adds or upserts it", row.Key, wtobFxOperation(row))
+	case wtobFxText(image["issue"]) != issue:
+		return nil, fmt.Errorf("row %s names issue %s, not the request's %s", row.Key, wtobFxShownJSON(image["issue"]), issue)
+	}
+	if table == "design_gate_changes" {
+		changed := slices.ContainsFunc(b.Tables["design_gates"], func(gate r4TableRow) bool {
+			return wtobFxText(wtobFxRowImage(gate)["issue"]) == issue
+		})
+		switch {
+		case wtobFxOperation(row) != "added":
+			return nil, fmt.Errorf("row %s was %s, where a design-gate write appends one", row.Key, wtobFxOperation(row))
+		case !changed:
+			return nil, fmt.Errorf("row %s records a change of issue %s, whose design_gates rows the window did not change", row.Key, issue)
+		case !inside("changed_at"):
+			return nil, fmt.Errorf("row %s's changed_at %s is outside B's window", row.Key, wtobFxShownJSON(image["changed_at"]))
+		}
+		return image, nil
+	}
+	by, _ := image["published_by"].(map[string]any)
+	actor, _ := body["actor"].(map[string]any)
+	switch {
+	case !inside("published_at"):
+		return nil, fmt.Errorf("row %s's published_at %s is outside B's window", row.Key, wtobFxShownJSON(image["published_at"]))
+	case image["open"] != nil || image["open_present"] != false:
+		return nil, fmt.Errorf("row %s holds open %s and open_present %s, where a writer that is not the issue's daemon stores null and false",
+			row.Key, wtobFxShownJSON(image["open"]), wtobFxShownJSON(image["open_present"]))
+	case wtobFxText(by["kind"]) == "" || wtobFxText(by["id"]) == "":
+		return nil, fmt.Errorf("row %s's published_by %s names no actor", row.Key, wtobFxShownJSON(image["published_by"]))
+	case actor != nil && (wtobFxText(by["kind"]) != wtobFxText(actor["kind"]) || wtobFxText(by["id"]) != wtobFxText(actor["id"])):
+		return nil, fmt.Errorf("row %s's published_by %s is not the body's actor %s", row.Key, wtobFxShownJSON(image["published_by"]), wtobFxShownJSON(body["actor"]))
+	}
+	return image, nil
+}
+
+// wtobWB43Publication takes open and published_at out of B's answer to PUT
+// /api/v1/issues/{key}/design-gates, which W's answer lacks (issueDesignGates,
+// api/issue_design_gates.go:66-71,177,186-187 at B ccd91893; :62-65 at W): open null, as published
+// holds it, and published_at the same instant as published's published_at, the row B's window
+// wrote. Where B's window wrote no publication row the members fail.
+func wtobWB43Publication(published map[string]any) func(left, right any) (any, any, bool, error) {
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		_, hasOpen := r["open"]
+		_, hasAt := r["published_at"]
+		if !hasOpen && !hasAt {
+			return left, right, false, nil
+		}
+		_, wOpen := l["open"]
+		_, wAt := l["published_at"]
+		answered, ok := wtobFxTime(r["published_at"])
+		row, rowOK := wtobFxTime(published["published_at"])
+		switch {
+		case wOpen || wAt:
+			return nil, nil, false, errors.New("W's answer carries open or published_at, which W's design gates never answer")
+		case published == nil:
+			return nil, nil, false, errors.New("B answers a publication, and B's window wrote no design_gate_publications row")
+		case r["open"] != nil:
+			return nil, nil, false, fmt.Errorf("B's answer names open %s, where the row it wrote holds null", wtobFxShownJSON(r["open"]))
+		case !ok || !rowOK || !answered.Equal(row):
+			return nil, nil, false, fmt.Errorf("B's answer names published_at %s, not its row's %s", wtobFxShownJSON(r["published_at"]), wtobFxShownJSON(published["published_at"]))
+		}
+		o := maps.Clone(r)
+		delete(o, "open")
+		delete(o, "published_at")
+		return left, o, false, nil
+	}
+}
 
 func wtobWB43Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
