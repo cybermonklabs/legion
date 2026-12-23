@@ -67,7 +67,7 @@ _MARKDOWN_ONLY_HELPERS = [
 
 bun_test(
     name = "bun_test_main",
-    size = "small",
+    size = "medium",
     srcs = glob(
         ["**/*.test.ts"],
         exclude = [
