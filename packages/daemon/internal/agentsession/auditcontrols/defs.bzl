@@ -9,6 +9,7 @@ _HARNESS = "//packages/daemon/internal/agentsession/"
 _LEGION = "//packages/daemon/cmd/legion"
 _LEGION_TOOLWRAP = "//packages/daemon/cmd/legion-toolwrap"
 _TOOLWRAP_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP}
+_HARNESS_CLI_ATTRS = {"services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": LEGION_TEST_ENV}
 _E2E_ENV = {
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath %se2e/historyfixture)" % _HARNESS,
     "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath %s)" % _LEGION,
@@ -41,7 +42,8 @@ _TESTS = {
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
-    "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": LEGION_TEST_ENV}),
+    "legion_harness_config": struct(label = _LEGION + ":harness_cli_config_test", attrs = _HARNESS_CLI_ATTRS),
+    "legion_harness_runtime": struct(label = _LEGION + ":harness_cli_runtime_test", attrs = _HARNESS_CLI_ATTRS),
     "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
     "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["block-network", "x86_64"]}),
 }
@@ -61,6 +63,8 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
     # take 307/336 seconds; other service-backed witnesses use medium.
     if test.startswith("e2e_memory_turns_"):
         attrs.update(size = "large", deadline = 540)
+    elif test.startswith("legion_harness_"):
+        attrs.update(size = "small", deadline = 55)
     elif attrs.get("services") or getattr(target, "images", []):
         attrs.update(size = "medium", deadline = 300)
     else:

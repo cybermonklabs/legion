@@ -199,7 +199,7 @@ func (l *PG) listen(ctx context.Context, config *pgx.ConnConfig) (*pg.Conn, erro
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.Exec(ctx, "listen "+Channel); err != nil {
+	if err := conn.Listen(ctx, Channel); err != nil {
 		closeConn(conn)
 		return nil, err
 	}

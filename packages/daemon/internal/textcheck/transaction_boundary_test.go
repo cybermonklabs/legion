@@ -78,6 +78,8 @@ var allowances = []allowance{
 	// runs only outside a transaction (store's concurrently, below).
 	{"internal/platform/pg", "(*Conn).BeginTx", "R2", 1},
 	{"internal/platform/pg", "(*Conn).Exec", "R3", 1},
+	// LISTEN belongs to the dedicated connection for the duration of its session.
+	{"internal/platform/pg", "(*Conn).Listen", "R3", 1},
 	{"internal/platform/pg", "(*SessionStoreConn).BeginTx", "R2", 1},
 	// A pooled session's transaction begins on the session's connection, once; each later begin is
 	// an outcome read of a commit whose reply was lost, on the pool.
@@ -107,10 +109,6 @@ var allowances = []allowance{
 	// only outside a transaction, on the build's own connection. Its other statements run in
 	// read-only TransactWiths on that connection.
 	{"internal/store", "concurrently", "R3", 1},
-	// Wake's and Follow's LISTEN connection, the harness log's one connection outside the pool: a
-	// pooled connection goes back to the pool between transactions, and a LISTEN must stay on its
-	// session.
-	{"internal/agentsession/sessionlog", "listen", "R3", 1},
 	// The harness log's range read: one SELECT by the primary key, sent outside a transaction
 	// to save its BEGIN and COMMIT; its text is a constant of sessionlog.
 	{"internal/agentsession/sessionlog", "(*PG).Range", "R3", 1},
