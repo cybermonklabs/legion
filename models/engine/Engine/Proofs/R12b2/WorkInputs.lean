@@ -1,5 +1,5 @@
 import Engine.Proofs.R12b2.WorkTail
-import Engine.Proofs.R12b2.WorkOriginal
+import Engine.Proofs.R12b2.WorkerActionOrigin
 
 namespace Engine.V7.Proofs.R12b2.WorkTail
 
@@ -300,6 +300,33 @@ theorem matchedWorkPair (kind : Case) (merge : OpaqueMerge.State) : Nonempty (Wo
   exact ⟨⟨a, b, bootA, bootB, causalA, causalB, fixed, fairA, fairB, states, labels⟩⟩
 
 private def dispatchTurn : WorkerTurn := ⟨key, WorkCommit.workKey, WorkCommit.workRequest, 7, 0⟩
+
+def Case.triggerAt : Case → Nat
+  | .duplicate => 15
+  | .report => 19
+
+/-- Both runs agree before the selected observation and share all inputs. -/
+theorem WorkPair.controlFrame {kind : Case} {merge : OpaqueMerge.State} (pair : WorkPair kind merge) (temporal : Bool) :
+    MatchedArrivals (workScript kind) (workScript kind) kind.triggerAt temporal ∧
+    CausalArrivals pair.good pair.bad (workScript kind) (workScript kind) ∧
+    (∀ n ≤ kind.triggerAt, pair.good.state n = pair.bad.state n ∧ pair.good.sender n = pair.bad.sender n) ∧
+    (∀ n < kind.triggerAt, pair.good.owner n = pair.bad.owner n ∧ pair.good.event n = pair.bad.event n ∧
+      pair.good.senderEvent n = pair.bad.senderEvent n) := by
+  refine ⟨sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl),
+    ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
+       fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩, ?_, ?_⟩
+  · intro n early
+    have le : n ≤ kind.cut := Nat.le_trans early (by cases kind <;> decide)
+    obtain ⟨a, b, sa, sb⟩ := pair.states n le
+    split_work_sample n <;> cases kind <;>
+      first | (simp only [Case.triggerAt] at early; omega) | exact ⟨a.trans b.symm, sa.trans sb.symm⟩
+  · intro n early
+    obtain ⟨a, b, pa, pb, sa, sb⟩ := pair.labels n
+    refine ⟨pa.trans pb.symm, ?_, sa.trans sb.symm⟩
+    split_work_sample n <;> cases kind <;>
+      first | (simp only [Case.triggerAt] at early; omega) | exact a.trans b.symm
+
+#print axioms WorkPair.controlFrame
 
 /-- The mutant's two observed receipts name the same durable work.
 The unchanged runner's receipt theorem supplies global uniqueness. -/
