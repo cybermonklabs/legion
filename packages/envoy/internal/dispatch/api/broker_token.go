@@ -145,7 +145,7 @@ func (s *server) brokerTokenLiveAtUpgrade(r *http.Request) error {
 	}
 	timed := authTimeOf(r.Context())
 	timed.start()
-	err := <-s.startBoundedCheck(r, func(r *http.Request) error { return s.brokerTokenLiveFrom(r, kept, now) })
+	err := <-s.startBoundedCheck(r, s.brokerTokenStillLive)
 	timed.stop()
 	if err != nil {
 		return socketCheckRefusal(r, err)
