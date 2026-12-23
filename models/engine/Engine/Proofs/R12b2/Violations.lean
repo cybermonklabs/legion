@@ -24,7 +24,7 @@ theorem unapprovedEndedReportRefutesWorkRecord {rules : Rules} {r : Runner rules
     (ended : (world (r.state n)).daemon.attempts report.attempt = some ⟨report.key, .worker, .ended⟩)
     (unapproved : (world (r.state n)).dispatch.acceptedLate id ≠ some report) : ¬ WorkRecord r b := by
   intro safe
-  obtain ⟨_, _, _, _, _, _, _, prompt | approved⟩ := safe.2.2.2 n id report fresh recorded
+  obtain ⟨_, _, _, _, _, _, _, _, prompt | approved⟩ := safe.2.2.2 n id report fresh recorded
   · rw [ended] at prompt
     cases prompt
   · exact unapproved approved
@@ -50,9 +50,7 @@ theorem untouchedChildRefutesCascade {rules : Rules} {r : Runner rules} {b : Bou
   have receipt : after.stopped = some ⟨before.key w.stop.stopped.issue, w.stop.actor,
       (before.key w.stop.stopped.issue).epoch + 1⟩ := by
     rw [wrote, key, ← epoch]
-    cases w.stop
-    rfl
-  have updated := safe.2.2.1 n _ _ _ found next (by rwa [wrote]) w.child w.row w.stop.actor
+  have updated := safe.2.2.1 n _ _ _ found next (fun h => fresh (h.symm.trans wrote)) w.child w.row w.stop.actor
     different (.child linked) child openChild receipt
   have contradiction := congrArg (fun row : Issue => row.row.basis.epoch)
     (Option.some.inj (unchanged.symm.trans updated))
@@ -67,8 +65,9 @@ theorem lateChildRefutesRetirement {rules : Rules} {r : Runner rules} {b : Bound
       (world (r.state m)).daemon.attempts w.attempt ≠ some ⟨w.row.key w.child, .architect, .ended⟩) :
     ¬ (ParentStop r ∧ Retirement r b) := by
   intro safe
-  obtain ⟨m, later, bound, ended⟩ := safe.2.2 n w.childStop arrival w.attempt _ fed live
-    rfl (Nat.lt_succ_self _) (by decide)
+  obtain ⟨m, later, bound, ended⟩ := safe.2.2 n w.childStop arrival w.attempt
+    ⟨w.row.key w.child, .architect, .running⟩ fed live rfl (Nat.lt_succ_self _)
+      (by decide : AttemptPhase.running ≠ .ended)
   exact late m later bound ended
 
 theorem unstampedReceiptRefutesModeFence {rules : Rules} {r : Runner rules} {b : Boundary}
