@@ -1125,7 +1125,7 @@
     },
     {
       "script": "daemon-go-job.sh",
-      "needs": "an x86_64 Linux client with git holding the whole history and origin/main, jq, python3 with PyYAML, gcc, go, kubectl, gcloud, a manager kubeconfig, and the build bucket of LEGION_BUILD_JOB_SETTINGS with the prepush strace recorder of install-strace's inputs; it runs in a build Job, never on a hosted runner"
+      "needs": "an x86_64 Linux client with git holding the whole history and origin/main, jq, python3 with PyYAML, gcc, go, kubectl, gcloud, a manager kubeconfig, and the build bucket of LEGION_BUILD_JOB_SETTINGS with the prepush strace recorder of install-strace's inputs; a module-archive cache miss also needs local strace with permission to trace Go; tests run in a build Job, never on a hosted runner"
     },
     {
       "script": "daemon-dispatch-skew.sh",

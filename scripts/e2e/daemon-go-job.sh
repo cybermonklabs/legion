@@ -260,16 +260,21 @@ daemon_go_fetch_jj() {
 daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1" && git -C "$root" rev-list --objects --filter=blob:none "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
 # shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_modules() {
-  local tree=$work/modules cache proxy dir want work_file
+  local tree=$work/modules cache cache_dir proxy dir want work_file
   mkdir -p "$tree" || return 1
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}" || return 1
   cache=$(go env GOMODCACHE) || return 1
+  cache_dir=$(realpath -ms -- "$cache/cache") || return 1
   proxy=$(go env GOPROXY) || return 1
   proxy="file://$cache/cache/download,$proxy"
   : > "$work/module-downloads.json" || return 1
+  # The graph reads .mod files for versions that go mod download -json does not list.
+  local -a trace=(strace -f -qq -xx -s 4096 -z -e trace=open,openat,openat2,rename,renameat,renameat2
+    -A -o "$work/module-downloads.trace" --)
+  : > "$work/module-downloads.trace" || return 1
   for dir in "${module_dirs[@]}"; do
     GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
-      go -C "$tree/$dir" mod download -json >> "$work/module-downloads.json" || return 1
+      "${trace[@]}" go -C "$tree/$dir" mod download -json >> "$work/module-downloads.json" || return 1
   done
   for dir in "${module_dirs[@]}"; do
     work_file=$(GOWORK=auto go -C "$tree/$dir" env GOWORK) || return 1
@@ -280,16 +285,48 @@ daemon_go_modules() {
     fi
     want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
     GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS=-modcacherw \
-      go -C "$tree" mod download -json "golang.org/toolchain@v0.0.1-$want.linux-amd64" >> "$work/module-downloads.json" || return 1
+      "${trace[@]}" go -C "$tree" mod download -json "golang.org/toolchain@v0.0.1-$want.linux-amd64" >> "$work/module-downloads.json" || return 1
   done
   # Go uses the zip hash to reuse a cached zip without rehashing it.
-  jq -r --arg prefix "$cache/cache/" '
-    (.Info, .GoMod, .Zip, (.Zip | select(. != null) + "hash"))
-    | select(. != null)
-    | if startswith($prefix + "download/") then ltrimstr($prefix)
-      else error("Go returned a path outside its module download cache") end
-  ' "$work/module-downloads.json" | LC_ALL=C sort -u > "$work/module-downloads.list" || return 1
-  tar -C "$cache/cache" -cf "$1" --verbatim-files-from -T "$work/module-downloads.list"
+  {
+    jq -r --arg prefix "$cache_dir/" '
+      (.Info, .GoMod, .Zip, (.Zip | select(. != null) + "hash"))
+      | select(. != null)
+      | if startswith($prefix + "download/") then ltrimstr($prefix)
+        else error("Go returned a path outside its module download cache") end
+    ' "$work/module-downloads.json" &&
+    python3 -c '
+import fcntl, os, re, shutil, sys
+cache, trace_file, snapshot, snapshot_list = sys.argv[1:]
+prefix = os.fsencode(cache + "/")
+path_arg = re.compile(rb"\"((?:\\x[0-9a-f]{2})+)\"")
+checksums = set()
+with open(trace_file, "rb") as trace:
+    for line in trace:
+        for arg in path_arg.findall(line):
+            path = bytes.fromhex(arg.replace(b"\\x", b"").decode())
+            if not path.startswith(prefix + b"download/"):
+                continue
+            name = path[len(prefix):]
+            if b"/@v/" in name and name.endswith(b".mod"):
+                sys.stdout.buffer.write(name + b"\n")
+            elif re.fullmatch(rb"download/sumdb/[^/]+/(?:lookup|tile)/.+", name):
+                checksums.add(name)
+
+# Go rewrites these files in place under flock, unlike the module metadata.
+os.makedirs(snapshot, exist_ok=True)
+with open(snapshot_list, "wb") as files:
+    for name in sorted(checksums):
+        target = os.path.join(os.fsencode(snapshot), name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(prefix + name, "rb") as src, open(target, "wb") as dst:
+            fcntl.flock(src, fcntl.LOCK_SH)
+            shutil.copyfileobj(src, dst)
+        files.write(name + b"\n")
+' "$cache_dir" "$work/module-downloads.trace" "$work/checksums" "$work/checksums.list"
+  } | LC_ALL=C sort -u > "$work/module-downloads.list" || return 1
+  tar -C "$cache_dir" -cf "$1" --verbatim-files-from -T "$work/module-downloads.list" \
+    -C "$work/checksums" -T "$work/checksums.list"
 }
 # daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
 # of the tested tree's packages/envoy/go.mod and go.sum (nats_tree) with lib/daemon-go-job-run.sh's
