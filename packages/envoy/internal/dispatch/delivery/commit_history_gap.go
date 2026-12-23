@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -33,18 +32,24 @@ const (
 // measured took 16 s to read.
 const pastCapLeastLeft = 16 * time.Second
 
-// errNoCountPastCap is a comparison at GitHub's cap whose ahead_by is not larger than its total:
-// no answer of GitHub's then shows how many commits it left out, so the history is refused.
-var errNoCountPastCap = fmt.Errorf("its comparison counts %d commits, GitHub's cap of %d, and names no count of the commits past it: %w", githubCommitCap, githubCommitCap, errHistoryTooLong)
+// errNoCountPastCap is a comparison at GitHub's cap whose ahead_by is smaller than its total, or
+// names none: no answer of GitHub's then counts the history, so it is refused.
+var errNoCountPastCap = fmt.Errorf("its comparison counts %d commits, GitHub's cap of %d, and names no count of the history past it: %w", githubCommitCap, githubCommitCap, errHistoryTooLong)
+
+// errPastCapNeedsResultsRead is a history at GitHub's cap met by a read with no results read's
+// history deadline (WithHistoryDeadline), such as an intake's head write or a reconcile pass. No
+// later read of that reader takes such a history, so it is a lasting answer for that reader
+// (historyRefusedForGood), while a results read, which has the deadline, reads it.
+var errPastCapNeedsResultsRead = fmt.Errorf("its comparison counts %d commits, GitHub's cap, and only a results read, on its history deadline, reads such a history", githubCommitCap)
 
 // errRememberedPastCap ends a head's comparison whose history the process's memo came to hold
 // while the read waited for the process's read past the cap.
 var errRememberedPastCap = errors.New("the memo holds the history now")
 
-// pastCapBusyError is a history past GitHub's cap that this read did not read: the process's one
-// read of such a history was another read's for as long as this read waited, too little of this
-// read's history deadline was left, or the read carries no such deadline. It decides nothing of
-// the history: a later read takes it.
+// pastCapBusyError is a history at GitHub's cap that this results read did not read: the
+// process's one read of such a history was another read's for as long as this read waited, or too
+// little of this read's history deadline was left. It decides nothing of the history: a later read
+// takes it.
 type pastCapBusyError struct {
 	reason string
 	cause  error
@@ -59,13 +64,15 @@ func (e *pastCapBusyError) Error() string {
 
 func (e *pastCapBusyError) Unwrap() error { return e.cause }
 
-// comparisonPastCap reports whether first, page 1 of a history's comparison, leaves commits out
-// at GitHub's cap: total_commits at the cap and ahead_by larger. A total at the cap whose ahead_by
-// is not larger is refused (errNoCountPastCap), unless the two are equal, which is a whole
-// comparison of exactly the cap; an ahead_by past maxHistoryCommits is errHistoryTooLong.
+// comparisonPastCap reports whether first, page 1 of a history's comparison, is at GitHub's cap,
+// so that the history is read through its gap (readPastCap): total_commits at the cap. That holds
+// where ahead_by equals the total too, since a listing from a merge base GitHub names can hold
+// commits the base holds and leave out older commits of the head, and only the gap read's count
+// shows it whole. A total at the cap whose ahead_by is smaller, or absent, is refused
+// (errNoCountPastCap); an ahead_by past maxHistoryCommits is errHistoryTooLong.
 func comparisonPastCap(first githubapp.ComparisonHead) (bool, error) {
 	switch {
-	case first.Total < githubCommitCap || first.AheadBy == first.Total:
+	case first.Total < githubCommitCap:
 		return false, nil
 	case first.AheadBy < first.Total:
 		return false, errNoCountPastCap
@@ -81,13 +88,14 @@ func comparisonPastCap(first githubapp.ComparisonHead) (bool, error) {
 //
 // Only a read on a history deadline takes it (WithHistoryDeadline, a results read's): such a read
 // keeps what it finishes for every later read, while a read with no such deadline, such as an
-// intake's head write, would hold the process's read for its own bound and leave nothing. A read
-// with less than pastCapLeastLeft of its deadline left, before it waits or once it holds the
-// read, gives it up. A nil memo holds no such read, and every caller on a deadline takes one.
+// intake's head write, would hold the process's read for its own bound and leave nothing, so it
+// meets errPastCapNeedsResultsRead. A read with less than pastCapLeastLeft of its deadline left,
+// before it waits or once it holds the read, gives it up. A nil memo holds no such read, and every
+// caller on a deadline takes one.
 func (m *CommitHistories) takePastCap(ctx context.Context) (func(), error) {
 	deadline, _ := ctx.Value(historyDeadlineKey{}).(*historyDeadline)
 	if deadline == nil {
-		return nil, &pastCapBusyError{reason: "the read has no results read's history deadline"}
+		return nil, errPastCapNeedsResultsRead
 	}
 	tooLate := func() error {
 		if due, set := deadline.stop.Deadline(); set && time.Until(due) < pastCapLeastLeft {
@@ -234,27 +242,23 @@ func unreadParents(commits []githubapp.ComparedCommit, read map[string]struct{})
 	return edges
 }
 
-// commitSHA is a full commit sha as GitHub names one, the only form a query of dates writes into
-// its text.
-var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // commitDates answers the committer date of each of shas in owner/repo, through one GraphQL query
-// that asks each as an object of its own. A sha GitHub names no commit for is absent.
+// that asks each as an object of its own, its sha a GitObjectID variable. A sha GitHub names no
+// commit for is absent.
 func commitDates(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, shas []string) (map[string]time.Time, error) {
-	var query strings.Builder
-	query.WriteString(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){`)
+	var parameters, objects strings.Builder
+	variables := map[string]any{"owner": owner, "name": repo}
 	for i, sha := range shas {
-		if !commitSHA.MatchString(sha) {
-			return nil, fmt.Errorf("the dates of %s/%s's commits: %q is no commit sha", owner, repo, sha)
-		}
-		fmt.Fprintf(&query, `c%d:object(oid:"%s"){...on Commit{oid committedDate}}`, i, sha)
+		fmt.Fprintf(&parameters, ", $s%d: GitObjectID!", i)
+		fmt.Fprintf(&objects, " c%[1]d: object(oid: $s%[1]d) { ... on Commit { oid committedDate } }", i)
+		variables[fmt.Sprintf("s%d", i)] = sha
 	}
-	query.WriteString(`}}`)
+	query := "query($owner: String!, $name: String!" + parameters.String() + ") { repository(owner: $owner, name: $name) {" + objects.String() + " } }"
 	current, err := token()
 	if err != nil {
 		return nil, fmt.Errorf("mint installation token for the dates of %s/%s's commits: %w", owner, repo, err)
 	}
-	body, status, header, err := queryGitHubPage(ctx, waits, client, current, query.String(), map[string]any{"owner": owner, "name": repo})
+	body, status, header, err := queryGitHubPage(ctx, waits, client, current, query, variables)
 	if err == nil {
 		err = githubapp.CheckResponse(status, header, body)
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -54,6 +53,15 @@ type graphHistory struct {
 	noAhead bool
 	// headPage, where set, is told each page of the head's comparison asked for.
 	headPage func(page int)
+	// headFromMergeBase lists the head's comparison from the merge base rather than the base, as a
+	// comparison of a criss-cross history does, and counts its ahead_by from the base.
+	headFromMergeBase bool
+
+	// once fixes, at the first request served, the head's history from the base (history), the
+	// head's comparison (headList) and what the merge base holds (mergeHeld).
+	once              sync.Once
+	history, headList []*graphCommit
+	mergeHeld         map[string]bool
 
 	compares, queries atomic.Int32
 }
@@ -120,25 +128,37 @@ func graphCommitsJSON(commits []*graphCommit) []any {
 	return answer
 }
 
+// fixed is g's history, the head's comparison and what the merge base holds, computed once.
+func (g *graphHistory) fixed() ([]*graphCommit, []*graphCommit, map[string]bool) {
+	g.once.Do(func() {
+		g.mergeHeld = g.ancestors(g.mergeBase)
+		g.history = g.past(g.head, g.heldByBase)
+		g.headList = g.history
+		if g.headFromMergeBase {
+			g.headList = g.past(g.head, g.mergeHeld)
+		}
+	})
+	return g.history, g.headList, g.mergeHeld
+}
+
 func (g *graphHistory) pullJSON() map[string]any {
+	history, _, _ := g.fixed()
 	return map[string]any{
 		"number": g.number, "title": "feat: the work", "body": "", "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", g.repo, g.number),
 		"user": map[string]any{"login": "octocat"}, "labels": []any{}, "state": "open", "merged": false,
 		"created_at": "2026-11-27T12:57:00Z", "updated_at": "2026-11-28T12:57:00Z",
-		"commits": min(len(g.past(g.head, g.heldByBase)), githubCommitCap),
+		"commits": min(len(history), githubCommitCap),
 		"head":    map[string]any{"ref": "topic", "sha": g.head, "repo": map[string]any{"full_name": g.repo}},
 		"base":    map[string]any{"ref": "main", "sha": g.base, "repo": map[string]any{"full_name": g.repo}},
 	}
 }
-
-var queriedOID = regexp.MustCompile(`(c\d+):object\(oid:"([0-9a-f]{40})"\)`)
 
 func serveGraphHistory(t *testing.T, fake *fakeGitHub, g *graphHistory) {
 	t.Helper()
 	pull := fmt.Sprintf("/repos/%s/pulls/%d", g.repo, g.number)
 	fake.handle("GET "+pull, func(w http.ResponseWriter, r *http.Request) { mustEncode(t, w, g.pullJSON()) })
 	fake.handle("GET "+pull+"/commits", func(w http.ResponseWriter, r *http.Request) {
-		history := g.past(g.head, g.heldByBase)
+		history, _, _ := g.fixed()
 		listed := history[max(0, len(history)-250):]
 		page := requestedPage(r)
 		from := min((page-1)*100, len(listed))
@@ -150,12 +170,14 @@ func serveGraphHistory(t *testing.T, fake *fakeGitHub, g *graphHistory) {
 	})
 	fake.handle(fmt.Sprintf("GET /repos/%s/compare/{basehead}", g.repo), func(w http.ResponseWriter, r *http.Request) {
 		from, tip, _ := strings.Cut(r.PathValue("basehead"), "...")
-		held, mergeBase := g.ancestors(g.mergeBase), g.mergeBase
+		history, headList, held := g.fixed()
+		mergeBase := g.mergeBase
+		var compared []*graphCommit
 		if tip == g.head {
 			if from != g.base {
 				t.Errorf("the head's comparison asked %s...%s, want %s...%s", from, tip, g.base, g.head)
 			}
-			held = g.heldByBase
+			compared = headList
 			if g.headPage != nil {
 				g.headPage(requestedPage(r))
 			}
@@ -168,8 +190,8 @@ func serveGraphHistory(t *testing.T, fake *fakeGitHub, g *graphHistory) {
 				return
 			}
 			mergeBase = g.newestHeldBy(tip, held)
+			compared = g.past(tip, held)
 		}
-		compared := g.past(tip, held)
 		if tip != g.head && g.drop != "" {
 			compared = slices.DeleteFunc(compared, func(c *graphCommit) bool { return c.sha == g.drop })
 		}
@@ -182,6 +204,9 @@ func serveGraphHistory(t *testing.T, fake *fakeGitHub, g *graphHistory) {
 		}
 		if !g.noAhead {
 			answer["ahead_by"] = len(compared)
+			if tip == g.head {
+				answer["ahead_by"] = len(history)
+			}
 		}
 		window := compared[max(0, len(compared)-githubCommitCap):]
 		if tip == g.head && g.duplicate {
@@ -202,17 +227,22 @@ func serveGraphHistory(t *testing.T, fake *fakeGitHub, g *graphHistory) {
 	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
 		g.queries.Add(1)
 		var body struct {
-			Query string `json:"query"`
+			Variables map[string]any `json:"variables"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode the GraphQL query: %v", err)
 		}
 		repository := map[string]any{}
-		for _, match := range queriedOID.FindAllStringSubmatch(body.Query, -1) {
-			if commit := g.commits[match[2]]; commit != nil {
-				repository[match[1]] = map[string]any{"oid": commit.sha, "committedDate": commit.at.Format(time.RFC3339)}
+		for name, value := range body.Variables {
+			sha, asked := value.(string)
+			if !asked || !strings.HasPrefix(name, "s") {
+				continue
+			}
+			alias := "c" + strings.TrimPrefix(name, "s")
+			if commit := g.commits[sha]; commit != nil {
+				repository[alias] = map[string]any{"oid": commit.sha, "committedDate": commit.at.Format(time.RFC3339)}
 			} else {
-				repository[match[1]] = nil
+				repository[alias] = nil
 			}
 		}
 		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": repository}})
@@ -278,31 +308,37 @@ func onAHistoryDeadline(t *testing.T, ctx context.Context) context.Context {
 // TestAHistoryPastGitHubsCapIsReadWholeThroughItsGap: a pull request 10,844 commits past its base,
 // which GitHub counts as 10,000 and lists the newest 10,000 of, is read whole: the 844 commits the
 // comparison left out come from comparisons of the merge base with each edge of what was read,
-// dated through GraphQL. The history is laid out oldest first, as an uncut comparison orders it, so
+// dated through GraphQL, each naming an older merge base. A history of exactly 10,000 is read
+// through its gap too, whose dates show nothing left out. The history is laid out oldest first, as an uncut comparison orders it, so
 // the trailer of its 11th commit is there, first. Its control is a read that stops at the window.
 func TestAHistoryPastGitHubsCapIsReadWholeThroughItsGap(t *testing.T) {
 	t.Parallel()
-	fake := newFakeGitHub(t)
-	g := cappedGraph("acme/widgets", 41, 10_844, 10, "ACME-1")
-	serveGraphHistory(t, fake, g)
-	messages, calls, err := readGraph(t.Context(), t, fake, g, nil)
-	if err != nil {
-		t.Fatalf("the read answered %v, want the whole history", err)
+	for _, n := range []int{10_844, githubCommitCap} {
+		t.Run(fmt.Sprintf("%d commits", n), func(t *testing.T) {
+			t.Parallel()
+			fake := newFakeGitHub(t)
+			g := cappedGraph("acme/widgets", 41, n, 10, "ACME-1")
+			serveGraphHistory(t, fake, g)
+			messages, calls, err := readGraph(t.Context(), t, fake, g, nil)
+			if err != nil {
+				t.Fatalf("the read answered %v, want the whole history", err)
+			}
+			want := make([]string, 0, n)
+			for _, commit := range g.past(g.head, g.heldByBase) {
+				want = append(want, commit.message)
+			}
+			if !slices.Equal(messages, want) {
+				t.Fatalf("the read answered %d messages, the first %q; want the %d of the whole history oldest first, the first %q", len(messages), messages[:min(3, len(messages))], len(want), want[:3])
+			}
+			if !strings.Contains(messages[10], "Dispatch: ACME-1") {
+				t.Fatalf("the 11th message is %q, want the trailer", messages[10])
+			}
+			if got := g.queries.Load(); got == 0 || got > 3 {
+				t.Fatalf("the read asked %d GraphQL queries of dates, want 1 to 3", got)
+			}
+			t.Logf("the read took %d calls, %d of them gap comparisons' first pages and %d date queries", calls, g.compares.Load(), g.queries.Load())
+		})
 	}
-	want := make([]string, 0, 10_844)
-	for _, commit := range g.past(g.head, g.heldByBase) {
-		want = append(want, commit.message)
-	}
-	if !slices.Equal(messages, want) {
-		t.Fatalf("the read answered %d messages, the first %q; want the %d of the whole history oldest first, the first %q", len(messages), messages[:min(3, len(messages))], len(want), want[:3])
-	}
-	if !strings.Contains(messages[10], "Dispatch: ACME-1") {
-		t.Fatalf("the 11th message is %q, want the trailer the comparison left out", messages[10])
-	}
-	if got := g.queries.Load(); got == 0 || got > 3 {
-		t.Fatalf("the read asked %d GraphQL queries of dates, want 1 to 3", got)
-	}
-	t.Logf("the read took %d calls, %d of them gap comparisons' first pages and %d date queries", calls, g.compares.Load(), g.queries.Load())
 }
 
 // TestAHistoryPastGitHubsCapThatCannotBeShownWholeIsRefused: a history past the cap stays refused
@@ -311,8 +347,11 @@ func TestAHistoryPastGitHubsCapIsReadWholeThroughItsGap(t *testing.T) {
 // good); a comparison that lists a commit twice, which would otherwise read whole with one message
 // twice; a gap comparison that leaves a commit out,
 // so the count falls short; and a criss-cross history, whose base holds commits its merge base
-// does not, so a gap comparison lists them and the count is reached with commits still unread.
-// The last is the row a read that stops once it reaches the count would prove.
+// does not, so a gap comparison lists them and the count is reached with commits still unread
+// (the row a read that stops once it reaches the count would prove); and a criss-cross history of
+// exactly the cap, whose comparison lists commits the base holds in place of its oldest, so that
+// total_commits and ahead_by agree on a cut list (the row a read that takes such a comparison
+// whole would prove).
 func TestAHistoryPastGitHubsCapThatCannotBeShownWholeIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -345,6 +384,24 @@ func TestAHistoryPastGitHubsCapThatCannotBeShownWholeIsRefused(t *testing.T) {
 			g.base = base.sha
 			g.heldByBase = g.ancestors(g.base)
 		}},
+		{name: "a criss-cross history of exactly the cap", n: githubCommitCap, shape: func(g *graphHistory) {
+			// The head's comparison lists from the merge base, and so also lists an 844-commit side
+			// branch the base holds, dated inside the window: its newest 10,000 leave the branch's
+			// oldest commits out while total_commits and ahead_by both say 10,000.
+			g.headFromMergeBase = true
+			past := g.past(g.head, g.heldByBase)
+			side := g.commits[g.mergeBase].parents[0]
+			for j := range 844 {
+				c := &graphCommit{sha: fmt.Sprintf("%040x", 0x7000+j), parents: []string{side}, at: past[8000].at.Add(time.Duration(j) * 50 * time.Millisecond), message: fmt.Sprintf("side %d", j)}
+				g.commits[c.sha] = c
+				side = c.sha
+			}
+			past[9000].parents = append(past[9000].parents, side)
+			base := &graphCommit{sha: fmt.Sprintf("%040x", 0xba5e), parents: []string{g.base, side}, at: g.commits[g.base].at.Add(time.Second), message: "merge the side branch into main"}
+			g.commits[base.sha] = base
+			g.base = base.sha
+			g.heldByBase = g.ancestors(g.base)
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -369,8 +426,9 @@ func TestAHistoryPastGitHubsCapThatCannotBeShownWholeIsRefused(t *testing.T) {
 }
 
 // TestTheProcessReadsOneHistoryPastGitHubsCapAtATime: a process reads one history past the cap at
-// a time (CommitHistories.takePastCap). A read that does not get it within its context fails for
-// that read alone, refused neither for good nor as incomplete. A read that holds it while its gap
+// a time (CommitHistories.takePastCap). A results read that does not get it within its context, or
+// has a second of its deadline left, fails for that read alone, refused neither for good nor as
+// incomplete; a read with no history deadline is refused for good, for that reader. A read that holds it while its gap
 // comparisons wait on GitHub, and whose caller then leaves, ends and lets a second read of another
 // history, which waited for it, take it and read that history whole.
 func TestTheProcessReadsOneHistoryPastGitHubsCapAtATime(t *testing.T) {
@@ -387,19 +445,21 @@ func TestTheProcessReadsOneHistoryPastGitHubsCapAtATime(t *testing.T) {
 		cancel()
 		soon, stop := context.WithTimeout(t.Context(), time.Second)
 		defer stop()
-		for what, ctx := range map[string]context.Context{
-			"a take on a cut context":                   cut,
-			"a take with no history deadline":           t.Context(),
-			"a take with a second of its deadline left": WithHistoryDeadline(t.Context(), soon, nil),
+		for _, take := range []struct {
+			what string
+			ctx  context.Context
+		}{
+			{"a take on a cut context", onAHistoryDeadline(t, cut)},
+			{"a take with a second of its deadline left", WithHistoryDeadline(t.Context(), soon, nil)},
 		} {
-			if what == "a take on a cut context" {
-				ctx = onAHistoryDeadline(t, cut)
-			}
-			_, err = memo.takePastCap(ctx)
+			_, err = memo.takePastCap(take.ctx)
 			var busy *pastCapBusyError
 			if !errors.As(err, &busy) || historyRefusedForGood(err) || errors.Is(err, errCommitListIncomplete) {
-				t.Fatalf("%s answered %v, want it refused for that read alone", what, err)
+				t.Fatalf("%s answered %v, want it refused for that read alone", take.what, err)
 			}
+		}
+		if _, err = memo.takePastCap(t.Context()); !errors.Is(err, errPastCapNeedsResultsRead) || !historyRefusedForGood(err) {
+			t.Fatalf("a take with no history deadline answered %v, want it refused for good for that reader", err)
 		}
 	})
 	t.Run("a read whose caller leaves", func(t *testing.T) {
@@ -428,13 +488,15 @@ func TestTheProcessReadsOneHistoryPastGitHubsCapAtATime(t *testing.T) {
 			messages []string
 			err      error
 		}
-		var left atomic.Bool
-		asked := make(chan struct{}, 1)
+		asked, later := make(chan struct{}, 1), make(chan int, 64)
 		second.headPage = func(page int) {
 			if page == 1 {
 				asked <- struct{}{}
-			} else if !left.Load() {
-				t.Errorf("the second read asked page %d of its comparison while the first held the process's read past the cap", page)
+				return
+			}
+			select {
+			case later <- page:
+			default:
 			}
 		}
 		secondRead := make(chan answer, 1)
@@ -443,9 +505,8 @@ func TestTheProcessReadsOneHistoryPastGitHubsCapAtATime(t *testing.T) {
 			secondRead <- answer{messages, err}
 		}()
 		testwait.Receive(t, "the second read to ask its comparison's page 1", asked)
-		// A read that does not wait for the process's read asks its next pages at once.
-		time.Sleep(300 * time.Millisecond)
-		left.Store(true)
+		testwait.Quiet(t, "the second read's later pages while the first holds the process's read", later, 300*time.Millisecond,
+			"no state shows a read waiting for the process's read, and a read that does not wait asks its next pages at once")
 		leave()
 		if err := testwait.Receive(t, "the first read to end once its caller left", firstRead); err == nil {
 			t.Fatalf("the first read answered no error, want its caller's leaving")
@@ -505,4 +566,50 @@ func TestAResultsReadCreditsAHistoryPastGitHubsCapFromItsOldestCommits(t *testin
 				number, complete, creditedTo(head.IssueKey), g.compares.Load())
 		}
 	})
+}
+
+// TestAReconcilePassAsksNothingOfAHistoryPastGitHubsCapThatItCannotRead: after an intake's head
+// write of a pull request past GitHub's cap, which only a results read reads, the reconcile's pass
+// over stale heads, which carries no history deadline either, meets that as a lasting answer: it
+// stamps the row read, and the next pass asks GitHub nothing of it. Its control is that answer
+// taken as one for that read alone, which leaves the row unread for every pass to read again.
+func TestAReconcilePassAsksNothingOfAHistoryPastGitHubsCapThatItCannotRead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	const number = 6162
+	g := cappedGraph("acme/gadgets", number, 10_844, 10, issues.own)
+	var pageOnes atomic.Int32
+	g.headPage = func(page int) {
+		if page == 1 {
+			pageOnes.Add(1)
+		}
+	}
+	fake := newFakeGitHub(t)
+	serveGraphHistory(t, fake, g)
+	tuning := tuningFor(t)
+	tuning.clock = fakeIntakeClock()
+	intake := newIntake(tuning, nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	envelope := envelopePayload(t, map[string]any{"action": "opened", "repository": map[string]any{"full_name": g.repo}, "pull_request": g.pullJSON()})
+	if _, err := intake.handlePullRequestEnvelope(ctx, nil, envelope); err != nil {
+		t.Fatalf("handle the envelope: %v", err)
+	}
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+		t.Fatalf("the first reconcile pass: %v", err)
+	}
+	var checked *time.Time
+	if err := pool.QueryRow(ctx, `select checked_at from pull_request_heads where repo = $1 and number = $2`, g.repo, number).Scan(&checked); err != nil {
+		t.Fatalf("read the head of #%d: %v", number, err)
+	}
+	if checked == nil {
+		t.Fatalf("the first pass left the head of #%d unread, want it read: no later pass takes the history", number)
+	}
+	first := pageOnes.Load()
+	if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+		t.Fatalf("the second reconcile pass: %v", err)
+	}
+	if asked := pageOnes.Load() - first; asked != 0 || g.compares.Load() != 0 {
+		t.Fatalf("the second pass asked the comparison's page 1 %d times and %d gap comparisons, want none", asked, g.compares.Load())
+	}
 }

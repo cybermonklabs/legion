@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,8 +55,6 @@ func newCappedPull(n int) *cappedPull {
 func (p *cappedPull) at(i int) time.Time {
 	return cappedStart.Add(time.Duration(i) * time.Minute)
 }
-
-var cappedOID = regexp.MustCompile(`(c\d+):object\(oid:"([0-9a-f]{40})"\)`)
 
 // serve makes rig's GitHub answer p.
 func (p *cappedPull) serve(t *testing.T, rig *discoveryRig) {
@@ -111,18 +108,22 @@ func (p *cappedPull) compare(t *testing.T, w http.ResponseWriter, r *http.Reques
 
 func (p *cappedPull) dates(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Query string `json:"query"`
+		Variables map[string]any `json:"variables"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		t.Errorf("decode the GraphQL query: %v", err)
 	}
 	repository := map[string]any{}
-	for _, match := range cappedOID.FindAllStringSubmatch(body.Query, -1) {
+	for name, value := range body.Variables {
+		sha, asked := value.(string)
+		if !asked || !strings.HasPrefix(name, "s") {
+			continue
+		}
 		at := cappedStart.Add(-time.Hour)
-		if i, held := p.index[match[2]]; held {
+		if i, held := p.index[sha]; held {
 			at = p.at(i)
 		}
-		repository[match[1]] = map[string]any{"oid": match[2], "committedDate": at.Format(time.RFC3339)}
+		repository["c"+strings.TrimPrefix(name, "s")] = map[string]any{"oid": sha, "committedDate": at.Format(time.RFC3339)}
 	}
 	cappedJSON(t, map[string]any{"data": map[string]any{"repository": repository}}).write(w)
 }

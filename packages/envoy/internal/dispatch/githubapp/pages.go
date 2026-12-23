@@ -509,12 +509,10 @@ type ComparedCommit struct {
 
 // ComparisonHead is what a comparison's page 1 says of the whole comparison: Total, its
 // total_commits, which GitHub stops at 10,000 however many commits it compares; AheadBy, its
-// ahead_by, the commits of the head that the merge base does not hold, which GitHub does not stop;
-// MergeBase, the commit it compared from; and Status.
+// ahead_by, which GitHub does not stop; and MergeBase, the commit it compared from.
 type ComparisonHead struct {
 	Total, AheadBy int
 	MergeBase      string
-	Status         string
 }
 
 // compareEntry is one commit as a comparison holds it, limited to the fields a history read takes.
@@ -683,7 +681,7 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 		pages = (total + len(first.Commits) - 1) / len(first.Commits)
 	}
 	if afterFirst != nil {
-		head := ComparisonHead{Total: total, AheadBy: first.AheadBy, MergeBase: first.MergeBase.SHA, Status: status}
+		head := ComparisonHead{Total: total, AheadBy: first.AheadBy, MergeBase: first.MergeBase.SHA}
 		if err := afterFirst(head, pages-1); err != nil {
 			return nil, int(read.Load()), err
 		}
