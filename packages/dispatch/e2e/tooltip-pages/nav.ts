@@ -13,6 +13,20 @@ export const navigationTooltipPage: TooltipPage<NavScene> = {
     { name: "Navigation Priorities", visit: { path: () => "/", trigger: (page) => page.locator(`${navRoot} a[href="/priorities"]`) } },
     { name: "Navigation Delivery", visit: { path: () => "/", trigger: (page) => page.locator(`${navRoot} a[href="/delivery"]`) } },
     { name: "Navigation Pipeline", visit: { path: () => "/", trigger: (page) => page.locator(`${navRoot} a[href="/pipeline"]`) } },
+    { name: "Navigation Settings", visit: { path: () => "/", trigger: (page) => page.locator(`${navRoot} a[href="/settings"]`) } },
+    { name: "Navigation pinned agent", visit: { path: () => "/", trigger: (page, scene) => page.locator(`${navRoot} a[href="/agents/${scene.running}/live"]`) } },
+    {
+      name: "Navigation agent workspace",
+      visit: {
+        path: (scene) => `/agents/${scene.running}/live`,
+        prepare: async (page) => {
+          await page.locator(`${navRoot} a[href="/settings"]`).click();
+        },
+        trigger: (page) => page.getByRole("link", { name: "Agent workspace", exact: true }),
+      },
+    },
+    { name: "Navigation Peek", visit: { path: () => "/settings", trigger: (page) => page.getByRole("button", { name: "Peek at the inbox without leaving this page", exact: true }) } },
+    { name: "Navigation Hide sidebar", visit: { path: () => "/", trigger: (page) => page.getByRole("button", { name: "Hide sidebar", exact: true }) } },
     {
       name: "Navigation issue-page shell Inbox",
       visit: {

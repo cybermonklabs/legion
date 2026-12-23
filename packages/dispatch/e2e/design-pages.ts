@@ -18,7 +18,7 @@ async function editingText(page: Page) {
   return page.locator(editors).evaluateAll((nodes) => nodes.flatMap((node, index) => {
     if (node instanceof HTMLTextAreaElement) return [{ index, text: node.value }];
     if (node.parentElement?.isContentEditable) return [];
-    return [{ index, text: node.textContent ?? "" }];
+    return [{ index, text: node.innerHTML }];
   }));
 }
 
@@ -28,11 +28,20 @@ export async function sweepPageFocus(page: Page, route: Pick<DesignRoute, "name"
     `${route.name}: UNKNOWN, forced colours did not activate`).toBe(true);
   const before = await editingText(page);
   const selected = route.focusRoots.join(", ");
-  const memory = await page.evaluateHandle(() => ({
-    previous: document.activeElement,
-    visited: [] as Element[],
-    checked: new Map<Element, string>(),
-  }));
+  const memory = await page.evaluateHandle(() => {
+    const focused = document.activeElement;
+    const start = focused?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]') ?? document.body;
+    const addedTabIndex = !start.hasAttribute("tabindex");
+    if (addedTabIndex) start.tabIndex = -1;
+    start.focus({ preventScroll: true });
+    return {
+      start,
+      addedTabIndex,
+      previous: document.activeElement,
+      visited: [] as Element[],
+      checked: [] as { options: Element[]; name: string }[],
+    };
+  });
   const stops: { name: string; editor: boolean; escaped: boolean }[] = [];
   const problems: string[] = [];
   let checked = 0;
@@ -52,15 +61,22 @@ export async function sweepPageFocus(page: Page, route: Pick<DesignRoute, "name"
           return style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) >= 2;
         };
         const stuckOutlines = [];
-        for (const [node, name] of mem.checked) {
-          if (current !== null && node.contains(current)) continue;
-          if (outlined(node)) stuckOutlines.push(`${name}: outline remains after focus left`);
-          mem.checked.delete(node);
-        }
+        mem.checked = mem.checked.filter(({ options, name }) => {
+          const outside = options.filter((node) => !node.contains(current));
+          if (outside.some((node) => !outlined(node))) return false;
+          if (outside.length === options.length) {
+            stuckOutlines.push(`${name}: outline remains after focus left`);
+            return false;
+          }
+          return true;
+        });
         if (current === null || current === document.body) return { kind: "end", stuckOutlines } as const;
         const selector = current.id ? `#${CSS.escape(current.id)}` : current.tagName.toLowerCase();
         const role = current.getAttribute("role") ?? current.tagName.toLowerCase();
-        const label = current.getAttribute("aria-label") || current.textContent?.trim() || current.getAttribute("name") || "";
+        const labelledBy = current.getAttribute("aria-labelledby")?.split(/\s+/)
+          .map((id) => document.getElementById(id)?.textContent?.trim() ?? "").join(" ");
+        const label = current.getAttribute("aria-label") || labelledBy || current.textContent?.trim() ||
+          current.getAttribute("name") || "";
         const name = `${role} ${label} (${selector})`;
         if (current === mem.previous) return { kind: "held", name, stuckOutlines } as const;
         if (current === mem.visited[0]) return { kind: "end", stuckOutlines } as const;
@@ -68,15 +84,15 @@ export async function sweepPageFocus(page: Page, route: Pick<DesignRoute, "name"
         mem.previous = current;
         mem.visited.push(current);
         const inRoot = roots !== "" && current.closest(roots) !== null;
-        let outline: Element | null = null;
+        const options: Element[] = [];
         if (inRoot) {
           let node: Element | null = current;
           for (let depth = 0; node !== null && depth <= 3; depth++, node = node.parentElement) {
-            if (outlined(node)) { outline = node; break; }
+            if (outlined(node)) options.push(node);
           }
-          if (outline !== null) mem.checked.set(outline, name);
+          if (options.length > 0) mem.checked.push({ options, name });
         }
-        return { kind: "stop", name, inRoot, outline: outline !== null, stuckOutlines } as const;
+        return { kind: "stop", name, inRoot, outline: options.length > 0, stuckOutlines } as const;
       }, { mem: memory, roots: selected });
       problems.push(...reading.stuckOutlines);
       const last = stops.at(-1);
@@ -90,7 +106,12 @@ export async function sweepPageFocus(page: Page, route: Pick<DesignRoute, "name"
         problems.push(`${reading.name} ${accessible}: ${reading.kind === "held" ? "kept Tab focus" : "Tab cycle"}`);
         break;
       }
-      stops.push({ name: reading.name, editor: false, escaped: false });
+      const isEditor = await page.evaluate(() => {
+        const focused = document.activeElement;
+        return focused instanceof HTMLTextAreaElement || (focused instanceof HTMLElement && focused.isContentEditable);
+      });
+      const name = isEditor ? await page.locator(":focus").ariaSnapshot() : reading.name;
+      stops.push({ name, editor: isEditor, escaped: false });
       if (reading.inRoot) {
         checked++;
         if (!reading.outline) {
@@ -100,6 +121,9 @@ export async function sweepPageFocus(page: Page, route: Pick<DesignRoute, "name"
       }
     }
   } finally {
+    await memory.evaluate(({ start, addedTabIndex }) => {
+      if (addedTabIndex) start.removeAttribute("tabindex");
+    });
     await memory.dispose();
   }
   if (!complete && problems.length === 0) problems.push("Tab walk reached 400 steps");

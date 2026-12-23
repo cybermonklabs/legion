@@ -6,5 +6,10 @@ export const expectedNavigationTooltips = [
   "Navigation Priorities",
   "Navigation Delivery",
   "Navigation Pipeline",
+  "Navigation Settings",
+  "Navigation pinned agent",
+  "Navigation agent workspace",
+  "Navigation Peek",
+  "Navigation Hide sidebar",
   "Navigation issue-page shell Inbox",
 ] as const;

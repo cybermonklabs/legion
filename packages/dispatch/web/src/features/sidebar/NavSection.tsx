@@ -3,21 +3,24 @@ import type { ReactNode } from "react";
 
 import { useUserPreference } from "../shell/userPreference";
 
-export type NavSectionId = "agents" | "pinned" | "projects";
+type NavSectionId = "agents" | "pinned" | "projects";
 
-export function NavSection({ children, section, label, loading, failure, retry }: {
+export function NavSection({ children, section, label, loading, failure, login, retry }: {
   readonly children: ReactNode;
   readonly section: NavSectionId;
   readonly label: string;
+  readonly login: string;
   readonly loading: boolean;
   readonly failure: boolean;
   readonly retry: () => void;
 }) {
-  const [open, setOpen] = useUserPreference(`sidebar.fold.${section}`, (stored) => stored !== "closed", (next) => next ? "open" : "closed");
+  const [open, setOpen] = useUserPreference(
+    `sidebar.fold.${section}`, (stored) => stored !== "closed", (next) => next ? "open" : "closed", { login }
+  );
   return (
     <section aria-label={label}>
       <h2 className="sr-only">{label}</h2>
-      <Collapsible label={label} open={open} onOpenChange={setOpen}>
+      <Collapsible label={label} layout="aligned" open={open} onOpenChange={setOpen}>
         {loading ? (
           <p role="status" className="text-sm text-text-muted">Loading {label.toLowerCase()}…</p>
         ) : failure ? (

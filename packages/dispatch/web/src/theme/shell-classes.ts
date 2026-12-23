@@ -132,14 +132,12 @@ export const railBorder = "border-rail-raised";
 export const railHoverBg = "hover:bg-rail-raised";
 export const railText = "text-rail-ink";
 export const railSecondaryText = "text-rail-ink-secondary";
-export const railMutedText = "text-rail-ink-muted";
 export const railAccentText = "text-rail-accent";
 export const railAccentHoverText = "hover:text-rail-accent-hover";
 export const railHoverText = "hover:text-rail-ink";
 export const railActiveBg = "bg-rail-raised";
 export const railFocusOverlayBg = "focus:bg-rail";
 export const railFocusOverlayText = "focus:text-rail-ink";
-export const railDangerText = "text-rail-danger";
 export const railBadgeBg = "bg-rail-badge";
 export const railBadgeText = "text-rail";
 /** The Inbox count uses amber because it means the viewer, not merely any agent, must act. */

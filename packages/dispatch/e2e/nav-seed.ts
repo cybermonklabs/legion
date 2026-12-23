@@ -15,13 +15,17 @@ export interface NavScene {
 }
 
 export async function seedNavColumn(
-  { createAsk, createIssue, createProject, putAgentState, putIssueState }: Pick<
+  { createAsk, createIssue, createProject, listAgents, patchIssue, putAgentState, putIssueState }: Pick<
     typeof api,
-    "createAsk" | "createIssue" | "createProject" | "putAgentState" | "putIssueState"
+    "createAsk" | "createIssue" | "createProject" | "listAgents" | "patchIssue" | "putAgentState" | "putIssueState"
   > = api,
   baseUrl?: string
 ): Promise<NavScene> {
   const user = { baseUrl, login: "alice" };
+  const running = baseUrl === undefined
+    ? "nav-running-session"
+    : (await listAgents(user)).find((agent) => agent.state === "running")?.session_id;
+  if (running === undefined) throw new Error("The local Dispatch stack has no running agent to pin");
   await Promise.all(navProjects.map((project) => createProject(project, user)));
   const rows = [
     ["NAV", "backlog"], ["BLD", "todo"], ["OPS", "in_progress"],
@@ -29,7 +33,8 @@ export async function seedNavColumn(
   ] as const;
   const issues: string[] = [];
   for (const [index, [project, status]] of rows.entries()) {
-    const issue = await createIssue({ project, status, title: `Navigation sample ${index + 1}` }, user);
+    const issue = await createIssue({ project, title: `Navigation sample ${index + 1}` }, user);
+    await patchIssue(issue.key, { status }, user);
     await putIssueState(issue.key, { pinned: true }, user);
     issues.push(issue.key);
     if (index < 3) {
@@ -38,7 +43,6 @@ export async function seedNavColumn(
       });
     }
   }
-  const running = "nav-running-session";
   const stopped = "nav-stopped-session";
   if (baseUrl === undefined) await setLiveSessions([listedSession(running, "Navigation runner")]);
   await putAgentState(running, { pinned: true }, user);

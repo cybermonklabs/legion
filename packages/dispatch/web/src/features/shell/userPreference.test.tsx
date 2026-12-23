@@ -187,6 +187,9 @@ const ALICE_KEYS: Record<UserPreference, string> = {
   "shell.margin": "dispatch.shell.margin:alice",
   "shell.margin-width": "dispatch.shell.margin-width:alice",
   "shell.sidebar": "dispatch.shell.sidebar:alice",
+  "sidebar.fold.agents": "dispatch.sidebar.fold.agents:alice",
+  "sidebar.fold.pinned": "dispatch.sidebar.fold.pinned:alice",
+  "sidebar.fold.projects": "dispatch.sidebar.fold.projects:alice",
 };
 
 describe("a preference reaches every reader", () => {

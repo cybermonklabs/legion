@@ -49,6 +49,8 @@ type UserPreferenceIdentity = "failed" | "pending" | "resolved";
 interface UserPreferenceOptions<T> {
   failed?: T;
   pending?: T;
+  /** The already resolved identity supplied by a signed-in shell. */
+  login?: string;
 }
 
 function preferenceValue<T>(
@@ -165,8 +167,8 @@ export function useUserPreference<T>(
   write: (value: T) => string,
   options?: UserPreferenceOptions<T>
 ): [T, (next: T) => void] {
-  const whoAmI = useQuery(whoAmIQuery());
-  const login = whoAmI.data?.login;
+  const whoAmI = useQuery({ ...whoAmIQuery(), enabled: options?.login === undefined });
+  const login = options?.login ?? whoAmI.data?.login;
   const identity: UserPreferenceIdentity =
     login !== undefined ? "resolved" : whoAmI.isPending ? "pending" : "failed";
   const readRef = useRef(read);

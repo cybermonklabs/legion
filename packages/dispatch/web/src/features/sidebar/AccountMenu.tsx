@@ -24,7 +24,7 @@ export function AccountMenu({ login, onNavigate, onSignOut, signOutError, signOu
           <MenuItem disabled={signOutPending} onClick={onSignOut}>Sign out</MenuItem>
         </MenuPopup>
       </Menu>
-      <p className="px-2 text-xs text-text-muted">Signed in as {login}</p>
+      <p className="px-2 text-xs text-text-muted">Signed in as <span>{login}</span></p>
       {signOutError === undefined ? null : (
         <p className="flex flex-wrap items-center gap-2 px-2 text-sm text-danger" role="alert">
           {signOutError} <Button onClick={onSignOut} pending={signOutPending} variant="ghost">Retry</Button>

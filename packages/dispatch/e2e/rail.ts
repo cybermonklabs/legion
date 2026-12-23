@@ -8,9 +8,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import { clickWithRendererDiagnosis, settledState } from "./settled";
 
-/** What the Agents heading's chevron folds (`PINNED_AGENTS_ID`, `features/sidebar/Sidebar.tsx`):
- *  the list of pinned agents, or the one line that stands in for it while the person has pinned
- *  nothing. Folded away, it is in no part of the page. */
+/** The contents of the navigation's pinned-agents section, absent while it is folded. */
 export const RAIL_AGENTS_ID = "rail-pinned-agents";
 
 /** The sheet the rail is below 1280 pixels: the same navigation, in a dialog over the page. */
@@ -53,10 +51,9 @@ export function railAgentRow(page: Page, sessionId: string): Locator {
   return railAgentRows(page).filter({ has: page.locator(`[data-agent-name="${sessionId}"]`) });
 }
 
-/** The chevron beside the Agents heading, which folds the rows under it; the heading itself
- *  stays the link to the Agents page. */
+/** The fold for pinned agents, separate from the link to the Agents page. */
 export function railAgentsFold(page: Page): Locator {
-  return page.getByRole("button", { name: /^(Hide|Show) pinned agents$/ });
+  return page.getByRole("button", { name: "Pinned agents", exact: true });
 }
 
 /** The agents the rail names, top to bottom: what the pin order is read from. */

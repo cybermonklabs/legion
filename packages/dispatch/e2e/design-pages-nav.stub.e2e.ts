@@ -8,7 +8,6 @@ designPageRows([{
   name: "Navigation column",
   path: "/",
   focusRoots: [navRoot],
-  audits: { nothingToRead: ["dots"] },
   seed: async () => {
     await seedNavColumn();
     return { path: "/" };

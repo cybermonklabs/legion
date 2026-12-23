@@ -9,11 +9,11 @@ function projectRead(url: URL): boolean {
   return url.pathname === "/api/v1/projects" && url.search === "";
 }
 
-async function reads(page: Page, width: NavWidth, issue: string): Promise<string[]> {
+async function reads(page: Page, width: NavWidth, issue: string, running: string): Promise<string[]> {
   const requests: string[] = [];
   function collect(request: Request) {
     const url = new URL(request.url());
-    if (request.method() === "GET" && url.pathname.startsWith("/api/v1/")) {
+    if (request.method() === "GET" && (/^\/api\/v[12]\//.test(url.pathname) || url.pathname === "/auth/whoami")) {
       url.searchParams.sort();
       requests.push(`${url.pathname}${url.search}`);
     }
@@ -23,6 +23,10 @@ async function reads(page: Page, width: NavWidth, issue: string): Promise<string
     const nav = await openNav(page, width, "/settings");
     await expect(nav.locator(`a[href="/issues/${issue}"]`)).toBeVisible();
     await expect(nav.locator('a[href="/projects/NAV"]')).toBeVisible();
+    const inbox = nav.locator('a[href="/"]');
+    await expect(inbox).toContainText("3");
+    await expect(inbox).not.toHaveAttribute("data-inbox-count-pending");
+    await expect(nav.locator(`a[href="/agents/${running}/live"]`).getByRole("img", { name: "Running", exact: true })).toBeVisible();
     return requests.sort();
   } finally {
     page.off("request", collect);
@@ -84,7 +88,7 @@ for (const width of navWidths) {
         attempts++;
         if (attempts !== 1) return route.continue();
         await release.promise;
-        await route.fulfill({ status: 400, json: { error: "Navigation project read refused" } });
+        await route.fulfill({ status: 404, json: { code: "SOURCE_NOT_FOUND", error: "Navigation project read refused" } });
       });
       await page.setViewportSize({ width, height: 900 });
       await page.goto("/");
@@ -142,8 +146,8 @@ for (const width of navWidths) {
     const candidate = await asUser(browser, "alice");
     try {
       await serveBaseline(baseline, mainDist);
-      const expected = await reads(await baseline.newPage(), width, scene.issues[0]);
-      const actual = await reads(await candidate.newPage(), width, scene.issues[0]);
+      const expected = await reads(await baseline.newPage(), width, scene.issues[0], scene.running);
+      const actual = await reads(await candidate.newPage(), width, scene.issues[0], scene.running);
       await info.attach(`navigation-requests-${width}`, {
         body: JSON.stringify({ main: expected, candidate: actual }, null, 2),
         contentType: "application/json",

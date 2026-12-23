@@ -54,10 +54,10 @@ function PinnedAgentRow({ onNavigate, onUnpin, replace, selected, sessionId, unr
         workspace
       >
         <AgentName className="flex-1" kind="static" sessionId={sessionId} storedTitle={undefined} />
-        <NavCount value={unread} />
+        <NavCount title={unreadRepliesLabel(unread)} value={unread} />
       </NavRow>
       <PinButton
-        className={`${NAV_TARGET} ${NAV_FOCUS} min-h-9! min-w-9! rounded-md! md:min-h-7! md:min-w-7!`}
+        className={`${NAV_TARGET} ${NAV_FOCUS} min-w-9! rounded-md! md:min-w-7! any-pointer-coarse:min-w-11!`}
         label={`Unpin ${name} from the sidebar`}
         onClick={onUnpin}
         pinned
@@ -156,7 +156,7 @@ export function Sidebar({ onHide, onNavigate, onOpenInboxDrawer, user }: {
             <span className="text-xs font-semibold text-text-muted">{unreadRepliesLabel(unreadReplies)}</span>
           )}
         </NavRow>
-        <NavSection label="Pinned agents" section="agents" loading={agents.isPending} failure={agents.isError}
+        <NavSection label="Pinned agents" login={user.login} section="agents" loading={agents.isPending} failure={agents.isError}
           retry={() => { void agents.refetch(); }}>
           {pinnedAgents.length === 0 ? (
             <p className="px-2 text-sm text-text-muted" id="rail-pinned-agents">Pin an agent on the Agents page, or in its live view, to keep it here.</p>
@@ -191,7 +191,7 @@ export function Sidebar({ onHide, onNavigate, onOpenInboxDrawer, user }: {
           ))}
         </ul>
         {pinned.data?.length === 0 && !pinned.isError ? null : (
-          <NavSection label="Pinned" section="pinned" loading={pinned.isPending} failure={pinned.isError}
+          <NavSection label="Pinned" login={user.login} section="pinned" loading={pinned.isPending} failure={pinned.isError}
             retry={() => { void pinned.refetch(); }}>
             <ul className={NAV_STACK}>
               {pinned.data?.map((issue) => (
@@ -208,7 +208,7 @@ export function Sidebar({ onHide, onNavigate, onOpenInboxDrawer, user }: {
             </ul>
           </NavSection>
         )}
-        <NavSection label="Projects" section="projects" loading={projects.isPending} failure={projects.isError}
+        <NavSection label="Projects" login={user.login} section="projects" loading={projects.isPending} failure={projects.isError}
           retry={() => { void projects.refetch(); }}>
           <ul className={NAV_STACK}>
             {projects.data?.map((project) => (

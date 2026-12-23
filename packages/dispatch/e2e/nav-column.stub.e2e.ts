@@ -1,11 +1,17 @@
 /** @stack stub */
 import { expect } from "@playwright/test";
+import { seedUnreadReply } from "./agents";
 import { designFindings } from "./design-audits";
 import { describedTooltip, navRoot, navWidths, openNav } from "./nav-column";
 import { navProjects, seedNavColumn } from "./nav-seed";
 import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(() => seedNavColumn());
+const attentionTest = stubbed(async () => {
+  const scene = await seedNavColumn();
+  await seedUnreadReply(scene.running, "One unread reply in the navigation fixture.");
+  return scene;
+});
 
 for (const width of navWidths) {
   const tag = width === 390 ? " @phone @phone-only" : "";
@@ -35,7 +41,7 @@ for (const width of navWidths) {
     }
   });
 
-  test(`only what waits on the reader carries the attention mark at ${width}${tag}`, async ({ page, scene }) => {
+  attentionTest(`only what waits on the reader carries the attention mark at ${width}${tag}`, async ({ page, scene }) => {
     const nav = await openNav(page, width);
     const inbox = nav.getByRole("link", { name: /^Inbox/ });
     await expect(inbox).toContainText("3");
@@ -47,27 +53,34 @@ for (const width of navWidths) {
       await expect(row).toContainText(project.name);
       await expect(row.getByText(project.name, { exact: true })).toHaveCount(1);
     }
-    await expect(nav.locator('a[href="/projects/NAV"] .text-text-muted')).toHaveText("1");
-    await expect(nav.locator(`a[href="/issues/${scene.issues[0]}"]`)).toBeVisible();
+    await expect(nav.locator('a[href="/projects/NAV"] .text-text-muted').getByText("1", { exact: true })).toBeVisible();
+    const running = nav.locator(`a[href="/agents/${scene.running}/live"]`);
+    await expect(running.getByRole("img", { name: "Running", exact: true })).toBeVisible();
+    await expect(running.locator(".text-text-muted").getByText("1", { exact: true })).toBeVisible();
+    await expect(nav.locator(`a[href="/agents/${scene.stopped}/live"]`).getByRole("img", { name: "Not running", exact: true })).toBeVisible();
+    for (const [index, status] of ["Backlog", "Todo", "In progress", "Done"].entries()) {
+      await expect(nav.locator(`a[href="/issues/${scene.issues[index]}"]`).getByRole("img", { name: status, exact: true })).toBeVisible();
+    }
   });
 
   test(`each row's key is in its tooltip at ${width}${tag}`, async ({ page, scene }) => {
     const nav = await openNav(page, width);
     await expect(nav.locator(`a[href="/issues/${scene.issues[0]}"]`)).toBeVisible();
-    for (const [name, key] of [["Inbox", "g i"], ["Agents", "g a"]] as const) {
-      const trigger = nav.getByRole("link", { name: new RegExp(`^${name}\\b`) });
-      if (await page.evaluate(() => matchMedia("(any-hover: hover)").matches)) {
-        await trigger.hover();
-        const tip = await describedTooltip(page, trigger, name);
-        await expect(tip).toContainText(new RegExp(key.replace(" ", "\\s*")));
-        await page.mouse.move(width - 1, 0);
-        await expect(tip).toBeHidden();
-      }
+    const pointer = await page.context().newCDPSession(page);
+    await pointer.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    expect(await page.evaluate(() => matchMedia("(any-hover: hover)").matches)).toBe(true);
+    for (const [href, key] of [["/", "g i"], ["/agents", "g a"], ["/projects/NAV", "g p"], ["/settings", "g s"]] as const) {
+      const trigger = nav.locator(`a[href="${href}"]`);
+      await trigger.hover();
+      const hovering = await describedTooltip(page, trigger, href);
+      await expect(hovering).toContainText(new RegExp(key.replace(" ", "\\s*")));
+      await page.mouse.move(width - 1, 0);
+      await expect(hovering).toBeHidden();
       await trigger.focus();
       await trigger.press("Shift+Tab");
       await page.keyboard.press("Tab");
       await expect(trigger).toBeFocused();
-      const tip = await describedTooltip(page, trigger, name);
+      const tip = await describedTooltip(page, trigger, href);
       await expect(tip).toContainText(new RegExp(key.replace(" ", "\\s*")));
       await page.keyboard.press("Tab");
     }

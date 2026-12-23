@@ -92,9 +92,9 @@ async function openLiveViewFromAgentsPage(page: Page, sessionId: string, title: 
 
 // The rows under the heading are the person's pins and nothing else - an unpinned live session
 // is in none of them - and each row carries what picking an agent needs: whether it is running,
-// its name, and how many of its replies the person has not read. The chevron beside the heading
-// folds them away, and the heading itself is still the link to the Agents page. At a phone width
-// the whole rail, these rows with it, is the sheet behind the Menu control.
+// its name, and how many of its replies the person has not read. The Pinned agents control
+// folds them away; the Agents link still opens the Agents page. On a phone the whole rail is
+// the sheet behind the Menu control.
 // SLOW(>=2s): a reset, two seeded replies and the shell's first load before the rail is read.
 test("the Agents heading folds rows that are exactly the person's pinned agents @phone", async ({
   browser,
@@ -137,7 +137,8 @@ test("the Agents heading folds rows that are exactly the person's pinned agents 
 
     const fold = railAgentsFold(page);
     await expect(fold).toHaveAttribute("aria-expanded", "true");
-    await expect(fold).toHaveAttribute("aria-controls", RAIL_AGENTS_ID);
+    const panel = fold.locator("xpath=id(./@aria-controls)");
+    await expect(panel.locator(`#${RAIL_AGENTS_ID}`)).toBeVisible();
     await fold.click();
     await expect(railAgents(page)).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Agents" })).toHaveAttribute("href", "/agents");

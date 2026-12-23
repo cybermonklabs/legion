@@ -327,7 +327,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
   shots: [
     {
       id: "navigation",
-      alt: "The desktop navigation column and the Dispatch account menu.",
+      alt: "The desktop navigation column, with the Dispatch account button above its rows.",
       route: "/",
       viewport: "desktop",
       theme: "light",
