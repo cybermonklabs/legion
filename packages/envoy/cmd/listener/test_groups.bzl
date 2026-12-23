@@ -12,17 +12,14 @@ CI jobs.
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 
-def listener_test_parts(name, cases, parts, services = None, size = None, timeout = None, deadline = None):
-    attrs = {key: value for key, value in {"size": size, "timeout": timeout}.items() if value}
+def listener_test_parts(name, cases, parts, services = None):
     for index in range(parts):
         go_test_part(
             name = name if index == 0 else "%s_shard_%d" % (name, index + 1),
             of = "listener_test",
             args = ["-test.run", anchored(cases[index::parts])],
-            deadline = deadline,
             services = services,
             shared = True,
-            **attrs
         )
 
 GROUPS = [

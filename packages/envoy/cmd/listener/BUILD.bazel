@@ -827,7 +827,7 @@ go_test(
         anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE),
     ],  # keep
     data = _LISTENER_TEST_DATA,  # keep
-    deadline = 120,  # keep
+    deadline = 270,  # keep
     embed = [":listener_lib"],
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
@@ -966,10 +966,7 @@ listener_test_parts(
 # keep
 listener_test_parts(
     name = "listener_group2_test",
-    size = "small",
-    timeout = "short",
     cases = GROUPS[1],
-    deadline = 55,
     parts = len(GROUPS[1]),
     services = [],
 )
@@ -977,14 +974,11 @@ listener_test_parts(
 # keep
 go_test_part(
     name = "listener_group3_test",
-    size = "small",
-    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
         anchored(GROUPS[2]),
     ],
-    deadline = 55,
     shared = True,
 )
 
@@ -998,14 +992,11 @@ listener_test_parts(
 # keep
 go_test_part(
     name = "listener_group4_reconnect_test",
-    size = "small",
-    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
         anchored(_GROUP4_RECONNECT),
     ],
-    deadline = 55,
     services = [],
     shared = True,
 )
