@@ -1418,7 +1418,7 @@ func TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead
 // pending under the claim, as the relay's claim leaves it, and settles it (settleRelayIntent).
 func (w *writeReceiptWorld) relaySend(t *testing.T, claim attemptClaim, session string, outcome sendOutcome) {
 	t.Helper()
-	intent := model.DeliveryIntent{PostKind: model.IntentPostMessage, PostID: w.message.ID, Target: w.message.Target, Attempt: claim.attempt}
+	intent := model.DeliveryIntent{PostKind: model.IntentPostMessage, PostID: w.message.ID, Target: deref(w.message.Target), Attempt: claim.attempt}
 	if err := w.database.Pool.QueryRow(t.Context(), `
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at)
 		values ($1, $2, $3, $4, $5, $6, 'steer', $7, $8)

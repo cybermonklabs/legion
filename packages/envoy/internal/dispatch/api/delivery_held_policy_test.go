@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func reportAttemptHeld(t *testing.T, world *writeReceiptWorld, attempt int, reason string) {
