@@ -1,0 +1,171 @@
+import Engine.Contracts
+import Engine.NativeDrainControls
+
+namespace Engine.V7.Contracts.Proofs.R9
+
+open Engine.V6 TimedFleet
+
+private def rootKey : EscalationKey := ⟨0, 0⟩
+private def root : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def ticket : StartClock := ⟨rootKey, .architect, 1⟩
+private def pendingAttempt : Attempt := ⟨rootKey, .architect, .pending⟩
+private def subject : CheckSubject := ⟨0, 2⟩
+private def revised : CloseBasis := { root.closeBasis with issueRevision := 2 }
+private def withWorld (f : TimedFleet.State) (w : World) : TimedFleet.State :=
+  { f with fleet := { f.fleet with engine := { f.fleet.engine with world := w } } }
+
+private def buffered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := RuleRunner.grantLaunchState merge 6
+  { s with native := s.native.ingest s.fleet.now (.ready 3) }
+
+private def receive (s : RuleRunner.State) : World :=
+  let w := s.fleet.fleet.engine.world
+  { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 3 (some { pendingAttempt with phase := .running })
+    architectAuthority := put w.daemon.architectAuthority rootKey (some 3) } }
+
+private def connected (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := buffered merge
+  let f := NativeTiming.acceptReady s.fleet 3 ticket (receive s)
+  { s with fleet := f, native := { s.native.captureFleet s.fleet (.connected 3) f with pendingInput := none } }
+
+private theorem attachedNone {s : RuleRunner.State} (unattached : s.modeIssue = none) (f : TimedFleet.State) :
+    s.keepsMode f := by
+  intro i bound
+  rw [unattached] at bound
+  cases bound
+
+private theorem firstTurn (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (buffered merge) .daemon (.acceptReady 3) (connected merge) := by
+  let s := buffered merge
+  let f := (connected merge).fleet
+  have native : Original.permitsDrainFleet s (.connected 3) f := by
+    refine ⟨fun i row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect noQueue
+      cases kind <;> cases noQueue
+    · rintro i ⟨kind, id⟩ didWrite
+      cases kind <;> try cases didWrite
+      by_cases exactId : id = 3
+      · subst id
+        by_cases exactIssue : i = 0
+        · subst i
+          refine ⟨?_, fun impossible => by cases impossible⟩
+          intro stamp found
+          have typed : (⟨3, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = stamp := Option.some.inj found
+          subst stamp
+          exact ⟨root, rfl, Or.inl ⟨(by intro no; cases no), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+        · have other := (Bool.and_eq_true_iff.mp didWrite).2
+          change decide (0 = i ∧ (NativeDuties.world f).daemon.attempts 3 =
+            some { pendingAttempt with phase := .running }) = true at other
+          exact (exactIssue (of_decide_eq_true other).1.symm).elim
+      · simp [NativeDrain.captureCommit, Ne.symm exactId] at didWrite
+  exact .acceptReady s 3 ticket (receive s) rfl ⟨rfl, rfl, rfl⟩ rfl
+    ⟨Or.inl ⟨root, rfl, rfl, Or.inl rfl⟩, Or.inr (RuleRunner.Rules.permitsEpochZero _ _ _ rfl)⟩ (by decide)
+    (.receiveRunning _ 3 pendingAttempt root rfl rfl rfl rfl rfl) (attachedNone rfl f) native
+
+private abbrev basisEvent : TimedFleet.Event := .base (.engine (.engine (.basisRecorded 0)))
+private abbrev endEvent : TimedFleet.Event := .base (.engine (.engine (.attemptEnded 3)))
+
+private def correctedBasis (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := connected merge
+  let w := s.fleet.fleet.engine.world
+  let recorded := { w with dispatch := { w.dispatch with
+    issues := put w.dispatch.issues 0 (some { root with closeBasis := revised }) } }
+  let f := withWorld s.fleet recorded
+  { s with fleet := f, native := s.native.captureFleet s.fleet basisEvent f }
+
+private theorem basisStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (connected merge) .dispatch (.fleet basisEvent) (correctedBasis merge) := by
+  let s := connected merge
+  let f := (correctedBasis merge).fleet
+  have move : TimedFleet.Step s.fleet .dispatch basisEvent f :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.recordBasis _ 0 root revised rfl rfl) rfl)
+      trivial trivial) trivial trivial
+  have native : Original.permitsNativeFleet s basisEvent f := by
+    refine ⟨trivial, ?_⟩
+    intro before after old new
+    have same := Option.some.inj (old.symm.trans (show (world s).dispatch.issues 0 = some root from rfl))
+    have updated := Option.some.inj (new.symm.trans (show (NativeDuties.world f).dispatch.issues 0 =
+      some { root with closeBasis := revised } from rfl))
+    subst before
+    subst after
+    exact ⟨rfl, rfl⟩
+  have gate : Original.permitsDrainFleet s basisEvent f := by
+    refine ⟨?_, ?_, ?_⟩
+    · intro i row found
+      by_cases same : i = 0
+      · subst i
+        have eq := Option.some.inj found
+        subst row
+        exact ⟨{ root with closeBasis := revised }, rfl, rfl, rfl⟩
+      · change put (fun _ => none) 0 (some root) i = some row at found
+        simp [put, same] at found
+    · rintro i ⟨kind, id⟩ row impossible
+      cases kind <;> cases impossible
+    · rintro i ⟨kind, id⟩ impossible
+      cases kind <;> cases impossible
+  exact .fleet s (.native move) (RuleRunner.State.keepsModeAtOfKeepsMode (attachedNone rfl f))
+    rfl trivial (Or.inl rfl) native gate
+
+private def withDebt (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := correctedBasis merge
+  let f := NativeDuties.recordCheck s.fleet rootKey { root with closeBasis := revised } subject (some .holds) 4
+  { s with fleet := f, native := { s.native with
+      duties := s.native.duties.markSource (.check subject) rootKey 4
+      choice := s.native.captureChoice s.fleet f } }
+
+private theorem debtStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (correctedBasis merge) .dispatch (.duties (.check rootKey subject (some .holds) 4))
+      (withDebt merge) :=
+  .duties _ trivial (.check _ _ _ rootKey subject (some .holds) 4 { root with closeBasis := revised }
+    rfl rfl rfl (by intro h; cases h) ⟨rfl, rfl⟩) (attachedNone rfl _)
+
+private def departed (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := withDebt merge
+  let w := s.fleet.fleet.engine.world
+  let after := { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 3 (some { pendingAttempt with phase := .ended }) } }
+  let f := withWorld s.fleet after
+  { s with fleet := f, native := s.native.captureFleet s.fleet endEvent f }
+
+private theorem departStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (withDebt merge) .daemon (.fleet endEvent) (departed merge) := by
+  let s := withDebt merge
+  let f := (departed merge).fleet
+  have move : TimedFleet.Step s.fleet .daemon endEvent f :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.endAttempt _ 3 { pendingAttempt with phase := .running }
+      rfl (by decide)) rfl) trivial trivial) trivial ⟨_, rfl, rfl⟩
+  have gate : Original.permitsDrainFleet s endEvent f := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ row impossible
+      cases kind <;> cases impossible
+    · rintro i ⟨kind, id⟩ impossible
+      cases kind <;> cases impossible
+  exact .fleet s (.native move) (RuleRunner.State.keepsModeAtOfKeepsMode (attachedNone rfl f))
+    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ gate
+
+/-- The ordinary check duty is created for the live architect of a root. The
+actual daemon end leaves that exact open duty and its original clock in place,
+without a delivery receipt. This is the prefix for the all-fail control. -/
+theorem bootToUndeliveredDutyDeparture (merge : OpaqueMerge.State) :
+    ∃ live gone : RuleRunner.State, ∃ key : EscalationKey,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) live ∧
+      (world live).currentArchitect key 3 ∧ DutyOpen live key (.work 4) ∧
+      RuleRunner.Step Original live .daemon (.fleet endEvent) gone ∧
+      (world gone).daemon.attempts 3 = some ⟨key, .architect, .ended⟩ ∧
+      DutyOpen gone key (.work 4) ∧ DutyClock gone (.work 4) = DutyClock live (.work 4) ∧
+      gone.native.duties.reads (.work 4, 3) = none := by
+  let s := RuleRunner.grantLaunchState merge 6
+  have launched : RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) s :=
+    .next (.next (.next (.next (.next (.next .initial (RuleRunner.grantLaunchStep merge 0 (by decide)))
+      (RuleRunner.grantLaunchStep merge 1 (by decide))) (RuleRunner.grantLaunchStep merge 2 (by decide)))
+      (RuleRunner.grantLaunchStep merge 3 (by decide))) (RuleRunner.grantLaunchStep merge 4 (by decide)))
+      (RuleRunner.grantLaunchStep merge 5 (by decide))
+  have ready : RuleRunner.Step Original s .daemon (.ingress (.ready 3)) (buffered merge) := .ingress s _ rfl
+  exact ⟨withDebt merge, departed merge, rootKey,
+    .next (.next (.next (.next launched ready) (firstTurn merge)) (basisStep merge)) (debtStep merge),
+    ⟨rfl, rfl⟩, ⟨_, rfl, rfl, rfl⟩, departStep merge, rfl, ⟨_, rfl, rfl, rfl⟩, rfl, rfl⟩
+
+#print axioms bootToUndeliveredDutyDeparture
+
+end Engine.V7.Contracts.Proofs.R9
