@@ -49,11 +49,8 @@ func projectReleaseRefusalFixture() PauseFailure {
 			Claims: []claim.Token{"legion-legion-legion-208-implementer"}}}})
 }
 
-// The same daemon serves the full release from this entry on and omits it below the entry, and
-// its log names `projectRelease` exactly when it omits it. Compare against the resolved number,
-// which can be anywhere among the build's entries. Every other line is another band's, read from
-// the table (narrowingsExpected), so a band a later entry adds is counted here and fails nothing.
 func TestProjectReleaseStateContractBoundary(t *testing.T) {
+	t.Parallel()
 	state := carriedState(t)
 	at := entryNumber(projectReleaseContract)
 	wantRelease, err := json.Marshal(state.ProjectRelease)
@@ -94,6 +91,7 @@ func TestProjectReleaseStateContractBoundary(t *testing.T) {
 }
 
 func TestProjectReleaseRefusalContractBoundary(t *testing.T) {
+	t.Parallel()
 	refused := projectReleaseRefusalFixture()
 	at := entryNumber(projectReleaseContract)
 	older, _ := shapeAnswer(AnswerRefusal, refused, at-1, at-1)
@@ -206,8 +204,8 @@ func goldenProjectRelease() ProjectReleaseResponse {
 	}
 }
 
-// The project release's own route answers the release as the state carries it.
 func TestProjectReleaseResponseGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "project-release.json", goldenProjectRelease())
 }
 
@@ -217,15 +215,10 @@ type projectReleaseWords struct {
 	Ended    []ReleasedClaimEnd          `json:"ended"`
 }
 
-// The project release's three finite fields are strict enums in
-// `packages/contracts/src/legion-api.ts` (`LEGION_RELEASE_OUTCOMES`,
-// `LEGION_PROJECT_RELEASE_ENDERS` and `LEGION_RELEASED_CLAIM_ENDS`), and a word the daemon writes
-// that its enum does not name refuses the whole state body at every plugin that reads it. So the
-// Go roster of each is written where the contracts suite reads it, as the failure causes are
-// (TestFailureCausesGolden), and `legion-api.test.ts` holds each enum equal to its list, word for
-// word and in order. The words are written out here beside it, so a constant renamed on the Go
-// side fails here by its own name rather than rewriting the fixture.
+// Plugins reject a release enum value that their contracts schema does not name.
+// Keep the Go rosters beside the fixture read by the contracts suite.
 func TestProjectReleaseWordsGolden(t *testing.T) {
+	t.Parallel()
 	words := projectReleaseWords{
 		Outcomes: ReleaseOutcomes,
 		EndedBy:  []store.ProjectReleaseEnder{store.ProjectReleaseEndedByBoot},
@@ -243,13 +236,8 @@ func TestProjectReleaseWordsGolden(t *testing.T) {
 	golden(t, "project-release-words.json", words)
 }
 
-// The release asks, and stops the claims of, every role its pods run, a role the deployment
-// defines among them (claim.IsRole), and its entry follows deploymentRolesContract's, whose
-// readers read a claim's role by the role grammar. So neither role field of the release is an
-// enumerated field: EnumeratedFields holds no row of either, the record of the state at the
-// entry's number holds no domain of either, and a caller at that number is served a release whose
-// asked role and stopped claim are of a role the issue's plan defines, as the daemon wrote them.
 func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
+	t.Parallel()
 	at := entryNumber(projectReleaseContract)
 	if roles := entryNumber(deploymentRolesContract); at <= roles {
 		t.Fatalf("the project release's entry is numbered %d, at or below deployment-roles' %d, where a reader "+

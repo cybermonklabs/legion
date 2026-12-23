@@ -49,6 +49,7 @@ func (h releaseDuringRetryLog) Handle(ctx context.Context, entry slog.Record) er
 }
 
 func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
+	t.Parallel()
 	at := entryNumber(projectReleaseContract)
 	for _, tc := range []struct {
 		name     string
@@ -125,6 +126,7 @@ func wantReleaseRefusal(t *testing.T, recorder *httptest.ResponseRecorder, reque
 }
 
 func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
+	t.Parallel()
 	refusals := map[string]func(t *testing.T){
 		"spawn": func(t *testing.T) {
 			h, released := projectReleaseHarness(t)
@@ -457,6 +459,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 }
 
 func TestProjectReleaseLeavesTheSuspendOfAClaimToTheOperator(t *testing.T) {
+	t.Parallel()
 	t.Run("suspend", func(t *testing.T) {
 		h, released := projectReleaseHarness(t)
 		token := readyImplementer(t, h)
@@ -482,6 +485,7 @@ func TestProjectReleaseLeavesTheSuspendOfAClaimToTheOperator(t *testing.T) {
 }
 
 func TestAStartTheReleaseRefusesAtTheRuntimeAfterTheRouteAnsweredLogsNoError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		refusal error
