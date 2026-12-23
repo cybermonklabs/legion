@@ -646,9 +646,21 @@ func (a BlockAttributeSchema) InMarkdown() bool {
 // typedAttributeValues is a typed block's declared attributes, their written values and the kind
 // its type declares each under, in declaration order, leaving out one the block does not hold and
 // one the markdown never carries (InMarkdown). A `minutes` value carries its count as digits too
-// (minutesDigits), which the JSON gives as a number.
+// (minutesDigits), which the JSON gives as a number. The slice holds exactly the values written:
+// a rendering keeps it on the block's offset (BlockOffset.Attributes) for as long as a room holds
+// that rendering, and a block writes few of the attributes its type declares, so a first pass
+// counts them (writesTypedAttribute) without encoding or cloning anything.
 func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeValue, error) {
-	values := make([]model.BlockAttributeValue, 0, len(typ.Attributes))
+	written := 0
+	for _, attribute := range typ.Attributes {
+		if writesTypedAttribute(n, typ, attribute) {
+			written++
+		}
+	}
+	if written == 0 {
+		return nil, nil
+	}
+	values := make([]model.BlockAttributeValue, 0, written)
 	for _, attribute := range typ.Attributes {
 		name, definition := attribute.Name, attribute.BlockAttributeSchema
 		if !definition.InMarkdown() {
@@ -671,10 +683,21 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeV
 		}
 		values = append(values, listed)
 	}
-	if len(values) == 0 {
-		return nil, nil
-	}
 	return values, nil
+}
+
+// writesTypedAttribute reports whether n's directive writes attribute, as typedAttributeValues
+// decides it: the markdown carries the attribute and n holds a value of it that does not read as
+// absent, or n holds none and the type writes a default. A default is never nil, so it never
+// reads as absent; this reads no default's value, which writtenDefault clones.
+func writesTypedAttribute(n *Node, typ BlockTypeSchema, attribute BlockAttribute) bool {
+	if !attribute.InMarkdown() {
+		return false
+	}
+	if value, present := n.Attrs.Block[attribute.Name]; present {
+		return !nullReadsAbsent(typ, attribute, value)
+	}
+	return hasWrittenDefault(typ, attribute)
 }
 
 // renderTypedAttributes writes a typed block's directive attributes in the order its type
