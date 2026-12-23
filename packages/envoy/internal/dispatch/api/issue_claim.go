@@ -603,6 +603,7 @@ func (s *server) claimWrite(
 	actor model.Actor,
 	decide func(before model.Issue) (claimChange, error),
 ) (claimApplied, error) {
+	_, _ = s.deps.Store.Pool.Exec(ctx, "update issues set updated_at = now() where key = $1", key)
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return claimApplied{}, err
