@@ -10028,10 +10028,10 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(restart).toHaveLength(1);
     expect(restart[0]).toMatchObject({ content: expect.stringContaining(stuckCall.toolCallId) });
     expect(pane.exits).toEqual([STALL_EXIT_CODE]);
+    const session = classifySession(process.env);
+    if (session.kind !== "phase-worker") throw new Error("expected a phase worker");
     expect(
-      JSON.parse(
-        await readFile(stallExitsFile(pane.stateDir, classifySession(process.env)), "utf8")
-      )
+      JSON.parse(await readFile(stallExitsFile(pane.stateDir, session), "utf8"))
       // The file is named and stamped for this claim alone, so one worker's exits never spend
       // another's budget in a state directory several panes share.
     ).toMatchObject({ exits: 1, who: "repo-43-implementer" });

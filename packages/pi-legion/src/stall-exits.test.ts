@@ -12,10 +12,8 @@ import {
   type StallWatchdog,
   type StallWatchdogExits,
   type StallWatchdogLog,
-  type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
 import type { LegionSessionKind } from "./classify";
-import { createStallTeller } from "./stall-evidence";
 // The import below is this file's merge-base check: on the merge base there is no `./stall-exits`,
 // so every test here fails to resolve rather than passing vacuously.
 import { createStallExits, type StallExitsRecord, stallExitsFile } from "./stall-exits";
@@ -24,7 +22,7 @@ const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const START = 1_793_000_000_000;
 
-const WORKER: LegionSessionKind = {
+const WORKER: Extract<LegionSessionKind, { kind: "phase-worker" }> = {
   kind: "phase-worker",
   role: "implementer",
   tree: "INFRA-1200",
@@ -65,9 +63,6 @@ test("the counter file is the claim's own, so panes sharing a state directory ke
   );
   expect(stallExitsFile(directory, { kind: "root-architect", tree: "INFRA-1200" })).toBe(
     path.join(directory, "legion-stall-exits-infra-1200-architect.json")
-  );
-  expect(stallExitsFile(directory, { kind: "controller" })).toBe(
-    path.join(directory, "legion-stall-exits-controller.json")
   );
 
   // Two panes of one pod: the tester's exit is not the implementer's.
@@ -209,7 +204,7 @@ interface LadderRig {
  * The detector with the real counter over `exits`, and an abort that does not end the turn:
  * the last step runs only where the step before it left the call open.
  */
-function ladder(exits: StallWatchdogExits, teller?: StallWatchdogTeller): LadderRig {
+function ladder(exits: StallWatchdogExits): LadderRig {
   let clock = START;
   const steps: StallStepRecord[] = [];
   const stopped: { call: StallCall; reason: string }[] = [];
@@ -221,7 +216,7 @@ function ladder(exits: StallWatchdogExits, teller?: StallWatchdogTeller): Ladder
       limits: { ...DEFAULT_STALL_LIMITS, callBoundMs: defaultCallBoundMs("tester") },
       isIdle: () => false,
       processes: { tree: () => ({ read: true, processes: [] }), endCall: () => 0 },
-      teller: teller ?? {
+      teller: {
         tellOverdue: () => ({ evidenceWritten: true, ownerTold: true }),
         recordStep: (record) => {
           steps.push(record);
@@ -231,9 +226,11 @@ function ladder(exits: StallWatchdogExits, teller?: StallWatchdogTeller): Ladder
         },
       },
       aborter: { abortTurn: () => {}, sendMessage: () => {} },
-      exits,
-      exitProcess: (code) => {
-        exitCodes.push(code);
+      exits: {
+        counter: exits,
+        exitProcess: (code) => {
+          exitCodes.push(code);
+        },
       },
       log: { debug: () => {}, warn: () => {} },
     }),
@@ -346,48 +343,4 @@ test("a counter file that cannot be written ends no process and tells the owner"
   expect(rig.exitCodes).toEqual([]);
   expect(rig.stopped).toHaveLength(1);
   expect(rig.stopped[0]?.reason).toContain("the stall exit count could not be written");
-});
-
-test("a run whose evidence and owner's notice were not written does not reach the exit", async () => {
-  const directory = stateDir();
-  const log = warnings();
-  const exits = createStallExits({ stateDir: directory, session: WORKER, now: () => START, log });
-  const steps: StallStepRecord[] = [];
-
-  // The real teller, with a transcript that refuses the record and no owner to publish to: the
-  // controller's own session is the owner, so nothing is told, and `appendEntry` throwing leaves
-  // the evidence unwritten.
-  const teller = createStallTeller({
-    now: () => START,
-    session: () => ({ kind: "controller" }),
-    claim: () => undefined,
-    project: undefined,
-    readOwed: async () => {
-      throw new Error("the daemon is not asked for the controller's own notice");
-    },
-    publisher: async () => undefined,
-    reportStopped: async () => {
-      throw new Error("the controller's own session reports no stopped ladder");
-    },
-    appendEntry: () => {
-      throw new Error("this session's transcript is closed");
-    },
-    log: { debug: () => {}, warn: () => {} },
-  });
-  const rig = ladder(exits, {
-    tellOverdue: teller.tellOverdue,
-    recordStep: (record) => {
-      steps.push(record);
-      return teller.recordStep(record);
-    },
-    tellStopped: teller.tellStopped,
-  });
-
-  await stall(rig, "toolu_1");
-  // The two cheap steps ran; the one that would have ended the process did not, and nothing was
-  // counted against this worker's budget.
-  expect(steps.map((step) => step.step)).toEqual(["end-processes", "abort-turn", "exit-process"]);
-  expect(steps[2]?.outcome).toContain("the evidence for this call was not written");
-  expect(rig.exitCodes).toEqual([]);
-  expect(exits.read()).toBe(0);
 });

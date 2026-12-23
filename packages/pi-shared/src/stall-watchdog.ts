@@ -149,8 +149,6 @@ export const STALL_PAUSED_DEADLINE_TOOLS: readonly string[] = ["eval"];
  * not end the call within `stepMs`. */
 export type StallStep = "end-processes" | "abort-turn" | "exit-process";
 
-export const STALL_LADDER: readonly StallStep[] = ["end-processes", "abort-turn", "exit-process"];
-
 /** How many times one worker ends its own process before it ends nothing further and tells its
  * owner: one below the daemon's `launch_failure_limit`, whose default is 3
  * (the `launch_failure_limit` row of `topLevelKeys` in `packages/daemon/internal/config/keytable.go`), at which the daemon fails the claim. */
@@ -175,7 +173,7 @@ export interface StallCall {
   /** The deadline this call promised, already clamped as the host clamps it; undefined when it
    * promised none and the role's bound is what judges it. */
   readonly deadlineMs: number | undefined;
-  /** How many of `STALL_LADDER`'s steps have run for this call. */
+  /** How many recovery steps have run for this call. */
   readonly step: number;
   /** When the last of them ran; the next waits `stepMs` from it. */
   readonly steppedAt: number | undefined;
@@ -300,6 +298,11 @@ export interface StallWatchdogExits {
   readonly write: (count: number) => Promise<boolean> | boolean;
 }
 
+interface StallWatchdogExit {
+  readonly counter: StallWatchdogExits;
+  readonly exitProcess: (code: number) => void;
+}
+
 export interface StallWatchdogLog {
   readonly debug: (message: string, context?: Record<string, unknown>) => void;
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
@@ -315,10 +318,8 @@ export interface StallWatchdogDeps {
   readonly processes: StallWatchdogProcesses;
   readonly teller: StallWatchdogTeller;
   readonly aborter: StallWatchdogAborter;
-  /** No counter means the ladder ends after abort without exiting the process. */
-  readonly exits: StallWatchdogExits | undefined;
-  /** Ends this process (`process.exit` behind `packages/pi-legion`'s test seam). */
-  readonly exitProcess: (code: number) => void;
+  /** Omit the exit step to stop recovery after abort. */
+  readonly exits: StallWatchdogExit | undefined;
   readonly log: StallWatchdogLog;
 }
 
@@ -650,7 +651,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
   async function exitProcess(
     call: StallCall,
     overdue: StallOverdue,
-    exits: StallWatchdogExits
+    exit: StallWatchdogExit
   ): Promise<void> {
     /** The tail every branch that ends nothing shares: the step is recorded with why it ended
      * nothing, and the owner is told the ladder stopped short. */
@@ -664,7 +665,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
         reason: "the evidence for this call was not written, so the process was not ended",
       });
     }
-    const made = await exits.read();
+    const made = await exit.counter.read();
     if (made === undefined) {
       return stopShort({
         kind: "exit-count-unreadable",
@@ -680,7 +681,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
           `of ${STALL_EXIT_CAP}; the process was not ended`,
       });
     }
-    if (!(await exits.write(made + 1))) {
+    if (!(await exit.counter.write(made + 1))) {
       return stopShort({
         kind: "exit-count-unwritable",
         reason: "the stall exit count could not be written, so the process was not ended",
@@ -692,17 +693,20 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       overdue.openMs,
       `ending this process, stall exit ${made + 1} of ${STALL_EXIT_CAP}`
     );
-    deps.exitProcess(STALL_EXIT_CODE);
+    exit.exitProcess(STALL_EXIT_CODE);
   }
+
+  const ladder = [endProcesses, abortTurn];
+  const { exits } = deps;
+  if (exits !== undefined) ladder.push((call, overdue) => exitProcess(call, overdue, exits));
 
   /** One overdue call, one step. The record is read again from the map at every await boundary:
    * an event may have closed the call while a step ran, and a closed call is left alone. */
   async function advance(toolCallId: string, now: number): Promise<void> {
     const open = calls.get(toolCallId);
     if (open === undefined) return;
-    const step = STALL_LADDER[open.step];
-    const { exits } = deps;
-    if (step === undefined || (step === "exit-process" && exits === undefined)) return;
+    const step = ladder[open.step];
+    if (step === undefined) return;
     const overdue = callOverdue(open, now, deps.limits);
     if (overdue === undefined) return;
 
@@ -715,9 +719,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       return;
     }
 
-    if (step === "end-processes") await endProcesses(call, overdue);
-    else if (step === "abort-turn") await abortTurn(call, overdue);
-    else if (exits !== undefined) await exitProcess(call, overdue, exits);
+    await step(call, overdue);
 
     const after = calls.get(toolCallId);
     if (after === undefined) return;

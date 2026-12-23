@@ -640,8 +640,10 @@ export default function legionExtension(pi: PiApi): void {
       exits:
         session.kind === "controller"
           ? undefined
-          : createStallExits({ stateDir, session, now: Date.now, log: logger }),
-      exitProcess: (code) => exitProcess(code),
+          : {
+              counter: createStallExits({ stateDir, session, now: Date.now, log: logger }),
+              exitProcess: (code) => exitProcess(code),
+            },
       log: logger,
     });
   };

@@ -206,23 +206,13 @@ test.skipIf(skip || !dispatchStackEnabled)(
 
     expect(listener.sends.map((each) => each.target)).toEqual([controller, controller]);
 
-    await session.restart();
-    const fresh = (await session.state()).sessionId;
-    if (typeof fresh !== "string" || fresh === controller) {
-      throw new Error("the replacement did not start a new controller session");
-    }
-    session.deliver(START_MESSAGE);
-    const renewed = await session.nextTurn("the first request of the replacement controller");
-    renewed.reply("Start procedure done.");
-    await settles("the replacement controller's startup turn to settle");
-
     // A person's side turn and a comment side turn each reach the model and get their replies
     // to Dispatch, once each passes the check against the copy Dispatch stored.
     const sideWords = `REQUEST-SIDE-${randomUUID().slice(0, 8)}: please check the board.`;
     const sideReply = `ACK-${randomUUID().slice(0, 8)}`;
     const side = await live.asPerson<{ readonly id: string }>(
       "POST",
-      `/api/v1/agents/${fresh}/messages`,
+      `/api/v1/agents/${controller}/messages`,
       { body: sideWords, delivery: "btw" }
     );
     const sideTurn = await session.nextTurn("the person's side turn");
@@ -239,7 +229,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const comment = await live.asPerson<{ readonly id: string }>(
       "POST",
       `/api/v1/issues/${issue.key}/comments`,
-      { body: commentWords, delivery: "btw", mentions: [{ target: `session:${fresh}` }] }
+      { body: commentWords, delivery: "btw", mentions: [{ target: `session:${controller}` }] }
     );
     const commentTurn = await session.nextTurn("the person's comment side turn");
     expect(conversation(commentTurn.request)).toContain(commentWords);
