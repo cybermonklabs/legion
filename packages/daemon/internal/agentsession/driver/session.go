@@ -235,9 +235,6 @@ func (s *session) resume() error {
 	if s.window, err = reqctx.Resume(loaded.Checkpoint, loaded.Tail); err != nil {
 		return err
 	}
-	for i := range s.window.Events {
-		s.window.Events[i].Raw = nil
-	}
 	s.fed = floor
 	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
 	// Every plan of the tail is read first, so a reply fed before its calls' plans takes the
@@ -503,7 +500,6 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	if s.liveOwn(ev) {
 		s.d.live.Committed(ev)
 	}
-	ev.Raw = nil
 	if !inWindow {
 		switch ev.Kind {
 		case event.KindCheckpoint:

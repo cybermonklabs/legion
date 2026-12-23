@@ -18,7 +18,9 @@ import (
 // builds, set by the log when it commits. Epoch is the writer's lease epoch on a fenced write, 0 on
 // a gateway input, and the Run epoch on an executor's result, kept for the record. Body is JSON
 // that already keeps the text rule (New); Raw holds exact bytes the body cannot, such as a model
-// reply's provider output or an output chunk.
+// reply's provider output or an output chunk. A writer sets Raw; a read of the log leaves it nil
+// and sets RawSize to its length, since most readers never use the bytes, which the log's Raw
+// reads.
 type Event struct {
 	Session uuid.UUID
 	Seq     int64
@@ -29,6 +31,7 @@ type Event struct {
 	Epoch   int64
 	Body    json.RawMessage
 	Raw     []byte
+	RawSize int
 }
 
 // Kind names what an event records; the log's events.kind column holds it.

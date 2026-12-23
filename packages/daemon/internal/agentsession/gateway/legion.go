@@ -310,7 +310,7 @@ func (c *conn) history(ctx context.Context, actor event.Actor, p legionacp.Histo
 	}
 	r := legionacp.HistoryResult{Events: make([]legionacp.HistoryEvent, 0, len(evs))}
 	for _, ev := range evs {
-		record := legionacp.HistoryEvent{Seq: ev.Seq, Kind: string(ev.Kind), At: ev.At, Author: string(ev.Author), Epoch: ev.Epoch, Body: ev.Body, RawSize: len(ev.Raw)}
+		record := legionacp.HistoryEvent{Seq: ev.Seq, Kind: string(ev.Kind), At: ev.At, Author: string(ev.Author), Epoch: ev.Epoch, Body: ev.Body, RawSize: ev.RawSize}
 		if ev.Actor.Kind != "" {
 			record.Actor = ev.Actor.String()
 			record.Via = ev.Actor.Via

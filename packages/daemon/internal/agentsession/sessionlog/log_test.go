@@ -855,8 +855,8 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	if len(snap.Inputs) != 1 || snap.Inputs[0].Seq != 2 || len(snap.Calls) != 1 || snap.Calls[0].Seq != 3 {
 		t.Fatalf("unfinished inputs %v and calls %v, want seq 2 and seq 3", seqsOf(snap.Inputs), seqsOf(snap.Calls))
 	}
-	if !bytes.Equal(snap.Tail[0].Raw, tailBefore[0].Raw) {
-		t.Fatal("the tail's raw output is not the bytes written")
+	if raw, err := l.Raw(ctx, sid, snap.Tail[0].Seq); err != nil || !bytes.Equal(raw, tailBefore[0].Raw) {
+		t.Fatalf("the tail's raw output read back %d bytes, %v; want the bytes written", len(raw), err)
 	}
 }
 
@@ -920,8 +920,8 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	if err != nil || len(evs) != 3 {
 		t.Fatalf("range: %d events, %v", len(evs), err)
 	}
-	if !bytes.Equal(evs[1].Raw, odd) {
-		t.Fatalf("the reply's raw output read back %q, want %q", evs[1].Raw, odd)
+	if raw, err := l.Raw(ctx, sid, evs[1].Seq); err != nil || !bytes.Equal(raw, odd) {
+		t.Fatalf("the reply's raw output read back %q, %v; want %q", raw, err, odd)
 	}
 	stored, err := event.Decode[event.Input](evs[2].Body)
 	if err != nil {
@@ -984,8 +984,8 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(first) != 5 || first[0].Seq != 1 || first[4].Seq != 5 ||
-		first[0].Actor != testOwner || !bytes.Equal(first[4].Raw, reply.Raw) {
-		t.Fatalf("first Range returned %+v; want four inputs and the reply with its raw bytes", first)
+		first[0].Actor != testOwner || first[4].Raw != nil || first[4].RawSize != len(reply.Raw) {
+		t.Fatalf("first Range returned %+v; want four inputs and the reply with the size of its raw bytes", first)
 	}
 	if _, err := delayed.Range(ctx, sid, 1, 5); err != nil {
 		t.Fatal(err)
@@ -1243,5 +1243,41 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	})
 	if err != nil || unfinished {
 		t.Fatalf("an ended child with a wake input is unfinished %v, %v; want false", unfinished, err)
+	}
+}
+
+// A reply's raw provider output stays in the log when a reader takes a range or a snapshot: Range
+// and Load answer its size alone and read none of its bytes, and Raw reads the bytes for the
+// reader that uses them.
+func TestRangeAndLoadAnswerTheSizeOfRawOutputNotItsBytes(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	raw := make([]byte, 1<<20)
+	for i := range raw {
+		raw[i] = byte(i * 7)
+	}
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"})
+	reply.Raw = raw
+	seq := mustWrite(t, l, sid, epoch, reply)[0]
+
+	evs, err := l.Range(ctx, sid, seq, seq)
+	if err != nil || len(evs) != 1 || evs[0].Raw != nil || evs[0].RawSize != len(raw) {
+		t.Fatalf("Range: %d events, %v; want the reply with no raw bytes and their size %d", len(evs), err, len(raw))
+	}
+	snap, err := l.Load(ctx, sid)
+	if err != nil || len(snap.Tail) != 1 || snap.Tail[0].Raw != nil || snap.Tail[0].RawSize != len(raw) {
+		t.Fatalf("Load: tail %+v, %v; want the reply with no raw bytes and their size %d", snap.Tail, err, len(raw))
+	}
+	if snap.BytesRead >= int64(len(raw)) {
+		t.Fatalf("Load read %d bytes; want fewer than the reply's %d raw bytes, which it does not read", snap.BytesRead, len(raw))
+	}
+	if got, err := l.Raw(ctx, sid, seq); err != nil || !bytes.Equal(got, raw) {
+		t.Fatalf("Raw: %d bytes, %v; want the %d bytes written", len(got), err, len(raw))
+	}
+	if got, err := l.Raw(ctx, sid, seq+1); err == nil {
+		t.Fatalf("Raw of a seq the log does not hold: %d bytes; want an error", len(got))
 	}
 }

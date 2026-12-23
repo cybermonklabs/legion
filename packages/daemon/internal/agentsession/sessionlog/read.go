@@ -200,6 +200,21 @@ func (l *PG) Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to 
 	return out, nil
 }
 
+// Raw reads the raw bytes of session sid's event seq, nil for an event that has none.
+func (l *PG) Raw(ctx context.Context, sid uuid.UUID, seq int64) ([]byte, error) {
+	var raw []byte
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select raw from events where session_id = $1 and seq = $2`, sid, seq)).Scan(&raw)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errors.New("the log holds no such event")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sessionlog: raw of %s seq %d: %w", sid, seq, err)
+	}
+	return raw, nil
+}
+
 // readHead reads session sid's row.
 func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	var (
@@ -249,8 +264,9 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	return h, nil
 }
 
-// eventColumns is the select list in scanEvents's scan order.
-const eventColumns = "seq, kind, at, author, epoch, body, raw, coalesce(actor, ''), coalesce(actor_via, '')"
+// eventColumns is the select list in scanEvents's scan order. It reads the size of raw, not raw:
+// no reader of a range or a snapshot uses the bytes, and a reply's can be large (Raw reads them).
+const eventColumns = "seq, kind, at, author, epoch, body, coalesce(octet_length(raw), 0), coalesce(actor, ''), coalesce(actor_via, '')"
 
 type storeRead struct {
 	bytes, rows, minSeq int64
@@ -267,7 +283,7 @@ func queryEvents(ctx context.Context, tx pg.Tx, where string, sid uuid.UUID, arg
 	return scanEvents(sid, rows)
 }
 
-// scanEvents reads session sid's events and counts the bytes of their bodies and raw data.
+// scanEvents reads session sid's events and counts the bytes of their bodies.
 func scanEvents(sid uuid.UUID, rows interface {
 	Next() bool
 	Scan(dest ...any) error
@@ -281,10 +297,10 @@ func scanEvents(sid uuid.UUID, rows interface {
 		ev := event.Event{Session: sid}
 		var kind, author, actor, via string
 		var body []byte
-		if err := rows.Scan(&ev.Seq, &kind, &ev.At, &author, &ev.Epoch, &body, &ev.Raw, &actor, &via); err != nil {
+		if err := rows.Scan(&ev.Seq, &kind, &ev.At, &author, &ev.Epoch, &body, &ev.RawSize, &actor, &via); err != nil {
 			return nil, storeRead{}, err
 		}
-		read.bytes += int64(len(body) + len(ev.Raw))
+		read.bytes += int64(len(body))
 		if read.rows == 0 || ev.Seq < read.minSeq {
 			read.minSeq = ev.Seq
 		}

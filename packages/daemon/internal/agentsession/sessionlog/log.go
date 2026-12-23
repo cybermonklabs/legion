@@ -53,10 +53,14 @@ type Log interface {
 	// Permit checks an actor's action against the session's owner and ancestry without reading its events.
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
 	// Load reads the head row, the newest checkpoint, the events after the seq it covers, and the
-	// unfinished inputs and calls at or before that seq. It never reads all events.
+	// unfinished inputs and calls at or before that seq. It never reads all events. Like Range, it
+	// answers each event's raw bytes by their size alone (event.Event.RawSize).
 	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
-	// Range reads the events with from <= seq <= to, in order.
+	// Range reads the events with from <= seq <= to, in order, each with the size of its raw bytes
+	// and not the bytes.
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
+	// Raw reads the raw bytes of event seq, such as a model reply's provider output; nil for none.
+	Raw(ctx context.Context, sid uuid.UUID, seq int64) ([]byte, error)
 	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
 	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
 	// Wake yields a Notice for each commit that adds events (Seq is the new head), and one
@@ -165,7 +169,7 @@ type Head struct {
 // for none, and Tail every event after the seq it covers (after seq 0 without one), the checkpoint
 // itself included. Inputs and Calls are the unfinished inputs and the unfinished calls' planned
 // and started events at or before that seq, which the tail does not hold. BytesRead is the size of
-// the bodies and raw bytes the load read.
+// the bodies the load read.
 type Snapshot struct {
 	Head       Head
 	Checkpoint *event.Event
