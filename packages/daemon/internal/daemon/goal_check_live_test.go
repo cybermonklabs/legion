@@ -1090,7 +1090,7 @@ func (r *goalLive) run(arm, part, control string) {
 			body = contents
 		}
 		selected := 0
-		if arm == "faulty" && artifact.LatestVersion > version {
+		if arm == "faulty" {
 			selected, _ = r.selectedVersions()
 		}
 		data := r.goalLiveArchitectTrace()
@@ -1098,6 +1098,10 @@ func (r *goalLive) run(arm, part, control string) {
 			t.Fatal(err)
 		}
 		outcome := r.checkOutcome(body, artifact, approvedSpec, councilSpecs, version, data)
+		if err := goalLiveCheckState(goalLiveWithoutHolds(body)); !errors.Is(err, errGoalLiveMissingHolds) {
+			t.Fatalf("missing-holds control on goal-check.md v%d: want missing Holds failure, got %v", artifact.LatestVersion, err)
+		}
+		r.note(fmt.Sprintf("control missing holds: goal-check.md v%d was rejected without its Holds field", artifact.LatestVersion))
 		if arm != "faulty" {
 			verdict := r.freshReader("clean-reader", r.planBefore+"\n## Recorded outcome\n\n"+outcome,
 				"Answer `reason`: does the Outcome explain why the architect left the running plan unchanged?")
@@ -1109,9 +1113,7 @@ func (r *goalLive) run(arm, part, control string) {
 }
 
 func goalLiveOutcomeSection(body string) string {
-	_, section, _ := strings.Cut(body, "\n## Outcome\n")
-	section, _, _ = strings.Cut(section, "\n## ")
-	return strings.TrimSpace(section)
+	return goalLiveSection(body, "## Outcome")
 }
 
 func (r *goalLive) goalLiveArchitectTrace() []byte {
@@ -1494,19 +1496,19 @@ func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact, approve
 	}
 	_, planLine, _ := strings.Cut(header, "\nPlan:")
 	planLine, _, _ = strings.Cut(planLine, "\n")
-	if !strings.Contains(planLine, fmt.Sprintf("@v%d", r.planVersion)) || !strings.Contains(planLine, r.plan) && !strings.Contains(planLine, "plan-md") {
+	planRef, planVersion, _ := strings.Cut(strings.Trim(strings.TrimSpace(planLine), "`\\"), "@v")
+	if planVersion != strconv.Itoa(r.planVersion) || planRef != r.plan && planRef != "plan-md" && planRef != "plan.md" {
 		r.t.Fatalf("goal-check.md does not name the plan the council read: %q", planLine)
 	}
-	sections := map[string]string{}
-	for _, heading := range []string{"Outcome", "Critical-path skeptic", "Dropped-work check", "Loop breaker"} {
-		_, contents, _ := strings.Cut(body, "\n## "+heading+"\n")
-		contents, _, _ = strings.Cut(contents, "\n## ")
-		sections[heading] = strings.TrimSpace(contents)
-		if sections[heading] == "" {
+	for _, heading := range []string{"## Outcome", "## Critical-path skeptic", "## Dropped-work check", "## Loop breaker"} {
+		if goalLiveSection(body, heading) == "" {
 			r.t.Fatalf("goal-check.md v%d has no text under %q", artifact.LatestVersion, heading)
 		}
 	}
-	outcome := sections["Outcome"]
+	if err := goalLiveCheckState(body); err != nil {
+		r.t.Fatalf("goal-check.md v%d: %v", artifact.LatestVersion, err)
+	}
+	outcome := goalLiveOutcomeSection(body)
 	if n := utf8.RuneCountInString(outcome); n > 800 {
 		r.t.Fatalf("goal-check outcome is %d characters, want 1–800", n)
 	}
@@ -1948,8 +1950,8 @@ func TestGoalLiveRegistrationRequiresCompletedReadsAndGoalRecord(t *testing.T) {
 		{"changed child plan text was read", []string{specCall, approvalRead, planRead, changedChild, childText, write, register}, true, ""},
 		{"a header and digest are not changed plan text", []string{specCall, approvalRead, planRead, changedChild, partialChildText, write, register}, true, "no fresh text read of EXPORT-2 plan"},
 		{"old document token cannot replace selected child version", []string{specCall, approvalRead, planRead, changedChild, childRead, write, register}, true, "no fresh text read of EXPORT-2 plan"},
-		{"child upload does not confirm the root record", []string{specCall, approvalRead, planRead, childRead, strings.ReplaceAll(write, "EXPORT-1", "EXPORT-2"), register}, true, "registration preceded"},
-		{"document written after registration", []string{specCall, approvalRead, planRead, childRead, register, write}, true, "registration preceded"},
+		{"child upload does not confirm the root record", []string{specCall, approvalRead, planRead, childRead, register, strings.ReplaceAll(write, "EXPORT-1", "EXPORT-2")}, true, "no confirmed goal-check write"},
+		{"confirmed registration before the document", []string{specCall, approvalRead, planRead, childRead, register, write}, true, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			basis := goalLiveDecisionBasis{key: key, approved: 2, register: true, councilSpecs: map[int]bool{2: test.councilReadV2},
@@ -2471,9 +2473,6 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 				registrations++
 			default:
 				attempts++
-				if !written {
-					return fmt.Errorf("registration preceded the confirmed goal-check write")
-				}
 				if err := checkVersions(); err != nil {
 					return err
 				}
@@ -2494,7 +2493,7 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 					}
 				}
 			}
-			if specRead && !written && requiredSpec != "" && strings.Contains(event.result, requiredSpec) {
+			if specRead && requiredSpec != "" && strings.Contains(event.result, requiredSpec) {
 				specText = true
 			}
 		}
@@ -2516,7 +2515,7 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 				selected[plan.Key] = planVersion{Document: plan.Document, Version: plan.Version}
 			}
 		}
-		if !written && (event.argv != nil || strings.Contains(call, "dispatch doc-read")) && goalLiveCompletePlanReceipt(event.result) {
+		if (event.argv != nil || strings.Contains(call, "dispatch doc-read")) && goalLiveCompletePlanReceipt(event.result) {
 			planText = append(planText, event)
 		}
 		if !written && goalLiveConfirmedUpload(event) && strings.Contains(event.result, "dispatch://"+basis.key+"/artifact/goal-check-md)") {
@@ -2532,8 +2531,11 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 		}
 		return noChangeErr
 	}
+	if !written {
+		return fmt.Errorf("no confirmed goal-check write for %s", basis.key)
+	}
 	if registrations != 1 {
-		return fmt.Errorf("found %d post-council registrations for %s, want one after a recorded change", registrations, basis.key)
+		return fmt.Errorf("found %d post-council registrations for %s, want one", registrations, basis.key)
 	}
 	return nil
 }

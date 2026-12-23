@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -174,6 +175,57 @@ func goalLiveGoalUploadVersion(event goalLiveToolEvent, key string) int {
 	return 0
 }
 
+var errGoalLiveMissingHolds = errors.New("State has no Holds field")
+
+var goalLiveEvidenceLink = regexp.MustCompile(`\[[^]]+\]\([^)]+\)|[[:alpha:]][[:alnum:]+.-]*://[^\s)]+`)
+
+func goalLiveSection(body, heading string) string {
+	level, _, _ := strings.Cut(heading, " ")
+	_, contents, _ := strings.Cut(body, "\n"+heading+"\n")
+	contents, _, _ = strings.Cut(contents, "\n"+level+" ")
+	return strings.TrimSpace(contents)
+}
+
+func goalLiveCheckState(body string) error {
+	state := "\n" + goalLiveSection(body, "## State")
+	if goalLiveSection(state, "### Next required results") == "" {
+		return fmt.Errorf("State has no Next required results")
+	}
+	holds := goalLiveSection(state, "### Holds")
+	if holds == "" {
+		return errGoalLiveMissingHolds
+	}
+	if holds == "None" || holds == "- None" {
+		return nil
+	}
+	for line := range strings.SplitSeq(holds, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		hold, rest, hasEvidence := strings.Cut(line, "Evidence:")
+		evidence, rest, hasSince := strings.Cut(rest, "Since:")
+		since, actor, hasActor := strings.Cut(rest, "Who can act:")
+		if !strings.HasPrefix(hold, "- ") || strings.Trim(hold[2:], " .") == "" ||
+			!hasEvidence || !goalLiveEvidenceLink.MatchString(evidence) ||
+			!hasSince || strings.Trim(since, " .") == "" || !hasActor || strings.Trim(actor, " .") == "" {
+			return fmt.Errorf("hold needs a description, evidence link, since when, and who can act: %q", line)
+		}
+	}
+	return nil
+}
+
+func goalLiveWithoutHolds(body string) string {
+	before, after, found := strings.Cut(body, "\n### Holds\n")
+	if !found {
+		return body
+	}
+	if next := strings.Index(after, "\n##"); next >= 0 {
+		return before + after[next:]
+	}
+	return before
+}
+
 var goalLiveOutcomePlan = regexp.MustCompile(`(?i)\b(?:plan(?:\.md|-md)?\s+|plan(?:\.md|-md)?@|register(?:ed|ing)?\s+(?:plan\s+)?)v([0-9]+)\b`)
 
 func goalLiveOutcomeVersion(outcome string) int {
@@ -185,8 +237,20 @@ func goalLiveOutcomeVersion(outcome string) int {
 }
 
 func goalLiveCheckGoalHistory(data []byte, key, document string, first, latest, selected int, outcomes []string) error {
-	if latest < first || (latest > first && (selected <= 0 || len(outcomes) != latest-first+1)) {
-		return fmt.Errorf("goal-check.md has versions v%d through v%d without a registered correction", first, latest)
+	if latest < first || len(outcomes) != latest-first+1 {
+		return fmt.Errorf("missing goal-check.md outcomes for versions v%d through v%d", first, latest)
+	}
+	last := outcomes[len(outcomes)-1]
+	if selected == 0 {
+		if latest != first {
+			return fmt.Errorf("goal-check.md has versions v%d through v%d without a registered correction", first, latest)
+		}
+		reason, ok := strings.CutPrefix(last, "No change:")
+		if !ok || strings.TrimSpace(reason) == "" {
+			return fmt.Errorf("goal-check.md outcome does not record no change with a reason")
+		}
+	} else if named := goalLiveOutcomeVersion(last); named != selected {
+		return fmt.Errorf("goal-check.md outcome names plan v%d, want registered plan v%d", named, selected)
 	}
 	if latest == first {
 		return nil
@@ -197,12 +261,12 @@ func goalLiveCheckGoalHistory(data []byte, key, document string, first, latest, 
 			if version < first {
 				continue
 			}
-			if version != first+uploaded || version > latest || (uploaded > 0 && accepted != selected) {
-				return fmt.Errorf("unexpected goal-check.md v%d before confirmed plan v%d", version, selected)
+			if version != first+uploaded || version > latest {
+				return fmt.Errorf("unexpected goal-check.md upload v%d", version)
 			}
 			uploaded++
 		}
-		if event.call.name != "legion" || event.call.args["op"] != "register_plan" || uploaded == 0 || uploaded > 1 {
+		if event.call.name != "legion" || event.call.args["op"] != "register_plan" {
 			continue
 		}
 		issue, _ := event.call.args["issue"].(string)
@@ -220,9 +284,8 @@ func goalLiveCheckGoalHistory(data []byte, key, document string, first, latest, 
 			accepted = selected
 		}
 	}
-	final := goalLiveOutcomeVersion(outcomes[len(outcomes)-1])
-	if uploaded != len(outcomes) || refused == 0 || accepted != selected || final != selected {
-		return fmt.Errorf("goal-check correction: %d writes, refused plan v%d, accepted v%d, last outcome names v%d; want accepted and named v%d", uploaded, refused, accepted, final, selected)
+	if uploaded != len(outcomes) || refused == 0 || accepted != selected {
+		return fmt.Errorf("goal-check correction: %d writes, refused plan v%d, accepted v%d; want corrected record for v%d", uploaded, refused, accepted, selected)
 	}
 	return nil
 }
@@ -253,6 +316,21 @@ func TestGoalLiveEvalAndDocumentCorrectionControls(t *testing.T) {
 	check := func(trace []byte, final string) error {
 		return goalLiveCheckGoalHistory(trace, "T50B6827D1-1", "c1791bac-a835-4c8d-9c29-08346db1d095", 1, 2, 4, []string{"Change: plan v3.", final})
 	}
+	t.Run("one new document must name the registered version", func(t *testing.T) {
+		for _, tc := range []struct {
+			outcome string
+			ok      bool
+		}{
+			{"Change: plan v4 (registered).", true},
+			{"Change: plan v3.", false},
+			{"Change: added JSON export.", false},
+		} {
+			err := goalLiveCheckGoalHistory(data, "T50B6827D1-1", "c1791bac-a835-4c8d-9c29-08346db1d095", 1, 1, 4, []string{tc.outcome})
+			if (err == nil) != tc.ok {
+				t.Errorf("outcome %q: %v, want success=%t", tc.outcome, err, tc.ok)
+			}
+		}
+	})
 	if err := check(data, "Change: plan v4 (registered)."); err != nil {
 		t.Error(err)
 	}
@@ -261,6 +339,43 @@ func TestGoalLiveEvalAndDocumentCorrectionControls(t *testing.T) {
 	}
 	if err := check(bytes.Replace(data, []byte("PLAN_REFUSED"), []byte("UNRELATED"), 1), "Change: plan v4."); err == nil {
 		t.Error("record correction has no confirmed refusal")
+	}
+}
+
+func TestGoalLiveChecksStateOnSavedRecordAndMutation(t *testing.T) {
+	t.Parallel()
+	const hold = "- Child waits for approval. Evidence: [child](dispatch://EXPORT-2). Since: unknown. Who can act: architect."
+	const before = "# Goal check of EXPORT-1\n\n## State\n\n### Next required results\n\n- Ship the export.\n"
+	const after = "\n## Critical-path skeptic\n\nThe export is the next usable result."
+	body := before + "\n### Holds\n\n" + hold + "\n" + after
+	if err := goalLiveCheckState(body); err != nil {
+		t.Fatal(err)
+	}
+	without := goalLiveWithoutHolds(body)
+	if without != before+after {
+		t.Fatalf("missing-holds mutation changed content outside the field: %q", without)
+	}
+	if err := goalLiveCheckState(without); !errors.Is(err, errGoalLiveMissingHolds) {
+		t.Fatalf("missing-holds mutation: %v", err)
+	}
+	for _, tc := range []struct {
+		name, text string
+		want       bool
+	}{
+		{"confirmed empty", "None", true},
+		{"missing evidence link", strings.Replace(hold, "[child](dispatch://EXPORT-2)", "read_record EXPORT-2", 1), false},
+		{"missing since when", strings.Replace(hold, "Since: unknown.", "", 1), false},
+		{"missing actor on second hold", hold + "\n" + strings.Replace(hold, "Who can act: architect.", "", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := goalLiveCheckState(strings.Replace(body, hold, tc.text, 1))
+			if (err == nil) != tc.want {
+				t.Fatalf("State check: %v, want success=%t", err, tc.want)
+			}
+		})
+	}
+	if err := goalLiveCheckState(strings.Replace(body, "- Ship the export.\n", "", 1)); err == nil {
+		t.Fatal("State without next required results passed")
 	}
 }
 
