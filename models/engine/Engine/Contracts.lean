@@ -1738,9 +1738,7 @@ def ActualReport {rules : Rules} (r : Runner rules) (n id : Nat) (key : Escalati
     (world (r.state (n + 1))).dispatch.recordedReports id = some a ∧ a.key = key ∧ a.obligation = owed
 
 def ActualCommit {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId) : ActionId → Prop
-  | .worker req => ∃ work attempt, (world (r.state n)).dispatch.work issue req = some work ∧
-      Seen r n (.connected work.worker) ∧ (world (r.state (n + 1))).daemon.attempts work.worker = some attempt ∧
-      attempt.key = ⟨issue, req.runEpoch⟩ ∧ attempt.phase = .running
+  | .worker req => (world (r.state n)).workerDispatchAt (world (r.state (n + 1))) issue req
   | .terminal id => ∃ req, (fleet (r.state n)).finalRequests id = some req ∧ req.key.issue = issue ∧
       Seen r n (.base (.terminal (.answer id))) ∧ (fleet (r.state n)).finalReplies id = none ∧
       (fleet (r.state (n + 1))).finalReplies id = some .committed ∧ TerminalEffect req (world (r.state (n + 1)))
