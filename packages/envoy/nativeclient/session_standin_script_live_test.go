@@ -458,8 +458,7 @@ func (h *scriptedHost) ReportGap(ctx context.Context, g nativeclient.Gap) (nativ
 // ContextIsNew answers new where the record holds the session id's minting, less than 48 hours
 // before the host's now, more than an hour and the margin after generation_seen, and no registration
 // of the context begun before this one (begun, which a test sets); known otherwise. A question
-// again within the same registration, as over the creation record the acknowledged registration
-// wrote, gets the same answer.
+// again within the same registration gets the same answer.
 func (h *scriptedHost) ContextIsNew(ctx context.Context, session, cid string, seen *time.Time) (bool, error) {
 	if h.gate != nil {
 		select {

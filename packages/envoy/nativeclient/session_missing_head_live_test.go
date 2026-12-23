@@ -37,20 +37,13 @@ func (h *scriptedHost) questionsAsked() []hostQuestion {
 	return slices.Clone(h.questions)
 }
 
-// newContextAcknowledged fails t unless the host was asked first with seen as generation_seen, and
-// answered new to each question, a question again over the creation record the acknowledged
-// registration wrote included; recorded no gap; and the registration req acknowledges one of
-// given, the bindings of the challenges the session was given, as the challenge carried it.
+// newContextAcknowledged fails t unless the host was asked once, with seen as generation_seen, and
+// answered new; recorded no gap; and the registration req acknowledges one of given, the bindings of
+// the challenges the session was given, as the challenge carried it.
 func newContextAcknowledged(t *testing.T, h *scriptedHost, req listenerwire.CatchupRegisterRequest, given []native.ContextBinding, seen time.Time) {
 	t.Helper()
-	qs := h.questionsAsked()
-	if len(qs) == 0 {
-		t.Fatal("the host was asked nothing over a missing head")
-	}
-	for _, q := range qs {
-		if q.seen == nil || !q.seen.Equal(seen) || !q.isNew {
-			t.Fatalf("the host was asked %+v, want each question with generation_seen %s answered new", qs, seen)
-		}
+	if qs := h.questionsAsked(); len(qs) != 1 || qs[0].seen == nil || !qs[0].seen.Equal(seen) || !qs[0].isNew {
+		t.Fatalf("the host was asked %+v, want one question with generation_seen %s answered new", qs, seen)
 	}
 	if gaps := h.gaps(); len(gaps) != 0 {
 		t.Fatalf("the host recorded %+v, want no gap over a new context", gaps)

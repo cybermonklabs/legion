@@ -30,7 +30,10 @@
 // A tail check or a registration that meets a missing, lost or retired head is answered with a
 // challenge. The machine reports the challenge's gap to the host first, keyed by its binding's
 // record key, asks the host whether a missing head is a new context (Host.ContextIsNew), and only
-// then registers under a new change id that acknowledges the challenge. A context_unknown marker
+// then registers under a new change id that acknowledges the challenge. A challenge over the
+// creation record that catch-up stored for the context's own acknowledged registration, after the
+// host answered new for that context in this run, takes no second question and no report: the
+// machine registers again at once, acknowledging it under a new change id. A context_unknown marker
 // is reported keyed by its loss. A withheld item is passed with outcome gap, and the host is told
 // how many a read held once that read ends (Host.WithheldCopies). A refusal marker of the
 // session's own mailbox, from a republished or a catch-up frame of ENVOY_MAILBOXES, goes to

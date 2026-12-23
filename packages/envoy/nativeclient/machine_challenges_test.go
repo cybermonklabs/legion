@@ -142,6 +142,169 @@ func TestAMissingHeadReportsOnKnownAndAsksAgainAfterAnError(t *testing.T) {
 	}
 }
 
+// ownRegistration is a new context whose first registration met a challenge over a key with no
+// value that the host answered new: it returns the rig, the registration acknowledging that
+// challenge, and the tail check that went with the first registration, still unanswered.
+func ownRegistration(t *testing.T) (*rig, listenerwire.CatchupRegisterRequest, string) {
+	t.Helper()
+	r := newRig(t, nil)
+	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	reg := one[nativeclient.SendRegistration](t, effects).Request
+	tail := one[nativeclient.SendTail](t, effects).Request.RequestID
+	effects = r.challengeRegistration(r.ctx, reg, bindingOf(t, r.ctx, native.ContextChallengeUnknown, emptyState, r.now), time.Time{})
+	return r, one[nativeclient.SendRegistration](t, r.answerQuestion(effects, true, nil)).Request, tail
+}
+
+// creationOf is the binding of an unknown challenge over the creation record alone that context
+// ctx's head holds at revision 4, the one after the key with no value that bindingOf names, read at
+// at.
+func creationOf(t *testing.T, ctx string, at time.Time) native.ContextBinding {
+	t.Helper()
+	b := bindingOf(t, ctx, native.ContextChallengeUnknown, creationState, at)
+	b.Revision = 4
+	return b
+}
+
+// go-v-missing-head, case 4, at the machine: the host answered new over a key with no value, and
+// the registration acknowledging it meets the challenge of the creation record that catch-up stored
+// for it before a refused commit, on that registration's answer or on a tail check. The machine
+// asks the host nothing more and reports nothing: it sends the registration acknowledging the new
+// binding under a new change id, again when the service answers that one with the same record read
+// later, and the context is registered once one commits. Catches: a machine that asks the host
+// again over its own creation record, which a host that began the registration at its new answers
+// known, so the host shows a gap that did not happen; and one that sends the new binding under the
+// refused registration's change id.
+func TestTheCreationRecordOfItsOwnRegistrationTakesNoQuestionAndNoReport(t *testing.T) {
+	t.Parallel()
+	for name, challenge := range map[string]func(r *rig, ack listenerwire.CatchupRegisterRequest, tail string, b native.ContextBinding) []nativeclient.Effect{
+		"on the registration's answer": func(r *rig, ack listenerwire.CatchupRegisterRequest, _ string, b native.ContextBinding) []nativeclient.Effect {
+			return r.challengeRegistration(r.ctx, ack, b, time.Time{})
+		},
+		"on a tail check": func(r *rig, _ listenerwire.CatchupRegisterRequest, tail string, b native.ContextBinding) []nativeclient.Effect {
+			return r.challengeTail(r.ctx, tail, b)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, ack, tail := ownRegistration(t)
+			r.now = r.now.Add(time.Second)
+			b := creationOf(t, r.ctx, r.now)
+			effects := challenge(r, ack, tail, b)
+			none[nativeclient.AskContextIsNew](t, effects)
+			none[nativeclient.ReportGap](t, effects)
+			again := one[nativeclient.SendRegistration](t, effects).Request
+			if again.Change == ack.Change || again.Acknowledges == nil || !reflect.DeepEqual(*again.Acknowledges, b) {
+				t.Fatalf("registration %+v after %+v, want the creation record's binding %+v acknowledged under a new change id", again, ack, b)
+			}
+			r.now = r.now.Add(time.Second)
+			later := creationOf(t, r.ctx, r.now)
+			effects = r.challengeRegistration(r.ctx, again, later, time.Time{})
+			none[nativeclient.AskContextIsNew](t, effects)
+			none[nativeclient.ReportGap](t, effects)
+			last := one[nativeclient.SendRegistration](t, effects).Request
+			if last.Change == again.Change || last.Change == ack.Change || last.Acknowledges == nil || !reflect.DeepEqual(*last.Acknowledges, later) {
+				t.Fatalf("registration %+v after %+v, want the record read later, %+v, acknowledged under a new change id", last, again, later)
+			}
+			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: last.RequestID,
+				Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(last, 9, 3, r.now), MailboxStreamID: streamA}})
+			none[nativeclient.ReportGap](t, effects)
+			one[nativeclient.WritePosition](t, effects)
+			if v := r.view(); !v.Registered || v.RegistrationSeq != 9 {
+				t.Fatalf("view %+v, want the registration committed at 9 in force", v)
+			}
+		})
+	}
+}
+
+// go-v-missing-head, case 4's controls, at the machine: where the host has not answered new for the
+// context in this run, a challenge over a creation record alone is a missing head as any other: the
+// host is asked, and known gives one report before the registration acknowledging the binding. That
+// holds in a new machine, another run, over a record another run's registration stored, and over
+// the creation record of this run's own acknowledged registration that followed a report. Catches:
+// a machine that takes every creation record as its own, and one that needs no new in this run,
+// each of which skips the question and the report over a record it cannot show it wrote.
+func TestACreationRecordWithNoNewInThisRunAsksTheHost(t *testing.T) {
+	t.Parallel()
+	// known answers the question over binding b known, and returns the registration that
+	// acknowledges b after the one report's success.
+	known := func(t *testing.T, r *rig, b native.ContextBinding, effects []nativeclient.Effect) listenerwire.CatchupRegisterRequest {
+		t.Helper()
+		one[nativeclient.AskContextIsNew](t, effects)
+		none[nativeclient.ReportGap](t, effects)
+		none[nativeclient.SendRegistration](t, effects)
+		effects = r.answerQuestion(effects, false, nil)
+		none[nativeclient.SendRegistration](t, effects)
+		g := one[nativeclient.ReportGap](t, effects)
+		if g.Gap.Kind != nativeclient.GapContextUnknown || g.Gap.RecordKey != recordKeyOf(t, b) {
+			t.Fatalf("gap %+v, want context_unknown under the binding's record key", g.Gap)
+		}
+		ack := one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)).Request
+		if ack.Acknowledges == nil || !reflect.DeepEqual(*ack.Acknowledges, b) {
+			t.Fatalf("registration %+v, want one acknowledging %+v", ack, b)
+		}
+		return ack
+	}
+	t.Run("another run's record", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, nil)
+		reg := one[nativeclient.SendRegistration](t, r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})).Request
+		b := creationOf(t, r.ctx, r.now)
+		known(t, r, b, r.challengeRegistration(r.ctx, reg, b, time.Time{}))
+	})
+	t.Run("its own record after a report", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, nil)
+		reg := one[nativeclient.SendRegistration](t, r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})).Request
+		a := bindingOf(t, r.ctx, native.ContextChallengeUnknown, emptyState, r.now)
+		ack := known(t, r, a, r.challengeRegistration(r.ctx, reg, a, time.Time{}))
+		r.now = r.now.Add(time.Second)
+		b := creationOf(t, r.ctx, r.now)
+		if again := known(t, r, b, r.challengeRegistration(r.ctx, ack, b, time.Time{})); again.Change == ack.Change {
+			t.Fatalf("registration %+v after %+v, want a new change id", again, ack)
+		}
+	})
+}
+
+// go-v-missing-head, case 4's controls, at the machine: after the host's new, a challenge of the
+// registration acknowledging a key with no value over any other record keeps the rule of a missing
+// head: a creation record that carries collect and a head that carries lost are reported without a
+// question, and a key with no value read again asks the host. Catches: a machine that takes any
+// challenge of its acknowledged registration after new as its own.
+func TestAnotherRecordAfterNewKeepsTheMissingHeadRule(t *testing.T) {
+	t.Parallel()
+	collect, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true, Collect: &listenerwire.CatchupHeadCollect{Keys: 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		state string
+		asks  bool
+	}{
+		"a creation record with collect": {digestOf(collect), false},
+		"a head that carries lost":       {lostState, false},
+		"a key with no value read again": {emptyState, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, ack, _ := ownRegistration(t)
+			r.now = r.now.Add(time.Second)
+			b := bindingOf(t, r.ctx, native.ContextChallengeUnknown, tc.state, r.now)
+			b.Revision = 5
+			effects := r.challengeRegistration(r.ctx, ack, b, time.Time{})
+			none[nativeclient.SendRegistration](t, effects)
+			if tc.asks {
+				one[nativeclient.AskContextIsNew](t, effects)
+				none[nativeclient.ReportGap](t, effects)
+				return
+			}
+			none[nativeclient.AskContextIsNew](t, effects)
+			if g := one[nativeclient.ReportGap](t, effects); g.Gap.RecordKey != recordKeyOf(t, b) {
+				t.Fatalf("gap %+v, want one under the binding's record key", g.Gap)
+			}
+		})
+	}
+}
+
 // go-v-report-before-replacement, case 3, at the machine: the report answered wait and then error
 // goes to the host again after Periods.Retry each time, and no registration goes before applied;
 // the registration that acknowledges the binding keeps its new change id on its retry after a lost

@@ -308,6 +308,12 @@ type contextState struct {
 	// position, held until the tail check it started answers.
 	challenge  *challenge
 	pairMarker *entry
+	// answeredNew says the host answered new for the context in this run, and creating that a
+	// registration acknowledging a key with no value went in this run, over which catch-up stores
+	// the creation record alone before its commit. A commit answer ends neither: a restore after a
+	// landed commit leaves a lost mark at the head, never a bare creation record.
+	answeredNew bool
+	creating    bool
 }
 
 // challenge is a challenge the context took and what it owes for it: the binding as the challenge
@@ -315,12 +321,15 @@ type contextState struct {
 // asked first, over a missing head it has not answered known for; asking is the ticket of the
 // question in flight, 0 for none, and askHold a failed question that waits for its retry; report
 // is the report with the host; acked says the host answered the report with success, or new, so
-// the registration that acknowledges the binding may go.
+// the registration that acknowledges the binding may go; own says the binding is the creation
+// record of the context's own acknowledged registration in this run, which owes neither a question
+// nor a report.
 type challenge struct {
 	binding native.ContextBinding
 	seen    time.Time
 	key     string
 	missing bool
+	own     bool
 	asking  uint64
 	askHold bool
 	report  *item

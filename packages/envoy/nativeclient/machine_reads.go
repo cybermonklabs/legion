@@ -284,8 +284,9 @@ func (m *Machine) seeServiceTime(c *contextState, at time.Time) {
 // after a lost answer, a refusal that asks again, a failed send or a reconnect, carries the same
 // one. No registration goes at the session's end or after, nor for a context a scope change stops,
 // except while its retirement recovers from a retired or unknown refusal; and none goes over a
-// challenge until the host has answered its report with success or its question with new, when
-// the registration acknowledges the challenge's binding.
+// challenge until the host has answered its report with success or its question with new, or the
+// challenge binds the creation record of the context's own acknowledged registration, when the
+// registration acknowledges the challenge's binding.
 func (m *Machine) register(c *contextState, now time.Time) {
 	if m.ending || (c.leaving() && (c.retiring == nil || !c.retiring.recovering)) {
 		return
@@ -326,6 +327,9 @@ func (m *Machine) register(c *contextState, now time.Time) {
 	if g.acknowledges != nil {
 		b := *g.acknowledges
 		req.Acknowledges = &b
+		if b.State == emptyState {
+			c.creating = true
+		}
 	}
 	m.emit(SendRegistration{Context: c.id, Request: req})
 	m.arm(c, TimerRegistration, now.Add(m.periods.CatchupAnswer))
@@ -448,17 +452,17 @@ func (m *Machine) contextGone(c *contextState, now time.Time, ref *listenerwire.
 	m.recheck(c, now)
 }
 
-// missingHeads are the states a challenge's binding names over a missing head: the SHA-256 of the
-// empty string, a key with no value, and of a creation record alone, as the contracts encode it.
-// A creation record that carries a collection's collect has no fixed bytes, so no state names it,
-// and its challenge is reported without a question.
-var missingHeads = func() [2]string {
+// emptyState and creationState are the states a challenge's binding names over a missing head: the
+// SHA-256 of the empty string, a key with no value, and of a creation record alone, as the
+// contracts encode it. A creation record that carries a collection's collect has no fixed bytes,
+// so no state names it, and its challenge is reported without a question.
+var emptyState, creationState = func() (string, string) {
 	creation, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true})
 	if err != nil {
 		panic(fmt.Sprintf("nativeclient: the contracts encode no creation record: %v", err))
 	}
 	empty, created := sha256.Sum256(nil), sha256.Sum256(creation)
-	return [2]string{hex.EncodeToString(empty[:]), hex.EncodeToString(created[:])}
+	return hex.EncodeToString(empty[:]), hex.EncodeToString(created[:])
 }()
 
 // challenged takes a challenge, of a tail check or of a registration (acknowledged: of one that
@@ -468,7 +472,11 @@ var missingHeads = func() [2]string {
 // follows. A challenge that binds the state of the one the context is in, at another time, changes
 // nothing more: the host reports that state once, and the registration that acknowledges either
 // binding replaces it. Any other challenge is the context's from now on, owing its question or its
-// report, and the registration in progress, which no challenged state takes, ends.
+// report, and the registration in progress, which no challenged state takes, ends. One over the
+// creation record alone owes neither where the host answered new for the context in this run and
+// that record can be the one its own acknowledged registration stored (creating): a commit refused
+// after that store leaves the record standing, nothing was delivered under the context, and the
+// host, which began the registration at its new, would answer known.
 func (m *Machine) challenged(c *contextState, got native.ContextChallenge, acknowledged bool) bool {
 	key, err := native.GapChallengeRecordKey(got.Challenge)
 	if err != nil {
@@ -492,11 +500,13 @@ func (m *Machine) challenged(c *contextState, got native.ContextChallenge, ackno
 		c.reg = nil
 	}
 	b := got.Challenge
+	creation := b.Reason == native.ContextChallengeUnknown && b.State == creationState
 	c.challenge = &challenge{
 		binding: b,
 		seen:    got.GenerationSeen,
 		key:     key,
-		missing: b.Reason == native.ContextChallengeUnknown && slices.Contains(missingHeads[:], b.State),
+		missing: creation || b.Reason == native.ContextChallengeUnknown && b.State == emptyState,
+		own:     creation && c.creating && c.answeredNew,
 	}
 	return true
 }
@@ -528,13 +538,14 @@ func (m *Machine) endRead(c *contextState) {
 }
 
 // recover takes the next step the context owes for its challenge, and sends the tail check a held
-// registration marker waits for. Over a missing head the host is asked first, with the challenge's
-// generation_seen as it came; over any other state, or once the host answers known, the host is
-// given one report, which waits until nothing else is with it, as every gap does: context_retired
-// from the retirement's pair or context_unknown with no position, naming the context and keyed by
-// the record key of the binding as the machine decoded it, with the reload hints of the follows
-// the host holds. A context a scope change stops recovers only for its retirement, and nothing
-// recovers at the session's end.
+// registration marker waits for. Over the creation record of the context's own acknowledged
+// registration it sends the registration that acknowledges the binding at once (challenged). Over
+// any other missing head the host is asked first, with the challenge's generation_seen as it came;
+// over any other state, or once the host answers known, the host is given one report, which waits
+// until nothing else is with it, as every gap does: context_retired from the retirement's pair or
+// context_unknown with no position, naming the context and keyed by the record key of the binding
+// as the machine decoded it, with the reload hints of the follows the host holds. A context a
+// scope change stops recovers only for its retirement, and nothing recovers at the session's end.
 func (m *Machine) recover(c *contextState, now time.Time) {
 	if m.ending {
 		return
@@ -547,6 +558,10 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 		return
 	}
 	if c.leaving() && (c.retiring == nil || !c.retiring.recovering) {
+		return
+	}
+	if ch.own {
+		m.acknowledge(c, now)
 		return
 	}
 	if ch.missing {
@@ -571,10 +586,10 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 	ch.report = c.item
 }
 
-// questionAnswered takes the host's answer to the question over a missing head: new sends the
-// registration that acknowledges the binding, with no report; known reports the challenge; an
-// error, which a question with no answer is too, leaves the context in its challenge, taking
-// neither answer, and asks again after Periods.Retry.
+// questionAnswered takes the host's answer to the question over a missing head: new, which the
+// context keeps for the run (answeredNew), sends the registration that acknowledges the binding,
+// with no report; known reports the challenge; an error, which a question with no answer is too,
+// leaves the context in its challenge, taking neither answer, and asks again after Periods.Retry.
 func (m *Machine) questionAnswered(c *contextState, now time.Time, ans ContextIsNewAnswer) {
 	ch := c.challenge
 	if ch == nil || ch.asking == 0 || ch.asking != ans.Ticket {
@@ -587,6 +602,7 @@ func (m *Machine) questionAnswered(c *contextState, now time.Time, ans ContextIs
 		ch.askHold = true
 		m.arm(c, TimerQuestion, now.Add(m.periods.Retry))
 	case ans.New:
+		c.answeredNew = true
 		m.acknowledge(c, now)
 	default:
 		ch.missing = false

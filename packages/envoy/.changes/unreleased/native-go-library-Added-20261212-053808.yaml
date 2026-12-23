@@ -58,6 +58,11 @@ body: |-
   and sends the change again, and a tail answered registered sends it again
   with no gap. The session's end ends every pending change with `ErrEnding`
   and takes a retirement's refusal as final.
+  A challenge over the creation record that catch-up stored for a context's
+  own acknowledged registration, after the host answered `new` to
+  `Host.ContextIsNew` for that context in the same run, gets no second
+  question and no gap report: the library registers again under a new change
+  id that acknowledges that challenge.
   `Session.UnfollowInEachContext` drops one topic from the follows of every
   context the session holds, the call a host makes when it handles
   `subscription.removed`; a context a scope change stops takes no change.
