@@ -16,7 +16,7 @@ import (
 )
 
 // The entries of the W-to-B list for main's tip ccd91893fa34555c182f7d76a900ce083359971d (B'), WB-54
-// to WB-66. Each cite "at B ccd91893" is a line of that commit.
+// to WB-66, and WB-70. Each cite "at B ccd91893" is a line of that commit.
 
 // wtobFxPersonLogin is the person each stack signs in and mints its personal tokens for, and
 // wtobFxBrokerSession the session the harness's broker person token proves (idRefPersonEmail and
@@ -1431,4 +1431,59 @@ func wtobWB66Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 		}
 	}
 	return nil
+}
+
+// ---- WB-70: B's handoffs carry step_session ----
+
+// wtobWB70Routes are the handoff writes, the routes of recordHandoffInput (api/handoffs.go:90 at B
+// ccd91893).
+var wtobWB70Routes = []identifierWToBRouteKey{{http.MethodPost, "/api/v1/issues/{key}/handoffs/{phase}"}, {http.MethodPost, "/api/v2/issues/{key}/handoffs"}}
+
+// wtobWB70Answer permits, on a handoff write whose body names no step_session, B's
+// handoffs.step_session where W's image lacks it (W's insert has no such column,
+// api/handoffs.go:136 at W 6cece6d2). Migration 20261217042125_handoffs_step_session.up.sql adds it
+// nullable with no default (:28 at B ccd91893), and recordHandoff inserts what handoffStepSession
+// answers, nil where the body names none (api/handoffs.go:146-149,191-194), so the member must be
+// null (wtobWB70Row).
+func wtobWB70Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	var body map[string]any
+	if !wtobOnRoutes(c, wtobWB70Routes) || json.Unmarshal(c.Request.Body, &body) != nil {
+		return nil
+	}
+	if _, named := body["step_session"]; named {
+		return nil
+	}
+	if _, b, ok := wtobFxObserved(c); ok && slices.ContainsFunc(b.Tables["handoffs"], wtobWB52Stamped([]string{"step_session"})) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-70", "table:handoffs[*]", wtobWB70Row))
+	}
+	return nil
+}
+
+func wtobWB70Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB70Row takes step_session out of each image of B's handoffs row whose paired W image lacks
+// it, where B's value is null; a value, or the member on W, is an error.
+func wtobWB70Row(left, right any) (any, any, bool, error) {
+	l, lok := left.(map[string]any)
+	r, rok := right.(map[string]any)
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	o := maps.Clone(r)
+	for _, name := range []string{"before", "after"} {
+		lImage, _ := l[name].(map[string]any)
+		rImage, _ := r[name].(map[string]any)
+		v, bHas := rImage["step_session"]
+		if lImage == nil || !bHas {
+			continue
+		}
+		if _, wHas := lImage["step_session"]; wHas {
+			return nil, nil, false, errors.New("WB-70: W's handoffs row holds step_session, a column W's schema lacks")
+		}
+		if v != nil {
+			return nil, nil, false, fmt.Errorf("WB-70: B's handoffs %s image holds step_session %s, where a handoff whose body names none stores null", name, wtobFxShownJSON(v))
+		}
+		o[name] = wtobWithout(rImage, "step_session")
+	}
+	return left, o, false, nil
 }
