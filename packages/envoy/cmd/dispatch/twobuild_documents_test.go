@@ -299,6 +299,11 @@ type documentSocket struct {
 
 func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
 	t.Helper()
+	return openDocumentSocketUntil(t, t, server, artifactID, page)
+}
+
+func openDocumentSocketUntil(t, owner *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
+	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
 	connection, response, err := gws.DefaultDialer.Dial(address, http.Header{"X-Dispatch-User": {dispatchTestLogin}})
 	if err != nil {
@@ -311,7 +316,7 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 		t.Fatalf("open the document socket %s: status %d %s: %v", address, status, body, err)
 	}
 	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan bool, 1), ended: make(chan struct{})}
-	t.Cleanup(func() {
+	owner.Cleanup(func() {
 		_ = connection.Close()
 		<-socket.ended
 	})
@@ -619,26 +624,37 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	})
 	t.Logf("settled the corpus documents in %s", time.Since(phase))
 	phase = time.Now()
-	var sockets []*documentSocket
-	for _, document := range created {
-		file, artifactID := document.file, document.artifactID
-		first := writer.process.documentText(t, artifactID)
-		reader.process.documentText(t, artifactID)
+	sockets := make([]*documentSocket, len(created))
+	scope := admittedScope(writer, reader, fleet)
+	if !t.Run("read and edit corpus", func(group *testing.T) {
+		for worker := range workers {
+			group.Run(strconv.Itoa(worker), func(row *testing.T) {
+				row.Parallel()
+				for index := worker; index < len(created); index += workers {
+					document := created[index]
+					file, artifactID := document.file, document.artifactID
+					first := writer.process.documentText(row, artifactID)
+					reader.process.documentText(row, artifactID)
 
-		paragraph := "Appended on the " + reader.name + " to " + file + "."
-		appendParagraph(t, reader.process, artifactID, paragraph)
-		if got, want := writer.process.documentText(t, artifactID), withParagraph(first, paragraph); got != want {
-			t.Errorf("%s: after the %s appended a paragraph, the %s renders\n%q\nwant its first render with the paragraph after it\n%q",
-				file, reader.name, writer.name, got, want)
-		}
+					paragraph := "Appended on the " + reader.name + " to " + file + "."
+					appendParagraph(row, reader.process, artifactID, paragraph)
+					if got, want := writer.process.documentText(row, artifactID), withParagraph(first, paragraph); got != want {
+						row.Errorf("%s: after the %s appended a paragraph, the %s renders\n%q\nwant its first render with the paragraph after it\n%q",
+							file, reader.name, writer.name, got, want)
+					}
 
-		socket := openDocumentSocket(t, reader.process, artifactID, writer.page)
-		if want := admittedScope(writer, reader, fleet); socket.scope != want {
-			t.Errorf("%s: the %s admits a socket with the %s page's parameters (%s) as %q, want %q",
-				file, reader.name, writer.name, writer.page, socket.scope, want)
+					socket := openDocumentSocketUntil(row, t, reader.process, artifactID, writer.page)
+					if socket.scope != scope {
+						row.Errorf("%s: the %s admits a socket with the %s page's parameters (%s) as %q, want %q",
+							file, reader.name, writer.name, writer.page, socket.scope, scope)
+					}
+					socket.askRoomForState(row)
+					sockets[index] = socket
+				}
+			})
 		}
-		socket.askRoomForState(t)
-		sockets = append(sockets, socket)
+	}) {
+		return
 	}
 	t.Logf("read and edited the corpus and started room sync in %s", time.Since(phase))
 	phase = time.Now()

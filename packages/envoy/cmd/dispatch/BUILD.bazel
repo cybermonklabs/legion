@@ -1036,6 +1036,14 @@ go_source_tree(
 )
 
 # keep
+_TWOBUILD_LONG_CASES = [
+    "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+    "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
+    "TestTwoBuildsPassMessagesBothWays",
+    "TestTwoBuildsReadAndEditEachOthersDocuments",
+]
+
+# keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     size = "medium",
@@ -1053,14 +1061,13 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join([
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
             "TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick",
-            "TestTwoBuildsPassMessagesBothWays",
         ]),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 10,
+    shard_count = 14,
     tag = "twobuild",
     tags = [
         "cpu:5",
@@ -1124,14 +1131,11 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join([
-            "TestTwoBuildsPassMessagesBothWays",
-            "TestTwoBuildsReadAndEditEachOthersDocuments",
-        ]),
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 10,
+    shard_count = 14,
     tag = "twobuild",
     tags = [
         "cpu:2",
