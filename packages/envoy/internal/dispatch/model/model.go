@@ -646,8 +646,8 @@ var ProjectVisibilities = []string{ProjectPublic, ProjectPrivate}
 
 // ProjectAccess is who may see one project and who changes that: its owner, its visibility, and
 // the people (lowercase emails) and groups its access list names, each list sorted and never
-// null. The access package's writes answer it (access.SetOwner), and GET and PUT
-// /api/v2/projects/{key}/access read and write it.
+// null. On read by a restricted member, People contains only their own and the owner's entries
+// where listed, and Groups is empty.
 type ProjectAccess struct {
 	Project    string   `json:"project"`
 	Owner      string   `json:"owner"`
@@ -658,12 +658,14 @@ type ProjectAccess struct {
 	// sorted, always present and [] for none. Its owner names them. The secrets broker reads a
 	// private project's channels to release the Legion Slack bot token to its credentials for those
 	// channels alone (R14).
+	// It is empty on read by a restricted member.
 	SlackChannels []string `json:"slack_channels"`
 	// SlackChannelsChangedAt is when SlackChannels last changed, always present and null until a
 	// write changes the list. A write of the list it already holds leaves it.
+	// It is null on read by a restricted member.
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
-	// NotSignedIn are the people of People nobody has signed in as yet, sorted and never null: the
-	// rule admits each of them once they sign in.
+	// NotSignedIn lists the people on the access list who have not signed in yet. It is sorted
+	// and never null, and empty on read by a restricted member.
 	NotSignedIn []string `json:"not_signed_in"`
 }
 
