@@ -513,6 +513,7 @@ func TestAFilesRowWithNoCountsIsReadAgainOnceABodyGivesThem(t *testing.T) {
 			pull["changed_files"], pull["additions"], pull["deletions"] = 3, 40, 2
 		}
 	}
+	g.files[7] = append(g.files[7], file("go.mod", ""), file("go.sum", ""))
 	g.mu.Unlock()
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
 		windowCI: &windowTestCI{present: true}, heldDurable: heldDurable{tuning: tuningFor(t)}}
