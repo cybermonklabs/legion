@@ -74,10 +74,22 @@ architect_a2_events() {
 }
 
 architect_a2_open_handle() {
-  architect_a2_records && jq -er '
-    select(any(.session_facts[]; .role == "architect" and .state == "waiting")) |
+  architect_a2_records && architect_a2_waits &&
+    jq -e 'any(.[]; .state == "open")' "$run_dir/architect-waits.json" >/dev/null &&
+    jq -er '
     [.session_requests[] | select(.role == "implementer" and .state == "open" and .current_attempt != null)] |
     select(length == 1) | .[0].runtime_handle | strings' "$run_dir/work-record.json" >"$run_dir/implementer-handle"
+}
+
+architect_a2_waits() {
+  docker exec "$rig_postgres_id" psql -X -U legion -d legion -tAc "
+    select coalesce(json_agg(w order by w.declared_at), '[]')
+    from (select w.wait_id, w.attempt_id, w.state, w.ends_on, w.declared_event_seq, w.declared_at,
+                 w.deadline, w.delivered_at
+          from declared_waits w join session_attempts a using (attempt_id)
+          where w.issue_key = '$issue' and a.role = 'architect') w" \
+    >"$run_dir/architect-waits.json.new" &&
+    mv "$run_dir/architect-waits.json.new" "$run_dir/architect-waits.json"
 }
 
 architect_a2_check_still_pending() {
@@ -92,6 +104,8 @@ architect_a2_check_still_pending() {
 architect_a2_judge() {
   jq -ner --arg repo "$repo" --slurpfile record "$run_dir/work-record.json" \
     --slurpfile events "$run_dir/engine-events.json" --slurpfile architect_events "$1" \
+    --slurpfile waits "$run_dir/architect-waits.json" \
+    --slurpfile waits_before "$run_dir/architect-waits-before-report.json" \
     -f "$root/scripts/e2e/lib/architect-a2.jq"
 }
 
@@ -158,6 +172,7 @@ EOF
   "$kit/legion" runtime resolve --config "$work/legion.yaml" --handle "$handle" >"$run_dir/runtime-resolve.txt"
   grep -Fq e1-implementer-handle-proof "$run_dir/runtime-resolve.txt" || fail "resolved prompt lost the implementer brief"
   grep -Fq "$repo" "$run_dir/runtime-resolve.txt" || fail "resolved handle lost its checkout repository"
+  cp "$run_dir/architect-waits.json" "$run_dir/architect-waits-before-report.json"
   daemon_state >"$run_dir/state-with-implementer.json"
   : >"$work/architect-a2-implementer-release"
   until_true 1800 "the protected merge and the second refused close" architect_a2_check_still_pending
@@ -166,6 +181,7 @@ EOF
   runner capture --label end >/dev/null
   architect_a2_records
   architect_a2_events
+  architect_a2_waits
   architect_a2_receipts
   jq '[.[] | select(.type != "work.task_terminal")]' "$run_dir/snapshots/end/events.json" >"$run_dir/without-task-terminal.json"
   if architect_a2_judge "$run_dir/without-task-terminal.json" >"$run_dir/judge-control.txt" 2>&1; then

@@ -18,7 +18,6 @@ $record[0] as $work
 | (for_request($reports; $implementer[0])) as $implementation
 | (for_request($reports; $merger[0])) as $merge_report
 | ($work.finalized | map(select(.repo == $repo and .base_ref == "main" and .outcome == "merged" and .protected_base and .in_delivery_set))) as $delivery
-| ([$work.session_facts[] | select(.role == "architect" and .state == "waiting")]) as $waits
 | ($architect_events[0] | map(select(.type == "work.task_terminal"))) as $terminal
 | require($work.mode == "a2" and ($implementer | length) == 1 and ($merger | length) == 1 and ($retro | length) == 1;
     "expected one A2 implementer, retro and merger")
@@ -40,8 +39,11 @@ $record[0] as $work
     "report identity or running handshake does not match the request")
 | require(any($work.reports[]; .request_id == $implementer[0].request_id and (.summary | contains("e1-implementer-base-overlay")));
     "the implementer did not receive the checkout base's role overlay")
-| require(any($waits[]; .recorded_at < $implementation[0].committed_at);
-    "architect did not wait for the implementation report")
+| require(any($waits[0][]; . as $w | .declared_event_seq < $implementation[0].event_seq and
+    .state == "woken" and .delivered_at != null and .delivered_at < .deadline and
+    any(.ends_on[]; .type == "work.obligation_opened") and
+    any($waits_before[0][]; .attempt_id == $w.attempt_id and .wait_id == $w.wait_id and .state == "open"));
+    "the worker report did not wake a declared architect wait before its deadline")
 | require(($delivery | length) == 1 and ($finalized | length) == 1 and
     any($work.delivery_set.pull_requests[]; .repo == $repo and .number == $delivery[0].number and .task_id == "build") and
     ($delivery[0].merged_commit | type == "string" and length == 40) and
