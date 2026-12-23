@@ -732,8 +732,6 @@ private theorem captureKeepsBlockedChoice (choice : NativeChoice.State) (f : Tim
       candidate := (choice.capture f f).candidate
       superseded := (choice.capture f f).superseded } : NativeChoice.State) = choice := by
     rw [candidates, superseded]
-    cases choice
-    rfl
   exact rebuilt
 
 set_option maxHeartbeats 1000000 in
@@ -806,20 +804,15 @@ private def parentIntake (s : RuleRunner.State) : NativeDuties.State :=
 
 def personWaitingDelivered (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := personWaitingOwed merge
-  { s with fleet := NativeDuties.deliver s.fleet parentInput 3,
+  { s with
+    fleet := NativeDuties.deliver s.fleet parentInput 3
     native := s.native.captureDutyInput (parentIntake s) s.native.finalization parentInput 3 s.fleet.now }
 
 set_option maxHeartbeats 1200000 in
-/-- Both arms admit the same outside delivery. The original records its
-parent reader, while a real intake without an offered duty has no effect. -/
-theorem personWaitingMatchedParentDelivery (merge : OpaqueMerge.State) :
+private theorem personWaitingReadsParent (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (personWaitingOwed merge) .daemon (.dutyInput parentInput 3)
-      (personWaitingDelivered merge) ∧
-    RuleRunner.Step (rules .dropsOverdueChildDuty) (personWaitClock merge 0) .daemon (.dutyInput parentInput 3)
-      (personWaitClock merge 0) ∧
-    (personWaitingDelivered merge).native.duties.reads (parentInput, 3) = some key := by
+      (personWaitingDelivered merge) := by
   let s := personWaitingOwed merge
-  let bad := personWaitClock merge 0
   have current : duty.current (world s) := (personWaitEnqueueFork merge 0).2.2.1
   have edge : NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon
       (.delivery parentInput 3) (parentIntake s) (NativeDuties.deliver s.fleet parentInput 3) s.native.finalization :=
@@ -827,16 +820,32 @@ theorem personWaitingMatchedParentDelivery (merge : OpaqueMerge.State) :
       ⟨parent, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
   have reader : s.nativeDutyReader key parentInput 3 :=
     Or.inl ⟨⟨parent, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
+  exact RuleRunner.Step.dutyInput (rules := Original) s
+    (.deliver edge) (by intro _ h; cases h) (s.intakeOfReader _ _ _ reader)
+
+private theorem personWaitingIgnoresMissingParent (merge : OpaqueMerge.State) :
+    RuleRunner.Step (rules .dropsOverdueChildDuty) (personWaitClock merge 0) .daemon (.dutyInput parentInput 3)
+      (personWaitClock merge 0) := by
+  let bad := personWaitClock merge 0
   have unavailable : ¬ ∃ next t z, NativeDuties.Step bad.native.duties bad.fleet bad.native.finalization
       .daemon (.delivery parentInput 3) next t z := by
     rintro ⟨next, t, z, offered⟩
     cases offered
     obtain ⟨_, _, ⟨_, impossible⟩, _, _⟩ := (‹NativeDuties.Open _ _ _› : NativeDuties.Open _ _ parentInput)
     cases impossible
-  refine ⟨.dutyInput _ (.deliver edge) (by intro _ h; cases h) (s.intakeOfReader _ _ _ reader), ?_, rfl⟩
   have ignored := RuleRunner.Step.dutyInput (rules := rules .dropsOverdueChildDuty) bad
     (.ignore _ _ _ parentInput 3 unavailable) (by intro _ h; cases h) (bad.unchangedDutyIntake _ _)
   exact ignored
+
+/-- Both arms admit the same outside delivery. The original records its
+parent reader, while a real intake without an offered duty has no effect. -/
+theorem personWaitingMatchedParentDelivery (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (personWaitingOwed merge) .daemon (.dutyInput parentInput 3)
+      (personWaitingDelivered merge) ∧
+    RuleRunner.Step (rules .dropsOverdueChildDuty) (personWaitClock merge 0) .daemon (.dutyInput parentInput 3)
+      (personWaitClock merge 0) ∧
+    (personWaitingDelivered merge).native.duties.reads (parentInput, 3) = some key :=
+  ⟨personWaitingReadsParent merge, personWaitingIgnoresMissingParent merge, rfl⟩
 
 #print axioms personWaitingRecordsChildDuty
 #print axioms personWaitingDelivered
@@ -1064,9 +1073,9 @@ theorem parentTailHasNoUnreadDelivery (merge : OpaqueMerge.State) (faulty : Bool
       have authority : some 3 = some attempt := reader.1
       have same := Option.some.inj authority
       subst attempt
-      have read := fresh.1
-      change some ReplayTrace.key = none at read
-      cases read
+      have known := (personWaitingMatchedParentDelivery merge).2.2
+      have mismatch : some ReplayTrace.key = none := known.symm.trans fresh.1
+      cases mismatch
     · cases found
 
 #print axioms parentTailHasNoIdleOffer
@@ -1089,11 +1098,21 @@ def parentMutantRun (merge : OpaqueMerge.State) : Runner (rules .dropsOverdueChi
   (parentMatchedPrefix merge true).join (parentWaitMutantTail merge) rfl
     (parentMutantTailStarts merge) (parentMatchedPrefixEnds merge true).2.symm
 
-private theorem originalRunBefore (merge : OpaqueMerge.State) : _ :=
+private theorem originalRunBefore (merge : OpaqueMerge.State) :
+    (∀ n ≤ 24, (parentOriginalRun merge).state n = (parentMatchedPrefix merge false).state n ∧
+      (parentOriginalRun merge).sender n = (parentMatchedPrefix merge false).sender n) ∧
+    ∀ n < 24, (parentOriginalRun merge).owner n = (parentMatchedPrefix merge false).owner n ∧
+      (parentOriginalRun merge).event n = (parentMatchedPrefix merge false).event n ∧
+      (parentOriginalRun merge).senderEvent n = (parentMatchedPrefix merge false).senderEvent n :=
   (parentMatchedPrefix merge false).joinBefore (parentWaitOriginalTail merge) rfl
     (parentOriginalTailStarts merge) (parentMatchedPrefixEnds merge false).2.symm
 
-private theorem mutantRunBefore (merge : OpaqueMerge.State) : _ :=
+private theorem mutantRunBefore (merge : OpaqueMerge.State) :
+    (∀ n ≤ 24, (parentMutantRun merge).state n = (parentMatchedPrefix merge true).state n ∧
+      (parentMutantRun merge).sender n = (parentMatchedPrefix merge true).sender n) ∧
+    ∀ n < 24, (parentMutantRun merge).owner n = (parentMatchedPrefix merge true).owner n ∧
+      (parentMutantRun merge).event n = (parentMatchedPrefix merge true).event n ∧
+      (parentMutantRun merge).senderEvent n = (parentMatchedPrefix merge true).senderEvent n :=
   (parentMatchedPrefix merge true).joinBefore (parentWaitMutantTail merge) rfl
     (parentMutantTailStarts merge) (parentMatchedPrefixEnds merge true).2.symm
 
@@ -1352,13 +1371,12 @@ private theorem parentOwnsTimedOffer {merge faulty n event t e}
   case acceptReady => subst e; exact False.elim selected
   case recoverReady => subst e; exact False.elim selected
   case dutyInput =>
-    cases ‹NativeDuties.Duty› <;> try simp [timedEvent, RuleRunner.Event.capturedFleet] at timed
+    cases ‹NativeDuties.Duty› <;> try simp at timed
     subst e
     exact False.elim selected
   case duties =>
-    cases ‹NativeDuties.Event› <;> try simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at timed
-    all_goals try (cases ‹NativeDuties.Duty› <;>
-      try simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at timed)
+    cases ‹NativeDuties.Event› <;> try simp at timed
+    all_goals try (cases ‹NativeDuties.Duty› <;> try simp at timed)
     all_goals subst e
     all_goals first | exact False.elim selected |
       exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, _, h⟩; cases h))
@@ -1391,13 +1409,10 @@ theorem parentRunAfter (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
     (parentRun merge faulty).owner (24 + n) = .daemon ∧
     (parentRun merge faulty).event (24 + n) = parentAfterPrefixEvent faulty n ∧
     (parentRun merge faulty).senderEvent (24 + n) = none := by
-  cases faulty
-  · unfold parentRun parentOriginalRun
-    rw [Prefix.joinOwnerAtTail, Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
-    exact ⟨rfl, rfl, rfl⟩
-  · unfold parentRun parentMutantRun
-    rw [Prefix.joinOwnerAtTail, Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
-    exact ⟨rfl, rfl, rfl⟩
+  cases faulty <;> simp only [parentRun, parentOriginalRun, parentMutantRun, Prefix.joinOwnerAtTail,
+    Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
+  · exact ⟨by simp [parentWaitOriginalTail, pulseTailWithOwner], rfl, rfl⟩
+  · exact ⟨by simp [parentWaitMutantTail, pulseTailWithOwner], rfl, rfl⟩
 
 #print axioms parentRun
 #print axioms parentRunBefore
