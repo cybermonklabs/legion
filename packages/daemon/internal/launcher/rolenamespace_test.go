@@ -29,7 +29,9 @@ import (
 // started with it: the marker of a main helper the role's setup starts as one of its tools
 // (setupGitProbeEnv), which TestMain would otherwise run in role-init's place.
 // roleInitLeftoversEnv, where a row sets it, has role-init print the role's processes it finds
-// when RoleInit returns an error, before it exits (readRoleLeftovers).
+// when RoleInit returns an error, before it exits (readRoleLeftovers). roleInitVirtualEnv, where a
+// row sets it, is the virtual-mode pod's paths role-init reads (roleInitVirtualPaths), since a
+// machine running the tests has no /vws.
 const (
 	roleInitEnv               = "LEGION_ROLE_INIT_TEST_INIT"
 	roleProbeEnv              = "LEGION_ROLE_INIT_TEST_PROBE"
@@ -37,7 +39,17 @@ const (
 	roleInitOwnTemporariesEnv = "LEGION_ROLE_INIT_TEST_OWN_TEMPORARIES"
 	roleInitSetsEnv           = "LEGION_ROLE_INIT_TEST_SETS"
 	roleInitLeftoversEnv      = "LEGION_ROLE_INIT_TEST_LEFTOVERS"
+	roleInitVirtualEnv        = "LEGION_ROLE_INIT_TEST_VIRTUAL"
 )
+
+// roleInitVirtualPaths is roleInitVirtualEnv's value: where the virtual-mode pod's workspaces are
+// mounted (virtualRoot). vwsd's admin directory comes in the cover (RoleCover.AdminDir).
+type roleInitVirtualPaths struct {
+	Root string `json:"root"`
+	// Unmasked leaves the admin directory reachable, so a case can prove role-init refuses to
+	// start the role when the mask is absent (TestRoleInitHelper, coverAdminDir).
+	Unmasked bool `json:"unmasked"`
+}
 
 // coverRoleInitTemporaries is what role-init does first where roleInitOwnTemporariesEnv is set:
 // ownTemporaries, under Linux (roleinit_temporaries_linux_test.go), the one system a role-init
@@ -214,6 +226,17 @@ func TestRoleInitHelper(t *testing.T) {
 			os.Exit(2)
 		}
 		roleDrainBound = bound
+	}
+	if spelled := os.Getenv(roleInitVirtualEnv); spelled != "" {
+		var paths roleInitVirtualPaths
+		if err := json.Unmarshal([]byte(spelled), &paths); err != nil {
+			fmt.Fprintf(os.Stderr, "role-init: the virtual pod's paths %q: %v\n", spelled, err)
+			os.Exit(2)
+		}
+		virtualRoot = paths.Root
+		if paths.Unmasked {
+			coverAdminDir = func(string) error { return nil }
+		}
 	}
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()

@@ -79,12 +79,15 @@ func ownersRoles(runs []roleRun) []string {
 // command runs once for each of them, told that role. In token mode the role is part of what a
 // lease is, so the memo shares no bundle between two roles and the Manager no lease, as the
 // implementer and the merger act as one App and the reviewer and the tester as another. A role of
-// Legion's is named by its name whatever the deployment's types say of that name. The walk still
+// Legion's is named by its name whatever an issue's plan says of that name: the plan read here
+// gives every role the type implementation, and no Legion role reads it. The walk still
 // reads each App's installations once, as it did while its roles shared one bundle, and that read
 // names no owner and no role.
 func TestTokenModeNamesTheRole(t *testing.T) {
 	recorder := newRoleRecorder(t)
-	apps := RoleApps{Types: DeploymentTypes{claim.RoleMerger: "", claim.RoleTester: plan.TypeImplementation}}
+	apps := RoleApps{Plan: func(context.Context, string, claim.Role) (Planned, error) {
+		return Planned{Defines: true, Type: plan.TypeImplementation}, nil
+	}}
 	bundles := GitHubBundles(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleMerger, claim.RoleReviewer, claim.RoleTester}
 	for _, role := range roles {
@@ -112,18 +115,16 @@ func TestTokenModeNamesTheRole(t *testing.T) {
 	}
 }
 
-// A role the deployment defines, in its settings or in an issue's plan, is named by its type, as
-// its permission set is: `implementer` for the type implementation and `architect` for each other
-// of Legion's five. The type decides, not the App the role's github_app names: the deployment's
-// checker of the type testing works as the implement App and is named architect, and its builder
-// of the type implementation works as the review App and is named implementer. Each role is asked
-// of a Manager of its own, since two roles told one name share one lease of their App.
-func TestTokenModeNamesADeploymentRoleByItsType(t *testing.T) {
-	apps := RoleApps{
-		Deployed: DeploymentApps{"checker": Implement, "builder": Review, "designer": Review},
-		Types:    DeploymentTypes{"checker": plan.TypeTesting, "builder": plan.TypeImplementation, "designer": plan.TypeDesign},
-		Plan:     planOf43,
-	}
+// A role an issue's plan defines, by its block or by a repository's role file, is named by its
+// type, as its permission set is: `implementer` for the type implementation and `architect` for
+// each other of Legion's five. Each role is asked of a Manager of its own, since two roles told one
+// name share one lease of their App.
+func TestTokenModeNamesAPlanRoleByItsType(t *testing.T) {
+	types := map[claim.Role]plan.Type{"checker": plan.TypeTesting, "builder": plan.TypeImplementation, "designer": plan.TypeDesign}
+	apps := RoleApps{Plan: func(_ context.Context, _ string, role claim.Role) (Planned, error) {
+		typ, defined := types[role]
+		return Planned{Defines: defined, Type: typ}, nil
+	}}
 	for _, tc := range []struct {
 		role claim.Role
 		want string
@@ -131,9 +132,6 @@ func TestTokenModeNamesADeploymentRoleByItsType(t *testing.T) {
 		{"checker", "architect"},
 		{"builder", "implementer"},
 		{"designer", "architect"},
-		// LEGION-43's plan defines coder of the type implementation and prober of the type testing.
-		{"coder", "implementer"},
-		{"prober", "architect"},
 	} {
 		recorder := newRoleRecorder(t)
 		credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())
@@ -146,17 +144,18 @@ func TestTokenModeNamesADeploymentRoleByItsType(t *testing.T) {
 	}
 }
 
-// A role the deployment defines whose type is none of Legion's five — no type at all, the word
-// none, or a type of the deployment's own role_types — has no permission set to name, so in token
-// mode its bundle fails naming the role and the command is asked for no lease of it. In key mode,
-// where a role's App alone decides what it mints, the same role's bundle is built as before.
-func TestTokenModeGivesNoTokenToADeploymentRoleOfNoKnownType(t *testing.T) {
+// A plan role with an empty or unknown type has no permission set to name in token mode.
+// In key mode the role's App alone decides what to mint.
+func TestTokenModeGivesNoTokenToAPlanRoleOfNoKnownType(t *testing.T) {
 	recorder := newRoleRecorder(t)
-	deployed := DeploymentApps{"untyped": Review, "nothing": Review, "auditor": Implement}
-	apps := RoleApps{Deployed: deployed, Types: DeploymentTypes{"untyped": "", "nothing": "none", "auditor": "security"}}
+	types := map[claim.Role]plan.Type{"untyped": "", "nothing": "none", "auditor": "security"}
+	apps := RoleApps{Plan: func(_ context.Context, _ string, role claim.Role) (Planned, error) {
+		typ, defined := types[role]
+		return Planned{Defines: defined, Type: typ}, nil
+	}}
 	credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())
 	keyed := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("acme/widgets")), servesOneOf("acme/widgets"), ghrepo.Renames{}, nil, nil, apps, quietBundleLog())
-	for role := range deployed {
+	for role := range types {
 		bundle, err := credential(context.Background(), "LEGION-1", role, ghrepo.MustParse("acme/widgets"))
 		if !errors.Is(err, ErrUnknownRoleType) || !strings.Contains(err.Error(), string(role)) || len(bundle.Dirs) != 0 {
 			t.Errorf("the %s's bundle in token mode = %v holding %q, want ErrUnknownRoleType naming the role and no directory", role, err, bundle.DirNames())
