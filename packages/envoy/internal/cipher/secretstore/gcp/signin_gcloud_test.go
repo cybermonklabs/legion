@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheGcloudLoginIsTheOneGcloudUses: with no Application Default Credentials, every call of a
-// create runs under the login gcloud itself would use, whatever kind of account it is - a service
-// account's, a workload or workforce identity federation login's, or a person's: the one
-// CLOUDSDK_CORE_ACCOUNT names, else the active one - and gcloud lends a token for that login alone.
 func TestTheGcloudLoginIsTheOneGcloudUses(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv, and its own).
 	const (
@@ -92,12 +88,6 @@ func TestACoreAccountGcloudHoldsNoLoginForIsRefused(t *testing.T) {
 	}
 }
 
-// TestGcloudRunsWithTheCallersSettingsAndNoLogs: gcloud runs with the caller's own gcloud settings
-// - here impersonation, which the token it lends then acts as, and which Identity names - and
-// always with file logging, HTTP logging and prompts off, though the caller's environment turns
-// file logging and HTTP logging on and their token redaction off; its token command prints the
-// token in the private format, which bypasses gcloud's log file, clears none of gcloud's own auth
-// properties, and ends with the account.
 // If this test fails because it is brittle, delete it.
 func TestGcloudRunsWithTheCallersSettingsAndNoLogs(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv, and its own).
@@ -156,10 +146,6 @@ func TestGcloudRunsWithTheCallersSettingsAndNoLogs(t *testing.T) {
 	}
 }
 
-// TestRerunPrefixKeepsTheGcloudAccountChoice: the prefix a command printed for running again
-// carries starts with the CLOUDSDK_CORE_ACCOUNT that chose the gcloud login, shell-quoted, so
-// running it picks the same login among several; with a single login none chose it, and the prefix
-// is empty.
 // If this test fails because it is brittle, delete it.
 func TestRerunPrefixKeepsTheGcloudAccountChoice(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv, and its own).

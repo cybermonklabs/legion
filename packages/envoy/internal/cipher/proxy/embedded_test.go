@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/embedded_test.go
-//
-// An IPv6 address that carries an IPv4 address. The network sends a packet for such an address to
-// the IPv4 address inside it, by a NAT64 translator's rewrite or inside an IPv4 packet from a 6to4
-// or Teredo relay or a host that routes the IPv4-compatible form, so where such a translator or
-// relay passes it on, a tunnel to 64:ff9b::a9fe:a9fe is a connection to 169.254.169.254, the
-// node's metadata server. Each refused IPv4 address is refused in every such form, with the bare
-// address's own rule; the same form carrying a public IPv4 address is still dialled, and so is an
-// IPv6 address that carries none.
 package proxy
 
 import (

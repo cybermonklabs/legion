@@ -83,12 +83,6 @@ func wantNumbered(t *testing.T, want ...NumberedEntry) {
 	}
 }
 
-// A new entry's number is L plus its rank in the build's order, and a build with no stamp ranks
-// its entries by their ids, whatever order they registered in: B, made earlier, is L+1, A is
-// L+2, and the build's own contract is L+2. An id the registry holds no entry for is numbered
-// above every contract the build serves, which is where code naming an entry that this registry
-// lacks finds it.
-//
 //nolint:paralleltest // Replaces the package's contract registry.
 func TestAnEntrysNumberIsLPlusItsRank(t *testing.T) {
 	for _, registered := range [][]contractEntry{{laterEntry(), earlierEntry()}, {earlierEntry(), laterEntry()}} {
@@ -105,9 +99,6 @@ func TestAnEntrysNumberIsLPlusItsRank(t *testing.T) {
 	}
 }
 
-// A stamped build numbers its entries in the stamp's order and in no other: stamped A then B, A
-// is L+1 and B is L+2 though B's id is the earlier, and stamped B then A, the other way round.
-//
 //nolint:paralleltest // Replaces the package's contract registry.
 func TestAStampNumbersTheEntriesInItsOrder(t *testing.T) {
 	installContractRegistry(t, testRegistry(t, stampOf(laterTestContract, earlierTestContract), earlierEntry(), laterEntry()))
@@ -124,10 +115,6 @@ func TestAStampNumbersTheEntriesInItsOrder(t *testing.T) {
 		NumberedEntry{ID: laterTestContract, Number: LastNumberedContract + 2, Slug: "later"})
 }
 
-// The stamp `v1:` names no entry and is a stamp all the same: a build of no entries that carries
-// it is stamped, and one that carries none is not, which is what `legion version --contracts`
-// tells apart (`order stamped`, `order id`). Either declares L as its own contract.
-//
 //nolint:paralleltest // Replaces the package's contract registry.
 func TestAnEmptyStampIsStamped(t *testing.T) {
 	installContractRegistry(t, testRegistry(t, contractOrderForm))
@@ -143,10 +130,6 @@ func TestAnEmptyStampIsStamped(t *testing.T) {
 	wantNumbered(t)
 }
 
-// A stamp names exactly the entries its build registers, or the build is refused, naming each
-// difference and nothing else: an entry the stamp leaves out, an id it names that the build
-// registers no entry for, an id it names twice. A stamp of another form is refused too, naming
-// what it reads. This build's own registry, which the package's other tests read, is built.
 func TestAStampOfAnotherSetOfEntriesIsRefused(t *testing.T) {
 	t.Parallel()
 	later, earlier, stray := strconv.Itoa(laterTestContract), strconv.Itoa(earlierTestContract), strconv.Itoa(strayTestContract)
@@ -186,14 +169,6 @@ func TestAStampOfAnotherSetOfEntriesIsRefused(t *testing.T) {
 	}
 }
 
-// R6: a daemon whose build carries A and then B, in the merge order its stamp gives, serves a
-// plugin of the older build that carried A alone at that build's number, L+1, the shape of A and
-// not of B: A's key, and not B's. It is served through the state route as every caller is, with
-// the number stated in its header. A registry that ignored the stamp and numbered by id would
-// give that number to B, and serve the caller B's key in place of A's. A caller at the daemon's
-// own number is served both keys, and one at L neither, and each body's mark names the contract
-// it was shaped to beside the daemon's own.
-//
 //nolint:paralleltest // Replaces the package's contract registry.
 func TestACallerOfAnOlderBuildIsServedTheEntriesItsBuildCarries(t *testing.T) {
 	installContractRegistry(t, testRegistry(t, stampOf(laterTestContract, earlierTestContract), laterEntry(), earlierEntry()))
@@ -265,14 +240,6 @@ func answerAt(answers []Answer, id AnswerID) (Answer, bool) {
 	return answers[at], true
 }
 
-// Each table an entry adds to holds a registered entry's row after the build, after every
-// frozen row and with the entry's id resolved to its number: a band, a value strip, a stand-in,
-// a whole answer, a route added to an older answer, an identity answer, a new enumerated field
-// (at the record's key path too, where it is an issue's), a value added to an older field (at
-// both its key paths, and in the arrivals its value strip reads), an older field opened (at both
-// its key paths), a typed setting (on the state's row of Answers too), a removed route and a
-// field accepted by name. The frozen tables are left as they were.
-//
 //nolint:paralleltest // Replaces the package's contract registry.
 func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 	frozenEmptyRoutes := len(frozenAnswers[slices.IndexFunc(frozenAnswers, func(a Answer) bool { return a.ID == AnswerEmptyObject })].Routes)
@@ -394,10 +361,6 @@ func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 	}
 }
 
-// A field an entry opens is a row of EnumeratedFields older than the entry, as a field it adds
-// values to is: an entry that opens a field no table holds a row of is refused, naming its file
-// and the field. The control is the same entry opening a field a frozen row declares, which
-// builds, so the refusal is of the missing row alone.
 func TestAnEntryThatOpensAFieldNoTableHoldsIsRefused(t *testing.T) {
 	t.Parallel()
 	opening := func(keyPath string) contractEntry {
@@ -417,9 +380,6 @@ func TestAnEntryThatOpensAFieldNoTableHoldsIsRefused(t *testing.T) {
 	}
 }
 
-// No two entries share an id, as no two store migrations share a version (embed_test.go): the
-// entries this package registers have one id each, and the builder refuses two entries of one
-// id, naming both.
 func TestNoTwoEntriesShareAnId(t *testing.T) {
 	t.Parallel()
 	seen := map[int]contractEntry{}
@@ -445,16 +405,6 @@ func TestNoTwoEntriesShareAnId(t *testing.T) {
 
 var entryFixtureName = regexp.MustCompile(`^[0-9]{14}_.+\.json$`)
 
-// Each entry this package registers has one fixture, `contracts/<id>_<slug>.json` beside the
-// records, and each fixture is a registered entry's, so the count of fixtures is the count of
-// entries, which is the count a reader with no Go toolchain adds to L
-// (`scripts/daemon-contract.sh`, `daemonContract()` of packages/contracts, `legion-pins`). The
-// directory holds entry fixtures and nothing else: each member is a regular file whose name is
-// an entry fixture's, and a subdirectory, a symlink, a submodule or a file of another name is
-// refused by name, as every reader that counts the fixtures refuses it rather than count it. An
-// entry's id is 14 digits. A tree with no entry holds no such directory, which counts as no
-// fixture. A run with -update writes the fixture of each entry that has none, so it counts
-// nothing; the run after it does.
 func TestEveryEntryHasOneFixture(t *testing.T) {
 	t.Parallel()
 	if *updateGolden {

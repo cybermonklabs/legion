@@ -15,12 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// accessDeniedCode is ClickHouse's exception code for a statement its login may not run.
 const accessDeniedCode = 497
 
-// repositoryLanes are the event store's GitHub and CI tables, whose rows name a repository and no
-// project, each with the view legion_reader reads it through and the stream and lane of
-// events.bus_freshness its rows count in.
 var repositoryLanes = []struct{ table, view, stream, lane string }{
 	{"github_deliveries", "github_deliveries_public", "ENVOY_NOTIFICATIONS", "github"},
 	{"ci_jobs", "ci_jobs_public", "ENVOY_CI_EVENTS", "ci"},
@@ -28,10 +24,6 @@ var repositoryLanes = []struct{ table, view, stream, lane string }{
 	{"ci_markers", "ci_markers_public", "ENVOY_CI_EVENTS", "ci"},
 }
 
-// repositoryEnvelopeRows are, for repository (owner/name as GitHub writes it), the rows of
-// events.bus_in the reader inserts for: a pull request review, as the listener's webhook route
-// builds it (contracts.GithubEnvelopes); and a workflow_job, a marker of one and a workflow_run, as
-// its CI lane builds them (GithubCIEnvelope, GithubCIMarkerEnvelope).
 func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	t.Helper()
 	owner, name, _ := strings.Cut(repository, "/")
@@ -89,14 +81,11 @@ func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	return rows
 }
 
-// repositoriesSeen is the repositories the rows of events.<table> name as login reads them.
 func repositoriesSeen(t *testing.T, eventStore *telemetrytest.Store, login telemetry.Login, table string) string {
 	t.Helper()
 	return eventStore.Query(t, login, "SELECT arraySort(groupUniqArray(repository)) FROM events."+table)
 }
 
-// freshRepositoryRows is how many rows events.bus_freshness counts for stream and lane as
-// legion_reader reads it, and how many rows of repositories (a SQL list) the lane's tables hold.
 func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, lane, repositories string) (fresh, held int) {
 	t.Helper()
 	number := func(login telemetry.Login, query string) int {
@@ -116,22 +105,6 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 	return fresh, held
 }
 
-// legion_reader reads no GitHub or CI row of a private project's repository, with the repositories
-// set through the writers Dispatch has: PRIV, private, has its default repository (acme/priv-default,
-// set by the statement PUT /api/v1/projects/{key}/default-repository runs) and an issue naming
-// another (acme/priv-issue, by the issue create's insert); PUB, public, has the same two kinds.
-// Dispatch's boot snapshot (projectVisibilities, then telemetry.StoreSnapshot) is read from those
-// rows. legion_reader reads GitHub's and the CI lane's rows only through their views (repositoryLanes),
-// is refused each table, and reads in each view no row before any snapshot; after the snapshot,
-// the rows of PUB's repositories and of a repository no project names (acme/loose-repo), and none of
-// PRIV's, its default matched whatever case GitHub writes it in (Acme/Priv-Default). bus_freshness
-// counts each lane through the views. Later visibility events, which name no repository, keep the
-// snapshot's repositories, so PUB made private by one hides its repositories too. Every row is a
-// real producer's envelope, inserted as the reader inserts. Controls: a later boot's snapshot of the
-// same projects without their repositories, which is what a read of repo_projects alone gives,
-// since nothing writes that table now, shows legion_reader PRIV's rows; and the views as they were
-// before the repository filter (the GitHub view keeping a row of no project, the CI tables read
-// whole) show them too.
 func testPrivateRepositoryReads(t *testing.T, eventStore *telemetrytest.Store) {
 	ctx := t.Context()
 	eventStore.MigrateSchema(t)
@@ -216,9 +189,6 @@ func testPrivateRepositoryReads(t *testing.T, eventStore *telemetrytest.Store) {
 		}
 	}
 
-	// Control: a later boot's snapshot that reads no repository, then the boot after it, which reads
-	// them again. A snapshot row's written_at counts milliseconds, and the later row decides, so each
-	// insert waits until ClickHouse's clock has passed the rows before it.
 	withoutRepositories := slices.Clone(snapshot)
 	for index := range withoutRepositories {
 		withoutRepositories[index].Repositories = nil

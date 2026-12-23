@@ -8,12 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// AccessChangedChannel is notified in the same transaction as an access change, so
-// every listening Dispatch process invalidates its readers after the write commits.
-// The notification carries no viewer data.
 const AccessChangedChannel = "dispatch_access_changed"
 
-// AnnounceAccessChange notifies AccessChangedChannel in tx, which Postgres delivers if tx commits.
 func AnnounceAccessChange(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, AccessChangedChannel); err != nil {
 		return fmt.Errorf("announce the access change: %w", err)

@@ -60,17 +60,6 @@ func tickNotice(t *testing.T, pool *pgxpool.Pool) record.Notice {
 	return record.Notice(queued[0])
 }
 
-// The tick is the turn that posts the day's report, so it names every issue whose phase worker
-// is one nothing will prompt: the issue, the role whose claim is silent, the moment that claim
-// last stepped and how long it has been quiet (record.SilentIssue). The architect that owns the
-// issue was told the same fact by a `worker-silent` notice, and this is the second reader, because
-// that notice can end at a tree root's architect that has failed or is gone, and then it reaches
-// nobody.
-//
-// A worker that stepped inside the bound is in no sense silent, and the tick says nothing about
-// it: the two fixtures differ in the age of that one step and in nothing else. A tick over a
-// record with nothing silent carries no list at all, as a tick with nothing blocked carries
-// none.
 func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 	t.Parallel()
 	silentStep := fixedNow.Add(-2 * time.Hour)

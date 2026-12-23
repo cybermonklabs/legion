@@ -91,14 +91,6 @@ func searchPage(t *testing.T, handler http.Handler, target string, want int) (st
 	return id, page.Results
 }
 
-// An opened hit is stored only for the caller's own search, and only where the search's record
-// holds that hit at that rank, the hit's place in the answer's results plus the answer's offset:
-// alice's own search with its second hit at rank 2 is 201, the stored row, and one row. Bob's post
-// of the same hit to alice's search is 403 SEARCH_RECORD_NOT_YOURS; the first hit's kind and id at
-// rank 2, and the fourth hit of the search at rank 4 on the record of its first page of three, are
-// 409 OPENED_HIT_NOT_AT_RANK; and an id no record has is 404 SEARCH_RECORD_NOT_FOUND. After each
-// refusal the search still holds its one row. A search read at offset=3 takes its first hit at rank
-// 4, through the /api/v2 path, and refuses it at rank 1, its place on the page.
 func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -151,15 +143,6 @@ func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 	})
 }
 
-// A hit opened before its search's record is stored is refused as an unknown search, and stored
-// when it is sent again once the record is: while a transaction holds search_records in share
-// mode, alice's search answers and its record's insert waits on the lock, and the opened hit she
-// posts under a first Idempotency-Key is 404 SEARCH_RECORD_NOT_FOUND and stores nothing. Once the
-// lock is released and the record stored, the same body under a new key, as the command bar's
-// retry sends it, is 201 and stores one row; sent again under that key it is replayed and stores
-// none, and the same body under the first key replays the first answer's 404, since the keyed
-// layer keeps a 4xx under its key. Share mode keeps every insert out and lets the route's read of
-// the record through. The order of those events is the proof; no time is read.
 func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})

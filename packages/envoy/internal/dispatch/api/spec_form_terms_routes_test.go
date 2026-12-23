@@ -84,9 +84,6 @@ var secondSession = formFault{
 	rule: "term-second-definition", detail: alreadyDefines("terms.md version 1 of ACME-1"),
 }
 
-// v-terms, control 1: with the root's terms.md approved defining session, a spec that defines
-// session again is refused on each of the six paths to a person's approval, and each finding names
-// the term and the document that defines it.
 func TestEveryApprovalRouteRefusesASecondDefinition(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -94,9 +91,6 @@ func TestEveryApprovalRouteRefusesASecondDefinition(t *testing.T) {
 	requireEveryApprovalRouteRefuses(t, tree, secondSession)
 }
 
-// v-terms, last control: versions of terms.md that no person approved change nothing. They give
-// session a new definition and replace heartbeat with lease, and the list keeps the approved
-// definitions of heartbeat and session and has no lease, so a spec that defines lease is opened.
 func TestTheListCountsOnlyApprovedVersions(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -118,8 +112,6 @@ func TestTheListCountsOnlyApprovedVersions(t *testing.T) {
 	}
 }
 
-// The terms of an approved change request join the list with no copy: a later spec that defines
-// the same term is refused, naming that request's spec.
 func TestAChangeRequestsApprovedTermsJoinTheList(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -131,9 +123,6 @@ func TestAChangeRequestsApprovedTermsJoinTheList(t *testing.T) {
 	requireFormRefusal(t, "request", requestFormApproval(t, tree.handler, again.PrimaryArtifactID, nil), specform.ActRequest, finding)
 }
 
-// A term that an approved change request defines is changed in that request, not in the root's
-// terms.md: a terms.md that defines it is refused, naming the request's spec, and a second version
-// of that spec with a changed definition is opened.
 func TestATermThatAChangeRequestDefinesIsChangedInThatRequest(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -149,8 +138,6 @@ func TestATermThatAChangeRequestDefinesIsChangedInThatRequest(t *testing.T) {
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
 }
 
-// A request names the documents whose candidate versions replace their approved ones, so a spec
-// whose second version keeps the term its first version defined is no second definition.
 func TestADocumentReplacingItsOwnApprovedTermsIsNotRefused(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -162,8 +149,6 @@ func TestADocumentReplacingItsOwnApprovedTermsIsNotRefused(t *testing.T) {
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
 }
 
-// The root's terms.md is where a term of it changes: a version that changes the definition of
-// session is opened, and once the person approves it the list holds the new definition.
 func TestTermsMdItselfMayChangeADefinition(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -178,9 +163,6 @@ func TestTermsMdItselfMayChangeADefinition(t *testing.T) {
 	requireTerms(t, tree.handler, terms.ID, specFormTerm{Term: "session", Definition: otherSession, Document: "terms.md", Version: 2, Issue: "ACME-1"})
 }
 
-// Only the root's terms.md holds the list: a level's own approved terms.md is no second list, so
-// a spec under that level that defines its term is opened, and the read of it lists only the
-// root's terms.
 func TestALevelsOwnTermsMdMakesNoSecondList(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -193,8 +175,6 @@ func TestALevelsOwnTermsMdMakesNoSecondList(t *testing.T) {
 		specFormTerm{Term: "session", Definition: sessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"})
 }
 
-// Before the person approves the root's terms.md, the list is the terms of the approved covered
-// documents alone: a terms.md that waits for its approval adds nothing.
 func TestBeforeTermsMdIsApprovedTheListIsTheApprovedRequests(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -206,9 +186,6 @@ func TestBeforeTermsMdIsApprovedTheListIsTheApprovedRequests(t *testing.T) {
 		specFormTerm{Term: "lease", Definition: leaseDefinition, Document: "spec.md", Version: 1, Issue: change.Key})
 }
 
-// The repair pass judges a withdrawn request against the list too: a request whose spec defines a
-// term of the root's terms.md again is left resolved, with a reason that names the term and the
-// document that defines it.
 // If this test fails because it is brittle, delete it.
 func TestTheRepairPassDoesNotOpenARequestWithASecondDefinition(t *testing.T) {
 	t.Parallel()
@@ -222,9 +199,6 @@ func TestTheRepairPassDoesNotOpenARequestWithASecondDefinition(t *testing.T) {
 	requireLeftResolved(t, f.handler, f.database, withdrawn.issue, withdrawn.seq, withdrawn.request, strings.Join(secondSession.lines(1), "\n"), withdrawn.reopener)
 }
 
-// A term that a closed issue defines is still in the list, and the refusal says to reopen that
-// issue first: a closed issue takes no approval request, which is the control that shows the step
-// is needed. Once reopened, its second version with a changed definition is opened.
 func TestASecondDefinitionInAClosedIssueSaysToReopenIt(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -247,9 +221,6 @@ func TestASecondDefinitionInAClosedIssueSaysToReopenIt(t *testing.T) {
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
 }
 
-// One request holds one definition of a term: a spec and its Verification document, requested
-// together, that each define lease are refused at the second. The control: the spec alone is
-// opened.
 func TestARequestOfTwoDocumentsRefusesASecondDefinition(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -271,12 +242,6 @@ func termLineFinding(name, artifactID string, version int, term, definition, whe
 	}}
 }
 
-// A definition is a term line under Terms (R50). A line in that form under another heading is no
-// definition, but a reader would take it for a second one when it names a defined term: with lease
-// in the list, a request whose spec names lease under "## Glossary" is refused, and the finding
-// tells the writer to change the form of the line or to use that definition. A document that a
-// person approved with such a line adds no term to the list. The control: the same line with a
-// name that nothing defines opens the request.
 func TestARequestRefusesATermLineUnderAnotherHeadingThatNamesAListedTerm(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -293,14 +258,6 @@ func TestARequestRefusesATermLineUnderAnotherHeadingThatNamesAListedTerm(t *test
 	}
 }
 
-// TestEachFindingOfAnotherDocumentCarriesItsIssue: a finding that names another document carries
-// that document's issue (specform.Finding.Issue), which is all a reader's hold judges it by
-// (specFormAnswerFor), so each producer of such a finding is held to set it. Four judgments under
-// ACME-1, each refused with one such finding: a definition of a term of the list (the governing
-// definition's issue, firstGoverning), a term line under another heading that names a term of the
-// list (lineBreaks), a term line in a Verification document that names a term the spec of the same
-// request defines (the request's own terms, specFormJudge.read), and a definition while the root's
-// terms.md is a version Dispatch cannot read (UnreadListFinding).
 func TestEachFindingOfAnotherDocumentCarriesItsIssue(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -348,11 +305,6 @@ func TestEachFindingOfAnotherDocumentCarriesItsIssue(t *testing.T) {
 		"unreadable", specform.KindDocument, tree.root)
 }
 
-// A line in the form of a term line outside Terms is refused when another document of the same
-// request defines its name under Terms, whichever of the two documents comes first: the spec and
-// its Verification document, requested together. Two such lines of one name outside Terms, with
-// no definition of it, are prose and refuse nothing. The control: the document with the line
-// alone is opened.
 func TestARequestRefusesALineOutsideTermsThatItsOtherDocumentDefines(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -385,13 +337,6 @@ func TestARequestRefusesALineOutsideTermsThatItsOtherDocumentDefines(t *testing.
 	}
 }
 
-// The stated limit of a line outside Terms, which the order of two requests decides. A definition
-// is a term line under Terms, and a line in that form elsewhere is no definition. Dispatch refuses
-// such a line only when it names a defined term, and across two requests it cannot see the later
-// one. So A, whose spec names gale under "## Glossary" while no document defines gale, is
-// approved, and it adds no term. B, which defines gale under Terms, is approved after it. Then the
-// read of A names B's definition, and A's next approval request is refused. A change of this order
-// is a decision.
 func TestALineOutsideTermsOfANameThatNothingDefinesIsApprovedAndRefusedAtItsNextRequest(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -423,9 +368,6 @@ func TestALineOutsideTermsOfANameThatNothingDefinesIsApprovedAndRefusedAtItsNext
 	requireFormRefusal(t, "the next request of A", requestFormApproval(t, tree.handler, a.PrimaryArtifactID, nil), specform.ActRequest, finding)
 }
 
-// Two requests that define one new term wait on the person at one time, and the person approves
-// both at the same moment. At most one approval passes: the second definition is refused, as it is
-// when the two approvals come one after the other (the control).
 // If this test fails because it is brittle, delete it.
 func TestTwoApprovalsAtOneTimeLeaveOneDefinitionOfANewTerm(t *testing.T) {
 	t.Parallel()
@@ -464,9 +406,6 @@ func TestTwoApprovalsAtOneTimeLeaveOneDefinitionOfANewTerm(t *testing.T) {
 	}
 }
 
-// An issue outside the root whose approved spec defines a term moves under the root, where the
-// root's approved terms.md defines the same term. Dispatch takes the move, and the list then holds
-// one definition of the term, terms.md's. The control: before the move, the list holds the same.
 func TestAMoveUnderTheRootLeavesOneDefinitionOfATerm(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -484,9 +423,6 @@ func TestAMoveUnderTheRootLeavesOneDefinitionOfATerm(t *testing.T) {
 	}
 }
 
-// The other two routes of a person's approval take the same turn: an approval from the Inbox and
-// an approval of a named version at one time, each of a request that defines one new term, leave
-// one definition of it. The second is refused, and so the list holds the term once.
 // If this test fails because it is brittle, delete it.
 func TestTwoApprovalsAtOneTimeOnTheInboxAndAVersionLeaveOneDefinition(t *testing.T) {
 	t.Parallel()
@@ -531,9 +467,6 @@ func TestTwoApprovalsAtOneTimeOnTheInboxAndAVersionLeaveOneDefinition(t *testing
 	}
 }
 
-// The list holds one definition of each term, and the root's terms.md comes first: a spec that a
-// person approved outside the root before terms.md, and that moves under the root, adds no second
-// definition. Its own read names the definition that the list holds.
 func TestTheRootsTermsMdComesFirstInTheList(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -551,10 +484,6 @@ func TestTheRootsTermsMdComesFirstInTheList(t *testing.T) {
 	}
 }
 
-// Of two documents under the root that define one term, the list holds the definition of the one
-// that joined the list first, here at its approval under the root, before the other moved in, and
-// keeps it when that document changes its definition. The read of the other document names that
-// definition, and its next approval request is refused.
 func TestTheListHoldsTheDefinitionThatJoinedFirst(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -585,16 +514,6 @@ func TestTheListHoldsTheDefinitionThatJoinedFirst(t *testing.T) {
 	requireTerms(t, tree.handler, first.PrimaryArtifactID, specFormTerm{Term: "lease", Definition: changedLease, Document: "spec.md", Version: 2, Issue: first.Key})
 }
 
-// A request that names the document of a listed definition is judged against the first approved
-// definition of the term in join order whose document the request does not name, or names at a
-// version that still defines the term (R50). A's spec holds the listed definition of lease,
-// and B, which the person approved outside the root, brought a second definition of lease when it
-// moved in. One request names A's spec, whose new version drops lease, and A's Verification
-// document, which adds it. After the approval B's definition would govern and the Verification
-// document's would be a second one, so Dispatch refuses the request, and the person's approval
-// when B moves in while the request waits, naming B's definition. The control: with no B under the
-// root, the request opens, the approval passes, and the list holds the Verification document's
-// definition.
 func TestARequestThatDropsTheListedDefinitionIsJudgedAgainstTheNextOne(t *testing.T) {
 	t.Parallel()
 	const (
@@ -638,12 +557,6 @@ func TestARequestThatDropsTheListedDefinitionIsJudgedAgainstTheNextOne(t *testin
 	}
 }
 
-// The root's terms.md comes first, and the other definitions of its term keep their join order
-// under it: when a request of terms.md drops the term, a line of it in the form of a term line
-// outside Terms is judged against the definition that joined next. B1 was approved outside the
-// root first, and B2 was approved under the root (through a server that names no root, as before
-// the setting named it) before B1 moved in, so B2 joined first, though Dispatch created B1 first.
-// The control: before terms.md drops the term, the list holds its definition.
 func TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns(t *testing.T) {
 	t.Parallel()
 	const thirdSession = "The time that one agent spends on one task."
@@ -670,15 +583,6 @@ func approveRevisionThrough(t *testing.T, tree specFormTree, handler http.Handle
 	approveFormDocument(t, handler, issue.PrimaryArtifactID)
 }
 
-// R50: "Where approved documents still hold several definitions of one term, the root issue's own
-// document of terms governs, else the definition that joined first." Each definition joins at its
-// own date: the first approval of the earliest approved version of its document from which each
-// later approved version holds the term, or the move that brought its issue under the root, when
-// that came later. So a term that a later version added joins at the approval of that version, not
-// at the first approval of its document. The approvals go through a server that names no root
-// (olderBuild), as the approvals before the setting named the root did, since the gate lets no
-// second definition through. The control: of two documents whose first versions both define the
-// term, the one approved first keeps it, also when it changes its definition later.
 func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 	t.Parallel()
 	const (
@@ -753,10 +657,6 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 	}
 }
 
-// A spec and its Verification document that a person approved in one answer, outside the root,
-// each define lease. The move under the root brings both in at one event, and the list holds the
-// definition that the person approved first, the spec's, which the answer names first; the read
-// of the Verification document names it.
 func TestTwoDocumentsThatJoinAtOneMoveKeepTheOrderOfTheirApprovals(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -786,9 +686,6 @@ var termsLineFault = formFault{
 		`Put a decision block above the heading Terms, and after the answer, write the chosen definition under the heading`,
 }
 
-// A line under Terms that is no term line breaks the form: in a spec, on each of the six paths to
-// a person's approval, and in the root's terms.md. The finding names the line and shows the form
-// of a term line.
 func TestEveryApprovalRouteRefusesALineUnderTermsThatIsNoTermLine(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -817,12 +714,6 @@ func listedOf(t *testing.T, handler http.Handler, artifactID, term string) (spec
 	return found, count
 }
 
-// v-terms: "A change to a definition waits for the approval of the person." A move under the root
-// changes no definition that the list holds. The list holds the definition of lease that the
-// person approved under the root; then an issue that the person approved earlier, outside the
-// root, with another definition of lease, moves under the root. Dispatch takes the move, and the
-// list keeps the definition it held. The control: before the move, the list holds the definition
-// approved under the root.
 func TestAMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -840,9 +731,6 @@ func TestAMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	}
 }
 
-// The same with two moves: of two issues approved outside the root that define one new term, the
-// one approved later moves in first, and the list holds its definition; then the one approved
-// first moves in. The second move changes no definition that the list holds.
 // If this test fails because it is brittle, delete it.
 func TestTheSecondMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	t.Parallel()
@@ -862,11 +750,6 @@ func TestTheSecondMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	}
 }
 
-// An approval and a move at one time: an issue under the root waits on the person with a new
-// term, and an issue that the person approved outside the root, with another definition of that
-// term, moves in at the same moment. The list holds the term once. When the person's approval
-// passed, the list holds the definition that the person approved; when it was refused, the
-// definition that moved in first.
 // If this test fails because it is brittle, delete it.
 func TestAnApprovalAndAMoveAtOneTimeLeaveTheApprovedDefinition(t *testing.T) {
 	t.Parallel()
@@ -908,9 +791,6 @@ func TestAnApprovalAndAMoveAtOneTimeLeaveTheApprovedDefinition(t *testing.T) {
 	}
 }
 
-// A move inside the root is no arrival: the issue that the list keeps a term from moves from one
-// level under the root to another, and the list keeps its definition, though a definition that
-// arrived after it waits under the root.
 func TestAMoveInsideTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -931,10 +811,6 @@ func TestAMoveInsideTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	}
 }
 
-// A move changes the tree and no text. When the issue that the list keeps a term from moves out
-// of the root, the list holds the definition that joined it next, which the person approved too:
-// of two definitions that moved in after the keeper, the one that moved in first. Its own read
-// then names no finding, and the read of the last one names it.
 func TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -973,11 +849,6 @@ func olderBuild(t *testing.T, tree specFormTree) http.Handler {
 	return handler
 }
 
-// A move that a build with no root of The Spec made changes no definition of the list. Such a
-// build writes the issue and its events and nothing more, as the release before this one does, so
-// its move is made here through a server that names no root (olderBuild). v-terms: "A change to a
-// definition waits for the approval of the person." The control: the same move through the server
-// that names the root.
 func TestAMoveByABuildThatNamesNoRootChangesNoDefinitionOfTheList(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -1007,11 +878,6 @@ func TestAMoveByABuildThatNamesNoRootChangesNoDefinitionOfTheList(t *testing.T) 
 	}
 }
 
-// The order of the list never depends on which build handled a move: each case of moves gives one
-// list whether the server that names the root made the moves or a server that names none
-// (olderBuild), as the release before this one and a rollback to it do. Each case also names the
-// document that the list keeps its term from, by the order the decision gives: a definition joins
-// the list at the later of its approval and the move that brought it under the root.
 // If this test fails because it is brittle, delete it.
 func TestTheListIsTheSameWhicheverBuildMadeTheMoves(t *testing.T) {
 	t.Parallel()
@@ -1080,12 +946,6 @@ func TestTheListIsTheSameWhicheverBuildMadeTheMoves(t *testing.T) {
 	}
 }
 
-// The read of a document names its own unreadable approved version in unread. R50: "The Spec holds
-// a list of defined terms." X under the root defines lease and is approved at version 1; the agent
-// writes version 2, which nobody has approved yet; then X's approved version 1 is made unreadable,
-// so the list of the root lacks lease. The read of X's version 2 answers that list and names X's
-// version 1 in unread, so a client can say that the list can lack terms. The control: the read of
-// another document (Y) names it too.
 // If this test fails because it is brittle, delete it.
 func TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion(t *testing.T) {
 	t.Parallel()

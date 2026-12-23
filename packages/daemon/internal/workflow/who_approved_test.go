@@ -45,19 +45,6 @@ func gateShown(gate record.DesignGate) string {
 	return fmt.Sprintf("{open %t, latest version %d, approval %s, pending on %s}", record.GateOpen(gate), gate.LatestVersion, approved, pending)
 }
 
-// Only an approval Dispatch records as a person's opens the root's gate: an actor of kind `user`
-// that names an id, with the review's kind `person` or no kind key at all, which reads as
-// `person`, the default of Dispatch's column. A person's approval made
-// through a session of theirs is one too: Dispatch names the person as its actor (the session is
-// only the actor's `act`, which the fact does not keep). So is Dispatch's carry of a person's
-// approval (carries_version set), which keeps the actor and the kind of the approval it carries.
-// An approval by a session, by an App (`github_app`), by Dispatch itself (`system`), by an actor of
-// the empty kind a shared token acts under, by nobody, or by a `user` that names no id is no
-// person's, and neither is a person's plan review (kind `plan_review`), Dispatch's carry of a
-// session's approval or its carry of a plan review: each changes nothing at all, so the gate row,
-// every notice and every other row the outbox holds stay as the registration left them. A
-// session's approval of the root's own document, while its step waits on an ancestor's request,
-// ends no pending basis either: the step still waits on that request, closed, and nobody is told.
 func TestOnlyAPersonsApprovalOrItsCarryOpensAGate(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "alice"}

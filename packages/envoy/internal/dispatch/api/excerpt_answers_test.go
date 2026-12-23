@@ -141,14 +141,6 @@ func readExcerptFreshness(t *testing.T, database *store.Store, artifactID string
 	return &version
 }
 
-// TestTheReferencesRoutesAnswerEachExcerptState proves that GET /api/v1/references and
-// GET /api/v2/references answer every excerpt state for a reader who sees all (alice) and a reader
-// who may not see the citing document (bob): an unmentioned target, a recorded artifact mention
-// and rendered block mention, a version that leaves excerpts unchanged, one that changes an
-// excerpt, an upload over 2,000 blocks before and after its drains, an edit of a document over
-// 2,000 blocks through POST /api/v1/artifacts/{id}/edits, an unrendered upload before and after
-// its drains, a deleted target block, and a document behind its latest version before and after
-// MarkStaleExcerpts and reconciliation.
 func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -467,19 +459,6 @@ func latestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventT
 	return id
 }
 
-// TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites proves that a mention
-// rebuild-refs or a re-index inserts has no source_seq and that the next write of the document
-// stamps it, as the last step of that mention's creation. It does so across all three paths that
-// insert a mention of a bare issue key created after the document:
-//  1. refs.RebuildAll inserts the mention with no source_seq and null excerpt_version; excerpt
-//     reconciliation records its excerpt; the next rendered version upload that leaves its excerpt
-//     unchanged stamps its source_seq with that version's event, and a ?since=
-//     read before that version's event lists the block edge holding the bare key in place of the
-//     document's artifact mention.
-//  2. A document version over 2,000 blocks leaves its block index and forms queue owed; after the
-//     target issue is created, the forms drain (ReconcileRefsForms) inserts the mention and
-//     publishes it at its own event, stamping its source_seq with that event.
-//  3. Same as (2), using a block-index pass (ReconcileBlockIndex) instead of the forms drain.
 func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

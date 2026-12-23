@@ -1,7 +1,3 @@
-// spec_results_test.go holds POST and GET /api/v1/projects/{key}/results to R12 of the spec:
-// a CI job writes the result of a check of the spec files with its own token, Dispatch takes the
-// commit, the job and the procedure from the token, from GitHub and from the files at that
-// commit, never from the body, and appends each result as a new record.
 package api
 
 import (
@@ -417,11 +413,6 @@ func stored201(t *testing.T, response *httptest.ResponseRecorder) model.SpecChec
 	return decodeBody[model.SpecCheckResult](t, response)
 }
 
-// TestAJobsResultIsStoredAsAnAttestationOfItsRun: the job's result is stored as an in-toto
-// statement whose subject is the token's commit, whose job comes from the check run GitHub names
-// for the token, whose procedure digest comes from the files at that commit, and whose recorder
-// is the run the token proved: its session and principal, and no person. The body names none of
-// them. The read answers the same row.
 func TestAJobsResultIsStoredAsAnAttestationOfItsRun(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -463,11 +454,6 @@ func TestAJobsResultIsStoredAsAnAttestationOfItsRun(t *testing.T) {
 	}
 }
 
-// TestAResultNamesItsRunAndNoPerson: the airlock authenticated a run of a workflow. The person
-// of the result entry is the broker's configuration: nobody authenticated that person for this
-// write, and that person ran no test (R12, "Nobody writes a result for work that it did not
-// do"). So the stored row, the write's answer, which `dispatch result --project` prints into a
-// CI log, and the read's answer each name the run and no person.
 func TestAResultNamesItsRunAndNoPerson(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -489,15 +475,6 @@ func TestAResultNamesItsRunAndNoPerson(t *testing.T) {
 	}
 }
 
-// TestTheRecorderIsThePrincipalTheBrokerAuthenticated: the identity on a result is the one the
-// airlock authenticated (R12). The broker authenticates a result entry's run as
-// workflow-results:<repository>/<path>, the path being the run's workflow_ref without its
-// repository and without "@" and the run's own ref (oauthwire.WorkflowPath), and Dispatch stores
-// the recorder by that same rule. A workflow file's name and a branch's name can each hold an
-// "@", so a cut at the first or the last "@" stores a principal the broker did not authenticate,
-// or one that two workflows share. The plain row is the control. The stand-in GitHub serves the
-// run's workflow file at the path each row's workflow_ref names, the file in which go-checks, the
-// job of the check, is a plain job.
 func TestTheRecorderIsThePrincipalTheBrokerAuthenticated(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, path, ref string }{
@@ -527,11 +504,6 @@ func TestTheRecorderIsThePrincipalTheBrokerAuthenticated(t *testing.T) {
 	}
 }
 
-// TestAResultDispatchsReadWroteIsReadWithItsRecorder: a result Dispatch's own read of a run wrote
-// (specresults.RecordRead) is answered by the read with that read as its recorder: its session,
-// the principal of the run's workflow and the run and attempt read. A token's result beside it
-// keeps its recorder exactly, with no read member, and a reader that knows only the session and
-// the principal reads both of every result.
 func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -604,8 +576,6 @@ func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 	}
 }
 
-// TestAnotherCommitIsRefusedNamingBoth: a job writes a result only for the commit of its own
-// run, and the refusal names both commits.
 func TestAnotherCommitIsRefusedNamingBoth(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -614,9 +584,6 @@ func TestAnotherCommitIsRefusedNamingBoth(t *testing.T) {
 	rig.refusedWith(t, rig.post(t, specResultsProject, rig.token(nil), body), http.StatusForbidden, "COMMIT_NOT_THE_RUNS")
 }
 
-// TestAnIdentityFieldInTheBodyIsRefused: the identity on a result is the one the token proved,
-// never a field the caller set, so a body naming any field but the four is refused by name. The
-// subtests share one rig, its count of tokens and its broker, so they run in order.
 func TestAnIdentityFieldInTheBodyIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -629,19 +596,12 @@ func TestAnIdentityFieldInTheBodyIsRefused(t *testing.T) {
 	}
 }
 
-// TestACheckTheFilesDoNotHoldIsRefused: a result is for a check of the files at the run's commit.
 func TestACheckTheFilesDoNotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
 	rig.refusedWith(t, rig.post(t, specResultsProject, rig.token(nil), passOf("no-such-check")), http.StatusConflict, "CHECK_NOT_IN_FILES")
 }
 
-// TestSpecFilesTheGraphLogicRefusesAreRefused: Dispatch reads the spec files at the run's commit
-// through specgraph.Judge, the one reading that spec-check and the CI reporter use, so a tree that
-// reading refuses is refused here too, 409 SPEC_FILES_REFUSED naming its first problem, and nothing
-// is stored: one tree has one answer, and a check "has five parts" (R6). A file over the size
-// bound that every reader of spec files holds them to (notes.MaxFileSize) is the same refusal,
-// since GitHub serving it again changes nothing.
 func TestSpecFilesTheGraphLogicRefusesAreRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -669,11 +629,6 @@ func TestSpecFilesTheGraphLogicRefusesAreRefused(t *testing.T) {
 	}
 }
 
-// TestEachFileOverTheBoundIsAProblem: spec-check refuses a tree with every file over the size
-// bound as a problem of its own, one line each, before it reads any file (notes.ReadSet). The
-// route counts the problems the same way, so two files over the bound are two problems, and the
-// first is the first file in name order. The one-file row of
-// TestSpecFilesTheGraphLogicRefusesAreRefused is the control.
 // If this test fails because it is brittle, delete it.
 func TestEachFileOverTheBoundIsAProblem(t *testing.T) {
 	t.Parallel()
@@ -689,12 +644,6 @@ func TestEachFileOverTheBoundIsAProblem(t *testing.T) {
 	}
 }
 
-// TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead: the route holds the spec files of a
-// commit to the two bounds of the set that spec-check holds them to (notes.CheckSet), from GitHub's
-// listing: a listing of one file more than notes.MaxFiles, or whose sizes sum to one byte more
-// than notes.MaxSetSize while each file is within notes.MaxFileSize, is 409 SPEC_FILES_REFUSED
-// with that one finding, and GitHub is asked for no file. The files of a commit at each bound
-// write their result.
 func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	t.Parallel()
 	type paddingKey struct{ n, size int }
@@ -767,10 +716,6 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	}
 }
 
-// TestASpecDirectoryGitHubCannotListWholeIsRefused: a listing GitHub truncates, and a listing
-// over the 1 MiB Dispatch reads of one listing, here from entries that are no spec files, answer
-// the same at every read of that commit, so a write again can never be judged: each is 409
-// SPEC_FILES_REFUSED saying why, and no file is read, not a 503 that asks for the write again.
 func TestASpecDirectoryGitHubCannotListWholeIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -796,8 +741,6 @@ func TestASpecDirectoryGitHubCannotListWholeIsRefused(t *testing.T) {
 	}
 }
 
-// TestACheckOfAnotherJobIsRefused: the check names the job envoy-go, and the run's check run is
-// the job go-checks, which did not run that check.
 func TestACheckOfAnotherJobIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -815,11 +758,6 @@ func (r *specResultsRig) workflowsAsked() []string {
 	return slices.Clone(r.github.workflowsAsked)
 }
 
-// TestAJobWhoseNameEndsInParenthesesWritesItsOwnCheck: GitHub names a job's check run by the job's
-// name, and a name may end in parentheses with no matrix behind them: the job foo is named
-// `foo (bar)` and has no matrix. Its check run writes the check that names the job `foo (bar)`,
-// with no leg. GitHub is asked for the run's workflow file once, which says that one job is named
-// `foo (bar)` and that no matrix job can make that name for a leg.
 func TestAJobWhoseNameEndsInParenthesesWritesItsOwnCheck(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -832,13 +770,6 @@ func TestAJobWhoseNameEndsInParenthesesWritesItsOwnCheck(t *testing.T) {
 	}
 }
 
-// TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob: a matrix job test whose matrix holds the
-// value unit makes a check run named `test (unit)` for that leg, and a plain job named
-// `test (unit)` makes a check run of that same name. So the name does not say which of the two
-// jobs ran, and a check run of that name is refused the check that names the job `test (unit)`,
-// 409 CHECK_NOT_THIS_JOBS, saying which matrix job can make the name. The control is the same file
-// with the matrix job renamed tests, whose legs make no check run of that name: the plain job's
-// check run writes the check, with no leg.
 func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
 	t.Parallel()
 	const check = "unit-probe-passes"
@@ -873,12 +804,6 @@ func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
 	})
 }
 
-// TestALegOfAMatrixJobWritesItsJobsCheck: the job build has a matrix in the workflow file the
-// run's job ran, so its check run `build (<values>)` is the leg <values> of build and
-// writes the check that names the job build. The leg is all that the parentheses after
-// `build (` hold, a matrix value that holds parentheses of its own included. GitHub is asked for
-// the workflow file once for the commit, at the path the run's workflow_ref names, and a matrix
-// written as an expression is a matrix too.
 func TestALegOfAMatrixJobWritesItsJobsCheck(t *testing.T) {
 	t.Parallel()
 	t.Run("a matrix of values", func(t *testing.T) {
@@ -911,13 +836,6 @@ func job(id, body string) string {
 
 const linuxMatrix = "    strategy:\n      matrix:\n        os: [linux]\n"
 
-// TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt: GitHub does not keep a name that ends in
-// parentheses for the legs of a matrix. A check run named `build (linux)` is a leg of the job
-// build only where the workflow file the job ran makes build a matrix job, so the
-// check of the job build is refused 409 CHECK_NOT_THIS_JOBS, saying why, where build has no
-// matrix or an empty one, where no job is named build, where the job's name is an expression,
-// where a job named `build (linux)` with no matrix makes a check run of that very name, and where
-// the file is over notes.MaxFileSize or does not read as a workflow file.
 func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -943,13 +861,6 @@ func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
 	}
 }
 
-// TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg: specresults' legOf reads the check run
-// `build (linux) (x64)` as the leg `linux) (x64` of the matrix job build, and the matrix job named
-// `build (linux)` can make that same name for its leg x64; a second matrix job named build can
-// make `build (linux)` for its own leg linux. Dispatch reads no matrix values, so in each case the
-// name does not say which job ran, and the check of the job build is refused 409
-// CHECK_NOT_THIS_JOBS, saying which other matrix job can make the name. The control is the same
-// name with build the one matrix job that can make it: the leg writes build's check.
 func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
 	t.Parallel()
 	build := job("build", linuxMatrix)
@@ -985,12 +896,6 @@ func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
 	})
 }
 
-// TestTheWorkflowFileReadIsTheOneTheJobRan: a run of a branch that calls the default branch's
-// workflow file runs the jobs of that file at the commit its token's job_workflow_sha names, and
-// tests the branch's commit, whose own copy of the file can differ. Here the copy at the run's
-// commit has the job envoy-go and not go-checks, and the copy that ran has go-checks and not
-// envoy-go. So go-checks's check run writes its check, and envoy-go's check run is refused 409
-// CHECK_NOT_THIS_JOBS, naming the commit of the copy that ran. GitHub is asked for that copy alone.
 func TestTheWorkflowFileReadIsTheOneTheJobRan(t *testing.T) {
 	t.Parallel()
 	rigOf := func(t *testing.T) *specResultsRig {
@@ -1022,13 +927,6 @@ func TestTheWorkflowFileReadIsTheOneTheJobRan(t *testing.T) {
 	})
 }
 
-// TestAJobOfACalledWorkflowWritesItsCheck: GitHub names the check run of a job of a called
-// workflow `<calling job> / <job>`, where <job> is the name of the check run the called job makes
-// on its own, its name or a leg of it. The calling job's name is the calling file's to choose and
-// may hold a leg or " / " itself, and a leg's matrix values may hold " / " too, so the route reads
-// the name whole and after each " / ", and each of these check runs writes the check of the job
-// the one reading the file can make names. The whole name is a reading too: the leg
-// `build (linux / arm64)` of a job that was not called writes build's check.
 func TestAJobOfACalledWorkflowWritesItsCheck(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1060,15 +958,6 @@ func TestAJobOfACalledWorkflowWritesItsCheck(t *testing.T) {
 	}
 }
 
-// TestANameThatReadsAsTwoCheckRunsSaysNoJob: a check run's name that holds " / " reads whole and
-// after each " / ", and where a job of the file that ran can make a second reading, the name does
-// not say which job ran. `p / a / go-checks` is the job go-checks called by the job `p / a`, and
-// the job `a / go-checks` called by the job p. `caller / build (x / m (q)` is the leg q of the
-// matrix job m called by the job `caller / build (x`, and the leg `x / m (q` of the matrix job
-// build called by the job caller. Each is refused 409 CHECK_NOT_THIS_JOBS, naming the other
-// reading and the job that can make it. The controls are each name against the file without that
-// job, and a name with no " / " against the file with the job `a / go-checks`: each writes the
-// check.
 func TestANameThatReadsAsTwoCheckRunsSaysNoJob(t *testing.T) {
 	t.Parallel()
 	plain := "jobs:\n" + job("go-checks", "")
@@ -1103,8 +992,6 @@ func TestANameThatReadsAsTwoCheckRunsSaysNoJob(t *testing.T) {
 	}
 }
 
-// TestACheckRunOfAnotherCommitIsRefused: GitHub names another commit for the token's check run,
-// so the check run is no job of this run.
 func TestACheckRunOfAnotherCommitIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1112,16 +999,12 @@ func TestACheckRunOfAnotherCommitIsRefused(t *testing.T) {
 	rig.refusedWith(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)), http.StatusForbidden, "CHECK_RUN_NOT_THE_RUNS")
 }
 
-// TestAForgedAccessTokenIsRefusedAtTheRoute: a token the broker answers inactive, presented with
-// a sound DPoP proof of the caller's own key, writes nothing.
 func TestAForgedAccessTokenIsRefusedAtTheRoute(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
 	rig.refusedWith(t, rig.post(t, specResultsProject, "a-token-the-broker-never-issued", passOf(probeCheck)), http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE")
 }
 
-// TestOnlyAResultsTokenWritesTheRoute: a session's own broker token of the project, and a
-// person's cookie, are refused the route: only a CI job's results token writes a result there.
 func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1133,11 +1016,6 @@ func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 	rig.refusedWith(t, rig.asPerson(t, http.MethodPost, "/api/v1/projects/"+specResultsProject+"/results", passOf(probeCheck)), http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")
 }
 
-// TestAProjectNotTheTokensIsRefused: a results token writes the results of its own project alone,
-// a public project's included. The token names ACME, and a write to the public project OTHER is
-// refused 403 PROJECT_SCOPE before the handler runs. So it is where OTHER's default repository is
-// the run's repository, where the handler would take the run as OTHER's and store its result under
-// OTHER.
 func TestAProjectNotTheTokensIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run("a public project", func(t *testing.T) {
@@ -1157,13 +1035,6 @@ func TestAProjectNotTheTokensIsRefused(t *testing.T) {
 	})
 }
 
-// TestARepositoryTheProjectDoesNotMapIsRefused: the token's run is of a repository that is not
-// the project's default repository, so its files are no files of the project. The run is whole,
-// its workflow_ref under that repository, as the broker mints one. A project with no default
-// repository takes the result of no run, and the refusal says the run's repository is not the
-// project's default. The run's repository being another project's default makes it no repository
-// of the token's project: OTHER's default is the run's repository, ACME's is another, and the
-// token names ACME.
 func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run("another repository", func(t *testing.T) {
@@ -1195,12 +1066,6 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 	})
 }
 
-// TestARepositorySpelledWithCapitalsIsTheProjectsRepository: GitHub spells a run's repository as
-// its owner does (`Example-Org/Example-Repo`), and Dispatch stores a project's default repository
-// lowercased (parseIssueRepo). The check reads both sides lowercased, as every comparison of a
-// repository does, so the run of the project's default repository writes its result whatever the
-// case of its name. The row is stored under the repository as the run names it. The lowercase run
-// of every other test is the control.
 func TestARepositorySpelledWithCapitalsIsTheProjectsRepository(t *testing.T) {
 	t.Parallel()
 	const repository = "Example-Org/Example-Repo"
@@ -1216,14 +1081,6 @@ func TestARepositorySpelledWithCapitalsIsTheProjectsRepository(t *testing.T) {
 	}
 }
 
-// TestGitHubUnreadableIsAServiceError: a check run, files or a workflow file GitHub does not
-// answer leave the result unjudged, so the route answers 503 and stores nothing, and the job
-// writes it again. GitHub's 403 or 404 for the check run or the workflow file is GitHub refusing
-// Dispatch the read for good (githubapp.ErrRepositoryUnreadable): the App cannot see it, or the
-// commit does not hold it, and a write again is answered the same. So it is a final refusal that
-// does not ask for the write again, 403 CHECK_RUN_NOT_SHOWN for the check run, the token's own
-// run, and 409 WORKFLOW_NOT_SHOWN for the workflow file, which says which job made the check run.
-// A workflow file the stand-in does not hold is GitHub's 404 too.
 func TestGitHubUnreadableIsAServiceError(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1260,10 +1117,6 @@ func storedRow(t *testing.T, rig *specResultsRig, id string) string {
 	return row
 }
 
-// TestAResultIsAppendedAndNeverEdited: a second result of one check at one commit is a second
-// row with a higher record number, and the first row's bytes stay as they were. GitHub is read
-// once for the check run, once for the files and once for the run's workflow file: each read is
-// cached for the process.
 func TestAResultIsAppendedAndNeverEdited(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1290,9 +1143,6 @@ func TestAResultIsAppendedAndNeverEdited(t *testing.T) {
 	}
 }
 
-// TestTheReadIsInRecordOrderNewestFirst: the read answers every row of the commit by Dispatch's
-// record number, newest first. Two more rows are written in one transaction, so they carry one
-// recorded_at, which a read ordered by time alone would answer in either order.
 func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1371,17 +1221,6 @@ func (r *specResultsRig) readWhole(t *testing.T, project, commit, check string) 
 	return members, results, reads
 }
 
-// TestTheReadAnswersEachRecordedReadOfTheCommit: beside its results, the read answers in
-// run_reads every read Dispatch recorded of a run of the project at the commit: a recorded read
-// with the count of the results it wrote and no reason, and a refused read with its code and its
-// words, each under the repository in lower case and with read_at as the record holds it, in UTC.
-// They come newest first by read_at, then the higher run, then the higher attempt: the three
-// refusals share one later read_at and were written in another order, and the recorded read, of
-// the highest run, has an earlier read_at. A read of the project at another commit and one of
-// another project at the commit are not answered; ?check= narrows the results and never the
-// reads; and a commit with no read answers run_reads []. The read at the other commit, and the
-// other project's read at this one, each answering its own read alone, are the control: the
-// reads are kept apart by project and commit, not left out.
 func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1506,9 +1345,6 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 	}
 }
 
-// TestEveryAttemptAndLegIsKept: each leg of the matrix job m and each attempt of a leg is a row
-// of its own, with the job and the leg from its check run's name, and none is marked or dropped.
-// The workflow file that makes m a matrix job is read of GitHub once for the commit.
 func TestEveryAttemptAndLegIsKept(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1546,8 +1382,6 @@ func TestEveryAttemptAndLegIsKept(t *testing.T) {
 	}
 }
 
-// TestTwoLegsOfOneNameInOneAttemptAreTwoRows: two check runs of one name in one attempt are two
-// legs, and each is a row.
 func TestTwoLegsOfOneNameInOneAttemptAreTwoRows(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1561,10 +1395,6 @@ func TestTwoLegsOfOneNameInOneAttemptAreTwoRows(t *testing.T) {
 	}
 }
 
-// TestAKeyOfOneRunNeverAnswersAnotherRun: an Idempotency-Key belongs to whoever sent it, and a
-// results token was sent by its run, not by the person its result entry names. So two jobs of one
-// entry that write the same body under one key are two results, and only a repeat by the same
-// run is answered the first answer. The repeat is the control: the key layer is on.
 func TestAKeyOfOneRunNeverAnswersAnotherRun(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1591,7 +1421,6 @@ func TestAKeyOfOneRunNeverAnswersAnotherRun(t *testing.T) {
 	}
 }
 
-// TestTwoRunsAtOneCommitAreTwoRows: two workflow runs of one commit each write a row.
 func TestTwoRunsAtOneCommitAreTwoRows(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1604,12 +1433,6 @@ func TestTwoRunsAtOneCommitAreTwoRows(t *testing.T) {
 	}
 }
 
-// TestAnObservedTextPastTheBoundIsCutAndSaysSo: a result keeps at most
-// contracts.SpecCheckObservedMax runes of what the job observed. A longer text is kept as its
-// first contracts.SpecCheckObservedStart runes, contracts.SpecCheckObservedCutNote and its last
-// contracts.SpecCheckObservedEnd runes, that many runes in all, so the stored text says where it
-// was cut; a text of exactly the bound is kept whole. A rune outside the basic plane, two UTF-16
-// units and four bytes, is one rune of the count.
 // If this test fails because it is brittle, delete it.
 func TestAnObservedTextPastTheBoundIsCutAndSaysSo(t *testing.T) {
 	t.Parallel()
@@ -1637,8 +1460,6 @@ func TestAnObservedTextPastTheBoundIsCutAndSaysSo(t *testing.T) {
 	}
 }
 
-// TestACouldNotRunResultIsStored: a job whose test could not run writes that, and it is stored as
-// it was written.
 func TestACouldNotRunResultIsStored(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1649,8 +1470,6 @@ func TestACouldNotRunResultIsStored(t *testing.T) {
 	}
 }
 
-// TestTheReadIsRefusedToAResultsToken: a results token writes results and reads nothing, the
-// results of its own project included.
 func TestTheReadIsRefusedToAResultsToken(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)

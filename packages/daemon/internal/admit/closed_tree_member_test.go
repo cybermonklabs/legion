@@ -130,19 +130,6 @@ func seedClosedTreeAndItsTaker(t *testing.T, pool *pgxpool.Pool) string {
 	return member
 }
 
-// A member of a closed tree that never started a phase is adopted by the tree whose architect
-// releases it, and that release makes a root of none of them: C4 of dispatch://INFRA-3107. The
-// record enters the taking tree admitted, keeps the repository it was recorded with and takes the
-// generation it had raised by one, and nothing moves it but an architect's release — a pass over
-// the same records adopts nothing, and until a release comes the member stands in admission.held
-// with the word tree_closed.
-//
-// The refusals the route keeps are read beside it: a member of a tree that is live is another
-// architect's work, in any phase, a member of a tree still in its linger, parked or closed, is its
-// own tree's to answer, a member that already started a phase is not covered, a member the
-// linger's hand-over made a root of its own stays one, and a member holding an admission slot is
-// work the daemon started, as is a parked tree's member with a record beneath it that holds one.
-// Each refuses the whole wave it stands in, which writes nothing at all.
 func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 	t.Parallel()
 	t.Run("the release takes the members the architect named", func(t *testing.T) {
@@ -355,14 +342,6 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 	})
 }
 
-// A tree a person parked, its root in backlog with no linger left to run, gives up to another
-// tree's release the member the architect released, in any phase, with every record of the parked
-// tree beneath it, and keeps the rest of its records where they stand. Each record moved takes the
-// generation it had raised by one in the taking tree: one that is not todo stands parked at done,
-// which a todo runs again (the release writes that todo, past this fact), and a todo one enters
-// admitted. Each keeps the parent its own record carries, but the released member, which takes the
-// parent the release read. Nothing but the release moves them: until it comes, a pass leaves each
-// where it stands, held with the word tree_parked, and writes nothing to Dispatch.
 func TestAParkedTreesMemberIsAdoptedWithTheRecordsBeneathIt(t *testing.T) {
 	t.Parallel()
 	const parkedTree, member, child, grandchild, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-703", "LEGION-704"

@@ -259,8 +259,6 @@ type replayLag struct {
 	events, bytes lagCount
 }
 
-// LogValue builds the group in one buffer of the four attributes it can hold, with no slice per
-// count.
 func (lag replayLag) LogValue() slog.Value {
 	var buffer [4]slog.Attr
 	attrs := buffer[:0]
@@ -291,7 +289,6 @@ const (
 	lagLowerBound
 )
 
-// String is the measure as a line logs it: unknown, exact or at_least.
 func (m lagMeasure) String() string {
 	switch m {
 	case lagExact:

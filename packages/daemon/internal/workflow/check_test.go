@@ -88,8 +88,6 @@ func rootCheckRig(t *testing.T) checkRig {
 	return rig
 }
 
-// A report on the root's check while its tree lingers is recorded: linger holds the members of a
-// closed tree, and the check after the close is the one thing a member still does there.
 func TestACheckReportWhileTheRootLingersIsRecorded(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
@@ -101,8 +99,6 @@ func TestACheckReportWhileTheRootLingersIsRecorded(t *testing.T) {
 	}
 }
 
-// A pending report ends its look task but keeps the checker reachable in its saved session.
-// Ordinary idle release, with its workspace check, decides the otherwise-unused pod.
 func TestAPendingReportKeepsTheTesterLiveBetweenLooks(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -129,9 +125,6 @@ func TestAPendingReportKeepsTheTesterLiveBetweenLooks(t *testing.T) {
 	}
 }
 
-// A pass closes a child's check as recorded and ends the tester's part in it: its claim is
-// closed (issue_close) and the child's Sandbox deleted with the pod it ran in (an IssueSuspend),
-// since every other claim of it retired at the close. A fail closes it as a defect the same way.
 func TestAPassOrFailOfAChildsCheckClosesItAndDeletesItsSandbox(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -159,8 +152,6 @@ func TestAPassOrFailOfAChildsCheckClosesItAndDeletesItsSandbox(t *testing.T) {
 	}
 }
 
-// A pass of a root's check closes the tester's claim and writes the suspension that deletes
-// its Sandbox, as the linger's own row did: the tree's close then finds nothing of it left.
 func TestAPassOfARootsCheckClosesItsTesterAndSuspendsTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
@@ -175,10 +166,6 @@ func TestAPassOfARootsCheckClosesItsTesterAndSuspendsTheIssue(t *testing.T) {
 	assertOutboxCount(t, rig.pool, "linger_close", 1)
 }
 
-// A report is refused, and changes nothing, on an issue with no open check (none, or one closed),
-// on a look that is not the check's current one (an earlier look, the check having moved on), and
-// with a verdict other than pass, pending or fail. A report of the current look is taken however
-// that look ended (TestALateReportOfTheCurrentLookIsRecorded).
 func TestACheckReportIsRefusedWhereNoLookIsOpenToIt(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -203,8 +190,6 @@ func TestACheckReportIsRefusedWhereNoLookIsOpenToIt(t *testing.T) {
 	}
 }
 
-// A look nobody reports ends at its bound as a pending report would: its task ends, not its
-// checking session. A row naming an ended or earlier look changes nothing.
 func TestCheckLookEndedEndsASilentLook(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -230,11 +215,6 @@ func TestCheckLookEndedEndsASilentLook(t *testing.T) {
 	}
 }
 
-// A fact of a check a later merge of the same issue replaced — the first check, opened at the
-// child's generation 6, outlived the child's re-entry open at its look 1, and the rerun's merge at
-// generation 7 closed it as not run and opened the second, which counts its looks from one again —
-// changes nothing of the second: a look bound naming the first check's OpenedAt leaves the
-// second's look 1 open, where the same fact naming the second check ends the look.
 func TestAFactOfAReplacedCheckChangesNothingOfItsSuccessor(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)
@@ -269,13 +249,6 @@ func TestAFactOfAReplacedCheckChangesNothingOfItsSuccessor(t *testing.T) {
 	}
 }
 
-// A report of a check that a later merge replaced — the route read the first check, which
-// outlived the child's re-entry open at its look 1, and the rerun's merge closed it as not run and
-// opened the second before the report's fact applied — names the first check's OpenedAt, and is
-// refused CHECK_NOT_OPEN: the second check, which counts its looks from one again, is not changed
-// in any field, no claim is closed and nothing is suspended. The refusal names the second check's
-// current look and the rule, and holds neither check's look id. The same report naming the second
-// check is recorded on it.
 func TestAReportOfAReplacedCheckIsNotRecordedOnItsSuccessor(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)
@@ -330,11 +303,6 @@ func TestAReportOfAReplacedCheckIsNotRecordedOnItsSuccessor(t *testing.T) {
 	}
 }
 
-// A report that a new look overtook — the route read look 1 as the current look, and look 1's
-// pending named a wake that started look 2 before the report's fact applied — is refused
-// CHECK_LOOK_NOT_OPEN and changes nothing: look 2 stays open. The refusal names look 2 as the
-// current look and the rule that a report gives check_opened_at and look_id from the task of its
-// look, and holds neither look's id.
 func TestAReportThatANewLookOvertookNamesTheCurrentLookAndTheRule(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -367,13 +335,6 @@ func TestAReportThatANewLookOvertookNamesTheCurrentLookAndTheRule(t *testing.T) 
 	}
 }
 
-// The claim of the role a check records failing inside a look ends the look as a pending report
-// would and tells the architect immediately. Only the look ends: its task retires unreported, and
-// the check stays open with one failed look and names look 2 a look bound out, which retries the
-// claim. Nothing closes or suspends the tester or releases the pod; ordinary idle release decides
-// that. It holds nothing: a done issue has no phase to hold. Another role's claim failing on the
-// done issue changes nothing, as before: the implementer's, which worked the issue's phases but
-// not its check.
 func TestTheTestersFailedClaimEndsItsLook(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -414,10 +375,6 @@ func TestTheTestersFailedClaimEndsItsLook(t *testing.T) {
 	}
 }
 
-// A check recorded with the implementer — the shape every check open before the upgrade has, when
-// the implementer worked each of them — stays the implementer's for as long as it is open, under
-// an engine whose own checks are the tester's: the look its bound starts is handed to the
-// implementer, and that implementer's report of the look is taken and retires its claim.
 func TestACheckRecordingTheImplementerStartsTheImplementerAndTakesItsReport(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)
@@ -454,11 +411,6 @@ func TestACheckRecordingTheImplementerStartsTheImplementerAndTakesItsReport(t *t
 	}
 }
 
-// A check keeps the role it opened with when the project's `production_check` changes under it:
-// the setting decides the checks a close opens, never one already open, which is why the role is
-// a column of the record. A check opened under `tester` is still the tester's for the rest of its
-// looks once the daemon is rebuilt with the setting off, where that same daemon opens no check of
-// its own.
 func TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -482,12 +434,6 @@ func TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff(t *testing.T) {
 	}
 }
 
-// A root reopened inside its linger runs again from the reopen: admit's readmit stands it in
-// `admitted` with the reopen's status, no role's phase, and its production check untouched. Nothing
-// of the check moves the tree while it runs again: the implementer's failed claim takes the live
-// phase's path rather than ending the look (the look's own bound ends it, and that end starts no
-// look and suspends nothing, since the implementer and pod are the run's), and the bound closes
-// the check as not run without an issue_close of the implementer the run reuses.
 func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
@@ -528,15 +474,6 @@ func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 	}
 }
 
-// A done child a person parks and sets done again leaves twice more, each a close of the same
-// merge: the check it has stands, recorded or open, and no second check is opened over it, no
-// second bound row queued, no look started, and the second done frees the pod, since the check of
-// its merge has closed (checkStands, for openCheck and for podFree). That holds for a recorded
-// check that the release before this one opened, with its OpenedGeneration and no Generation, and
-// for one an older binary opened and closed before this release, which the boot gave no
-// generation, since it gives one to an open check alone: both of its fields stay 0, and the merge
-// alone decides it. A rerun's merge, of another pull request, still closes the earlier run's open
-// check as not run (closeEarlierChecks; TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt).
 func TestADoneChildSetDoneAgainKeepsItsChecks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -590,11 +527,6 @@ func TestADoneChildSetDoneAgainKeepsItsChecks(t *testing.T) {
 	}
 }
 
-// The check's bound starts its last look, told that it is the last and the check's own bound,
-// counted from the check's opening; a pending report of the last look closes the check as not run,
-// and so does its silence. A look open at the bound defers the bound by the look bound, and a bound
-// row that comes due before the check's bound — an earlier check's of the same issue — is deferred
-// to it.
 func TestTheBoundStartsTheLastLookWhoseNothingClosesTheCheckAsNotRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -655,11 +587,6 @@ func TestTheBoundStartsTheLastLookWhoseNothingClosesTheCheckAsNotRun(t *testing.
 	}
 }
 
-// The bound's look is told the check's own bound (BoundAt less OpenedAt), never the project's
-// bound of the daemon that reaches it: a check opened under a 2-day bound whose daemon is then
-// rebuilt with 3 days starts its last look at the bound it opened with, told 2 days since the
-// check opened. Every other rig reaches the bound under the bound it opened with, where the two
-// read the same.
 func TestTheBoundsLookIsToldTheBoundTheCheckOpenedWith(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -679,10 +606,6 @@ func TestTheBoundsLookIsToldTheBoundTheCheckOpenedWith(t *testing.T) {
 	}
 }
 
-// The tree's close at the end of its linger waits for an open check: the expiry returns a wait
-// naming the moment the check is bound to have ended its last look, rolls back unapplied, and the
-// tree stays as it was. The check's close re-arms the linger's close, due now, and the expiry then
-// applies.
 func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
@@ -722,13 +645,6 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	}
 }
 
-// A done child set back to todo keeps its open check through its new run (ReenterChild): the same
-// check, open at the same look, with the same look id, so a report its role makes from that
-// look's task still counts. Only the task of the look ends: the re-entry queues one retire_look
-// row, of that look and check, unreported. The tester's claim is neither closed nor suspended, and
-// neither is the issue's Sandbox: they are the new run's. No look starts while the child runs: the
-// look's bound ends look 1 and suspends nobody, and the wake it names, due while the child still
-// runs, starts no look and is queued again.
 func TestReenterChildKeepsItsOpenCheckAndItsLook(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -767,12 +683,6 @@ func TestReenterChildKeepsItsOpenCheckAndItsLook(t *testing.T) {
 	}
 }
 
-// A check an earlier run left open closes at the merge of the run that ran again, as that merge
-// stands the issue in verifying (closeEarlierCheck), also while an issue beneath it still runs, so
-// that no check of the merge opens after it: the earlier check closes as not run, naming that merge
-// as the one that replaced it. A wake of it that comes due then starts no look, and a report of a
-// fail on it is refused (CHECK_NOT_OPEN), recording no defect and starting no next change. A
-// re-entered child and a re-admitted root each.
 func TestAnEarlierRunsCheckClosesAtTheMergeOfTheRunThatRanAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -843,14 +753,6 @@ func TestAnEarlierRunsCheckClosesAtTheMergeOfTheRunThatRanAgain(t *testing.T) {
 	}
 }
 
-// A rerun's merge replaces the check that outlived its child's re-entry: the entry into verifying
-// closes the earlier check, still open at look 1, as not run (closeEarlierCheck), and the line of
-// its close names the merge that replaced it (replacedBy) and comes before the line of the new
-// check's open, at the first read after the merge (openCheckAtRead). The close ends
-// the earlier look's task (one retire_look row of that look and check, unreported) and is a close
-// of the check alone: the merge's own close queues the same claim closes, suspensions and status
-// writes as it does for a twin whose earlier check is gone, so the replaced check's close queues
-// no issue_close and no suspension of its own. The new check opens at the child's new generation.
 func TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt(t *testing.T) {
 	t.Parallel()
 	rerun := checkOpened.Add(24 * time.Hour)
@@ -954,15 +856,6 @@ func ranAgainLeaves() []ranAgainLeave {
 	)
 }
 
-// An issue that ran again since its open check opened (its generation above the check's
-// OpenedGeneration) and leaves the workflow with no merge of its new run closes that check as not
-// run, at the leave, through each path a leave takes (ranAgainLeaves): the same check, its look
-// ended, one retire_look row of its look, and a close line with no replacedBy. The controls close
-// nothing: a done child a person parks and sets done again, also under a root reopened inside its
-// linger, whose re-admission deleted the child's merged pull request and left its generation as it
-// was, and also with a check an older binary opened, parked after the boot gave that check the
-// child's generation (olderBinarysChildCheckRig). That a merge and the first read after it open the
-// check at the issue's generation is TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt's.
 func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ranAgainLeaves() {
@@ -1045,9 +938,6 @@ func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 	}
 }
 
-// The close of a check at a leave (ranAgainLeaves) is a close of the check alone: the claim closes,
-// suspensions and Dispatch status writes the leave queues are those the same leave queues for the
-// same issue with no check. The close's own retire_look row is neither, and is left out.
 func TestTheCloseOfACheckAtALeaveQueuesNothingOfItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ranAgainLeaves() {
@@ -1076,22 +966,6 @@ func TestTheCloseOfACheckAtALeaveQueuesNothingOfItsOwn(t *testing.T) {
 	}
 }
 
-// The close of a lingering tree waits only on a check a tree waited on before a check outlived a
-// child's re-entry (checksTheLingerWaitsOn). A child that re-entered and then merged holds the
-// check of its new merge, which the close waits on; one that re-entered and then left closed its
-// check at the leave, and the close waits on nothing; one still running when its root's close
-// lingers the tree holds a check that the release before closed at the re-entry, and the close
-// waits on nothing and leaves that check open. The control is a done child that never ran again,
-// whose check the close waits on.
-//
-// What becomes of the running child's open check after the close is the close's own rule
-// (unfinishedHandOvers). A root that stayed done hands the child over to a tree of its own: the
-// check stays open under that tree, no look starts while the child runs, and the check ends at the
-// child's merge (the replaced check closes not run, naming the merge), at its leave with no merge,
-// or at its bound, one row each. A root a person parked hands over nothing of a child not at its
-// merge, and closes the child's claims with the rest of the tree: no look starts, and the check
-// closes not run at its bound, with no Dispatch status write, no claim close and no suspension of
-// the child.
 func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 	t.Parallel()
 	rerun := checkOpened.Add(24 * time.Hour)
@@ -1387,14 +1261,6 @@ func bootMoveLines(journal, issue string) []string {
 	return moves
 }
 
-// The boot's sweep takes the merge of a migrated issue that awaits a merge GitHub already
-// reported, as the merge would have: a root with no running child, a root with a child still in
-// the workflow, and an issue held from merging, whose hold the move clears, each wait in verifying
-// for its checks, and the root with the running child waits for that child too. An issue whose
-// pull request is open stays as it is. The boot opens no production check, writes its line only
-// where it took a merge, and sends no notice just for the entry. Another project's merged
-// issue is never read here, since the daemon's records hold no record of another project: that
-// case is the daemon package's (TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands).
 func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)
@@ -1454,10 +1320,6 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 	}
 }
 
-// The check task holds none of the retired phrases: what a look proves is a result recorded
-// against the issue's after_merge check, so each of the three verdicts asks for
-// `dispatch result` at the merge commit and none asks for the retired Production: line. The task
-// is prose for a pane, so it carries the phrases without their backticks.
 func TestTheCheckTaskAsksForARecordedResultAndNoRetiredLine(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
@@ -1510,17 +1372,6 @@ func servedResults(t *testing.T, issue, served string) dispatch.IssueResults {
 	return results
 }
 
-// A look a check's wake starts reads the issue's newest read of its checks (lookChecks), as the
-// boot's new task of an open look does. Where that read is not usable, none stored or one that
-// failed, the look asks for a fresh read in the same transaction, one row for the issue due now,
-// and its task names the cause and tells the role to read the checks itself with dispatch
-// results, never that the document names no check. Over a decoded read the look asks for no read
-// and its task never says the read is not usable: it says the read names none where the read
-// names no check a look runs, and otherwise lists each one. So a wake after a fresh read that
-// decoded lists the after_merge check no CI job runs beside a before_merge one, and a read stored
-// as the daemon stores one, Dispatch's answer as its Dispatch client decoded it (servedResults),
-// lists its check whose run holds HTML entities as the document writes them (lookServedRun) and
-// whose text holds the token as Go's encoder sends it.
 func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1603,14 +1454,6 @@ func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) 
 	}
 }
 
-// Each look of a check gets a look id of its own when it starts: crypto/rand's Text, 26 base32
-// characters (lookIDForm). The record holds the id with the look and the check instance it was
-// made for, so the id is the check's CurrentLookID while its look is current, and the look's start
-// row carries it, as the task on that row gives it. The next look of the same check gets another
-// id. The form keeps each id apart from the check's OpenedAt, which every state and read_record
-// body shows (R3 of dispatch://INFRA-3518): the base32 alphabet holds no '-', no ':' and no digit
-// 0, 1, 8 or 9, so no id holds the time in RFC 3339, the check's ID (its microseconds) or its Unix
-// seconds, both of which begin with 1 until 2033. The engine's journal carries neither id.
 func TestEachLookGetsALookIDOfItsOwn(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)

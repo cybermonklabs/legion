@@ -71,9 +71,6 @@ func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID st
 	return writeExec(ctx, tx, "open edit notice", openEditNotice, artifactID, version, editorsJSON, lastJSON, s.editNoticeQuiet)
 }
 
-// EditNoticesChannel is the Postgres notification channel a document's edit notice announces itself
-// on at commit each time a writer gives it a due time (document_edit_notices_notify, migration
-// 0157): the channel whose pglisten.Hub wake the server passes to RunEditNotices.
 const EditNoticesChannel = "dispatch_edit_notices"
 
 const (
@@ -107,19 +104,6 @@ const nextEditNoticeDue = `
 	select ceil(extract(epoch from min(due_at) - now()) * 1000000)::bigint
 	from document_edit_notices`
 
-// RunEditNotices sends each document's edit notice once its quiet window ends: one
-// artifact.human_edited event, which reaches the sessions the document credits and its issue's
-// route (outbox.addAuthorRoutes). The document_edit_notices trigger wakes the sweep on
-// EditNoticesChannel when a person's settled version opens or moves a quiet window, whichever
-// build wrote it. A held window names no editor, has no due time and neither wakes the loop nor
-// keeps its timer armed. The sweep takes editNoticeLease and sends up to editNoticeBatch due
-// notices before reading the earliest due time left (nextEditNoticeDue, using the
-// document_edit_notices_due index). A notice left due, whether beyond the batch or after a
-// failed send, is retried as soon as editNoticeSweepSchedule.minGap allows. The gap is not a
-// delivery deadline. A nil wake leaves the startup sweep and its own due times.
-//
-// The window is a row, not a timer, so a notice pending when a process stops can be sent by
-// another process: each startup sweep also reads the earliest due time.
 func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	s.runEditNotices(ctx, leases, wake, editNoticeSweepSchedule)
 }

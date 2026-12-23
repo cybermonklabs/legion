@@ -18,17 +18,6 @@ import (
 
 const githubActionsTimeout = 20 * time.Second
 
-// GitHubActionsIdentity is the identity of a GitHub Actions run: the OIDC token GitHub mints for
-// the job, asked for at the URL GitHub gave the job with the request token it gave it, both of
-// which GitHub sets in a job that holds `id-token: write`. The broker's exchange reads the token
-// as a workflow run's (oauthwire.SubjectTokenTypeGitHub) and answers it from that workflow's
-// entry.
-//
-// The broker takes each GitHub token once, so every Token asks GitHub for a new one and none is
-// kept. A request names the audience in the request URL's own query, which already holds GitHub's
-// api-version, and carries the request token as its bearer; it follows no redirect, and it is
-// never sent to a request URL that is not https, except on this machine's loopback, since the
-// request token would cross the network in the clear.
 type GitHubActionsIdentity struct {
 	RequestURL   string
 	RequestToken string
@@ -36,19 +25,11 @@ type GitHubActionsIdentity struct {
 	HTTP         *http.Client
 }
 
-// Describe names the identity and the variables it is read from: the audience as audienceText
-// names it, and the request URL and the request token by their variables alone. The URL GitHub
-// gives a job is its own, and the token lets anyone who holds it ask for the job's tokens; this
-// text is in every trade's log line and error.
 func (g *GitHubActionsIdentity) Describe() string {
 	return "this GitHub Actions run's OIDC token for " + audienceText(g.Audience) + ", asked for at the URL " +
 		ActionsIDTokenRequestURLVar + " names with the token " + ActionsIDTokenRequestTokenVar + " names"
 }
 
-// Token asks GitHub for a new OIDC token for Audience and answers it. No error names the request
-// URL, the request token or any text of GitHub's answer: a refusal is its status alone, a request
-// that got no answer its class (redact.Class), and an answer that holds no token says so in fixed
-// text, since it can hold a token.
 func (g *GitHubActionsIdentity) Token(ctx context.Context) (string, string, error) {
 	asking := "ask GitHub for this run's OIDC token at the URL " + ActionsIDTokenRequestURLVar + " names"
 	endpoint, err := url.Parse(g.RequestURL)
