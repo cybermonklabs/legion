@@ -53,6 +53,7 @@ func TestProjectVisibilityFields(t *testing.T) {
 		{"a_refused_or_rolled_back_visibility_write_changes_nothing", aRefusedOrRolledBackVisibilityWriteChangesNothing},
 		{"restore_after_an_unread_write", restoreAfterAnUnreadWrite},
 		{"a_failed_start_raise_holds_every_answer", aFailedStartRaiseHoldsEveryAnswer},
+		{"restore_after_a_membership_answer_alone", restoreAfterAMembershipAnswerAlone},
 	} {
 		t.Run(subtest.name, func(t *testing.T) {
 			t.Parallel()
@@ -585,6 +586,39 @@ func aFailedStartRaiseHoldsEveryAnswer(t *testing.T) {
 	}
 }
 
+// A membership answer is a revision the process served, though the process answered the project
+// through no other route: A reads PRIV only through the membership answers, another writer makes it
+// public with a plain statement, as an older build or another process writes it, and the rows are
+// restored to the snapshot taken while it was private; A's next membership answers read private,
+// above every one A gave before the restore.
+func restoreAfterAMembershipAnswerAlone(t *testing.T) {
+	f := newVisibilityFieldsFixture(t)
+	f.project(t, "PRIV")
+	f.makePrivate(t, "PRIV")
+	highest := map[string]int64{}
+	membership := func() []visibilityFieldsAnswer {
+		return append(f.membershipAnswersOf(t, f.handler, "/api/v1", "PRIV"), f.membershipAnswersOf(t, f.handler, "/api/v2", "PRIV")...)
+	}
+
+	answers := membership()
+	wantVisibility(t, "step 1", answers, model.ProjectPrivate)
+	noteHighest(highest, "PRIV", answers...)
+	snapshot := snapshotProjectRows(t, f.database)
+
+	if _, err := f.database.Pool.Exec(context.Background(), `update projects set visibility = 'public' where key = 'PRIV'`); err != nil {
+		t.Errorf("step 2: a raw statement's write of public on PRIV: %v", err)
+	}
+	answers = membership()
+	wantVisibility(t, "step 2", answers, model.ProjectPublic)
+	noteHighest(highest, "PRIV", answers...)
+
+	before := highest["PRIV"]
+	restoreProjectRows(t, f.database, snapshot)
+	answers = membership()
+	wantVisibility(t, "step 3", answers, model.ProjectPrivate)
+	wantAbove(t, "step 3", answers, before, "the highest revision A's membership answers gave for PRIV before the restore")
+}
+
 // setVisibilityRevision writes key's visibility_revision alone, which fires no trigger.
 func setVisibilityRevision(t *testing.T, database *store.Store, key string, revision int64) {
 	t.Helper()
@@ -650,12 +684,21 @@ func (f visibilityFieldsFixture) answersOf(t *testing.T, handler http.Handler, k
 		if answer, ok := visibilityAnswerOf(t, "GET "+target+" as the owner", dispatchRequest(t, handler, http.MethodGet, target, nil, accessOwner)); ok {
 			answers = append(answers, answer)
 		}
-		for _, query := range []string{"?person=" + accessFull, ""} {
-			target := version + "/projects/" + key + "/membership" + query
-			if answer, ok := visibilityAnswerOf(t, "GET "+target, agentRequest(t, handler, http.MethodGet, target, nil, f.account)); ok {
-				answer.membership = true
-				answers = append(answers, answer)
-			}
+		answers = append(answers, f.membershipAnswersOf(t, handler, version, key)...)
+	}
+	return answers
+}
+
+// membershipAnswersOf is handler's GET {version}/projects/{key}/membership for a full member and for
+// no person, with the access account's token: the answers the secrets broker reads.
+func (f visibilityFieldsFixture) membershipAnswersOf(t *testing.T, handler http.Handler, version, key string) []visibilityFieldsAnswer {
+	t.Helper()
+	var answers []visibilityFieldsAnswer
+	for _, query := range []string{"?person=" + accessFull, ""} {
+		target := version + "/projects/" + key + "/membership" + query
+		if answer, ok := visibilityAnswerOf(t, "GET "+target, agentRequest(t, handler, http.MethodGet, target, nil, f.account)); ok {
+			answer.membership = true
+			answers = append(answers, answer)
 		}
 	}
 	return answers
