@@ -91,9 +91,9 @@ var MyRepliesPageRest = `
 	       coalesce(a.question, root.body, mroot.body, ''),
 	       coalesce(root.edited_at, mroot.edited_at),
 	       coalesce(root.deleted_at, mroot.deleted_at), coalesce(root.deleted_by, mroot.deleted_by),
-	       p.last_reply_id::text, coalesce(p.last_reply_id = a.id, false),
-	       coalesce(rc.author, rm.author),
-	       coalesce(rc.body, rm.body, ''),
+	       coalesce(p.last_reply_id, question_write.id)::text, coalesce(p.last_reply_id = a.id, false),
+	       coalesce(rc.author, rm.author, question_write.author),
+	       coalesce(rc.body, rm.body, question_write.question, ''),
 	       coalesce(rc.deleted_at, rm.deleted_at), coalesce(rc.deleted_by, rm.deleted_by),
 	       coalesce(rc.created_at, rm.created_at, p.replied_at, a.created_at, root.created_at, mroot.created_at),
 	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
@@ -115,6 +115,10 @@ var MyRepliesPageRest = `
 		from asks a where p.kind = 'ask' and a.id = p.thread_id
 		offset 0
 	) a on true
+	left join lateral (
+		select a.id, a.author, a.question
+		where p.last_reply_id is null and p.replied_at = a.created_at
+	) question_write on true
 	left join lateral (
 		select root.body, root.anchor, root.created_at, root.edited_at, root.deleted_at, root.deleted_by, root.author
 		from comments root where p.kind = 'comment' and root.id = p.thread_id
@@ -138,6 +142,8 @@ var MyRepliesPageRest = `
 	left join lateral (
 		select count(*)::int as unread_count
 		from (
+			select a.created_at, a.author where p.kind = 'ask'
+			union all
 			select c.created_at, c.author from comments c
 			where p.kind = 'ask' and c.ask_id = p.thread_id
 			union all

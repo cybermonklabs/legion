@@ -1,12 +1,7 @@
-// What the approval reader inventory's client tests share. `captured` reads the answers
-// Dispatch's own routes gave (`packages/contracts/fixtures/approval-readers`, which
-// `TestTheApprovalReaderFixturesAreThisBuildsAnswers` in `packages/envoy/internal/dispatch/api`
-// captures), and `ADDED` is the members a later Dispatch may add that a test lays over them.
 import { readFileSync } from "node:fs";
 
 type Json = Record<string, unknown>;
 
-/** One captured fixture's answers, by scenario. */
 export function captured(name: string): Record<string, unknown> {
   return JSON.parse(
     readFileSync(
@@ -16,8 +11,6 @@ export function captured(name: string): Record<string, unknown> {
   ) as Record<string, unknown>;
 }
 
-/** Members a later Dispatch may add to an approval or a review: the source version of a carried
- *  approval, the verdict on the latest version, and one no release names. */
 export const ADDED = {
   carried_from_version: 1,
   current_sha256: "a".repeat(64),

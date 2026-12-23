@@ -8,13 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// beforeDocCompactionOwed is the last migration before 20261028195714_doc_compaction_owed: the
-// last of the numbered series.
 const beforeDocCompactionOwed = 157
 
-// 20261028195714_doc_compaction_owed names in doc_compaction_owed every document stored before it
-// with more than one doc_updates row, and no other: a document of one row, or of none, has nothing
-// a compaction could fold.
 func TestTheCompactionOwedMigrationNamesEveryDocumentOfMoreThanOneRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -1,6 +1,5 @@
 import type { Artifact, Version } from "../../api/types";
 
-/** The view a file's page draws for one version (INFRA-3895's spec, Design, "What a person sees"). */
 export type FileKind =
   | "page"
   | "pdf"
@@ -14,8 +13,6 @@ export type FileKind =
   | "audio"
   | "other";
 
-// The spec table's extension column. A person names a file for what it holds, and an upload can
-// declare a wrong type, so the end of the name decides first.
 const KIND_OF_EXTENSION: ReadonlyMap<string, FileKind> = new Map(
   Object.entries({
     audio: "mp3 wav ogg oga m4a flac opus aac wma",
@@ -33,10 +30,8 @@ const KIND_OF_EXTENSION: ReadonlyMap<string, FileKind> = new Map(
   )
 );
 
-// MLflow's two text files known by their whole name.
 const TEXT_NAMES = new Set(["mlproject", "mlmodel"]);
 
-// The spec table's type column, for a name the extension column does not list.
 const KIND_OF_TYPE: ReadonlyMap<string, FileKind> = new Map([
   ["text/html", "page"],
   ["application/pdf", "pdf"],
@@ -49,14 +44,11 @@ const KIND_OF_TYPE: ReadonlyMap<string, FileKind> = new Map([
   ["image/bmp", "picture"],
 ]);
 
-/** The essence of the version's stored type (its type and subtype, lower-cased, with no
- *  parameter), or application/octet-stream for a version stored with none. */
 export function storedType(version: Version): string {
   const essence = (version.mime ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
   return essence === "" ? "application/octet-stream" : essence;
 }
 
-/** The lower-cased end of `name` after its last dot, or "" for a name with no dot. */
 export function nameExtension(name: string): string {
   const dot = name.lastIndexOf(".");
   return dot === -1 ? "" : name.slice(dot + 1).toLowerCase();
