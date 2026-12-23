@@ -1,11 +1,11 @@
 diff --git a/packages/claude-envoy/src/envoy-channel-server.ts b/packages/claude-envoy/src/envoy-channel-server.ts
-index 8e78f9c300..194d0b9204 100644
+index 0a468faeba..bd49112b90 100644
 --- a/packages/claude-envoy/src/envoy-channel-server.ts
 +++ b/packages/claude-envoy/src/envoy-channel-server.ts
-@@ -2844,11 +2844,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
+@@ -2082,11 +2082,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
+     return replied || told
+   }
  
-   /** `error`, a failure of `frame`, as the failure of the person's Send the frame is
-    *  (`PersonSendFailedError`), and as it is for any other frame. */
 +  const firstDrops = new Map<string, InboxDropError>()
    const frameFailure = (owner: Relay, frame: ConsumerFrame, error: unknown): unknown => {
      const rendered = renderInbound(frame.data, owner.sessionID, frame.subject)

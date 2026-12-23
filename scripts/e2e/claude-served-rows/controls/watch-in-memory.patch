@@ -1,8 +1,9 @@
 diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 3fd47cd0eb..fd737d3eda 100644
 --- a/packages/claude-envoy/src/user-turn-router.ts
 +++ b/packages/claude-envoy/src/user-turn-router.ts
-@@ -1329,11 +1329,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
-   // Only a session whose Legion bridge takes receipts watches a Send (`ReceiptTurnState`).
+@@ -1035,11 +1035,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+ 
    const persistLateWrites = (): Promise<void> =>
      state.kind === "receipt"
 -      ? state.saveLateWrites(
