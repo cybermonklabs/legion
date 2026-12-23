@@ -1049,6 +1049,10 @@
   ],
   "elsewhere": [
     {
+      "script": "engine-cases.sh",
+      "needs": "a single-node rig with the operator session, services and test repository for live daemon cases; scratch PostgreSQL, the pinned listener, NATS and the test driver for the Dispatch tier"
+    },
+    {
       "script": "admission-pass-load.sh",
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
     },

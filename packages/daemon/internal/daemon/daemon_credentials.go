@@ -218,6 +218,18 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 	return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport, options...)
 }
 
+// EngineReadClient uses the daemon's machine identity without running its boot readiness loop.
+func EngineReadClient(cfg config.Config, getenv func(string) string, log *slog.Logger) (*dispatch.HTTPClient, error) {
+	if !cfg.DispatchTokenBroker {
+		return nil, errors.New("configure dispatch_token_broker in legion.yaml or provide a Dispatch daemon token file")
+	}
+	client, _, err := daemonBrokerClient(cfg, "reading Dispatch engine facts", getenv, log)
+	if err != nil {
+		return nil, err
+	}
+	return daemonDispatchClient(cfg, cipherclient.NewTokenTransport(client, http.DefaultTransport), "", log), nil
+}
+
 // listenerCredentialLine is the boot's one line naming the daemon's broker token as the credential
 // its calls to the Envoy listener present (listenerCredentialOf): credential=broker and the session
 // the token names. It names no token. A daemon that presents the bearer, or none, logs nothing.

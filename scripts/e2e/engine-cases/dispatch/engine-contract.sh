@@ -6,11 +6,11 @@ if [[ $# != 1 || ! $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
   exit 2
 fi
 
-# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
+# shellcheck source-path=SCRIPTDIR/../.. source=lib/subreaper.sh
+. "$root/scripts/e2e/lib/subreaper.sh"
 export LEGION_E2E_REPO_ROOT="$root"
-# shellcheck source-path=SCRIPTDIR source=lib/live-rig.sh
+# shellcheck source-path=SCRIPTDIR/../.. source=lib/live-rig.sh
 . "$root/scripts/e2e/lib/live-rig.sh"
 
 live_rig_dispatch_case=$1
