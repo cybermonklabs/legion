@@ -205,7 +205,7 @@ private theorem missedFrame {s : RuleRunner.State} (c : ReleaseRetry.RetryCut s 
     cases ledger
     simp only at configured meter operatorIdle drain writes
     simp [NativeState.captureFleet, NativeState.afterFleet, configured, operatorIdle, meter, drain, writes,
-      NativeChoice.observesFleet]
+      NativeChoice.observesFleet] <;> exact ⟨rfl, rfl⟩
   unfold missed
   rw [native]
 

@@ -448,7 +448,23 @@ private theorem sameContentionFleet {s t : RuleRunner.State} {p} {e : Fleet.Acti
     RuleRunner.Step twoSlots s p (.fleet (.base e)) t := by
   have enabled (next : TimedFleet.State) :
       Original.permitsNativeFleet s (.base e) next → twoSlots.permitsNativeFleet s (.base e) next := by
-    cases e <;> exact id
+    intro allowed
+    cases config : s.native.limits with
+    | none => simp [Rules.permitsNativeFleet, config]
+    | some limits =>
+      rw [Rules.permitsNativeFleet, config] at allowed ⊢
+      refine ⟨?_, ?_⟩
+      · have normal := allowed.1
+        cases pending : s.native.pendingInput with
+        | none => simp [Rules.allowsNormal, pending]
+        | some input => cases input <;> simp [Rules.allowsNormal, pending] at normal
+      · cases e <;> try exact allowed.2
+        case engine act =>
+          cases act <;> try exact allowed.2
+          case engine event => cases event <;> exact allowed.2
+        case admission act => cases act <;> exact allowed.2
+        case work act => cases act <;> exact allowed.2
+        case terminal act => cases act <;> exact allowed.2
   cases step with
   | fleet move mode gap permit parent native drain =>
     exact .fleet _ (.native (Audit.originalStep move)) mode gap permit parent (enabled _ native) drain
