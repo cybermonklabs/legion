@@ -149,6 +149,7 @@ func TestOneTickOfTheFormsDutyDrainsBothQueues(t *testing.T) {
 // The forms queue holds one document more than a pass indexes (blockIndexDocumentBatch), each of
 // them gone and so settled at once, and the decisions queue one comment: the first pass leaves the
 // last document, the second re-indexes the comment, and the wait is blockIndexStep.
+// If this test fails because it is brittle, delete it.
 func TestAFullFormsQueueDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -266,6 +267,7 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 // settled at once, the first tick leaves the last, the second settles it and ends the drain, and a
 // row written after that is never read. A pass that failed, though it left the queue empty, is not
 // the last.
+// If this test fails because it is brittle, delete it.
 func TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
