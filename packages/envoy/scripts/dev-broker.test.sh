@@ -1224,9 +1224,8 @@ printf 'PASS: DEV_BROKER_GCP_PREFIX and DEV_BROKER_GCP_KMS_KEY_NAME start the br
 # DEV_BROKER_GCP_* is: the broker binds no proxy port for it and logs no line for one (the fake
 # broker does as the real one does), so the stack starts without waiting for that line, points the
 # proxy's front at nothing, and its banner says there is no proxy port. A stack that waited for the
-# line would stop 15 seconds in, never ready. ---
-if grep -qF "dev-broker: broker never logged its proxy's address" "$log1" \
-  || grep -qF '"message":"airlock proxy listening"' "$log1" \
+# line would never become ready, which the readiness check above fails. ---
+if grep -qF '"message":"airlock proxy listening"' "$log1" \
   || [[ -s "${gcp_workdir}/proxy-backends" ]] \
   || ! grep -qF "  proxy:               none  (the profiles file declares no kind and holds no dpop block, so the broker binds no proxy port)" "$log1"; then
   cat "$log1" >&2

@@ -448,12 +448,16 @@ API_FRONT_PID=""
 PROXY_FRONT_PID=""
 BROKER_PIDS=()
 CREATED_DB=false
+# AWAITING names what the run is waiting for while it waits. No wait of this script has a bound of
+# its own, so a run that a person or its caller stops says what it was still waiting for.
+AWAITING=""
 
 cleanup() {
   # This stack's own processes first, the session's renewer before the brokers it renews at,
   # then dev-broker.sh, whose own EXIT trap stops its broker and its issuer and drops its
   # database.
   local pid
+  [ -z "$AWAITING" ] || echo "dev-airlock: stopped while waiting for $AWAITING" >&2
   for pid in "$RENEW_PID" "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$STANDS_PID" "$DEV_BROKER_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
@@ -484,27 +488,25 @@ echo "dev-airlock: starting dev-broker.sh (Postgres, dev-oidc-issuer, its broker
 bash "$SCRIPT_DIR/dev-broker.sh" > >(trap '' TERM INT; exec tee -a "$DEV_BROKER_LOG" >&2) 2>&1 &
 DEV_BROKER_PID=$!
 
-# await <what> <seconds> <log file> <grep -E pattern> [pid to watch]
-# Waits for a line one process logs, and fails the run the moment that process dies instead of
-# looping until the wait gives up.
+# await <what> <log file> <grep -E pattern> <pid to watch>
+# Waits for a line one process logs, for as long as that process runs, and fails the run the
+# moment it dies. It has no bound of its own: on a machine the stack and its callers load, how long
+# a start takes says nothing of whether it will come up, so the only bound is the caller's.
 await() {
-  local what="$1" seconds="$2" file="$3" pattern="$4" watch="${5:-}" waited=0
-  while [ "$waited" -lt "$((seconds * 2))" ]; do
-    if grep -qE "$pattern" "$file" 2>/dev/null; then
-      return 0
-    fi
-    if [ -n "$watch" ] && ! kill -0 "$watch" 2>/dev/null; then
+  local what="$1" file="$2" pattern="$3" watch="$4"
+  AWAITING="$what (see $file)"
+  until grep -qE "$pattern" "$file" 2>/dev/null; do
+    if ! kill -0 "$watch" 2>/dev/null; then
+      AWAITING=""
       echo "dev-airlock: $what exited during startup (see $file)" >&2
       exit 1
     fi
     sleep 0.5
-    waited=$((waited + 1))
   done
-  echo "dev-airlock: $what did not happen within ${seconds}s (see $file)" >&2
-  exit 1
+  AWAITING=""
 }
 
-await "dev-broker.sh" 300 "$DEV_BROKER_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$DEV_BROKER_PID"
+await "dev-broker.sh" "$DEV_BROKER_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$DEV_BROKER_PID"
 
 # --- What dev-broker.sh left behind. Its work directory is the one export this script needs by
 # name; the files under it are the ones its banner documents, and each is checked here rather
@@ -628,7 +630,7 @@ fi
 "$STANDS_BIN" "${STANDS_ARGS[@]}" \
   >"$STANDS_JSON" 2> >(trap '' TERM INT; exec tee -a "$STANDS_LOG" >&2) &
 STANDS_PID=$!
-await "dev-airlock-stands" 60 "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
+await "dev-airlock-stands" "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
 
 stand() { jq -r "$1" "$STANDS_JSON"; }
 CA_CERT_FILE="$(stand .ca_cert_file)"
@@ -861,7 +863,7 @@ start_front() {
   "$STANDS_BIN" front --listen 127.0.0.1:0 --backends-file "$backends" \
     >"$listen_json" 2> >(trap '' TERM INT; exec tee -a "$log" >&2) &
   FRONT_PID=$!
-  await "the $name front" 30 "$log" 'front listening addr=' "$FRONT_PID"
+  await "the $name front" "$log" 'front listening addr=' "$FRONT_PID"
 }
 echo "dev-airlock: starting the API and proxy fronts..." >&2
 start_front "API" "$API_FRONT_JSON" "$API_FRONT_LOG" "$API_BACKENDS"
@@ -968,9 +970,9 @@ for n in $(seq 1 "$BROKER_COUNT"); do
   start_broker "$n" "$log"
 done
 for n in $(seq 1 "$BROKER_COUNT"); do
-  await "broker $n" 120 "${BROKER_LOGS[n]}" '"message":"airlock proxy listening"' "${BROKER_PIDS[n]}"
+  await "broker $n" "${BROKER_LOGS[n]}" '"message":"airlock proxy listening"' "${BROKER_PIDS[n]}"
   # A broker on a pool is not ready until the ca stand has answered its first request.
-  await "broker $n's intermediate" 60 "${BROKER_LOGS[n]}" '"message":"proxy intermediate"' "${BROKER_PIDS[n]}"
+  await "broker $n's intermediate" "${BROKER_LOGS[n]}" '"message":"proxy intermediate"' "${BROKER_PIDS[n]}"
   BROKER_API_ADDRS[n]="$(logged_addr 'broker listening' "${BROKER_LOGS[n]}")"
   BROKER_PROXY_ADDRS[n]="$(logged_addr 'airlock proxy listening' "${BROKER_LOGS[n]}")"
   if [ -z "${BROKER_API_ADDRS[n]}" ] || [ -z "${BROKER_PROXY_ADDRS[n]}" ]; then
@@ -984,18 +986,25 @@ done
 printf '%s\n' "${BROKER_API_ADDRS[@]}" >"$API_BACKENDS"
 printf '%s\n' "${BROKER_PROXY_ADDRS[@]}" >"$PROXY_BACKENDS"
 
-ready=false
-for _ in $(seq 1 60); do
-  if curl -sf "${API_FRONT_URL}/healthz" >/dev/null 2>&1; then
-    ready=true
-    break
+# The API front answers /healthz once a broker behind it does, so the exit of the front or of a
+# broker ends the wait.
+AWAITING="the API front to answer /healthz (see $API_FRONT_LOG)"
+until curl -sf "${API_FRONT_URL}/healthz" >/dev/null 2>&1; do
+  if ! kill -0 "$API_FRONT_PID" 2>/dev/null; then
+    AWAITING=""
+    echo "dev-airlock: the API front exited during startup (see $API_FRONT_LOG)" >&2
+    exit 1
   fi
+  for n in "${!BROKER_PIDS[@]}"; do
+    if ! kill -0 "${BROKER_PIDS[n]}" 2>/dev/null; then
+      AWAITING=""
+      echo "dev-airlock: broker $n exited during startup (see ${BROKER_LOGS[n]})" >&2
+      exit 1
+    fi
+  done
   sleep 0.5
 done
-if [ "$ready" != true ]; then
-  echo "dev-airlock: the API front never answered /healthz within 30s" >&2
-  exit 1
-fi
+AWAITING=""
 
 # --- The pod session. agent-secrets makes the key and prints its thumbprint; the enrolment
 # logs the registrar account in and enrols the pod under it, as the Legion daemon does; the
