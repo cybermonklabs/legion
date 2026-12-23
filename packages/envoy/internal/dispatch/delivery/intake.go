@@ -645,9 +645,10 @@ func consumerGenerationMetadata() map[string]string {
 // review, a merge group, a GitHub authority event or a kind route does not know; or a pull
 // request's or a workflow run's while no settings are saved - records no event time. One route
 // handles records it (RecordEventAt) where route returned no error, whatever the handler wrote.
-// Where route returned no error, deliver logs no line of its own but for a record of the event
-// time that failed; route and its handlers log lines of their own. A route error deliver logs,
-// records no event time for, and acknowledges or hands back as the cases below say.
+// deliver logs a route error, records no event time for it, and acknowledges or hands back its
+// envelope as the cases below say; past that, it logs only an envelope it cannot decode, a record
+// of the event time that failed and, where the stop gave the handling up, the WARN with which it
+// hands the message back. Route and its handlers log lines of their own.
 //
 // One message it does not ack is one whose handling the stop gave up (handling cancelled,
 // StopDelivering): that is handed back, so the next holder of the durable redoes it at once
