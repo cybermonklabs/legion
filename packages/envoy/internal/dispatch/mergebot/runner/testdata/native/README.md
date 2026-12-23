@@ -1,6 +1,8 @@
-# Captured GitHub group runs
+# Captured GitHub runs
 
-Three runs of `.github/workflows/ci.yaml` on the merge bot's staging push, read on 2026-12-20 and cut to the files and fields that `LoadNative` reads.
+## Runs with ci-ok
+
+These staging pushes keep the jobs and artifacts needed to compare each leg.
 
 | Run | Head | ci-ok | Why it is here |
 | --- | --- | --- | --- |
@@ -19,3 +21,14 @@ Each run's directory holds:
 - `untouched-verdict.txt`: the verdict of ci-ok's step "Judge the failed test legs against the group's change", read from the `UNTOUCHED:` line of ci-ok's job log, where the step ran.
 
 The GitHub legs upload no compact execution log, so no file here holds a target's input key. ci-ok's browser row accounting is read from the conclusion of its step "Account for every browser target's rows", so no browser output is kept.
+
+## Runs with only ci
+
+[Run 50944622511](https://github.com/cybermonklabs/legion/actions/runs/50944622511) has one completed job, `ci`, whose `Build and test` step failed.
+Its directory projects that run's metadata and job steps and the job and step names from `ci.yaml` at `7cce7e776e7c22138159ad387142005e4ea56dd0`; the projection keeps no shell bodies.
+The run's `bazel-bep/bep.json` records a `build` that aborted with `OUT_OF_MEMORY`, not a finished test invocation.
+The fixture keeps only the event kinds and abort reason: it does not represent a complete Bazel event stream or supply any test results.
+
+The one-job layout has no `ci-targets` selection, leg artifacts, or untouched verdict.
+The comparison reports only the overall verdict; an absent or incomplete `bazel-bep/bep.json` cannot support a green result.
+To replay the complete downloaded artifact instead of its projection, set `LEGION_NATIVE_CI_BEP` to the absolute path of the downloaded `bep.json` when running `TestNativeLoadsCapturedSingleJobCI`.
