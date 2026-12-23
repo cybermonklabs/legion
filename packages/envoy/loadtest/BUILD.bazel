@@ -239,6 +239,24 @@ go_test(
     ],
 )
 
+# Test PostgreSQL wire accounting and clock readings on fixed inputs.
+# gazelle:exclude pgclock_test.go
+# gazelle:exclude pgwire_test.go
+# keep
+go_test(
+    name = "loadtest_pg_wire_test",
+    size = "medium",
+    srcs = [
+        "pgclock_test.go",
+        "pgwire_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/logtest",
+        "@com_github_jackc_pgx_v5//pgproto3",
+    ],
+)
+
 # Report tests use synthetic profile and delivery inputs.
 # gazelle:exclude codepaths_test.go
 # gazelle:exclude delivery_test.go
