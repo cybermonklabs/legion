@@ -3,8 +3,10 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -486,11 +488,13 @@ func TestALiveSessionUnchangedForThirtyOneDaysKeepsItsKnownRecordAndPrincipal(t 
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	t.Parallel()
 	r := newKnownTouchRig(t, "ses_touch_chunks")
-	topics := kvchunktest.Topics("daily", 4000)
+	topics := []string{"notifications.team.daily.>"}
+	for i := range 4000 {
+		topics = append(topics, fmt.Sprintf("notifications.team.daily.t%04d-%s", i, strings.Repeat("x", 269)))
+	}
 	r.clock.set(r.clock.Now().Add(-25 * time.Hour))
 	if err := register(t, r.known, KnownSession{SessionID: "ses_touch_chunks", Topics: topics, Principal: "chunks@example.com"}); err != nil {
 		t.Fatal(err)
