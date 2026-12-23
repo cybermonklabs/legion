@@ -114,6 +114,7 @@ from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+from size_ratchet import check as check_test_sizes  # noqa: E402
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -126,7 +127,7 @@ try:
     graph = RuleGraph.load(sys.argv[2] if len(sys.argv) > 2 else None)
 except QueryFailed as error:
     print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
-          "how the wrappers hold their inner tests or what the Bun tests read:", file=sys.stderr)
+          "how the wrappers hold their inner tests, what the Bun tests read or what budgets the tests declare:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
 tests = graph.tests()
@@ -240,6 +241,7 @@ else:
 for name in ("go-sum.txt", "module-bazel-lock.txt"):
     f1(name)
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
+check_test_sizes(graph, scratch)
 PY
 
 BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
@@ -346,5 +348,12 @@ if [ -s "$scratch/graph-problems" ]; then
   failed=1
 else
   echo "every Bun test target that installs holds the lock inputs, and bazel-diff's answers for the lock files name the tests they expect"
+fi
+
+if [ -s "$scratch/test-size-problems" ]; then
+  while IFS= read -r problem; do
+    echo "::error::test size ratchet: $problem"
+  done < "$scratch/test-size-problems"
+  failed=1
 fi
 exit "$failed"
