@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# controls.sh [NAME...]: each rule that test-copy.sh, test-capture.sh, test-parts.sh and
+# controls.sh [NAME...]: each rule that test-copy.sh, test-capture.sh, test-parts.sh, test-pair.sh and
 # test-report.sh hold, broken in a scratch copy of the Job scripts, and the cases of that rule run
 # against the copy (the test with JOB_DIR): every
 # case of a control must fail. Prints CONTROL-OK (each case failed, as it must), CONTROL-MISSED (a
@@ -83,4 +83,16 @@ R=test-report.sh
 control report-key-match $R climits_report.py 's/for label, diff in (("missing", hk - ck), ("extra", ck - hk)):/for label, diff in ():/' key_mismatch
 control report-base-beside-head $R climits_report.py 's/report(role\["L-B"\], "base-load", "step")/report(role["L-H"], "head-load", "step")/' agree
 control report-names-copy $R climits_report.py "s/ sha256={c\['sha256'\]}//" copies
+control l6916-routes-required $S parts.sh 's/\[\[ \${V1SAME_ROUTES_COMMIT:-} =~ \^\[0-9a-f\]{40}\$ \]\] ||/true ||/' part_refused
+control l6916-phases $S parts.sh 's/\[L-6916\]="readback v1same-base v1same-head"/[L-6916]="readback v1same-base v1same-head boot-read"/' phase_sets
+control l6916-pair-compare $S run.sh 's/if \[ "\${LIMITS_PART:-}" = L-6916 \]; then/if false; then/' phase_sets
+control l6916-routes-from-commit $S run.sh 's/^  V1SAME_LIST=\$IN\/v1-same-routes.txt$/  :/' phase_sets
+control l6916-untimed $S make-part.sh 's/\[\[ " \$LIMITS_UNTIMED_PARTS " != \*" \$part "\* \]\] || timed=()/:/' maker
+control l6916-maker-routes $S make-part.sh 's/  env_args+=(--env "V1SAME_ROUTES_COMMIT=\$V1SAME_ROUTES_COMMIT")/  :/' maker
+P=test-pair.sh
+control pair-bodies $P v1same_pair.py 's/        if bb != hb:/        if False:/' status_only
+control pair-mask-issue-only $P v1same_pair.py 's/if bs == "200" and entry == ISSUE_ENTRY:/if bs == "200":/' mask
+control pair-coverage $P v1same_pair.py 's/if covered\[cell\] == 0:/if False:/' coverage
+control pair-content-type $P v1same_pair.py 's/        if bt != ht:/        if False:/' content_type
+control pair-status $P v1same_pair.py 's/        if bs != hs:/        if False:/' status_differs
 exit "$bad"

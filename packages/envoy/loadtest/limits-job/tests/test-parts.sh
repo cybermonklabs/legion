@@ -14,6 +14,14 @@ SHA=$(printf copy | sha256sum | cut -d' ' -f1)
 SNAPSHOT="results/INFRA-7290/copies/base-b/run/pod/copy.tar.zst 17 $SHA"
 BASE=ccd91893fa34555c182f7d76a900ce083359971d HEAD=f98ad18bfd4b4450651e43e4d316429197eb8cc0
 MEASURE=15f1e19d5698a2c012ebb1d3461ba1a8e654def3
+# Each part's phases after the restore, as the split and the architect's #6916 part give them.
+declare -A WANT_PHASES=(
+  [L-V]="readback v1same-base v1same-head boot-read"
+  [L-B]="readback forms base-load"
+  [L-H]="head-boot forms-head head-load"
+  [L-C]="forms-head control-load"
+  [L-6916]="readback v1same-base v1same-head"
+)
 
 want() { [[ $1 == *"$2"* ]] || { echo "missing: $2"; return 1; }; }
 
@@ -38,7 +46,7 @@ run_phases() {
   (
     # The stubs set none of the variables the real functions set, so nounset would stop the section.
     set +u
-    IN=$dir/in OUT=$dir/out BIN=$dir/bin LOADTEST_ROOT=$dir/lt SRC=$dir/src
+    IN=$dir/in OUT=$dir/out BIN=$dir/bin LOADTEST_ROOT=$dir/lt SRC=$dir/src here=$JOB
     SHAPES=$IN/shapes.json WRITES=$IN/writes.json SKELETONS=$IN/skeletons.json
     FORMS=$IN/forms.json FORMS_HEAD=$IN/forms-head.json DISPATCH_ENV_BASE=$dir/lt/dispatch-base.env
     FAILED_CHECKS=()
@@ -50,6 +58,7 @@ run_phases() {
     q() { [ "$2" != 'show pg_stat_statements.max' ] || echo 10000; }
     judge_control() { echo "JUDGE head=$1"; }
     copy_restore_template() { eval "${RESTORE:-:}"; }
+    v1same_plan() { echo "PLAN $V1SAME_LIST"; }
     command_not_found_handle() { echo "CALL $1"; return 0; }
     # shellcheck disable=SC1090
     source <(sed -n '/^# ---- the phases/,$p' "$JOB/run.sh")
@@ -74,6 +83,8 @@ case_part_refused() {
     out=$( (export "$mode=1"; LIMITS_PART=L-C LIMITS_PHASES="${LIMITS_PART_PHASES[L-C]}" TEMPLATE_SNAPSHOT=$SNAPSHOT limits_part_check) 2>&1)
     [ $? = 1 ] && want "$out" "$mode is set beside it" || { echo "$out"; echo "$mode ran beside a part"; return 1; }
   done
+  out=$( (LIMITS_PART=L-6916 LIMITS_PHASES="${LIMITS_PART_PHASES[L-6916]}" TEMPLATE_SNAPSHOT=$SNAPSHOT V1SAME_ROUTES_COMMIT='' limits_part_check) 2>&1)
+  [ $? = 1 ] && want "$out" "LIMITS_PART L-6916 reads the frozen head's route list" || { echo "$out"; echo "L-6916 ran with no route list"; return 1; }
 }
 
 case_part_names_copy() {
@@ -86,20 +97,28 @@ case_part_names_copy() {
 }
 
 # The phases each part runs, in order, and today's one Job's beside them; the control build only
-# where control-load runs; L-C's judge given no head report.
+# where control-load runs; L-C's judge given no head report; L-6916's route list read from its
+# commit and its reads compared by v1same_pair.py, never by issue-reads-v1same compare.
 case_phase_sets() {
   local part out want_phases
   part_env
-  for part in L-V L-B L-H L-C; do
-    out=$(LIMITS_PART=$part LIMITS_PHASES="${LIMITS_PART_PHASES[$part]}" TEMPLATE_SNAPSHOT=$SNAPSHOT run_phases "$WORK/$part")
-    want_phases="builds template writes ${LIMITS_PART_PHASES[$part]}"
+  for part in L-V L-B L-H L-C L-6916; do
+    out=$(LIMITS_PART=$part LIMITS_PHASES="${LIMITS_PART_PHASES[$part]}" TEMPLATE_SNAPSHOT=$SNAPSHOT \
+      V1SAME_ROUTES_COMMIT="$([ "$part" != L-6916 ] || echo "$MEASURE")" run_phases "$WORK/$part")
+    want_phases="builds template writes ${WANT_PHASES[$part]}"
     [ "$(phases_of "$out")" = "$want_phases" ] || { echo "$part ran '$(phases_of "$out")', want '$want_phases'"; return 1; }
-    want "$out" "IR-LIMITS-PART $part copy" && want "$out" "IR-DONE" || { echo "$out" | tail -n 20; return 1; }
+    want "$out" "IR-LIMITS-PART $part copy" || { echo "$out" | tail -n 20; return 1; }
     if [ "$part" = L-C ]; then
       want "$out" "CALL build_control_binary" && want "$out" "JUDGE head=-" || { echo "L-C: no control build, or its judge was given a head report"; return 1; }
     elif grep -q '^CALL build_control_binary$' <<< "$out"; then
       echo "$part built the control"
       return 1
+    fi
+    if [ "$part" = L-6916 ]; then
+      want "$out" "IR-V1SAME-ROUTES from $MEASURE" && want "$out" "PLAN $WORK/L-6916/in/v1-same-routes.txt" && want "$out" "VERDICT c-v1-same-6916 FAIL v1same_pair.py exit=1" &&
+        ! grep -q '^VERDICT c-v1-same ' <<< "$out" || { echo "$out" | tail -n 20; echo "L-6916 did not read its route list or compared by issue-reads-v1same"; return 1; }
+    else
+      want "$out" "IR-DONE" && ! grep -q 'IR-V1SAME-ROUTES' <<< "$out" || { echo "$out" | tail -n 20; return 1; }
     fi
   done
   out=$(SKIP_COVERAGE=1 TEMPLATE_SNAPSHOT=$SNAPSHOT run_phases "$WORK/whole")
@@ -114,12 +133,12 @@ case_phase_sets() {
 case_gate_stops() {
   local part out
   part_env
-  for part in L-V L-B L-H L-C; do
+  for part in L-V L-B L-H L-C L-6916; do
     mkdir -p "$WORK/gate-$part"
     printf '{"base": {"commit": "%s", "binary_sha256": "x"}, "inputs": {}, "workload_first_issue": "PRJA-1", "rng_seed": "20261203"}\n' \
       0000000000000000000000000000000000000b1b > "$WORK/gate-$part/meta.json"
     # shellcheck disable=SC2016
-    out=$(LIMITS_PART=$part LIMITS_PHASES="${LIMITS_PART_PHASES[$part]}" TEMPLATE_SNAPSHOT=$SNAPSHOT BASE=$BASE RNG_SEED=20261203 \
+    out=$(LIMITS_PART=$part LIMITS_PHASES="${LIMITS_PART_PHASES[$part]}" TEMPLATE_SNAPSHOT=$SNAPSHOT BASE=$BASE RNG_SEED=20261203 V1SAME_ROUTES_COMMIT=$MEASURE \
       RESTORE='source "$JOB/copy.sh"; copy_key_check '"$WORK/gate-$part/meta.json" run_phases "$WORK/gate-$part")
     [ $? = 1 ] && want "$out" "IR-FAILED the copy's key is not this run's" ||
       { echo "$out" | tail -n 20; echo "$part went on past a failed gate"; return 1; }
@@ -131,16 +150,22 @@ case_maker() {
   local out part
   part_env
   printf 'shapes.json in/x 1 %s\n' "$SHA" > "$WORK/inputs"
-  for part in L-V L-B L-H L-C; do
-    out=$(bash "$JOB/make-part.sh" "$part" "$SNAPSHOT" "$BASE" "$HEAD" "$MEASURE" "$WORK/inputs" "run-$part" 2>&1) || { echo "$out"; return 1; }
+  for part in L-V L-B L-H L-C L-6916; do
+    out=$(V1SAME_ROUTES_COMMIT=$MEASURE bash "$JOB/make-part.sh" "$part" "$SNAPSHOT" "$BASE" "$HEAD" "$MEASURE" "$WORK/inputs" "run-$part" 2>&1) || { echo "$out"; return 1; }
+    timed='"timed",true'
+    [ "$part" != L-6916 ] || timed='null,false'
     [ "$(jq -c --arg phases "${LIMITS_PART_PHASES[$part]}" '.spec.template.spec.containers[0] as $c
       | ($c.env | map({(.name): .value}) | add) as $e
       | [$e.LIMITS_PART, $e.LIMITS_PHASES == $phases, $e.TEMPLATE_SNAPSHOT, $e.RUN_ARGS, $c.resources.requests.cpu, $c.resources.limits.cpu,
          $c.resources.requests.memory, .spec.activeDeadlineSeconds, .spec.template.metadata.labels["infra-7290-freeze"],
          (.spec.template.spec.affinity.podAntiAffinity != null)]' <<< "$out")" = \
-      "[\"$part\",true,\"$SNAPSHOT\",\"$BASE\\n$HEAD\\n$MEASURE\",\"16\",\"16\",\"64Gi\",86400,\"timed\",true]" ] ||
+      "[\"$part\",true,\"$SNAPSHOT\",\"$BASE\\n$HEAD\\n$MEASURE\",\"16\",\"16\",\"64Gi\",86400,$timed]" ] ||
       { jq -c '.spec.template.spec.containers[0].env' <<< "$out"; echo "$part's Job is not its part's, or lost today's resources"; return 1; }
+    [ "$(jq -r '.spec.template.spec.containers[0].env[] | select(.name == "V1SAME_ROUTES_COMMIT") | .value' <<< "$out")" = "$([ "$part" != L-6916 ] || echo "$MEASURE")" ] ||
+      { echo "$part: V1SAME_ROUTES_COMMIT is not L-6916's alone"; return 1; }
   done
+  out=$(bash "$JOB/make-part.sh" L-6916 "$SNAPSHOT" "$BASE" "$HEAD" "$MEASURE" "$WORK/inputs" r 2>&1)
+  [ $? = 2 ] && want "$out" "L-6916 needs V1SAME_ROUTES_COMMIT" || { echo "$out"; return 1; }
   out=$(bash "$JOB/make-part.sh" L-Z "$SNAPSHOT" "$BASE" "$HEAD" "$MEASURE" "$WORK/inputs" r 2>&1)
   [ $? = 2 ] && want "$out" "PART 'L-Z' is none of" || { echo "$out"; return 1; }
   out=$(bash "$JOB/make-part.sh" L-V "x 17 notasha" "$BASE" "$HEAD" "$MEASURE" "$WORK/inputs" r 2>&1)

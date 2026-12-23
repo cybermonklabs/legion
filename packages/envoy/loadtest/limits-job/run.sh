@@ -76,9 +76,10 @@
 # STATEMENT_CAPTURE=1 (with TEMPLATE_SNAPSHOT) runs builds, template, writes, head-boot, readback, forms
 # and forms-head alone, each dry pass with every statement logged and planned, and stops: the carry
 # proof's scan-list.txt, not a check's run (capture.sh; README.txt, "Statement capture").
-# LIMITS_PART (L-V, L-B, L-H or L-C, with LIMITS_PHASES and TEMPLATE_SNAPSHOT) runs builds, template,
-# writes and that part's phases alone: one of the four concurrent Jobs of a frozen head (parts.sh;
-# README.txt, "The four Jobs of a frozen head").
+# LIMITS_PART (L-V, L-B, L-H, L-C or L-6916, with LIMITS_PHASES and TEMPLATE_SNAPSHOT) runs builds,
+# template, writes and that part's phases alone: one of the concurrent Jobs of a frozen head (parts.sh;
+# README.txt, "The four Jobs of a frozen head"). V1SAME_ROUTES_COMMIT names the commit whose v1-same
+# route list c-v1-same reads in place of MEASURE's (L-6916: the frozen head's measuring commit).
 #
 # Where a tool this calls is not yet in the repository, the call is marked `# needs: <tool>`.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -1710,6 +1711,13 @@ limits_part_check
 phase_begin builds
 stage_inputs
 checkout "$BASE" "$HEAD" "$MEASURE"
+if [ -n "${V1SAME_ROUTES_COMMIT:-}" ]; then
+  git -C "$SRC" fetch -q --depth 1 https://github.com/cybermonklabs/legion "$V1SAME_ROUTES_COMMIT" &&
+    git -C "$SRC" show "$V1SAME_ROUTES_COMMIT:packages/envoy/internal/dispatch/api/testdata/v1-same-routes.txt" > "$IN/v1-same-routes.txt" ||
+    fail "read the v1-same route list of $V1SAME_ROUTES_COMMIT"
+  V1SAME_LIST=$IN/v1-same-routes.txt
+  say "V1SAME-ROUTES from $V1SAME_ROUTES_COMMIT: $(grep -vc '^#' "$V1SAME_LIST") lines, sha256=$(sha256sum "$V1SAME_LIST" | cut -d' ' -f1)"
+fi
 quiet_diff "$HEAD" "$MEASURE" "$PHASE_DIR/quiet-diff"
 for f in "$SHAPES" "$WRITES"; do [ -s "$f" ] || fail "no staged $(basename "$f") (INPUTS)"; done
 if [ -z "${COVERAGE_ONLY:-}" ] && [ -z "${HEAD_LOAD_ONLY:-}" ]; then
@@ -2026,6 +2034,21 @@ check_store_block_index head "$PHASE_DIR/block-window-readiness.txt"
 v1same_readings_begin head
 v1same_capture "$PHASE_DIR/capture" "$V1SAME/requests.tsv"
 v1same_readings_end head
+if [ "${LIMITS_PART:-}" = L-6916 ]; then
+# #6916's sentence: the same status, Content-Type and body on both servers for every read, the
+# routes neither server serves among them (v1same_pair.py).
+python3 "$here/v1same_pair.py" "$V1SAME" "$BASE_CAPTURE" "$PHASE_DIR/capture" "$PHASE_DIR" > "$PHASE_DIR/compare.txt" 2>&1
+status=$?
+sed "s/^/$P-V1SAME-6916 /" "$PHASE_DIR/compare.txt"
+sed "s/^/$P-V1SAME-ROUTE /" "$PHASE_DIR/routes.tsv"
+head -n 60 "$PHASE_DIR/differences.txt" | sed "s/^/$P-V1SAME-DIFFERENT /"
+sed "s/^/$P-V1SAME-MISSING /" "$PHASE_DIR/missing.tsv"
+if [ "$status" = 0 ]; then
+  verdict c-v1-same-6916 PASS "$(tail -n 1 "$PHASE_DIR/compare.txt"); route list of $V1SAME_ROUTES_COMMIT"
+else
+  verdict c-v1-same-6916 FAIL "v1same_pair.py exit=$status: $(tail -n 1 "$PHASE_DIR/compare.txt"); route list of $V1SAME_ROUTES_COMMIT (differences.txt, missing.tsv)"
+fi
+else
 # needs: loadgen issue-reads-v1same compare (contract, "Commands")
 stack loadgen issue-reads-v1same compare -base "$BASE_CAPTURE" -head "$PHASE_DIR/capture" > "$PHASE_DIR/compare.txt" 2>&1
 status=$?
@@ -2046,6 +2069,7 @@ if [ "$status" = 0 ] && [ "$coverage_status" = 0 ]; then
   verdict c-v1-same PASS "$(grep -iE 'identical' "$PHASE_DIR/compare.txt" | tail -n 1); ${project_lists:-project lists read none}; every supported route/owner/trees/cut/form has a matching 200; each side captured ordinary=$V1SAME_PARALLEL budgeted=1"
 else
   verdict c-v1-same FAIL "loadgen issue-reads-v1same compare exit=$status: $(grep -iE 'identical|differ' "$PHASE_DIR/compare.txt" | tail -n 3 | tr '\n' ';'); ${project_lists:-project lists read none}; $missing required successful owner/trees/cut/form cells missing (missing.tsv)"
+fi
 fi
 fi
 phase_end

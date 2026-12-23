@@ -409,6 +409,8 @@ make-part.sh PART SNAPSHOT BASE HEAD MEASURE INPUTS_FILE RUN_ID [make-job.py opt
 climits_report.py --part L-V=DIR ... --part L-C=DIR, or --one DIR (in the issue pod): the one report
   of c-limits, c-boot-read and c-v1-same over the four Jobs' kept outputs (or today's one Job's); "The
   four Jobs of a frozen head" below.
+v1same_pair.py PLAN BASE HEAD OUT (run by L-6916's v1same-head phase): c-v1-same's #6916
+  comparison of the two servers' captures; "The four Jobs of a frozen head" below.
 compare_carry.py, compare_physical.py, plan_statements.py, test_carry_proof.py: CompareRule's carry
   proof tools, taken unchanged: the capture comparison and the plan shapes, the physical readings and
   the carry gate, the plan step that writes scan-list.txt, and their tests.
@@ -880,6 +882,16 @@ under every gate of the restore, then running its own phases in this file's orde
   L-C  forms-head, control-load: c-limits' negative control, on the delayed control build (built only
        here), with its own dry pass, since every control request must take 1,100 ms whichever form
        the pass chose
+  L-6916 readback, v1same-base, v1same-head on the copy built at #6916's parent 5ac82ddc (seeder
+       e4054db2, never migrated), with BASE 5ac82ddc, HEAD #6916's merge 2fce6370 and MEASURE e4054db2:
+       c-v1-same's #6916 sentence. Its route list is V1SAME_ROUTES_COMMIT's (the frozen head's
+       measuring commit, read in the builds phase; V1SAME-ROUTES), so a route neither #6916 server
+       serves is read too. v1same_pair.py compares the two captures in place of issue-reads-v1same
+       compare: every read must have the same status, Content-Type and body on both sides (the
+       top-level referenced_by_count of a 200 of GET /api/v1/issues/{key} alone masked); a pair of
+       200s is an identical body, any other equal pair an equal refusal, compared, never inferred
+       from a status; every required cell needs an equal read (verdict c-v1-same-6916). It times
+       nothing, so its Job carries no timed label.
 No Job runs coverage (task 5). The Job's environment names its part (LIMITS_PART) and that part's
 phases (LIMITS_PHASES); a Job whose phases are not its part's, with no copy, or with another mode
 (SNAPSHOT_TEMPLATE, STATEMENT_CAPTURE, COVERAGE_ONLY, HEAD_LOAD_ONLY, STOP_AFTER, SKIP_V1SAME) beside
@@ -889,6 +901,7 @@ template phase's evidence names the copy's object, generation, sha256 and lineag
 head report: the control judge's condition c, the control's latency keys against the head report's,
 is SKIP there, and a reader compares L-C's report with L-H's. make-part.sh writes each Job:
   bash make-part.sh L-V "<object> <generation> <sha256>" BASE HEAD MEASURE inputs.txt <run id>
+  V1SAME_ROUTES_COMMIT=<measuring commit> bash make-part.sh L-6916 "<the 5ac82ddc copy>" 5ac82ddc… 2fce6370… e4054db2… inputs.txt <run id>
 No Job holds every window now, so climits_report.py joins the four Jobs' kept outputs (each Job's
 phase archives unpacked, its verdicts-NN.txt and its log, in one directory per Job) into one report:
 each Job and the copy it restored (object, generation, sha256, lineage); each check's verdict line and
@@ -906,10 +919,13 @@ without the extensions) and the file store's round trip through two moto servers
 runs the statement log of a pass, the plan step and the plan shapes against a psql that answers as
 Postgres would; tests/test-parts.sh runs the part check, run.sh's phase section for each part and for
 today's one Job in a sandbox of stubs (the phases and their order, the control build, a failed gate
-stopping the Job in its template phase), the maker and the control judge with no head report;
-tests/test-report.sh splits a constructed one-Job output into the four Jobs' outputs and requires
-climits_report.py's report of the four to agree with its report of the one, and the key match to
-fail where the control's keys differ from the head's;
+stopping the Job in its template phase, L-6916's route list and pair comparison), the maker and the
+control judge with no head report; tests/test-pair.sh runs v1same_pair.py on constructed captures
+(equal bodies and refusals, a refusal with the same status and another body failing, statuses or
+Content-Types that differ, the referenced_by_count mask, a missing side, a required cell with no
+equal read); tests/test-report.sh splits a constructed one-Job output into the four Jobs' outputs and
+requires climits_report.py's report of the four to agree with its report of the one, and the key
+match to fail where the control's keys differ from the head's;
 CompareRule's test_carry_proof.py tests its three tools (python3 -m unittest test_carry_proof, from
 this directory); tests/controls.sh breaks each rule in a scratch copy of these scripts and requires
 its cases to fail.
