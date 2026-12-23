@@ -74,9 +74,7 @@ import { clearUpdateAnswered } from "./update-answered-marker"
  * names it as the bare `legion_phase_hook` on the server `legion`. */
 export const PHASE_HOOK_TOOL_NAME = "legion_phase_hook"
 
-/** What the tool says it is to the model that sees it in the tool list, and what a call this
- * endpoint does not recognise is answered with. A model that calls the tool anyway must not be
- * able to move the state, so that answer records nothing. */
+/** The response to an unrecognized hook call. It records nothing. */
 export const PHASE_HOOK_REFUSAL =
   "legion_phase_hook is Claude Code's hook endpoint for Legion's phase reminder: Claude Code's " +
   "own hooks call it with the event they fire for, and it does nothing for a call the model " +
@@ -116,7 +114,8 @@ const hookArguments = z.object({
 export function phaseHookToolDefinition() {
   return {
     name: PHASE_HOOK_TOOL_NAME,
-    description: PHASE_HOOK_REFUSAL,
+    description:
+      "Only Claude Code's lifecycle hooks should call this tool. Use `mcp__legion__legion` for workflow operations.",
     inputSchema: z.toJSONSchema(hookArguments),
   }
 }

@@ -492,121 +492,71 @@ function hostField(api: SchemaApi<z.ZodType>, name: string, declared: z.core.$Zo
  * tool states them passes as `before` and `after` (`legionToolDescription`). */
 export const PHASE_OP_SENTENCES = {
   readRecord:
-    "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
-    "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
-    "`escalated` (its architect sent it to the controller), `task-stopped` (its owner stopped its task with stop_task), `children` (it " +
-    "waits, after its last step passed, for the issues beneath it, the roots that rest on its approval or its open Dispatch children) or " +
-    "`plan-sinks` (its plan has two or more tasks and records no needs among them, and not one of them stands at its merge with " +
-    "every other done, so no task of it would merge). A failed claim carries `failure`: the " +
-    "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
-    "`attempts`, the four counts it failed with. A todo written on a held root releases the hold and starts " +
-    "that phase again, as the architect's retry_or_escalate with retry does, but a root held `task-stopped` starts its task again at its " +
-    "first step (a task that never started waits for its gate and its line, as any task does before its first step), a root held " +
-    "`children` stays held until none of those holds it any longer, and a root held `plan-sinks` stays held: a todo does not end that hold, " +
-    "and only a later version of its plan does, since every version intake takes records the needs of two or more tasks or holds one " +
-    "task. " +
-    "`submittedReviews` lists, newest first, each review the daemon posted as the review App for a claim of the issue (`submit_review`): " +
-    "the pull request (`repo`, `number`), `reviewId`, `event`, the `head` it read, the `claim` and `session` whose review it is, the round's `entry` and `submittedAt`. " +
-    "Nothing else says that a review App review is a role's. ",
+    "read_record reads your issue unless you specify `issue`. " +
+    "For a held issue, `heldFrom` gives the previous phase and `holdReason`, when present, explains the hold:\n" +
+    "- `escalated`: the architect sent the issue to the controller.\n" +
+    "- `task-stopped`: the owner stopped a task with `stop_task`.\n" +
+    "- `children`: the last step passed. The issue still waits for child issues or roots that depend on its approval.\n" +
+    "- `plan-sinks`: the plan has multiple tasks without dependencies. No task is at merge with all the others done.\n\n" +
+    "Setting a held root to `todo` restarts the held phase, with these exceptions:\n" +
+    "- `task-stopped`: the task restarts from its first step. If it never started, its gate and prerequisites still apply.\n" +
+    "- `children`: setting `todo` does not lift this hold. Wait for child issues and dependent roots to finish blocking it.\n" +
+    "- `plan-sinks`: the architect must register a new plan version.\n\n" +
+    "Read a failed claim's `failure` for its cause, detail, time and attempt counts. " +
+    "Use `submittedReviews` to tell which claim and session posted a review through the review app. " +
+    "It lists reviews newest first, with each pull request, review ID, event, head, round and submission time.\n\n",
   readReleaseRecords:
-    "read_release_records returns this deployment's idle-release records from `since` (an RFC 3339 time) on, read with this session's own claim: " +
-    "every release, resume and hold the daemon recorded, and over them the counts of releases, of the releases among them that suspended no " +
-    "role, of resumes by wake kind and of holds by reason, the pod-hours released, the share of releases woken again within ten minutes, and " +
-    "the median, 90th percentile and maximum seconds from a wake to the woken role's first turn. A wake that a project pause held is " +
-    "counted as `heldByPause` and left out of those seconds, since its wait measures the pause. A release that suspended no role is woken by " +
-    "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
+    "read_release_records reads the deployment's pod releases, resumes and holds from `since` onward. Use an RFC 3339 timestamp. " +
+    "It counts releases that suspended no role, resumes by wake kind and holds by reason. " +
+    "Read `podHoursReleased` and `wokenWithinTenMinutes` for releases that suspended a role. " +
+    "`wakeToFirstTurnSeconds` gives the median, 90th percentile and maximum for resumes that reached a first turn. " +
+    "`heldByPause` counts wakes delayed by a project pause. Those wakes do not enter the wake-to-turn times.\n\n",
   requestBackwardMove:
-    "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`, `task`). A phase worker moves its own issue. " +
-    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task, and an architect's move that names none is refused TASK_REQUIRED, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand at accepting. " +
-    "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. " +
-    "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
+    "request_backward_move returns a task to an earlier step. Set `to` to its phase and give a `reason`. " +
+    "Phase workers can move only their own issue. The owning architect specifies `issue` to move a task from `accepting`. " +
+    "The architect must specify `task` if multiple tasks have started steps that have not ended, or if multiple tasks are in `accepting`. " +
+    "If more than one earlier step runs as `step`, use `return_to` to select its position, starting at 1. " +
+    "A move does not count as a review round. A request for changes or a failed review step does.\n\n",
   reportDefect:
-    "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`, found once its task's last step passed: " +
-    "`defect` says what is wrong, with its evidence, `head` is the whole commit id the pull request's head stood at when you saw it (" +
+    "report_defect records a defect on an open issue for a later change. It does not end your step. " +
+    "Specify `issue`. A phase worker can report only on its own issue. " +
+    "The implementer can report in `retro`. The merger can report in `merging`, or in `verifying` until it completes the merge. " +
+    "Other workers can report during an open retro assigned to them. " +
+    "The owning architect can report in `retro`, `merging` or `verifying`. " +
+    "The architect can also report on a hold from `retro` or `merging`, or a hold for children before `retro`. " +
+    "Before these stages, use `request_backward_move` to return work for a fix instead of filing a defect for a later change. " +
+    "Put the problem and evidence in `defect` without a Dispatch decision block. " +
+    "Set `head` to the pull request head where you found the defect (" +
     COMMIT_ID_RULE_WORDS +
-    "), " +
-    "and `check` is the block id of the issue's check it is about; the answer is the defect's id, whether the daemon `recorded` it, found it the " +
-    "`same` as one it holds or `joined` it to one, and `nextChange`, the change that will carry it, and the call moves no phase, so go on with your step. " +
-    "The daemon refuses it before the issue's last step passed (DEFECT_BEFORE_LAST_STEP), from a role or an issue that may not report it " +
-    "(DEFECT_CALLER_NOT_ALLOWED), with no text, one too long or one holding a decision block (DEFECT_TEXT_REQUIRED, DEFECT_TEXT_TOO_LONG, " +
-    "DEFECT_TEXT_DECISION_BLOCK), with no head or one that is no full lower-case commit (DEFECT_HEAD_REQUIRED), with a check that is no block id " +
-    "(DEFECT_CHECK_INVALID), on an issue that closed (DEFECT_ISSUE_CLOSED), in a tree that lingers after it left the workflow (TREE_LINGERING), " +
-    "on an issue that already holds twenty open reported defects (DEFECT_LIMIT_REACHED: withdraw one or fold this into one that stands), " +
-    "for a key that is no issue key (INVALID_ISSUE) and for an issue it has not recorded (ISSUE_NOT_FOUND); each refusal records nothing. ",
+    "). If the defect concerns a check, set `check` to its block ID. " +
+    "The result gives the defect ID and `nextChange`. " +
+    "`state` is `recorded` for a new defect, `same` for a matching defect, or `joined` if a check already tracks it. " +
+    "On `DEFECT_LIMIT_REACHED`, 20 reported defects are open. Tell the architect if one already covers this defect or can be withdrawn.\n\n",
   readBuild:
-    "read_build reports the build this process runs: the plugin package and version the process loaded, and the contract that build speaks. " +
-    "It also reports the contract the daemon states on its answer to the health route. " +
-    "That contract is null where the daemon stated none, where the daemon refused the health route and where no answer reached this process at all, and a note of its own says which. " +
-    "The two numbers can differ, and the answer shows both. " +
-    "Report the version this call answers, never the one at the plugin's path on the image. " +
-    "In a pod, an Oh My Pi role relaunched onto the daemon's contract loads the build that relaunch installed under the role's own state home, " +
-    "and a Claude Code role installs no plugin: it loads its pod image's own claude-envoy. " +
-    "read_build reads no project state. ",
+    "read_build reports the package and version this process loaded and the API contract it supports. " +
+    "Cite that version instead of the version at a path on disk. " +
+    "If Legion cannot read the daemon's contract, `daemonContract` is null and `daemonContractNote` explains why.\n\n",
   submitReview:
-    "submit_review (`event`: approve, request_changes or comment; `body`; `comments`, each with `path`, `line`, `side` LEFT or RIGHT where it names one, and `body`; `pull_request` with `repo` and `number`; optional `head`) " +
-    "posts your review as the review App on your task's pull request, or on the one `pull_request` names where the issue links it to your task or a review assignment names it. " +
-    "For your task's own pull request, the tool sends the head your pane read (`LEGION_REVIEW_HEAD`). " +
-    "With `pull_request`, `head` is the full commit you read on that pull request. If you omit it, the daemon uses its recorded head. " +
-    "The answer gives the review's `reviewId` and `head`. REVIEW_HEAD_MOVED refuses a head the record has left. Read the new head before submitting again. " +
-    "The daemon records whose review it is and the head it read, so the review's body carries no marker of either. " +
-    "Only an approval may leave `body` out. Submit the review first, then call handoff_complete with your report. " +
-    "The daemon refuses a role that submits no review this way (REVIEW_ROLE_FORBIDDEN: only the reviewer and a role whose step is of the review type do), " +
-    "an event that is none of the three (REVIEW_EVENT_INVALID), a request for changes or a comment with no body (REVIEW_BODY_REQUIRED), " +
-    "a comment with no path or body, a line below 1 or a side that is neither LEFT nor RIGHT (REVIEW_COMMENT_INVALID), " +
-    "a task with no pull request (REVIEW_NO_PULL_REQUEST), a pull request the review may not be of (REVIEW_PULL_REQUEST_NOT_ASSIGNED), " +
-    "and ambiguous recovery after a lost answer (REVIEW_SUBMISSION_AMBIGUOUS: the review may already be posted). " +
-    "If GitHub did not confirm the review, GITHUB_WRITE_FAILED asks you to submit the same request again. " +
-    "A retry recovers one exact review. If an unknown create has no visible match, wait two minutes before another create is permitted. ",
+    "submit_review posts a GitHub review as the review app. Use it as the reviewer or when your step is of type review. " +
+    "Set `event` to `approve`, `request_changes` or `comment`. Only `approve` may omit `body`. " +
+    "For inline `comments`, give `path`, `line` starting at 1, and `body`. Set `side` to `LEFT` or `RIGHT` if needed. " +
+    "Omit `pull_request` to review your task's pull request at the head your review pane read. " +
+    "When you supply `pull_request`, include `repo` (owner/name) and `number`. " +
+    "You can name your task's pull request, a linked pull request your task works on, or an assigned pull request. " +
+    "With `pull_request`, set `head` to the full commit you read, or omit it to use Legion's recorded head. " +
+    "The result gives `reviewId` and `head`. Legion records who reviewed which head. " +
+    "After the review is confirmed, call `handoff_complete` using the rules for your step.\n\n" +
+    "On `REVIEW_HEAD_MOVED`, read the new head before you submit again. " +
+    "On `GITHUB_WRITE_FAILED`, resend the same review. Legion first checks whether GitHub already posted that exact review. " +
+    "On `REVIEW_SUBMISSION_AMBIGUOUS`, the review may already exist. Inspect the pull request if several reviews match. " +
+    "If none matches after a possibly successful attempt, resend the same review. Legion allows another post only after two minutes.\n\n",
 } as const;
-
-/**
- * What a worker whose completion is refused HANDOFF_STALE_ENTRY does, word for word the text the
- * daemon ends that refusal with (`StaleEntryInstruction` in
- * `packages/daemon/internal/intake/facts.go`), so the worker reads one instruction in its tool and
- * in the refusal. The daemon's golden test writes its constant to
- * `packages/contracts/fixtures/daemon-api/stale-entry.json`, and `legion-phase-ops.test.ts` holds
- * the description below to that file.
- */
-export const STALE_ENTRY_INSTRUCTION =
-  "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. " +
-  "That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's " +
-  "report, commit or verdict";
-
-/**
- * What a worker whose completion is refused HANDOFF_RUN_SUPERSEDED does, word for word the text the
- * daemon ends that refusal with (`RunSupersededInstruction` in
- * `packages/daemon/internal/core/workflow/words.go`). The daemon's golden test writes its constant
- * to `packages/contracts/fixtures/daemon-api/run-superseded.json`, and `legion-phase-ops.test.ts`
- * holds the description below to that file.
- */
-export const RUN_SUPERSEDED_INSTRUCTION = "end this turn without completing and tell the architect";
-
-/**
- * What a worker whose completion is refused PLAN_SINKS_HELD does, word for word the text the
- * daemon ends that refusal with (`PlanSinksHeldInstruction` in
- * `packages/daemon/internal/record/record_holds.go`). The daemon's golden test writes its constant
- * to `packages/contracts/fixtures/daemon-api/plan-sinks-held.json`, and `legion-phase-ops.test.ts`
- * holds the description below to that file.
- */
-export const PLAN_SINKS_HELD_INSTRUCTION =
-  "do not give up and keep your work: end this turn without completing, and send this same completion again once the " +
-  "architect has registered the new version of the plan";
-
-/**
- * What a worker whose completion is refused HANDOFF_NOT_CURRENT_STEP does, word for word the text
- * the daemon ends that refusal with (`NotCurrentStepInstruction` in
- * `packages/daemon/internal/core/workflow/words.go`). The daemon's golden test writes its constant
- * to `packages/contracts/fixtures/daemon-api/not-current-step.json`, and `legion-phase-ops.test.ts`
- * holds the description below to that file.
- */
-export const NOT_CURRENT_STEP_INSTRUCTION =
-  "end this turn without completing; the daemon sends you any next task itself";
 
 /**
  * The `legion` tool's description on every host, one template: what the tool is, then `before`,
  * then `handoff_complete`'s contract, then `after`, then where a question for another role goes,
- * `envoyPublish` being the host's name for Envoy's publish tool. `before` and `after` are whole
- * sentences, each ending in a space: the host's sentences on its other operations, and on
+ * `envoyPublish` being the host's name for Envoy's publish tool. `before` and `after` end
+ * with whitespace: the host's text for its other operations, and on
  * `read_record`, `read_release_records` and `request_backward_move` when it states them
  * (`PHASE_OP_SENTENCES`).
  */
@@ -616,107 +566,83 @@ export function legionToolDescription(host: {
   readonly after?: string;
 }): string {
   return (
-    "Perform the workflow operation the Legion daemon assigned this role. The daemon advances phases; this tool cannot spawn workers. " +
+    "Use `legion` for your assigned workflow steps. Legion starts workers and advances phases.\n\n" +
     (host.before ?? "") +
-    "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off, the architect's own operation, and no architect runs on Claude Code; " +
-    "the daemon accepts a completion only from the role working the current step of its task, " +
-    "or a role's first completion of the phase it left, which it records and which moves nothing, " +
-    "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester, a role of the deployment or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
-    "any other role there: only a tester, a role of the deployment or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
-    "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
-    "A fail, the tester's, a role of the deployment's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
-    "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
-    "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
-    "(RETURN_REFUSED). " +
-    "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
-    "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
-    "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
-    "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
-    "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
-    "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
-    "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
-    "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
-    "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
-    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. A step of a role of the deployment or of the issue's plan, and a phase retro before the merge, send the commit the working copy stands on. They carry no `report` (HANDOFF_REPORT_UNEXPECTED). A phase you left, completed with no report, sends its working copy commit too. The tool " +
-    `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
-    "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
-    "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
-    "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
-    "After GitHub reports a pull request merged, the merger calls handoff_complete with `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. This needs only `summary` beside it. The daemon reads GitHub before it records the merge. " +
-    "A production check report gives `check_opened_at` and `look_id`. " +
-    "Copy both from the task of its look, the `Production check of <KEY>` task. " +
-    "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
-    "`look_id` is the look id in that task. Only that task gives the look id. " +
-    "Only `check_opened_at` selects a check report. Without it, the tool prepares a phase completion, or a retro's report where the rule on retro reports below says so. " +
-    "In `done`, the daemon refuses a call without `check_opened_at` unless the claim serves a retro (CHECK_LOOK_NOT_SERVED). " +
-    "In `verifying`, it refuses a call without `check_opened_at` from a claim that serves a look (CHECK_LOOK_NOT_SERVED). " +
-    "A step's completion gives no `look_id`. This tool refuses a step's completion that gives one. " +
-    "A report carries its verdict and its summary. It carries no `report` and no commit. This tool reads no record first. " +
-    "A pending report gives `wake_at` when it asks for another look. " +
-    "The daemon examines a report in this order and refuses it at the first problem: " +
-    "1. CHECK_NOT_OPEN: no open check matches `check_opened_at`. " +
-    "2. CHECK_ROLE_MISMATCH: the check is the check of another role. " +
-    "3. CHECK_LOOK_ID_REQUIRED: the report gives no `look_id`. " +
-    "4. CHECK_LOOK_NOT_OPEN: the `look_id` is not the id of the current look. " +
-    "Then the daemon refuses a wake on a pass, a fail or the last look (CHECK_WAKE_UNEXPECTED). " +
-    "It refuses a pending on any other look without a wake (CHECK_WAKE_REQUIRED). A report ends no phase. " +
-    `A retro's completion may carry \`plan_rating\` (a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`, which the retro's task asks for, and the daemon records them. ` +
-    "A completion without them is taken. A rating on any other completion is taken and not recorded. The daemon refuses a malformed rating (PLAN_RATING_INPUT). " +
-    "The report of a retro that Legion runs after the issue's close, or beside the merge, carries `summary` and no `verdict`, no `report` and no commit. " +
-    "The tool sends a completion with no `verdict` as that report only where the daemon's record says your claim serves that retro (`completionRetroReport`) and one of these holds: the completion carries `plan_rating`, the record names no phase for your claim (`completionPhase`), or a root architect sends it. " +
-    "So where the record names a `completionPhase` for your claim, a completion with no rating takes the phase path, since once that report is recorded it is your next phase completion, but a root architect's completion with no `verdict` goes as that retro's report, rated or not. " +
-    "A root architect's completion whose record says its claim serves no retro takes the phase path, rated or not, where the record names the phase retro for it (a run of the line before the retro of no phase, whose retro the root architect does as the owner of a task with no implementation step), and is refused where the record names another phase or none. " +
-    "The daemon refuses the report when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
-    "The daemon refuses " +
-    "HANDOFF_REPORT_REQUIRED (a phase that ends with a handoff record completed with no `report`), HANDOFF_REPORT_INVALID (a `report` that is not one JSON object, or is too long), " +
-    "HANDOFF_REPORT_UNEXPECTED (a `report` on a completion that ends with no handoff record), " +
-    "HANDOFF_RETRY_CHANGED (this completion was sent before with another report: send it again with the report it first carried), " +
-    "DISPATCH_WRITE_FAILED (Dispatch did not take the record: send the same completion again), " +
-    "HANDOFF_NOT_THE_STEPS_WORKER (another claim of your role works the step: end this turn without " +
-    "completing), " +
-    "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
-    `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), ` +
-    "HANDOFF_RUN_SUPERSEDED (a later start of your step, whose role or model the deployment no longer defines, supersedes the run this " +
-    `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
-    "PLAN_SINKS_HELD (the issue's plan has two or more tasks and records no needs among them, and not one of them stands at its " +
-    "merge with every other done, so Legion holds the issue and steps none of " +
-    `its work until its architect registers a new version, and nothing was recorded; ${PLAN_SINKS_HELD_INSTRUCTION}), ` +
-    "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
-    "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
-    `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
-    "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
-    "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
-    "the refusal names, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
-    '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch: when that head holds your ' +
-    'commit, `jj -R <copy> git fetch`, then, if it succeeds, `jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'`, and complete again with your report\'s `head` set to it; ' +
-    "when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty " +
-    "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
-    "push it and complete at that new `@-` with a report that names it; one naming a closed pull request is the architect's to " +
-    "decide). " +
-    "For repository work with no own open or eligible merged pull request, open a new one and complete there. " +
-    "For a next change after a retained predecessor merge, with no own pull request and only an external record corrected, " +
-    "send the architect the exact changed record, its version and evidence. Stop without an empty commit, empty pull request or completion claim. " +
-    "The refusal's message names that route's steps, the independent results included. " +
-    "The previous merge does not authorize this completion. " +
-    "A change's own pull request merged before `merging` keeps the ordinary task steps. " +
-    "A refused completion moves nothing. Follow its remedy. Complete again only when that remedy calls for completion. " +
-    "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
-    "daemon takes your answer for that round alone. " +
-    "The merger pushes the merge of the base it made. " +
-    "Push every commit you want kept to your task's branch " +
-    "first. Then let each subagent and each background job that you started finish, or stop it. Commit and push what it made " +
-    "before you answer. The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +
-    "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +
-    "finds work that origin does not hold, it keeps the pod and says so; push that work. A round over a drift that breaks the " +
-    "pod replaces the pod anyway. The round ends at the moment the message " +
-    "names. It can end earlier, once every role has answered, no role is in a turn and each role's last report names no running " +
-    "subagent or background job. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
-    "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
-    "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session. " +
+    "handoff_complete reports work on your own issue. Give `summary`: two sentences for the architect. " +
+    "Complete the step you are working on. Legion can record your first late completion without advancing the phase. " +
+    "Architects use `sign_off` for acceptance. A root architect can complete the merging task's retro if that task has no implementation step.\n\n" +
+    "For an ordinary completion, testers and roles defined by the deployment or plan give `verdict` as `pass` or `fail`. " +
+    "Other roles omit `verdict`. To send a failed task to an earlier step, give `return_to` with `fail`. Count steps from 1. " +
+    "Without `return_to`, an ordinary failure returns to the first earlier implementation step. If there is none, the step runs again.\n\n" +
+    "If your testing or review task has no implementer, it checks the implementation tasks that supplied its work. " +
+    "On failure, list each distinct failed input task ID in `failed_tasks`. Legion treats the other inputs as passed. " +
+    "You may omit `failed_tasks` when the step has one input. Legion refuses a failure without IDs if the step checks several inputs. " +
+    "The built-in `reviewer` requests changes before completing a failed review and omits `verdict`. " +
+    "A role defined by the deployment or plan uses `verdict: fail` for a failed review step. " +
+    "When inputs fail only in combination, list the inputs that need a fix. Use `failed_tasks` to identify them, not `return_to`. " +
+    "Legion returns failed inputs whose pull requests have not merged to their last implementation step. " +
+    "It then joins the work again and asks you to check it in the same session. " +
+    "On `FAILED_INPUTS_ON_MAIN`, all failed work is already merged. Pass the step. If you are the reviewer, approve the pull request first. " +
+    "Tell the architect what fails on main.\n\n" +
+    "When you complete `planning`, `implementing`, `testing` or `reviewing`, send `report` as a string containing one JSON object. " +
+    `The limit is ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes. ` +
+    "Put the 40-character lowercase commit you worked against in `head` and add the fields your role asks for. " +
+    "Legion saves the report on the Dispatch issue and gives it to the next step. " +
+    "Omit `report` for deployment and plan roles and for a retro that runs as a phase. " +
+    "If your phase has moved on, you may omit `report` even if that phase normally needs one. " +
+    "When you omit it in these cases, the tool uses the working-copy commit. " +
+    "If the tool cannot find your completion phase, read its error. It distinguishes an old daemon from a claim without work to complete.\n\n" +
+    "For implementation, push your working copy's `@-` to the task branch at `origin`. Set the report's `head` to that commit. " +
+    "Your task needs an open pull request at that head or a recorded merge of its own pull request. " +
+    "If GitHub deleted the merged branch, use the recorded merged head for both `@-` and the report. " +
+    "If `@-` differs, preserve your newer work before following the tool's recovery instructions. " +
+    "An early merge of your task's own pull request keeps the ordinary steps. The previous change's merge cannot complete a new change.\n\n" +
+    "To report a merge, the merger gives `summary` and `merged_pull_request`. Include `repo` (owner/name), `number`, `head` and `merge_commit`. " +
+    "Copy those values from GitHub. Legion checks the merge in GitHub before recording it.\n\n" +
+    "For a production check, copy `check_opened_at` and `look_id` from the current `Production check of <KEY>` task. " +
+    "Keep the opening time's format (RFC 3339) and microseconds. `check_opened_at` selects the production check path. " +
+    "Use `look_id` only with `check_opened_at`. " +
+    "Use `summary` and a `verdict` of `pass`, `fail` or `pending`. Omit the step fields `report`, `return_to` and `failed_tasks`. " +
+    "Report `pending` if production is not running the merge or a requirement still needs evidence from production. " +
+    "Give `wake_at` as an RFC 3339 time with seconds for `pending` before the last look. " +
+    "Omit `wake_at` for `pass` or `fail`, or if the task says this is the last look. " +
+    "A last-look `pending` closes the check as not run. " +
+    "A `pass` or `fail` closes the check. These reports complete no phase.\n\n" +
+    "The daemon first checks the opening time, then the assigned role, then whether `look_id` names the current look. " +
+    "Use the current look task to correct the opening time or ID. Only the assigned role can report. " +
+    "On `CHECK_LOOK_NOT_SERVED`, use the production-check fields if you serve a look in `verifying`. " +
+    "In `done`, the daemon accepts a completion without `check_opened_at` only from the assigned retro agent.\n\n" +
+    "For a retro after the close or beside the merge, the assigned agent sends `summary` without `verdict` or `report`. " +
+    `To rate the plan, send both \`plan_rating\` and \`plan_reason\`. Use an integer from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST} and a nonblank reason of up to ${PLAN_REASON_MOST} characters. ` +
+    "Legion records the rating when the call completes a retro. It validates but ignores ratings on other completions. " +
+    "A retro report may omit the rating. If you also have a phase to complete, include the rating to select the retro report. " +
+    "A root architect's assigned retro report takes priority with or without a rating. " +
+    "If the root architect only has a `retro` phase, complete that phase instead.\n\n" +
+    "If Legion refuses completion:\n" +
+    "- `DISPATCH_WRITE_FAILED`: resend the same completion. `HANDOFF_RETRY_CHANGED`: resend the original report.\n" +
+    "- `HANDOFF_NOT_THE_STEPS_WORKER` or `HANDOFF_NOT_CURRENT_STEP`: end the turn without completing. Legion sends any next task.\n" +
+    "- `HANDOFF_STALE_ENTRY`: end the turn without completing. Work the next task at the head it names and write a new report.\n" +
+    "- `HANDOFF_RUN_SUPERSEDED`: end the turn without completing and tell the architect.\n" +
+    "- `PLAN_SINKS_HELD`: keep your work and end the turn. Resend the same completion after the architect registers a new plan version.\n" +
+    "- `HANDOFF_NO_PULL_REQUEST`: open a pull request for repository work. If the existing one has another head, follow the refusal's commands. " +
+    "Run them in the working copy named in your task. If the pull request contains your commit, complete at its head. " +
+    "If your pushed commit is newer, push the empty commit the refusal asks for and complete at that new `@-`. " +
+    "Ask the architect what to do if the pull request is closed.\n" +
+    "- If a new change after a recorded merge only corrects an external record, follow the refusal's independent-check instructions. " +
+    "Use that route only if the new change has no pull request. Send the architect the exact record, its version and your evidence. " +
+    "Stop without an empty commit, an empty pull request or a completion claim.\n\n" +
+    "ready_for_update answers a pod update message. Copy `round` from the message. " +
+    "Before answering, finish or stop your subagents and background jobs. Commit and push all work you want to keep to your task branch. " +
+    "If you are the merger, push your merge of the base too. " +
+    "Push even if the pod has a kept volume. A reset or disk change can delete that volume. " +
+    "If Legion keeps the pod because it finds unpushed work, push that work. " +
+    "An update that fixes a broken pod can replace it anyway. " +
+    "The round ends at the time in the message. It can end earlier if all roles answer, end their turns and report no running work. " +
+    "Ending your turn does not answer the round. The deadline does not wait for your answer. " +
+    "If a job finishes after your answer, commit and push its work, then answer again with the same `round`. " +
+    "The call completes no phase. Legion holds your next task until the round ends. If it replaces the pod, your session resumes there.\n\n" +
     (host.after ?? "") +
-    `What a later phase needs goes in your report; a question for another live role goes to its role topic with ${host.envoyPublish}.`
+    `Put information for the next step in your report. Ask another live role on its role topic with ${host.envoyPublish}.`
   );
 }
 

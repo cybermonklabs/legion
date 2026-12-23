@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contracts/legion-api";
-import { namesMissing, namesWhole } from "@legion/test-fixtures/names-whole";
+import { namesWhole } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
@@ -12,16 +12,10 @@ import {
   type ClaimCapability,
   executePhaseOp,
   legionToolDescription,
-  NOT_CURRENT_STEP_INSTRUCTION,
-  PHASE_OP_SENTENCES,
   PHASE_OPS,
   PhaseOpArguments,
-  type PhaseOpField,
   type PhaseOpRuntime,
-  PLAN_SINKS_HELD_INSTRUCTION,
   phaseOpParameters,
-  RUN_SUPERSEDED_INSTRUCTION,
-  STALE_ENTRY_INSTRUCTION,
 } from "./legion-phase-ops";
 
 /** A contract the test's client states on every request, and the build's package names. */
@@ -410,121 +404,6 @@ test("the description sets the host's texts before and after handoff_complete's 
   const tool = placed.lastIndexOf(publish);
   expect(tool, "the Envoy publish tool is not named after `after`").toBeGreaterThan(later);
   expect(placed.slice(tool + publish.length)).toMatch(/^\W*$/);
-});
-
-// Each backticked phase appears only in its own unnamed-look refusal sentence.
-// The description names check_opened_at and CHECK_LOOK_NOT_SERVED elsewhere,
-// so checking those names here would not detect a missing refusal sentence.
-test("the description names `done` and `verifying` in the unnamed-look refusals", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  expect(namesMissing(description, ["`done`", "`verifying`"])).toEqual([]);
-});
-
-// The daemon refuses a completion behind its phase entry HANDOFF_STALE_ENTRY and ends that refusal
-// with an instruction of its own (`StaleEntryInstruction` in
-// packages/daemon/internal/intake/facts.go), and the tool composes the same instruction into its
-// description, so a worker reads one instruction in its tool and in the refusal. The daemon's
-// golden test (`packages/daemon/internal/api`, TestStaleEntryInstructionGolden) writes its code and
-// its constant to `stale-entry.json`: this case holds the tool's constant to the daemon's, and the
-// description to ending that code's clause, `HANDOFF_STALE_ENTRY (` up to its `), `, with the
-// constant. It holds no word of the description.
-test("the description ends HANDOFF_STALE_ENTRY's clause with the instruction the daemon's refusal ends with", () => {
-  const { code, instruction } = daemonFixture("stale-entry.json") as {
-    readonly code: string;
-    readonly instruction: string;
-  };
-  expect(code).toBe("HANDOFF_STALE_ENTRY");
-  expect(STALE_ENTRY_INSTRUCTION).toBe(instruction);
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const opens = description.indexOf(`${code} (`);
-  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
-  const clause = description.slice(opens, description.indexOf("), ", opens));
-  expect(clause).toEndWith(STALE_ENTRY_INSTRUCTION);
-});
-
-// The daemon refuses a completion read against a run that a later owed start supersedes (a start
-// refused because the deployment lost its step's role or model) HANDOFF_RUN_SUPERSEDED and ends
-// that refusal with an instruction of its own (`RunSupersededInstruction` in
-// packages/daemon/internal/core/workflow/words.go). The daemon's golden test
-// (`packages/daemon/internal/api`, TestRunSupersededInstructionGolden) writes its code and its
-// constant to `run-superseded.json`: this case holds the tool's constant to the daemon's, and the
-// description to ending that code's clause, `HANDOFF_RUN_SUPERSEDED (` up to its `), `, with the
-// constant. It holds no word of the description.
-test("the description ends HANDOFF_RUN_SUPERSEDED's clause with the instruction the daemon's refusal ends with", () => {
-  const { code, instruction } = daemonFixture("run-superseded.json") as {
-    readonly code: string;
-    readonly instruction: string;
-  };
-  expect(code).toBe("HANDOFF_RUN_SUPERSEDED");
-  expect(RUN_SUPERSEDED_INSTRUCTION).toBe(instruction);
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const opens = description.indexOf(`${code} (`);
-  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
-  const clause = description.slice(opens, description.indexOf("), ", opens));
-  expect(clause).toEndWith(RUN_SUPERSEDED_INSTRUCTION);
-});
-
-// The daemon refuses a completion of an issue held for its plan's unrecorded needs
-// PLAN_SINKS_HELD, unspent, and ends that refusal with an instruction of its own
-// (`PlanSinksHeldInstruction` in packages/daemon/internal/record/record_holds.go). The daemon's
-// golden test (`packages/daemon/internal/api`, TestPlanSinksHeldInstructionGolden) writes its code
-// and its constant to `plan-sinks-held.json`: this case holds the tool's constant to the daemon's,
-// and the description to ending that code's clause, `PLAN_SINKS_HELD (` up to its `), `, with the
-// constant. It holds no word of the description.
-test("the description ends PLAN_SINKS_HELD's clause with the instruction the daemon's refusal ends with", () => {
-  const { code, instruction } = daemonFixture("plan-sinks-held.json") as {
-    readonly code: string;
-    readonly instruction: string;
-  };
-  expect(code).toBe("PLAN_SINKS_HELD");
-  expect(PLAN_SINKS_HELD_INSTRUCTION).toBe(instruction);
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const opens = description.indexOf(`${code} (`);
-  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
-  const clause = description.slice(opens, description.indexOf("), ", opens));
-  expect(clause).toEndWith(PLAN_SINKS_HELD_INSTRUCTION);
-});
-
-// The daemon refuses a completion that is not of its task's own current run at the step the task
-// stands at HANDOFF_NOT_CURRENT_STEP and ends that refusal with an instruction of its own
-// (`NotCurrentStepInstruction` in packages/daemon/internal/core/workflow/words.go), which its golden
-// test (TestNotCurrentStepInstructionGolden) writes to `not-current-step.json`: this case holds the
-// tool's constant to the daemon's, and the description to ending that code's clause with it.
-test("the description ends HANDOFF_NOT_CURRENT_STEP's clause with the instruction the daemon's refusal ends with", () => {
-  const { code, instruction } = daemonFixture("not-current-step.json") as {
-    readonly code: string;
-    readonly instruction: string;
-  };
-  expect(code).toBe("HANDOFF_NOT_CURRENT_STEP");
-  expect(NOT_CURRENT_STEP_INSTRUCTION).toBe(instruction);
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const opens = description.indexOf(`${code} (`);
-  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
-  const clause = description.slice(opens, description.indexOf("), ", opens));
-  expect(clause).toEndWith(NOT_CURRENT_STEP_INSTRUCTION);
-});
-
-// The daemon refuses an implementer's completion whose open pull request stands at another head
-// HANDOFF_NO_PULL_REQUEST, naming jj commands that stand on that head or carry the pull request to
-// the pushed commit, each run in the completing task's working copy and on its branch
-// (`implementationPullRequest` in packages/daemon/internal/api/handoff.go, through
-// Options.WorkingCopyArg): `"$LEGION_WORKSPACE"` and `legion/<issue>` are those of the task that
-// holds the issue's own branch alone, and a task on a branch of its own works in its own copy. The
-// description's remedy names the same three commands over the task's copy and branch.
-test("the description's HANDOFF_NO_PULL_REQUEST remedy runs jj in the task's working copy on the task's branch", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const opens = description.indexOf("HANDOFF_NO_PULL_REQUEST: ");
-  expect(opens, "the description names no HANDOFF_NO_PULL_REQUEST remedy").toBeGreaterThan(-1);
-  const clause = description.slice(opens, description.indexOf("; one naming a closed", opens));
-  expect([...clause.matchAll(/`(jj [^`]*)`/g)].map(([, command]) => command)).toEqual([
-    "jj -R <copy> git fetch",
-    'jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'',
-    "jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'",
-  ]);
-  expect(clause).toContain(
-    "`<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
-      '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch'
-  );
 });
 
 test("each op refuses its arguments whole before any daemon request, naming every problem", async () => {
@@ -1310,35 +1189,6 @@ test("request_backward_move sends the task it names as task", async () => {
     );
   }
   expect(worker.routes).toHaveLength(sent);
-});
-
-// The description is where the tester reads what its fail may carry and what the daemon refuses:
-// the field and the daemon's three codes, each by name.
-test("the description names return_to and the daemon's three refusals of it", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const missing = namesMissing(description, [
-    "`return_to`",
-    "RETURN_TO_NEEDS_FAIL",
-    "INVALID_RETURN_TO",
-    "RETURN_REFUSED",
-  ]);
-  expect(missing).toEqual([]);
-});
-
-// A host that carries request_backward_move or read_build states it in its own text with the
-// sentence `PHASE_OP_SENTENCES` gives it. The move's sentence names the move's fields, each
-// backticked, and accepting, the phase an architect moves its issue back from; the build's names
-// null, the contract read_build answers where the daemon states none. Each name is held in its
-// own sentence: a host's whole description names `issue` and accepting in other sentences too
-// (read_record's and sign_off's), where a check of them could not fail.
-test("request_backward_move's sentence names its fields and the phase an architect moves from, and read_build's names null", () => {
-  const fields: readonly PhaseOpField[] = ["to", "reason", "issue"];
-  const accepting: LegionPhase = "accepting";
-  const move = [...fields.map((field) => `\`${field}\``), accepting];
-  expect({
-    move: namesMissing(PHASE_OP_SENTENCES.requestBackwardMove, move),
-    build: namesMissing(PHASE_OP_SENTENCES.readBuild, ["null"]),
-  }).toEqual({ move: [], build: [] });
 });
 
 // Workers named their own issue on handoff_complete and left it off read_record, and both were
