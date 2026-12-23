@@ -256,21 +256,34 @@ func TestCheckPreservesEmptyPersonAndProjects(t *testing.T) {
 
 func TestDelegationRefusesRedirectWithoutSendingCredentials(t *testing.T) {
 	f := newCheckFixture(t)
-	s := f.service(t, []string{"https://relay.production.example"})
-	var leaked atomic.Bool
-	target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leaked.Store(true) }))
-	defer target.Close()
-	redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL, http.StatusSeeOther)
+	var peerChecks, redirected atomic.Int32
+	peerServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case checkPath:
+			peerChecks.Add(1)
+			http.Redirect(w, r, "/unexpected", http.StatusSeeOther)
+		case "/unexpected":
+			redirected.Add(1)
+		default:
+			t.Errorf("unexpected peer path %q", r.URL.Path)
+		}
 	}))
-	defer redirect.Close()
-	s.http = noRedirects(redirect.Client())
-	s.delegates = map[string]peer{remoteOrigin: {
-		url: redirect.URL + "/v1/check", mappingIssuer: "cipher-actor:staging", account: fixedAccount(peerToken),
-	}}
+	defer peerServer.Close()
+	s, err := newService(config{Delegates: map[string]delegateConfig{
+		remoteOrigin: {URL: peerServer.URL + checkPath, Audience: peerAudience, MappingIssuer: "cipher-actor:staging"},
+	}}, nil, peerServer.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := s.delegates[remoteOrigin]
+	d.account = fixedAccount(peerToken)
+	s.delegates[remoteOrigin] = d
 	assertRefusal(t, requestCheck(t, s.handler(false), f.prove(t, remoteTarget), ""), 503, "verification_unavailable")
-	if leaked.Load() {
-		t.Fatal("the verifier followed a redirect that could carry credentials")
+	if got := peerChecks.Load(); got != 1 {
+		t.Fatalf("configured peer received %d checks, want 1", got)
+	}
+	if got := redirected.Load(); got != 0 {
+		t.Fatalf("redirect target received %d requests, want 0", got)
 	}
 }
 
