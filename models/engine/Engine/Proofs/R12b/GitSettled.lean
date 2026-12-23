@@ -384,8 +384,8 @@ private theorem rawDispatchQuiet {n : Nat} {e t}
     obtain ⟨_, id, _, found⟩ := ready
     exact noRunning n id key .architect found
   case creditWrongDelivery =>
-    have fault : Original.creditsWrongDelivery (idle n) _ _ := by assumption
-    simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
+    expose_names
+    simp [RuleRunner.Rules.creditsWrongDelivery] at fault
   case dropFinalization => contradiction
 
 private theorem offerAlreadyReceived {n : Nat} {req : RequestRef}
