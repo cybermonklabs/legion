@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// stepsTask is one task of a read of an issue's steps as a person sees it: its id, what the plan
-// says of it (each planned step as `<step> <name> <state>`), and the ids of its runs in the order
-// the read lists them. Needs are kept as the read answers them, so null (nil) and [] (a pointer to
-// an empty list) stay apart.
 type stepsTask struct {
 	Task    string
 	Needs   *[]string
@@ -25,7 +21,6 @@ type stepsTask struct {
 	Runs    []string
 }
 
-// stepsTasks is each task of read.
 func stepsTasks(read model.IssueSteps) []stepsTask {
 	tasks := make([]stepsTask, len(read.Tasks))
 	for index, task := range read.Tasks {
@@ -40,7 +35,6 @@ func stepsTasks(read model.IssueSteps) []stepsTask {
 	return tasks
 }
 
-// notStarted is the planned steps names, each at its place and not started.
 func notStarted(names ...string) []string {
 	planned := make([]string, len(names))
 	for index, name := range names {
@@ -49,8 +43,6 @@ func notStarted(names ...string) []string {
 	return planned
 }
 
-// startRun writes the start of a run of step place of task, in generation, at started, and
-// answers its id.
 func startRun(t *testing.T, handler http.Handler, project, issue, task, role string, place int, generation int, started time.Time) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -74,6 +66,7 @@ func startRun(t *testing.T, handler http.Handler, project, issue, task, role str
 // builds a task of the plan with no list of runs (b's and the default task's runs are null), the
 // handler that reads the needs from the document (its read fails), and a reader that answers [] for
 // a node with none (the default task's needs are not null).
+// If this test fails because it is brittle, delete it.
 func TestTheStepsOfAnIssueListThePlansTasks(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -4,6 +4,12 @@ import type { UserEvent } from "@testing-library/user-event";
 
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 
+/** The name when `control` holds the focus, else the focused element's tag, so a failure prints
+ *  `BODY` when the focus drops to the page body. */
+export function focusedName(control: Element, name: string): string | undefined {
+  return document.activeElement === control ? name : document.activeElement?.tagName;
+}
+
 export async function pressHeld(
   user: UserEvent,
   pressed: HTMLElement,
@@ -14,8 +20,6 @@ export async function pressHeld(
     start = pressed,
   }: { name: string; press?: string; sent: () => number; start?: HTMLElement }
 ): Promise<void> {
-  const focused = () =>
-    document.activeElement === pressed ? name : (document.activeElement?.tagName ?? "nothing");
   const takesText =
     pressed.matches("textarea, input") && !pressed.matches('[type="checkbox"], [type="radio"]');
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -24,13 +28,13 @@ export async function pressHeld(
     await user.keyboard(press);
     await waitFor(() => expect(sent()).toBe(1));
     if (start !== pressed) act(() => pressed.focus());
-    expect(focused()).toBe(name);
+    expect(focusedName(pressed, name) ?? "nothing").toBe(name);
     expect(pressed.getAttribute("aria-disabled")).toBe("true");
 
     await user.keyboard(press);
     if (!takesText) await user.click(pressed);
     expect(sent()).toBe(1);
-    expect(focused()).toBe(name);
+    expect(focusedName(pressed, name) ?? "nothing").toBe(name);
   } finally {
     stopFocusFixup();
   }

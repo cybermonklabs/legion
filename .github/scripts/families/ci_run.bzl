@@ -25,6 +25,7 @@ CI_LEG_TEST_ENV = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/ba
 
 def ci_run_targets():
     """Declares the targets."""
+
     # Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
     # refusal of the targets job's selection by name, the change base in the checkout (a checkout
     # that is shallow, or whose history does not hold base.txt's commit as an ancestor of HEAD,
@@ -87,6 +88,7 @@ def ci_run_targets():
         ],
         env = {"DAILY_REPORT_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
+
     # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
     # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
     # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never
@@ -187,7 +189,7 @@ def ci_run_targets():
             "//bazel/go:defs.bzl",
             "//packages/envoy/scripts:code-rules-vet.sh",
         ],
-        tools = ["jq"],
+        tools = ["go_sdk", "jq"],
     )
 
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
@@ -197,7 +199,7 @@ def ci_run_targets():
     # block comment and a raw string write, a test after a string's escaped backslash and a rune's
     # escaped quote, and a failed query. go_build_tags.py lists the fixture's test files with the
     # go on PATH.
-    harness_test(
+    tool_harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
         data = [
@@ -206,6 +208,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
         ],
+        tools = ["go_sdk"],
     )
 
     # Job test-arm64: the edited-migrations check's choice of base (fixture git remotes; no
@@ -245,9 +248,8 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the wrapper and the reader of the bun test reports. It runs the Bun on PATH
-    # over test files of its own.
-    harness_test(
+    # Run the report wrapper and reader with the pinned Bun and fixture tests.
+    tool_harness_test(
         name = "bun_test_reports_test",
         src = "bun_test_reports.test.sh",
         data = [
@@ -257,6 +259,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//:.bun-version",
         ],
+        tools = ["bun"],
     )
 
     # Job test-arm64: the machine watch. It starts the watch in a user, mount and PID namespace of
@@ -279,11 +282,8 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the build cache prune of the cache fills. It builds a scratch module with the
-    # host go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of the
-    # Go the job installs from the daemon's go.mod, and the cache fills' prunes rest on the Go of
-    # Envoy's go.mod too.
-    harness_test(
+    # Build a scratch module with the pinned Go SDK and private Go caches.
+    tool_harness_test(
         name = "go_cache_working_set_test",
         src = "go-cache-working-set.test.sh",
         data = [
@@ -292,6 +292,7 @@ def ci_run_targets():
             "//packages/daemon:go.mod",
             "//packages/envoy:go.mod",
         ],
+        tools = ["go_sdk"],
     )
 
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and

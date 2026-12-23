@@ -59,7 +59,6 @@ func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 			"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
 			issue+" the work", parityRepo, headCommit, parityRepo)
 	})
-	// No detail is scripted, so the real refresh route answers 404 after that successful read-through.
 	read := pair.read(t, issue, "learn the merge, then refresh its unreadable detail")
 	read.calls(t, parityPull, 1)
 	before := checkOf(t, read.writer, "k1")

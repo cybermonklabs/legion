@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")  # keep
+
+go_library(
+    name = "dispatchboundary",
+    srcs = ["dispatchboundary.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/dispatchboundary",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = ["@org_golang_x_tools//go/analysis"],
+)
+
+go_analysis_test(
+    name = "dispatchboundary_test",
+    size = "small",
+    srcs = ["dispatchboundary_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":dispatchboundary"],
+    deps = ["@org_golang_x_tools//go/analysis/analysistest"],
+)

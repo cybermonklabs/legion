@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _PACKAGE = glob(
     ["**"],
@@ -98,6 +99,7 @@ bun_script_test(
         "--config-path=biome.json",
     ],
     data = _PACKAGE + ["//:biome_sleep_plugin"],
+    tools = ["node"],
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
@@ -109,6 +111,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
     ],
     tags = ["resources:memory:1200"],
+    tools = ["node"],
 )
 
 # Job test-arm64: the release's build and check of the plugin
@@ -120,6 +123,7 @@ bun_script_test(
     bun_args = ["../../../claude-envoy-built.tar"],
     data = _BUILD_DATA,
     script = "verify-build",
+    tools = ["tar"],
 )
 
 # The package's `test` script is two `bun run`s, and each is a lane of this file, so Bazel's JUnit
@@ -314,6 +318,7 @@ bun_script_test(
         "//scripts:daemon-contract.sh",
     ],
     env = _BUILT_ENV,
+    tools = ["tar"],
 )
 
 # The stall suite starts its own loopback stack from the Bazel-built binaries.
@@ -415,6 +420,8 @@ filegroup(
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
+
+workspace_sources(name = "tree")
 
 # The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
 # architecture.

@@ -40,7 +40,7 @@ def _bun_toolchain_impl(rctx):
         allow_fail = True,
     )
     if cached.success:
-        rctx.file("BUILD.bazel", _TOOLCHAIN_BUILD)
+        _export_bun(rctx)
         return
 
     package = row["npm_package"]
@@ -71,11 +71,16 @@ def _bun_toolchain_impl(rctx):
         rctx.delete("archive")
         if not held.success:
             fail("bun_toolchain: %s holds no %s whose sha256 is %s, the digest of the row %s of .github/ci-tools.yaml" % (source.url, source.member, digest, name))
-        rctx.file("BUILD.bazel", _TOOLCHAIN_BUILD)
+        _export_bun(rctx)
         return
     fail("bun_toolchain: neither source of the row %s could be downloaded: %s" % (name, ", ".join(failures)))
 
-_TOOLCHAIN_BUILD = """exports_files(["bun"], visibility = ["//visibility:public"])
+def _export_bun(rctx):
+    # Bun selects its package runner when invoked under the name bunx.
+    rctx.symlink("bun", "bunx")
+    rctx.file("BUILD.bazel", _TOOLCHAIN_BUILD)
+
+_TOOLCHAIN_BUILD = """exports_files(["bun", "bunx"], visibility = ["//visibility:public"])
 """
 
 bun_toolchain = repository_rule(

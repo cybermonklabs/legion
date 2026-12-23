@@ -1,4 +1,5 @@
-load("@rules_itest//:itest.bzl", "service_test")
+load("@rules_itest//:itest.bzl", "service_test", "service_test_binary")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "SERVICES", "service_env", "service_test_tags")
 load("//bazel/sh:defs.bzl", "deadline_test", "service_deadline_test", "test_tags")
@@ -71,12 +72,13 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         env = {key: value for key, value in env.items() if key not in run_env}
         env_inherit = list(env_inherit) + [key for key in loaded.env_inherit if key not in env_inherit]
         tags = list(tags) + loaded.tags
-    sh_test(
+    sh_binary(
         name = name + "_run",
         srcs = ["//bazel/go:service-test-run.sh"],
         data = run_data,
         env = run_env,
-        tags = ["manual", "ci-service-inner"],
+        tags = ["ci-service-inner"],
+        testonly = True,
         visibility = ["//visibility:private"],
         target_compatible_with = target_compatible_with,
     )
@@ -87,7 +89,13 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
     run_attrs = {attr: public[attr] for attr in _SERVICE_RUN_ATTRS + ["visibility"] if attr in public}
     if target_compatible_with != None:
         run_attrs["target_compatible_with"] = target_compatible_with
-    service_test(
+    service_rule = service_test
+    service_attrs = run_attrs
+    if deadline != None:
+        service_rule = service_test_binary
+        service_attrs = {key: value for key, value in run_attrs.items() if key not in _SERVICE_RUN_ATTRS}
+        service_attrs["testonly"] = True
+    service_rule(
         name = service_name,
         test = ":" + name + "_run",
         services = [SERVICES[service].label for service in services],
@@ -95,8 +103,8 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         env = env | given,
         args = args,
         env_inherit = env_inherit,
-        tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
-        **run_attrs
+        tags = ["ci-service-inner"] if deadline != None else public_tags,
+        **service_attrs
     )
     if deadline != None:
         service_deadline_test(
