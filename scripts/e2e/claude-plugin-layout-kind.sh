@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Prove three Claude Code launches on Agent Sandbox and gVisor with one strict evidence reader.
-# The single-launch-change revert is judged by the same reader, so missing plugins fail the control.
-#
-# Run on an amd64 Linux host with docker, go, git, bun, openssl, jq, kubectl, curl, zstd, GNU tar
-# (with --zstd), sha256sum, sha512sum and timeout. No Oh My Pi, jj or apt package is needed on the host.
-# The worker images supply the real pinned Claude Code install, plugins, bridge and launchers.
-# lib/kind-sandbox.sh pins kind, its node, Agent Sandbox v1.0.3 and gVisor. The static driver and
-# Envoy listener run beside a private Postgres on the kind network, with the driver's stand-ins;
-# no secret or model service is used. Every cluster read uses this run's kubeconfig and context.
-#
-# The outer guard sends TERM at 135 minutes and permits at most five more for termination:
-# 140 minutes including teardown. The driver's own bound is 90 minutes; a late start can leave
-# less. At its full bound, 45 minutes remain for other work and five for termination, not a
-# latency promise. The hosted job's 150 adds 10 for workflow setup and upload. A timeout fails.
-# CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR names the kept artifact directory (default under TMPDIR).
-# The cluster, containers and private work directory are deleted on exit; evidence stays on failure.
 set -euo pipefail
 
 if [ "${1:-}" != --bounded-proof ]; then
@@ -60,8 +44,6 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 cleanup() {
   local status=$?
   if ! run_passed "$status" && [ -n "$kind_cluster" ]; then
-    # The shared failure dump includes specs and describe output. Keep only metadata/status here:
-    # launch credentials can be in PodSpec and Sandbox spec. Never write either to evidence.
     kind_k -n legion get pods -o json | jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid, creationTimestamp: .metadata.creationTimestamp}, status}]' \
       >"$evidence/pods-at-failure.json" 2>"$evidence/pods-at-failure.error.txt" || status=1
     kind_k -n legion get sandboxes -o json | jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid}, status}]' \
@@ -134,7 +116,6 @@ CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/claude-p
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener || fail "build the static Envoy listener"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "build the static fixturebuckets"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" || fail "build nats-server $nats_version"
-# The driver container has no kubectl; it runs the host's for the pod-file reads the plan names.
 cp -- "$(command -v kubectl)" "$work/bin/kubectl"
 docker run --rm -v "$work:$work" --user "$(id -u):$(id -g)" "$kind_busybox" "$work/bin/kubectl" version --client=true >/dev/null ||
   fail "the host kubectl does not run in the static driver container"
@@ -154,9 +135,6 @@ for arm in older head; do
 done
 pass
 
-# The daemon is on dispatch_token_broker: it trades its own Dispatch token at the driver's broker,
-# and its runtime.kubernetes.agent_secrets is lib/kind-broker.sh's fake broker, where it registers
-# each role's session for its pod and each role trades its pod's exchange identity.
 begin broker
 kind_broker_start "$root" "$work" "$image"
 pass
@@ -189,7 +167,6 @@ docker run --rm --name "$driver" --cpus 4 --memory 6g --network kind --user "$(i
 missing=$(go_tests_passed "$evidence/proof.log" "$test_name") || fail "no --- PASS line for $missing; the three-launch proof did not pass"
 pass
 
-# The proof went through the broker: the daemon registered at least one role's session there.
 begin broker-registrations
 registrations=$(kind_broker_registrations)
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
