@@ -1943,7 +1943,7 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		t.Run("the union over a whole collect census", func(t *testing.T) {
 			root := t.TempDir()
 			census(t, root, nil)
-			_, problems, _, verdict := identifierShardUnionCheck([]string{root}, head, recoveryRecord(t, nil), recoverySelection(t, rPlatform))
+			_, problems, _, verdict := identifierShardUnionCheck([]string{root}, head, recoveryRecord(t, nil), recoverySelection(t, rPlatform, nil))
 			if len(problems) != 0 {
 				t.Fatalf("the union over a whole collect census fails: %v", problems)
 			}
