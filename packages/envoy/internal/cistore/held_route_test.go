@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -91,24 +94,54 @@ func unread(t *testing.T, s *Store) {
 	s.mu.Unlock()
 }
 
+// endsAtRecordWait runs call, whose one wait on fake is RecordHeld's RecordWait for the copy's
+// first read, and moves fake to that RecordWait: armed alone, still pending a nanosecond before
+// it, and ended by it.
+func endsAtRecordWait[T any](t *testing.T, fake *clocktest.Fake, what string, call func() T) T {
+	t.Helper()
+	want := []time.Time{fake.Now().Add(RecordWait)}
+	done := make(chan T, 1)
+	go func() { done <- call() }()
+	if armed := fake.AwaitArmed(t, what+" to wait for the copy's first read", 1); !slices.Equal(armed, want) {
+		t.Fatalf("%s armed %v on the store's clock, want %v, its RecordWait alone", what, armed, want)
+	}
+	fake.Advance(RecordWait - time.Nanosecond)
+	select {
+	case got := <-done:
+		t.Fatalf("%s answered %+v %s past its start, before its RecordWait", what, got, RecordWait-time.Nanosecond)
+	default:
+	}
+	if armed := fake.Armed(); !slices.Equal(armed, want) {
+		t.Fatalf("%s's wait is %v a nanosecond before its RecordWait, want it still pending at %v", what, armed, want)
+	}
+	fake.Advance(time.Nanosecond)
+	return testwait.Receive(t, what+" to end at its RecordWait", done)
+}
+
 func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
-	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
+	s := openStore(t, conn, WithClock(fake))
 	h := head{"acme", "widgets", "7", heldCommit}
 	before := settledRecord(t, s, h, fake)
 	unread(t, s)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	heads, err := s.RecordHeld(ctx, heldRun(h.owner, h.repo, h.sha))
-	if !errors.Is(err, kvwatch.ErrRefilling) || len(heads) != 0 {
-		t.Fatalf("RecordHeld before the copy's first read answered %+v, %v, want no head and kvwatch.ErrRefilling", heads, err)
+	type answer struct {
+		heads []contracts.CIHead
+		err   error
 	}
-	route, cancelRoute := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancelRoute()
-	if status := postHeldRun(route, t, s, &heldRoutePublisher{}, h.owner, h.repo, h.sha, "lint", "feature/x"); status < 300 {
+	got := endsAtRecordWait(t, fake, "RecordHeld before the copy's first read", func() answer {
+		heads, err := s.RecordHeld(t.Context(), heldRun(h.owner, h.repo, h.sha))
+		return answer{heads, err}
+	})
+	if !errors.Is(got.err, kvwatch.ErrRefilling) || len(got.heads) != 0 {
+		t.Fatalf("RecordHeld before the copy's first read answered %+v, %v, want no head and kvwatch.ErrRefilling", got.heads, got.err)
+	}
+	status := endsAtRecordWait(t, fake, "the webhook's held delivery before the copy's first read", func() int {
+		return postHeldRun(t.Context(), t, s, &heldRoutePublisher{}, h.owner, h.repo, h.sha, "lint", "feature/x")
+	})
+	if status < 300 {
 		t.Fatalf("the webhook answered %d to a held delivery before the copy's first read, want it refused for a redelivery", status)
 	}
 	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); st.Generation != before.Generation || len(st.Checks) != len(before.Checks) {
