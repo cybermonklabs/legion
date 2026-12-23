@@ -66,13 +66,13 @@ func (s *server) mayQueueForUnknownSession(
 // (decideNoRecordAgentMessage and offerAgentDeliveryToLegion in packages/envoy/cmd/listener). The
 // session reads the copy from its consumer when it registers again under its id, since that
 // consumer starts at the first message stored on the subject that the session has not
-// acknowledged. A repeat under the same key - the delivery sweep resuming an attempt whose sender
-// died between this publish and its settle, or a Retry in the same mode - is the duplicate the
-// stream reports, not a second copy.
+// acknowledged. A repeat under the same key - the relay's next try of an attempt whose try died
+// between this publish and its settle, or a Retry in the same mode - is the duplicate the stream
+// reports, not a second copy.
 //
-// An ordinary publish error becomes a failed outcome. An exit cutoff is returned separately:
-// the sweep can resume the same attempt under the same key, and a publish that started may
-// still have stored the message.
+// An ordinary publish error becomes a failed outcome. An exit cutoff is returned separately: the
+// relay leaves the attempt pending with its delivery intent, which the next process's relay tries
+// again under the same key, and a publish that started may still have stored the message.
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,

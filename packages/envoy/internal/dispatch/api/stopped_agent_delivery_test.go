@@ -309,7 +309,7 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Can you explain this?", "delivery": "btw", "mentions": []map[string]any{{"target": sessionTarget}},
 	}))
-	// The create response carries the pending attempt; the mention sender settles it behind it.
+	// The create response carries the pending attempt; the relay settles it behind it.
 	settled := settledCommentDeliveries(t, database, comment.ID)
 	if len(settled) != 1 || settled[0].State != model.DeliveryStateSent || settled[0].Attempt != 1 ||
 		deref(settled[0].SessionID) != stoppedAgent || settled[0].Error != nil {
