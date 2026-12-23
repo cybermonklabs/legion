@@ -61,7 +61,8 @@ e4_key_busy() {
 
 e4_key_pair() {
   e4_record "$issue" "$run_dir/work.json" && daemon_state >"$run_dir/state-resumed.json" &&
-    jq -e --slurpfile state "$run_dir/state-resumed.json" '
+    jq -e --arg issue "$issue" --slurpfile state "$run_dir/state-resumed.json" '
+      . as $record |
       [.reports[] | select(.task_id == "key-first" and .late == false and .obligation_id != null)] as $first |
       [.reports[] | select(.task_id == "key-second" and .late == false and .obligation_id != null)] as $second |
       ($first | length) == 1 and ($second | length) == 1 and
@@ -69,6 +70,8 @@ e4_key_pair() {
       $first[0].author.session == $second[0].author.session and
       $first[0].author.agent_key == "e4-shared" and $second[0].author.agent_key == "e4-shared" and
       $first[0].session_attempt != $second[0].session_attempt and
+      all($state[0].engineAttempts[]; . as $attempt | $attempt.issue != $issue or
+        $attempt.role == "architect" or any($record.session_requests[]; .request_id == $attempt.requestId)) and
       all(($first + $second)[]; . as $r | any($state[0].engineAttempts[];
         .attemptId == $r.session_attempt and .requestId == $r.request_id and .sessionId == $r.author.session
         and .state == "ended"))' \
@@ -119,8 +122,8 @@ e4_cancelled() {
 }
 
 e4_cancel_cards() {
-  jq -c --arg reason "$1" 'select(.type == "custom_message" and .customType == "envoy-message" and
-    (.content | any(.. | strings; contains($reason))))' "$2"
+  jq -c --arg reason "$1" --arg request "$2" 'select(.type == "custom_message" and .customType == "envoy-message" and
+    .details.dispatchMessageId == $request and (.content | any(.. | strings; contains($reason))))' "$3"
 }
 
 e4_late_report() {
@@ -304,10 +307,11 @@ EOF
   until_true 600 "one reason receipt followed by the attempt ending" e4_cancelled "$request"
   path=$(e4_session_file "$session")
   cancel_reason='E4: the fixture replaced the draft.'
-  jq -c 'select(.type != "custom_message" or .customType != "envoy-message")' "$path" >"$run_dir/without-cancel.jsonl"
-  [[ -z $(e4_cancel_cards "$cancel_reason" "$run_dir/without-cancel.jsonl") ]] ||
+  jq -c --arg request "$request" 'select(.details.dispatchMessageId != $request)' "$path" >"$run_dir/without-cancel.jsonl"
+  e4_cancel_cards "$cancel_reason" "$request" "$run_dir/without-cancel.jsonl" >"$run_dir/cancel-control.jsonl"
+  [[ ! -s $run_dir/cancel-control.jsonl ]] ||
     fail "the cancellation check passed without the Envoy message"
-  e4_cancel_cards "$cancel_reason" "$path" >"$run_dir/cancel-card.jsonl"
+  e4_cancel_cards "$cancel_reason" "$request" "$path" >"$run_dir/cancel-card.jsonl"
   jq -es 'length == 1' "$run_dir/cancel-card.jsonl" >/dev/null ||
     fail "the exact worker's transcript does not contain the cancellation reason once"
   architect_a2_read "issues/$issue" | jq --arg id "$(uuidgen)" --arg request "$request" --arg attempt "$attempt" '
