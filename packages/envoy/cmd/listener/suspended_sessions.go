@@ -84,10 +84,10 @@ func (s sessionMarkStore) list(ctx context.Context, ids []string) ([]suspendedRe
 }
 
 // The registration list arrives sorted by session ID. A replacement keeps its position.
-// Only the registration rows have directory data. A directory filter may replace one of those
-// rows with its mark, but cannot add a session that the registration list did not match.
-func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegistration, held map[string][]string, scope *edgeScope, hold *privateHold, titleFilter string, showProjects, allowNewRows bool) ([]listenerwire.SessionInfo, error) {
+// Only a registration with the same verified scope can supply fields outside the mark.
+func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegistration, held map[string][]string, scope *edgeScope, hold *privateHold, titleFilter string, allowMarkOnlyRows bool) ([]listenerwire.SessionInfo, error) {
 	registered := len(rows)
+	dropped := false
 	for _, mark := range marked {
 		info := mark.info
 		if scope != nil && !slices.ContainsFunc(mark.scope.projects, func(project string) bool {
@@ -102,15 +102,18 @@ func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegis
 		if hidden {
 			continue
 		}
-		if showProjects {
-			info.Projects = &mark.scope.projects
-		}
+		info.Projects = &mark.scope.projects
 		i, found := slices.BinarySearchFunc(rows[:registered], info.SessionID, compareSessionID)
-		if found && (!showProjects || rows[i].Projects == nil || slices.Equal(*rows[i].Projects, mark.scope.projects)) {
+		if found && rows[i].Projects != nil && slices.Equal(*rows[i].Projects, mark.scope.projects) {
 			rows[i].State, rows[i].MarkedAt, rows[i].Projects = info.State, info.MarkedAt, info.Projects
 			continue
 		}
-		if !allowNewRows || !strings.Contains(info.Title, titleFilter) {
+		if !allowMarkOnlyRows || !strings.Contains(info.Title, titleFilter) {
+			if found {
+				// Keep the position valid for the search until all marks have been read.
+				rows[i].State = ""
+				dropped = true
+			}
 			continue
 		}
 		info.Roles, err = hold.roles(scope.roles(held[info.SessionID]))
@@ -125,6 +128,9 @@ func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegis
 	}
 	if len(rows) > registered {
 		slices.SortFunc(rows, func(a, b listenerwire.SessionInfo) int { return compareSessionID(a, b.SessionID) })
+	}
+	if dropped {
+		rows = slices.DeleteFunc(rows, func(info listenerwire.SessionInfo) bool { return info.State == "" })
 	}
 	return rows, nil
 }

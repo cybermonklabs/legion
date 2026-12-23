@@ -270,13 +270,13 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 	for _, session := range sessions {
 		registered[session.SessionID] = session
 	}
-	ids := make([]string, 0, len(interests))
+	candidates := make([]rosterCandidate, 0, len(interests))
 	for id := range interests {
-		if _, hasRosterRow := registered[id]; hasRosterRow {
-			ids = append(ids, id)
+		if session, hasRosterRow := registered[id]; hasRosterRow {
+			candidates = append(candidates, rosterCandidate{ID: id, Projects: session.Projects})
 		}
 	}
-	visible, err := s.visibleSessionIDs(r, ids)
+	visible, err := s.visibleRosterFields(r, candidates)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
@@ -301,10 +301,11 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			entry.Via = matched[0]
 		}
 		if session, ok := registered[interest.SessionID]; ok {
-			if _, allowed := visible[interest.SessionID]; !allowed {
+			fields, allowed := visible[interest.SessionID]
+			if !allowed {
 				continue
 			}
-			if view.confirm(session.SessionID, session.State, session.MarkedAt) {
+			if fields && view.confirm(session.SessionID, session.State, session.MarkedAt) {
 				entry.Title = session.Title
 				entry.State = session.State
 				entry.Live = session.State == envoy.StateLive

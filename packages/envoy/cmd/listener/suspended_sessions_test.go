@@ -122,7 +122,7 @@ func TestSuspendedRosterPreservesRegistrationAndSurvivesUnavailableMarks(t *test
 	d, clock := stalledSessionsRig(t)
 	register(t, d, "session", session.SessionEntry{
 		MachineID: "test-machine", MachineLabel: "cluster", Title: "registered title", Dir: "/workspace",
-		Capabilities: []string{"steer"},
+		Capabilities: []string{"steer"}, BrokerToken: true,
 	})
 	roles, err := d.client.JS().KeyValue(bus.RoleClaimBucket)
 	if err != nil {
@@ -174,6 +174,40 @@ func TestSuspendedRosterPreservesRegistrationAndSurvivesUnavailableMarks(t *test
 	bucketAvailable = false
 	if row := read(); row.State != "unresponsive" || row.MarkedAt != "" {
 		t.Errorf("registration without a readable marks bucket: %+v", row)
+	}
+}
+
+func TestSuspendedRowDoesNotLendMarkScopeToUnknownRegistrationFields(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	register(t, d, "session", session.SessionEntry{
+		MachineID: "listener", Title: "registration-private-title", Host: "registration-private-host",
+		Dir: "/private-registration",
+	})
+	marks := fakeSessionMarks(t, map[string]string{
+		"session": `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z","title":"verified-title","host":"verified-host","visibility":{"projects":["OUT"]}}`,
+	})
+	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{
+		dispatchPrincipal: testDispatchPrincipal, marks: marks.read,
+	})
+	for _, row := range []struct {
+		filter string
+		count  int
+	}{
+		{"", 1}, {"&title=verified-title", 1}, {"&title=registration-private-title", 0}, {"&dir=private-registration", 0},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/v1/sessions?include=suspended"+row.filter, nil)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request.WithContext(withVerifiedPrincipal(request.Context(), testDispatchPrincipal)))
+		var listed []listenerwire.SessionInfo
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &listed) != nil || len(listed) != row.count {
+			t.Errorf("%q: %d %s; want %d matching marked rows", row.filter, response.Code, response.Body.String(), row.count)
+			continue
+		}
+		if row.count == 1 && (listed[0].State != "suspended" || listed[0].Title != "verified-title" ||
+			listed[0].Host != "verified-host" || listed[0].Dir != "") {
+			t.Errorf("%q: %+v; want only the mark's own fields", row.filter, listed[0])
+		}
 	}
 }
 

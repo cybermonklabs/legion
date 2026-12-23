@@ -8,16 +8,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// familyCase is a record of logical in the store of family, and whether its family's creator
-// serves it: the round-6 cases, which CheckFamily and each creator's own read must answer alike.
 type familyCase struct {
 	name, family, logical string
 	record                Record
 	served                bool
 }
 
-// familyCases are the round-6 cases for every family the table names: a convert's open replace of
-// a session's fixed name among them, which a family table with no fixed rule refuses.
 func familyCases() []familyCase {
 	durable := DurableKey("listener-m a")
 	daemon := "daemon/p"
