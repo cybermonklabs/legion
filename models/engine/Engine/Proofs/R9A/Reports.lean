@@ -119,7 +119,9 @@ private theorem nativeAtomic {s t : RuleRunner.State} {p e} (step : RuleRunner.S
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchanged rfl
     case delivery => contradiction
-    case finalized => exact unchanged (finalizationKeepsReports (by assumption))
+    case finalized =>
+      have frame := finalizationKeepsReports (‹NativeFinalization.Step _ _ _ _ _ _›)
+      exact unchanged frame
   case finalization =>
     exact unchanged (finalizationKeepsReports (by assumption))
   case eligibility =>
@@ -127,7 +129,7 @@ private theorem nativeAtomic {s t : RuleRunner.State} {p e} (step : RuleRunner.S
     · exact timedAtomic (Audit.originalStep (by assumption))
     · exact unchanged rfl
   case creditWrongDelivery =>
-    simp [RuleRunner.Rules.creditsWrongDelivery, Original] at *
+    simp [RuleRunner.Rules.creditsWrongDelivery] at *
 
 /-- A newly recorded report and its exact Dispatch obligation are one write. -/
 theorem reportAtomic (r : Runner Original) : ReportAtomic r := by
@@ -196,12 +198,14 @@ theorem reportAcceptanceWitness (merge : OpaqueMerge.State) :
   obtain ⟨_, answer, noArchitect, written⟩ := RequestTransport.reportCommitWithNoArchitect
   let wrap : TimedFleet.State → RuleRunner.State := fun f =>
     { fleet := f, merge, mode := OpaqueModeDrain.initial .a2 }
-  let before := wrap _
-  have edge : RuleRunner.Step Original before .dispatch (.fleet (.base (.work (.answer 5))))
-      { before with fleet := RequestTransport.accepted, native := before.native.captureFleet before.fleet
-        (.base (.work (.answer 5))) RequestTransport.accepted } :=
+  let source {s t : TimedFleet.State} (_ : TimedFleet.Step s .dispatch (.base (.work (.answer 5))) t) := s
+  let before := wrap (source answer)
+  let after := { before with
+    fleet := RequestTransport.accepted
+    native := before.native.captureFleet before.fleet (.base (.work (.answer 5))) RequestTransport.accepted }
+  have edge : RuleRunner.Step Original before .dispatch (.fleet (.base (.work (.answer 5)))) after :=
     .fleet before (.native answer) (by intro i absent; cases absent) rfl trivial (Or.inl rfl) trivial trivial
-  exact ⟨before, _, _, _, edge, rfl, rfl, written, rfl, noArchitect⟩
+  exact ⟨before, after, _, _, edge, rfl, rfl, written, rfl, noArchitect⟩
 
 #print axioms reportAcceptanceWitness
 #print axioms sourceAtomic

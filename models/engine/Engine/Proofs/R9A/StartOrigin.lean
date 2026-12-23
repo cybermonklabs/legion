@@ -92,13 +92,15 @@ private theorem nativeFrame {s t : RuleRunner.State} {p e} (move : RuleRunner.St
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact sameTable rfl
     case delivery => contradiction
-    case finalized => exact sameTable (finalizationFrame (by assumption))
+    case finalized =>
+      have frame := finalizationFrame (‹NativeFinalization.Step _ _ _ _ _ _›)
+      exact sameTable frame
   case finalization => exact sameTable (finalizationFrame (by assumption))
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact timedFrame (Audit.originalStep (by assumption))
     · exact sameTable rfl
-  case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery, Original] at *
+  case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
 
 private theorem ticketFrameAt (r : Runner Original) (n : Nat) :
     TicketFrame (timed (r.state n)) (timed (r.state (n + 1))) := by
