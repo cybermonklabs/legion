@@ -23,25 +23,16 @@
       "type": "integer"
     },
     "negative_control": {
-      "type": [
-        "null",
-        "string"
-      ]
+      "type": "string"
     },
     "observed": {
-      "type": [
-        "null",
-        "string"
-      ]
+      "type": "string"
     },
     "role": {
       "type": "string"
     },
     "run": {
-      "type": [
-        "null",
-        "string"
-      ]
+      "type": "string"
     },
     "screenshots": {
       "items": {
@@ -56,10 +47,7 @@
       "type": "integer"
     },
     "surface": {
-      "type": [
-        "null",
-        "string"
-      ]
+      "type": "string"
     },
     "verdict": {
       "type": "string"

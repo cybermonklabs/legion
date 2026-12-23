@@ -98,11 +98,11 @@ type checkResultInput struct {
 	Actor           *model.Actor `json:"actor"`
 	Check           string       `json:"check" required:"true"`
 	Role            string       `json:"role"`
-	Surface         *string      `json:"surface"`
-	Run             *string      `json:"run"`
-	Observed        *string      `json:"observed"`
+	Surface         string       `json:"surface"`
+	Run             string       `json:"run"`
+	Observed        string       `json:"observed"`
 	Commit          string       `json:"commit" required:"true"`
-	NegativeControl *string      `json:"negative_control"`
+	NegativeControl string       `json:"negative_control"`
 	Verdict         string       `json:"verdict" required:"true"`
 	Failed          int          `json:"failed"`
 	Skipped         int          `json:"skipped"`
@@ -314,7 +314,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
-		Role: role.role, Observed: deref(request.input.Observed), CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
+		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
 }
 
@@ -323,7 +323,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 // asks it again under its locks, after the closed-issue refusal, against the check version those
 // locks confirm.
 func refuseMissingNegativeControl(blockID, when string, input resultWrite) error {
-	if input.CarriedFrom == nil && input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(deref(input.NegativeControl)) == "" {
+	if input.CarriedFrom == nil && input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
 		return errorf(apicode.NegativeControlRequired,
 			"negative_control is required: a pass of %s, a before_merge check, states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
@@ -338,11 +338,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
-	for _, field := range []*string{input.Observed, input.Surface, input.Run, input.NegativeControl} {
-		if field != nil {
-			*field = pmdoc.LineFeeds(*field)
-		}
-	}
+	input.Observed = pmdoc.LineFeeds(input.Observed)
+	input.Surface = pmdoc.LineFeeds(input.Surface)
+	input.Run = pmdoc.LineFeeds(input.Run)
+	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
 	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -649,8 +648,8 @@ func (s *server) recordResultUnderOwnerLocks(
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
 		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
-		Role: role.role, Surface: deref(input.Surface), Run: deref(input.Run), Observed: deref(input.Observed),
-		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: deref(input.NegativeControl),
+		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
+		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: input.NegativeControl,
 		CarriedFrom: input.CarriedFrom,
 		Failed:      input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),

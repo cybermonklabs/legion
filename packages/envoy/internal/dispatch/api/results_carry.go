@@ -149,9 +149,8 @@ func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, inp
 	if source == nil {
 		return nil, fmt.Errorf("standing pass of %s at %s was not found in its source rows", check.BlockID, from)
 	}
-	input.Run, input.Surface, input.NegativeControl = &source.Run, &source.Surface, &source.NegativeControl
-	observed := fmt.Sprintf("carried from %s: %s", from, input.Reason)
-	input.Observed = &observed
+	input.Run, input.Surface, input.NegativeControl = source.Run, source.Surface, source.NegativeControl
+	input.Observed = "carried from " + from + ": " + input.Reason
 	ownRepo, err := refs.IssueRepository(ctx, q, check.IssueKey)
 	if err != nil {
 		return nil, err
