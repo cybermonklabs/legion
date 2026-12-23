@@ -517,8 +517,10 @@ func (d *intakeDelivery) handBack(msg *natsgo.Msg) {
 //
 // It reports publishHandBack's answer, whether the hand-back was admitted for its publish, and not
 // whether NATS took it. It returns false when it withheld the hand-back, and then it logs one line
-// that names the cause. A caller that logs the hand-back it made logs it only when this returns
-// true.
+// that names the cause. legion.Intake logs its hand-back (heldLine) only when this returns true,
+// through HeldMessage.HandBackAfter. Intake.deliver logs that it hands the envelope back before it
+// calls this and reads no answer, so the line this logs when it withholds is what says that
+// hand-back was not made.
 func (d *intakeDelivery) handBackOwn(msg *natsgo.Msg, after time.Duration) bool {
 	if !d.mayAnswer() {
 		d.tuning.log.Warn("dispatch delivery: a stop began or the hold lapsed, so the message is left with the durable for the next holder's take-over",
@@ -720,10 +722,11 @@ func (d *intakeDelivery) holdCovers() bool {
 	return d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())
 }
 
-// mayAnswer reports whether this delivery may answer the durable with a hand-back of its own,
-// which is the one answer no stop of this intake makes for it (handBackOwn, for
-// HeldMessage.HandBackAfter and each case of Intake.deliver's switch that sets notStored). Two
-// things have to hold, and both are the hold's:
+// mayAnswer reports whether this delivery may answer the durable with a delayed hand-back of its
+// own (handBackOwn, for HeldMessage.HandBackAfter and each case of Intake.deliver's switch that
+// sets notStored). Only a handler makes that answer: a stop of this intake answers a message only
+// with handBack's immediate hand-back, so reading the stop's flag here withholds none of the
+// stop's own. Two things have to hold, and both are the hold's:
 //
 //   - the hold has not passed its loss deadline (holdCovers), so no other process can hold the
 //     durable yet;
@@ -738,9 +741,9 @@ func (d *intakeDelivery) holdCovers() bool {
 // lost by withholding it -- the message is still outstanding, and the next take-over hands it to
 // the new holder once.
 //
-// The second reading is the stop's flag rather than the hold's token read from the database:
-// this path is one a database that refused a write put us on, so a read of the row here would
-// be refused with it, and the token can move to another deliver subject only once this
+// The second reading is the stop's flag rather than the hold's token read from the database.
+// Where Intake.deliver makes this hand-back because a database step failed, a read of the row could
+// fail too; and on every path the token can move to another deliver subject only once this
 // subscription has been stopped. The intake stops it the moment it is no longer the one the
 // durable delivers to -- the hold lost, a check finding the durable bound elsewhere, the
 // process stopping -- and every one of those sets stopping before anything else (stop); its run

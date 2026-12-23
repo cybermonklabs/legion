@@ -39,9 +39,10 @@ type rules struct {
 	// which is what Decide checks; Decide sees no bucket names, so that the backup holds each bucket
 	// the recreate deletes is the recreate command's to check, from the backup's outputs. The
 	// restore requires no backup, since a lost bucket cannot be backed up, and it restores from an
-	// archive an earlier hold took. A backup's stop is to record LeftUnchanged, but its done entry
-	// counts as a change under hold release's rule as every done entry does, so after a backup the
-	// way out of a recreate or restore that stops is hold abort.
+	// archive an earlier hold took. A backup's stop is to record LeftUnchanged, but hold release's
+	// rule counts its done entry as a change, as it counts every done entry but hold set's and hold
+	// release's own (unchanged), so after a backup the way out of a recreate or restore that stops
+	// is hold abort.
 	BackupCommand bool
 	// HubAbortAfterStop: in hub-restore, after a done hold prove, hold abort is admitted only once
 	// the pending command's latest entry is a stop (a census that fails for good, say): a command

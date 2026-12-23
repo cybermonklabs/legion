@@ -901,9 +901,9 @@ const headWriteRedeliverAfter = 10 * time.Second
 // this cap is for, which is the in-flight window of one consumer (intakeMaxAckPending): the
 // window the new holder must not have held for ever is its own. It does mean the hand-backs are
 // bounded per holder rather than for all time where the take-over creates the durable again, so a
-// head row nothing can write costs thirty deliveries again after each such take-over — at a
-// take-over per rolling release, beside a cap whose whole run is five minutes, that is a cost no
-// reader of this slice can measure.
+// head row nothing can write costs thirty deliveries again after each such take-over: one more run
+// of the cap, about five minutes of an in-flight slot where Postgres refuses the write outright and
+// about 35 where it hangs.
 //
 // It is the default of the intake's own headWriteMaxDeliveries (intakeTuning), which a test
 // lowers on the intakes it builds: thirty deliveries of one envelope is minutes of wall clock no
@@ -932,9 +932,10 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // errCheckStatesNotMarked marks a settlement of a pull request's checks whose issues could not be
 // marked owed (handleChecksEnvelope). The CI intake's record of check runs (ci_check_runs) marks
 // nothing, and the CI record watch leaves the mark of a record the listener settles to that
-// settlement (recordOwesMark), so the settlement's mark is the only write that tells the check
-// states settler to read the record again: deliver hands such an envelope back for redelivery
-// rather than acknowledge it, as it hands back one whose head row was not stored.
+// settlement (recordOwesMark), so no other write marks the issues when the last run concludes,
+// only a later one (markOpenHeadsOwed at a take-over or a watch's attach, or another write that
+// marks the issue): deliver hands such an envelope back for redelivery rather than acknowledge it,
+// as it hands back one whose head row was not stored.
 var errCheckStatesNotMarked = errors.New("the check states of the issues holding the settled pull request were not marked owed")
 
 // handleChecksEnvelope processes one `kind:"checks"` envelope: the settlement the listener's CI
