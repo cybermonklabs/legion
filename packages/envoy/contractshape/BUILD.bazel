@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "contractshape_test",
+    size = "small",  # keep
     srcs = ["shape_test.go"],
     data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep
     embed = [":contractshape"],

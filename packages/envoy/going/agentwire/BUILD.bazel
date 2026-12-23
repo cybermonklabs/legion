@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "agentwire_test",
+    size = "small",  # keep
     srcs = [
         "agentwire_test.go",
         "main_test.go",

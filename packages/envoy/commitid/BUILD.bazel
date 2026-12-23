@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "commitid_test",
+    size = "small",  # keep
     srcs = ["commitid_test.go"],
     embed = [":commitid"],
 )

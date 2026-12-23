@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "githubrateevents_test",
+    size = "small",  # keep
     srcs = ["githubrateevents_test.go"],
     embed = [":githubrateevents"],
     deps = [

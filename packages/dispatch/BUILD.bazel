@@ -1019,7 +1019,7 @@ step_test(
 
 bun_script_test(
     name = "e2e_github_bodies",
-    size = "medium",
+    size = "small",
     before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",

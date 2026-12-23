@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "githubbody_test",
+    size = "small",  # keep
     srcs = ["githubbody_test.go"],
     data = [
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep

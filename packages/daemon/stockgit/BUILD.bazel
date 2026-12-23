@@ -11,6 +11,7 @@ go_library(
 
 go_test(
     name = "stockgit_test",
+    size = "small",  # keep
     srcs = ["stockgit_test.go"],
     embed = [":stockgit"],
     tags = ["x86_64"],

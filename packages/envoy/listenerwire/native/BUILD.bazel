@@ -35,6 +35,7 @@ go_library(
 
 go_test(
     name = "native_test",
+    size = "small",  # keep
     srcs = [
         "agent_input_vectors_test.go",
         "budgets_vectors_test.go",

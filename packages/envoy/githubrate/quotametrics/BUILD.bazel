@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "quotametrics_test",
+    size = "small",  # keep
     srcs = ["metrics_test.go"],
     deps = [
         ":quotametrics",

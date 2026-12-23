@@ -15,6 +15,7 @@ go_binary(
 
 go_test(
     name = "go-import-skeleton_test",
+    size = "small",  # keep
     srcs = ["main_test.go"],
     embed = [":go-import-skeleton_lib"],
 )

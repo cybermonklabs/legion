@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "hosttool_test",
+    size = "small",  # keep
     srcs = ["hosttool_test.go"],
     deps = [
         ":hosttool",

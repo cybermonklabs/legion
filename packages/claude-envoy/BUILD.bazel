@@ -62,6 +62,7 @@ bun_output(
 
 bun_script_test(
     name = "lint",
+    size = "small",
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
@@ -82,6 +83,7 @@ bun_script_test(
 
 bun_script_test(
     name = "verify_build",
+    size = "small",
     bun_args = ["../../../claude-envoy-built.tar"],
     data = _BUILD_DATA,
     script = "verify-build",
@@ -246,6 +248,7 @@ bun_test(
 
 bun_script_test(
     name = "pack",
+    size = "small",
     before = _BUILT,
     command = [
         "bash",

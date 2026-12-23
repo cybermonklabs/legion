@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "presence_test",
+    size = "small",  # keep
     srcs = [
         "read_test.go",
         "refused_test.go",

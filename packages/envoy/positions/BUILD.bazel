@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "positions_test",
+    size = "small",  # keep
     srcs = [
         "positions_test.go",
         "refused_test.go",
