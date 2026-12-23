@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const listenerToken = "envoy-bearer"
@@ -402,7 +403,7 @@ func runMirrorOf(t *testing.T, server *httptest.Server, cfg MirrorConfig) (*Mirr
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the mirror's Run to end", done)
 	})
 	return m, clock
 }
