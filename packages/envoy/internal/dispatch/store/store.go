@@ -1478,9 +1478,12 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		// The horizon requires a writer's xid before an event insert draws its id. Record already
 		// needs an xid; take it before Exec, including its first-table locks. This keeps the xid
-		// visible, disabling the horizon's fast path until the attempt commits or rolls back.
-		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
-			return fmt.Errorf("take the migration's transaction id: %w", err)
+		// visible, disabling the horizon's fast path until the attempt commits or rolls back. The
+		// same read takes search_path as Pin gave it, which the guard's settings checks compare it
+		// with (guardPlan.text).
+		var pinned string
+		if err := tx.QueryRow(ctx, "select pg_catalog.current_setting('search_path') from pg_catalog.pg_current_xact_id()", pgx.QueryExecModeExec).Scan(&pinned); err != nil {
+			return fmt.Errorf("take the migration's transaction id and search_path: %w", err)
 		}
 		// A migration with a statement the guard admitted by its table's size at the step runs with
 		// a measure of that table right before the statement (guardPlan.text), whose size read takes
@@ -1488,12 +1491,12 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		// text. The store's test of a change's added migrations runs it one top-level statement at a
 		// time with its measures (guardPlan.pieceTexts), with s.statementCheck around each.
 		plan := guardPlanOf(ctx)
-		texts := []string{plan.text(migration)}
+		texts := []string{plan.text(migration, pinned)}
 		var before, after func(context.Context, int) error
 		var checked error
 		if s.statementCheck != nil {
 			var err error
-			if texts, err = plan.pieceTexts(migration); err != nil {
+			if texts, err = plan.pieceTexts(migration, pinned); err != nil {
 				return executeError{err}
 			}
 			check := func(judge func(context.Context, pgmigrate.Querier, pgmigrate.Migration, int) error) func(context.Context, int) error {

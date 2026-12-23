@@ -89,34 +89,35 @@ func guardPlanOf(ctx context.Context) guardPlan {
 // PL/pgSQL statement that measures it (measureStatement) written into a do body right before each
 // body statement the plan measures, all in the one text the runner applies, so the migration's set
 // local and its other settings hold for each statement as in its own text; else m's text as it
-// stands.
-func (p guardPlan) text(m pgmigrate.Migration) string {
+// stands. pinned is search_path as the runner pinned it at the migration's start, which the checks
+// compare it with.
+func (p guardPlan) text(m pgmigrate.Migration, pinned string) string {
 	planned, ok := p.migrations[m.Version]
 	if !ok {
 		return m.SQL
 	}
-	return strings.Join(p.measuredPieces(planned), "")
+	return strings.Join(p.measuredPieces(planned, pinned), "")
 }
 
 // pieceTexts is text cut at its top-level statements: each statement's text with the settings
 // check and the measures the plan writes before it and into it, which joined in order are text;
 // for a migration the plan does not hold, its top-level statements' texts (pgmigrate.StatementTexts).
-func (p guardPlan) pieceTexts(m pgmigrate.Migration) ([]string, error) {
+func (p guardPlan) pieceTexts(m pgmigrate.Migration, pinned string) ([]string, error) {
 	planned, ok := p.migrations[m.Version]
 	if !ok {
 		return pgmigrate.StatementTexts(m.SQL)
 	}
-	return p.measuredPieces(planned), nil
+	return p.measuredPieces(planned, pinned), nil
 }
 
 // measuredPieces is each piece of planned with its settings check and its measures (text).
-func (p guardPlan) measuredPieces(planned measuredMigration) []string {
+func (p guardPlan) measuredPieces(planned measuredMigration, pinned string) []string {
 	texts := make([]string, len(planned.pieces))
 	next := 0
 	for i, piece := range planned.pieces {
 		var b strings.Builder
 		if i > 0 {
-			b.WriteString(settingsBlock(i))
+			b.WriteString(settingsBlock(i, pinned))
 		}
 		var inBody []int
 		for ; next < len(planned.measures) && planned.measures[next].piece == i; next++ {
@@ -131,7 +132,7 @@ func (p guardPlan) measuredPieces(planned measuredMigration) []string {
 		for _, number := range inBody {
 			at := planned.measures[number].at
 			b.WriteString(piece[from:at])
-			b.WriteString(measureStatement(number, planned.measures[number], p.bound))
+			b.WriteString(measureStatement(number, planned.measures[number], p.bound, pinned))
 			from = at
 		}
 		// The semicolon goes on a line of its own, so a line comment that ends a piece does not
@@ -259,8 +260,8 @@ const settingsHead = "settings"
 // settingsBlock is a do block that reads the settings the runner pinned (settingsMoved) as they
 // stand right before the top-level statement numbered piece, from 0, and raises measureSQLState
 // with settingsHead, piece and what moved where one of them moved.
-func settingsBlock(piece int) string {
-	return fmt.Sprintf(settingsBlockTemplate, settingsMoved, measureSQLState, settingsHead, piece)
+func settingsBlock(piece int, pinned string) string {
+	return fmt.Sprintf(settingsBlockTemplate, settingsMoved(pinned), measureSQLState, settingsHead, piece)
 }
 
 // settingsBlockTemplate is settingsBlock's text: what moved, the SQLSTATE, settingsHead and the
@@ -279,17 +280,21 @@ $dispatch_measure$
 
 // settingsMoved is the SQL expression of which setting moved of those pgmigrate.Locking.Pin gives
 // a migration that decide what a name resolves to and how a string reads, null where neither did:
-// search_path where it is not its reset value, which Pin gives it, and standard_conforming_strings
-// where it is not pgmigrate.StandardConformingStrings. Its only quote is ' and it holds no $.
-const settingsMoved = `(select case
-			when pg_catalog.current_setting('search_path') is distinct from dispatch_measure_g.reset_val
+// search_path where it is not pinned, its reset value, which Pin gave it at the migration's start,
+// and standard_conforming_strings where it is not pgmigrate.StandardConformingStrings. It reads
+// pinned as a literal rather than reset_val from pg_settings, whose every read writes out each of
+// the server's settings: a settings check runs before each statement after the first of each
+// migration. Its only quote is ' and it holds no $ (sqlText).
+func settingsMoved(pinned string) string {
+	return `(case
+			when pg_catalog.current_setting('search_path') is distinct from ` + sqlText(pinned) + `
 				then 'search_path is ' || pg_catalog.quote_literal(pg_catalog.current_setting('search_path'))
-					|| ', where the runner pinned it to ' || pg_catalog.quote_literal(dispatch_measure_g.reset_val)
+					|| ', where the runner pinned it to ' || pg_catalog.quote_literal(` + sqlText(pinned) + `)
 			when pg_catalog.current_setting('standard_conforming_strings') is distinct from '` + pgmigrate.StandardConformingStrings + `'
 				then 'standard_conforming_strings is ' || pg_catalog.quote_literal(pg_catalog.current_setting('standard_conforming_strings'))
 					|| ', where the runner pinned it to ` + pgmigrate.StandardConformingStrings + `'
-		end
-		from pg_catalog.pg_settings dispatch_measure_g where dispatch_measure_g.name = 'search_path')`
+		end)`
+}
 
 // measureStatement is a PL/pgSQL block that reads m's verdict, which the runner writes into a do
 // body right before the statement at m.at, at that statement's nesting, so a branch or a loop runs
@@ -301,8 +306,8 @@ const settingsMoved = `(select case
 // verdict, since the verdict's names stand only in the executed string and its variable is its own
 // block's. An execute leaves FOUND as it was. Its only quote is ' and it holds no $, so it reads
 // alike inside any dollar quote.
-func measureStatement(number int, m measure, bound int64) string {
-	query := "'" + strings.ReplaceAll(inBodyVerdict(m, bound), "'", "''") + "'"
+func measureStatement(number int, m measure, bound int64, pinned string) string {
+	query := "'" + strings.ReplaceAll(inBodyVerdict(m, bound, pinned), "'", "''") + "'"
 	return fmt.Sprintf(measureStatementTemplate, query, measureSQLState, number)
 }
 
@@ -315,11 +320,11 @@ const measureStatementTemplate = `declare dispatch_measure_verdict pg_catalog.te
 // inBodyVerdict is the query of the in-body measure's verdict: what moved of the settings the
 // runner pinned (settingsMoved), else pass where m's verdict (stepVerdict) admits the statement,
 // else the verdict's text, or null where the name resolves to no relation.
-func inBodyVerdict(m measure, bound int64) string {
+func inBodyVerdict(m measure, bound int64, pinned string) string {
 	return "select case when dispatch_measure_q.dispatch_measure_m is not null then pg_catalog.jsonb_build_object('moved', dispatch_measure_q.dispatch_measure_m)::pg_catalog.text " +
 		"when pg_catalog.jsonb_extract_path_text(dispatch_measure_q.dispatch_measure_v, 'refuse') = 'false' then 'pass' " +
 		"else coalesce(dispatch_measure_q.dispatch_measure_v::pg_catalog.text, 'null') end from (select " + stepVerdict(m, bound) + " as dispatch_measure_v, " +
-		settingsMoved + " as dispatch_measure_m) dispatch_measure_q"
+		settingsMoved(pinned) + " as dispatch_measure_m) dispatch_measure_q"
 }
 
 // measureVerdict is the SQL expression of m's verdict: a jsonb of the size, the table, its relkind
@@ -354,9 +359,13 @@ func verdictSQL(m measure, bound int64, where string) string {
 		cmp.Or(m.condition, "null::pg_catalog.text"), m.condition == "", where)
 }
 
-// sqlText is s as a SQL text expression that holds no $: a literal, each $ written as chr(36).
+var sqlTextReplacer = strings.NewReplacer("'", "''", "$", "' || pg_catalog.chr(36) || '", `\`, "' || pg_catalog.chr(92) || '")
+
+// sqlText is s as a SQL text expression that holds no $ and no backslash: a literal, each $ written
+// as chr(36) and each \ as chr(92), so it reads alike inside any dollar quote and whatever
+// standard_conforming_strings is, which the settings check runs to catch where it moved.
 func sqlText(s string) string {
-	return "('" + strings.ReplaceAll(strings.ReplaceAll(s, "'", "''"), "$", "' || pg_catalog.chr(36) || '") + "')"
+	return "('" + sqlTextReplacer.Replace(s) + "')"
 }
 
 // measureVerdictTemplate is measureVerdict's expression: the relation as a text the regclass is

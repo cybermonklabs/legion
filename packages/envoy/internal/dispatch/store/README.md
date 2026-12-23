@@ -191,12 +191,12 @@ It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or th
 Each is a marked build, so above the store's bound its version is recorded as owed and the background job builds it ([Background index builds](#background-index-builds)); at or below it, the migration version is recorded only after the index build succeeds.
 A failed build is reported, but the runner still tries the other deferred indexes.
 
-`Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.ExecEach` takes any first-table lock or runs a migration statement.
+`Store.applyMigrationOnce` assigns the migration transaction's xid by a read of `pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.ExecEach` takes any first-table lock or runs a migration statement; the same read takes `search_path` as `Locking.Pin` gave it, which the large-table guard's settings checks compare it with.
 An already-applied migration takes no xid at that recheck.
 Recording the version already needs an xid, so this assigns it earlier rather than consuming another.
 The xid remains visible through the first-table locks and statements of each attempt, including lock-timeout retries, so the event horizon (`events.Horizon`) cannot use its fast path while that attempt runs.
 Older observers remain correct: the migration takes its xid before an event default can draw an id.
-A baseline does not run `select pg_current_xact_id()`: recorded on a table that records versions, it returns before it and runs none of its statements, and run where the version table records nothing (`executeBaselineWith`), it inserts no event.
+A baseline does not run that read: recorded on a table that records versions, it returns before it and runs none of its statements, and run where the version table records nothing (`executeBaselineWith`), it inserts no event.
 
 A release repairs existing rows with an idempotent pass at boot and again on a later path that reaches them, so an earlier build still serving during a roll cannot undo the repair.
 [`docs.Service.RestoreDecidedWordings`](../docs/decided_wording.go) is one such repair: a one-shot job under its own lease runs it once the registry of live servers admits the process (a step-on process: once its readiness gate opens) (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`), and each document's settlement, a write, runs it again on that document's asks (`restoreDocumentDecidedWordings`).
