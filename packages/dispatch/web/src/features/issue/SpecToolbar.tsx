@@ -65,13 +65,13 @@ export function SpecToolbar({
         value={shown}
       />
       <button
-        aria-label="Name version"
+        aria-label={toolbar.isNamingVersion ? "Naming version…" : "Name version"}
         className={`${toolbarButton} ${secondaryButtonDisabledText}`}
         disabled={isClosed}
         {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >
-        Name
+        {toolbar.isNamingVersion ? "Naming…" : "Name"}
       </button>
       <ConnectionDot
         artifactId={toolbar.artifactId}

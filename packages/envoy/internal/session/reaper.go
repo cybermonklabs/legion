@@ -19,10 +19,6 @@ const (
 	reapStoredReadBudget = 5 * time.Second
 )
 
-// SessionReaper is what a pass of the session reaper reads the stream through, counts on, and
-// deletes a reaped session's consumer with. A zero value counts nothing, reads nothing and
-// deletes no consumer: the pass still deletes and logs, which is what a test that cares only
-// about the deletes builds.
 type SessionReaper struct {
 	Client              *bus.Client
 	Reaped              *metrics.Counter
@@ -38,10 +34,6 @@ type goneCandidate struct {
 	revision  uint64
 }
 
-// StartSessionReaper runs a pass at each tick of interval until ctx ends, and returns a channel
-// closed once it has returned: a pass in flight when ctx ends finishes first, as store's reapers
-// do (store.Registry.StartReaper). The listener's shutdown waits on it before it drains NATS,
-// since a pass reads and writes the bus.
 func (r *SessionRegistry) StartSessionReaper(ctx context.Context, interval time.Duration, reaper SessionReaper) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
@@ -68,43 +60,6 @@ func (r *SessionRegistry) StartSessionReaper(ctx context.Context, interval time.
 	return done
 }
 
-// ReapSessions is one pass of the session reaper, and returns how many records it deleted.
-//
-// It first writes the deployment's maximum age on the bucket and reads back the age the bucket
-// really carries (applyMaxAge), so an age raised or rolled back by another process reaches this
-// listener within one pass and with no restart, and a record stands for as long as the deployment
-// says before the bucket's own backstop drops it.
-//
-// Then it deletes every record past the gone horizon, each at exactly the revision the pass
-// judged (deleteGone). A session that registered again in between keeps its record: the delete is
-// refused, the pass counts and logs nothing for it, and the next pass judges the new record on
-// its own age. Only a delete that succeeded is logged and counted, so the line and the counter
-// name sessions whose records this listener really took away.
-//
-// Before each delete it writes the judged record's heartbeat, its UpdatedAt, into the session's
-// known-session record where that record holds an older last_seen (SessionReaper.Known,
-// KnownSessions.recordLastHeartbeat), so a send to the session and its stopped answer, which read
-// that record once the entry is gone, answer the session's last heartbeat. A write that did not
-// land keeps the entry, logged, for the next pass to write and delete again; a delete that loses
-// after the write landed keeps the entry of the session that came back, and the record keeps
-// the heartbeat written, which is no later than that registration's.
-//
-// The consumer of each record the pass deleted is deleted with it (SessionReaper.DeleteConsumer),
-// so a session's consumer lives as long as its session: a record kept, whether because the delete
-// was refused or because the session is live or unresponsive, keeps its consumer and the position
-// it holds. A session that registered again between this pass's record delete and that consumer
-// delete keeps one too: the deleter confirms against the leader of the session bucket's stream
-// that no record stands before it removes anything, records the consumer's resume floor, and
-// after the delete reads the record again and gives the consumer back, at that floor, to a
-// session whose record is there (cmd/listener's sessionDelivery.deleteConsumer), since the pass
-// deleted the record of the session it judged gone and not of the one that registered after it.
-//
-// Nothing here fails the pass: an age it could not write, a bucket that did not answer a delete
-// and a stored-message count that failed are each logged and the pass goes on, since the next
-// tick asks the same questions again. A consumer the deleter could not remove is logged by that
-// deleter and reported to the pass not at all: the consumer stands until the stream's inactive
-// threshold takes it, as every session consumer did before, and the records behind this one are
-// reaped whatever became of it.
 func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper) int {
 	ageCtx, cancelAge := context.WithTimeout(ctx, bus.RequestTimeout)
 	err := r.applyMaxAge(ageCtx)

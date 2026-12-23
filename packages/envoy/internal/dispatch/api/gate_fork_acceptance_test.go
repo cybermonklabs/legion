@@ -20,7 +20,6 @@ func TestTheGateRequiresDaemonAcceptanceOnAClaimedLegionForkBranch(t *testing.T)
 	pulls.set(number, "feat: change the widget", branch, headCommit, "fork/widgets", "Dispatch: "+r.issue, time.Now().Add(-time.Hour))
 	r.readClaim(t, number)
 
-	// A fork is off the target repository's branches for checks, but its stored branch still identifies Legion work.
 	var storedBranch, claim string
 	var inRepo bool
 	err := pool.QueryRow(ctx, `select h.head_ref, coalesce(merge_bot_claimed_issue(h), ''), pull_request_head_in_repo(h.repo, h.number)

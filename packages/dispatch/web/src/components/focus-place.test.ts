@@ -12,20 +12,27 @@ import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
 import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
+import { moveTheBox } from "../features/doc/readers-place";
+import { EDITOR_BOX_ATTRIBUTE, holdEditorAtBlock } from "../features/issue-page/node-caret";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { PANEL_ATTRIBUTE, useKeymap } from "../features/shell/keymap";
+import { useDialog } from "../features/shell/useDialog";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { CONTROL } from "./control-names";
 import {
   ARM_ON_PRESS,
   actionWriteBegins,
+  armHeldControl,
   armOnPress,
   causedByReader,
+  focusOnHeldControlLanding,
   holdHandOff,
   landNearest,
   pressArmed,
   pressOfWrite,
+  returnFromPlaceOf,
   scrollToNearest,
+  useFocusLossOwner,
   useFocusPlace,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
@@ -316,6 +323,145 @@ test("a component's hand-off with nothing in sight lands on its region's own sto
   }
   belongs["in a page with no main content"] = { landed: "the page", moves: [] };
   expect(landed).toEqual(belongs);
+});
+
+test("a dialog whose opener left in a landmark outside main hands the focus on there", () => {
+  const main = mainOf("Main control");
+  const aside = document.createElement("aside");
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.append(aside, dialog);
+  try {
+    const opener = buttonIn(aside, "Open dialog");
+    opener.focus();
+    const returnFromPlace = returnFromPlaceOf(opener);
+    const close = buttonIn(dialog, "Close dialog");
+    close.focus();
+    expect(document.activeElement).toBe(close);
+
+    opener.remove();
+    dialog.remove();
+    returnFromPlace();
+    expect(document.activeElement).toBe(aside);
+  } finally {
+    dialog.remove();
+    aside.remove();
+    main.remove();
+  }
+});
+
+test("a dialog opening during its owner's update finds the owner and calls its newest reader", () => {
+  const reads: string[] = [];
+  function Dialog({ open }: { open: boolean }) {
+    const dialog = useDialog<HTMLDivElement>({ onClose: () => {}, open });
+    return open ? createElement("div", { ref: dialog.containerRef, role: "dialog" }) : null;
+  }
+  function Owner({ stage }: { stage: "before" | "open" | "closed" }) {
+    const root = useRef<HTMLElement>(null);
+    const landing = useRef<HTMLButtonElement>(null);
+    useFocusLossOwner(root, () => {
+      reads.push(stage);
+      landing.current?.focus();
+      return document.activeElement === landing.current;
+    });
+    return createElement(
+      "main",
+      { ref: root },
+      createElement("button", { ref: landing, type: "button" }, "Owner's landing"),
+      stage !== "closed" && createElement("button", { type: "button" }, "Opener"),
+      createElement(Dialog, { open: stage === "open" })
+    );
+  }
+
+  const page = render(createElement(Owner, { stage: "before" }));
+  try {
+    page.getByRole("button", { name: "Opener" }).focus();
+    page.rerender(createElement(Owner, { stage: "open" }));
+    expect(document.activeElement).toBe(page.getByRole("dialog"));
+    page.rerender(createElement(Owner, { stage: "closed" }));
+    expect(reads).toEqual(["closed"]);
+    expect(document.activeElement).toBe(page.getByRole("button", { name: "Owner's landing" }));
+  } finally {
+    page.unmount();
+  }
+});
+
+test("a dialog returns focus to the outer owner when the inner owner declines the loss", () => {
+  const reads: string[] = [];
+  function Inner({ stage }: { stage: "before" | "open" | "closed" }) {
+    const root = useRef<HTMLDivElement>(null);
+    useFocusLossOwner(root, () => {
+      reads.push("inner");
+      return false;
+    });
+    const dialog = useDialog<HTMLDivElement>({ onClose: () => {}, open: stage === "open" });
+    return createElement(
+      "div",
+      { ref: root },
+      createElement("button", { type: "button" }, "Walk landing"),
+      stage !== "closed" && createElement("button", { type: "button" }, "Opener"),
+      stage === "open" && createElement("div", { ref: dialog.containerRef, role: "dialog" })
+    );
+  }
+  function Outer({ stage }: { stage: "before" | "open" | "closed" }) {
+    const root = useRef<HTMLElement>(null);
+    const landing = useRef<HTMLButtonElement>(null);
+    useFocusLossOwner(root, () => {
+      reads.push("outer");
+      landing.current?.focus();
+      return document.activeElement === landing.current;
+    });
+    return createElement(
+      "main",
+      { ref: root },
+      createElement(Inner, { stage }),
+      createElement("button", { ref: landing, type: "button" }, "Outer landing")
+    );
+  }
+
+  const page = render(createElement(Outer, { stage: "before" }));
+  try {
+    page.getByRole("button", { name: "Opener" }).focus();
+    page.rerender(createElement(Outer, { stage: "open" }));
+    expect(document.activeElement).toBe(page.getByRole("dialog"));
+    page.rerender(createElement(Outer, { stage: "closed" }));
+    expect(reads).toEqual(["inner", "outer"]);
+    expect(document.activeElement).toBe(page.getByRole("button", { name: "Outer landing" }));
+  } finally {
+    page.unmount();
+  }
+});
+
+test("a held-control landing is recognized during focusin but cannot be reclaimed after the reader leaves it", async () => {
+  const main = mainOf();
+  const aside = document.createElement("aside");
+  document.body.append(aside);
+  try {
+    const outside = buttonIn(main, "Outside");
+    const back = buttonIn(aside, "Back");
+    const pressed = buttonIn(aside, "Answer");
+    pressed.focus();
+    armHeldControl(pressed);
+    const press = pressOfWrite();
+    let permittedDuringFocus = false;
+    back.addEventListener("focusin", () => {
+      permittedDuringFocus = focusOnHeldControlLanding(press, aside);
+    });
+    pressed.remove();
+    await frameAndTasks();
+
+    expect(document.activeElement).toBe(back);
+    expect(permittedDuringFocus).toBe(true);
+    expect(focusOnHeldControlLanding(press, aside)).toBe(true);
+    expect(focusOnHeldControlLanding(press, main)).toBe(false);
+    outside.focus();
+    back.focus();
+    expect(focusOnHeldControlLanding(press, aside)).toBe(false);
+  } finally {
+    disarm();
+    aside.remove();
+    main.remove();
+  }
 });
 
 test("a component's hand-off lands on a control partly in sight and scrolls it to its nearest edge", () => {
@@ -1419,7 +1565,7 @@ test("a double click on a control the press's write holds, in a root inside the 
 });
 
 function takenAwayAfterMove(
-  move: "the page's own draw" | "a scroll of the window"
+  move: "the page's own draw" | "a scroll of the window" | "the page's own scroll of the window"
 ): Promise<string | null> {
   return inMain([], async (main) => {
     const line = armedLineIn(main, { labels: LINE });
@@ -1431,6 +1577,11 @@ function takenAwayAfterMove(
       const answered = holdHandOff();
       await frameAndTasks();
       if (move === "a scroll of the window") window.scrollTo(0, 0);
+      if (move === "the page's own scroll of the window") {
+        expect(window.scrollY).toBe(900);
+        moveTheBox(null, -900);
+        expect(window.scrollY).toBe(0);
+      }
       placeAt(line.button("Two"), 1_000);
       await frameAndTasks();
       line.redraw({ labels: ["One", "Three"] });
@@ -1449,6 +1600,226 @@ test("a control the page's own draw moved out of sight with no scroll is handed 
 
 test("a control a scroll of the window moved out of sight hands the focus to nothing as its press's commit takes it away", async () => {
   expect(await takenAwayAfterMove("a scroll of the window")).toBe("the page");
+});
+
+test("a control the page's own scroll of the window moved out of sight is handed on to the control in sight at its place as its press's commit takes it away", async () => {
+  expect(await takenAwayAfterMove("the page's own scroll of the window")).toBe("Three");
+});
+
+type BoxTurn = (box: HTMLElement, two: HTMLElement) => void;
+
+function takenAwayAfterBoxTurns(
+  turns: readonly BoxTurn[],
+  { before, removeBeforeFrame = false }: { before?: BoxTurn; removeBeforeFrame?: boolean } = {}
+): Promise<string | null> {
+  return inMain([], async (main) => {
+    const box = document.createElement("div");
+    box.style.overflowX = "auto";
+    box.style.overflowY = "auto";
+    box.getBoundingClientRect = () => new DOMRect(0, 0, 400, 600);
+    const scrolled = { scrollLeft: 0, scrollTop: 0 };
+    for (const side of ["scrollLeft", "scrollTop"] as const) {
+      Object.defineProperty(box, side, {
+        configurable: true,
+        get: () => scrolled[side],
+        set: (value: number) => {
+          scrolled[side] = value;
+        },
+      });
+    }
+    main.append(box);
+    const line = armedLineIn(box, { labels: LINE });
+    const two = line.button("Two");
+    try {
+      placeAt(two, 100);
+      placeAt(line.button("Three"), 140);
+      before?.(box, two);
+      clickPress(two);
+      const answered = holdHandOff();
+      await frameAndTasks();
+      for (const turn of turns) {
+        turn(box, two);
+        if (!removeBeforeFrame) await frameAndTasks();
+      }
+      line.redraw({ labels: ["One", "Three"] });
+      answered();
+      return landing();
+    } finally {
+      line.remove();
+      box.remove();
+    }
+  });
+}
+
+const keeperScrollsTwoAway: BoxTurn = (box, two) => {
+  moveTheBox(box, 900);
+  placeAt(two, 1_000);
+};
+
+const readerScrollsTwoAway: BoxTurn = (box, two) => {
+  box.scrollTop = 900;
+  placeAt(two, 1_000);
+};
+
+function twoOffTheLeftEdge(two: HTMLElement): void {
+  two.getBoundingClientRect = () => new DOMRect(-300, 100, 200, 40);
+}
+
+test("a control the page's own place-keeping scrolled out of sight in its box is handed on to the control in sight at its place as its press's commit takes it away", async () => {
+  expect(await takenAwayAfterBoxTurns([keeperScrollsTwoAway])).toBe("Three");
+});
+
+test("a control the reader scrolled out of sight in its box hands the focus to nothing as its press's commit takes it away", async () => {
+  expect(await takenAwayAfterBoxTurns([readerScrollsTwoAway])).toBe("the page");
+});
+
+test("a control the reader scrolled back out of sight after the page's own place-keeping scrolled its box hands the focus to nothing as its press's commit takes it away", async () => {
+  const readerScrollsBack: BoxTurn = (box, two) => {
+    box.scrollTop = 0;
+    placeAt(two, 1_900);
+  };
+  expect(await takenAwayAfterBoxTurns([keeperScrollsTwoAway, readerScrollsBack])).toBe("the page");
+});
+
+test("a control the reader scrolled out of sight stays theirs when the page's own place-keeping then scrolls its box", async () => {
+  const keeperCorrects: BoxTurn = (box) => {
+    moveTheBox(box, 300);
+  };
+  expect(
+    await takenAwayAfterBoxTurns([readerScrollsTwoAway, keeperCorrects, () => undefined])
+  ).toBe("the page");
+});
+
+test("a control the reader scrolls out of sight before a keeper corrects its box in the same frame hands the focus to nothing", async () => {
+  const readerThenKeeper: BoxTurn = (box, two) => {
+    readerScrollsTwoAway(box, two);
+    moveTheBox(box, 300);
+    placeAt(two, 700);
+  };
+  expect(await takenAwayAfterBoxTurns([readerThenKeeper])).toBe("the page");
+});
+
+test("successive page corrections in one frame keep the hand-off for a control only the page moved out of sight", async () => {
+  const twoCorrections: BoxTurn = (box, two) => {
+    keeperScrollsTwoAway(box, two);
+    moveTheBox(box, 300);
+    placeAt(two, 700);
+  };
+  expect(await takenAwayAfterBoxTurns([twoCorrections])).toBe("Three");
+});
+
+test("a reader scroll between two page corrections in one frame prevents hand-off of the control they scrolled out of sight", async () => {
+  const readerBetweenCorrections: BoxTurn = (box, two) => {
+    keeperScrollsTwoAway(box, two);
+    box.scrollTop = 1_200;
+    placeAt(two, 700);
+    moveTheBox(box, 300);
+    placeAt(two, 700);
+  };
+  expect(await takenAwayAfterBoxTurns([readerBetweenCorrections])).toBe("the page");
+});
+
+test("a page correction that returns the control to sight permits its immediate removal hand-off before another frame", async () => {
+  const readerThenRecovery: BoxTurn = (box, two) => {
+    box.scrollTop = 900;
+    two.getBoundingClientRect = () => new DOMRect(0, 1_600 - box.scrollTop, 200, 40);
+    moveTheBox(box, 300);
+  };
+  expect(await takenAwayAfterBoxTurns([readerThenRecovery], { removeBeforeFrame: true })).toBe(
+    "Three"
+  );
+});
+
+test("an editor range clamp before a nested window correction preserves page-only hand-off", async () => {
+  const originalTop = window.scrollY;
+  const editorClampThenWindow: BoxTurn = (box, two) => {
+    keeperScrollsTwoAway(box, two);
+    box.setAttribute(EDITOR_BOX_ATTRIBUTE, "");
+    box.style.lineHeight = "20px";
+    const row = box.parentElement;
+    if (row === null) throw new Error("the editor box has no row");
+    row.getBoundingClientRect = () => new DOMRect(0, 2_000 - window.scrollY, 400, 400);
+    const style = box.style;
+    const clamping = new Proxy(style, {
+      get: (target, property) => {
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+      set: (target, property, value) => {
+        Reflect.set(target, property, value, target);
+        if (property === "maxHeight") {
+          box.scrollTop = 300;
+          placeAt(two, 1_600);
+        }
+        return true;
+      },
+    });
+    Object.defineProperty(box, "style", { configurable: true, get: () => clamping });
+    const stop = holdEditorAtBlock(row, undefined);
+    stop();
+    expect(window.scrollY).toBeGreaterThan(originalTop);
+  };
+  try {
+    expect(await takenAwayAfterBoxTurns([editorClampThenWindow])).toBe("Three");
+  } finally {
+    window.scrollTo(0, originalTop);
+  }
+});
+
+test("a control the reader scrolled to where the page's own place-keeping left its box before they scrolled back hands the focus to nothing as its press's commit takes it away", async () => {
+  const keeperCorrects: BoxTurn = (box, two) => {
+    moveTheBox(box, 300);
+    placeAt(two, 700);
+  };
+  const readerBackToTheSave: BoxTurn = (box, two) => {
+    box.scrollTop = 0;
+    placeAt(two, 1_900);
+  };
+  const readerToTheKeepersPlace: BoxTurn = (box, two) => {
+    box.scrollTop = 1_200;
+    placeAt(two, 700);
+  };
+  expect(
+    await takenAwayAfterBoxTurns([
+      readerScrollsTwoAway,
+      keeperCorrects,
+      readerBackToTheSave,
+      readerToTheKeepersPlace,
+    ])
+  ).toBe("the page");
+});
+
+test("a control the reader scrolled across out of sight after a keeper's correction down its box in the same frame hands the focus to nothing as its press's commit takes it away", async () => {
+  const keeperDownReaderAcross: BoxTurn = (box, two) => {
+    moveTheBox(box, 900);
+    box.scrollLeft = 300;
+    twoOffTheLeftEdge(two);
+  };
+  expect(await takenAwayAfterBoxTurns([keeperDownReaderAcross])).toBe("the page");
+});
+
+test("a control the page's own scroll across its box took out of sight is handed on to the control in sight at its place as its press's commit takes it away", async () => {
+  const keeperAcross: BoxTurn = (box, two) => {
+    moveTheBox(box, 0, 300);
+    twoOffTheLeftEdge(two);
+  };
+  expect(await takenAwayAfterBoxTurns([keeperAcross])).toBe("Three");
+});
+
+test("a control the reader scrolled out of sight back to where the page once left its box hands the focus to nothing as its press's commit takes it away", async () => {
+  const pageThenReader: BoxTurn = (box, two) => {
+    box.scrollTop = 300;
+    moveTheBox(box, -300);
+    box.scrollTop = 300;
+    placeAt(two, 350);
+  };
+  const readerBackToTheStart: BoxTurn = (box, two) => {
+    box.scrollTop = 0;
+    placeAt(two, 650);
+  };
+  expect(await takenAwayAfterBoxTurns([readerBackToTheStart], { before: pageThenReader })).toBe(
+    "the page"
+  );
 });
 
 test("an armed press whose commit takes away its container in a dialog, with the fallback out of sight, lands on the dialog's own stop, not the page's main content", async () => {

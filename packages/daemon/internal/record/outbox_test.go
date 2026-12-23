@@ -321,10 +321,16 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		GatewayClass{Controller: true, SandboxUID: "uid-sandbox-controller"},
 		GatewayClass{Sandbox: "legion-legion-unmapped", SandboxUID: "uid-sandbox-unmapped"},
 	}
+	// Each case commits before reading the row, including the deferred state-sequence
+	// trigger. Clear those writes between cases instead of cloning the schema each time.
+	ctx := t.Context()
+	st := migratedStore(t)
 	for _, payload := range payloads {
 		t.Run(string(payload.OutboxKind()), func(t *testing.T) {
-			ctx := context.Background()
-			st := migratedStore(t)
+			t.Cleanup(func() {
+				_, err := st.Pool().Exec(ctx, "delete from outbox; delete from state_publication")
+				must(t, err)
+			})
 			records := NewStore()
 			row, err := NewOutboxRow("LEGION-208", payload, now)
 			if err != nil {

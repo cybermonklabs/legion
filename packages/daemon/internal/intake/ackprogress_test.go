@@ -179,7 +179,8 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	// Watched before the daemon opens, so no signal of the held fact's can be made before the
 	// subscription that counts it exists.
 	progress := watchProgressSignals(t, js)
-	spec := consumerSpec(&lockedBuffer{})
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
 	// The fake Dispatch the backlog's events are read back from.
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read
@@ -282,6 +283,31 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	if signals := progress(from.Add(spec.AckWait), until); signals < 1 {
 		t.Errorf("the daemon made no progress signal for the held fact between %s after it was held and its release %s later, want at least one: nothing reported it in progress past its acknowledgement window",
 			spec.AckWait, until.Sub(from))
+	}
+
+	const heldFactLine = "an intake fact outlived its acknowledgement window and was held in progress while it ran"
+	written := logs.String()
+	// The keeper holds the first event publishHeldBacklog sends. Other events can also
+	// take longer than the window on a loaded machine.
+	const heldEvent = "dispatch-1"
+	var heldLine string
+	count := 0
+	for line := range strings.SplitSeq(written, "\n") {
+		if strings.Contains(line, heldFactLine) && logValue(line, "event_id") == heldEvent {
+			count++
+			heldLine = line
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the consumer logged %d long handlings of %s, want one:\n%s", count, heldEvent, written)
+	}
+	for key, want := range map[string]string{"consumer": dispatchConsumerName(spec.Project), "delivered": "1"} {
+		if got := logValue(heldLine, key); got != want {
+			t.Errorf("the held fact's %s = %q, want %q: %s", key, got, want, heldLine)
+		}
+	}
+	if logValue(heldLine, "took") == "" {
+		t.Errorf("the held fact's line names no took: %s", heldLine)
 	}
 
 	mu.Lock()

@@ -24,7 +24,7 @@ export function CommentBox({
 }: {
   readonly closed: boolean;
   readonly issueKey: string;
-  readonly onLeave?: () => void;
+  readonly onLeave?: (byReader: boolean) => void;
   readonly parent: AnsweredPost;
   readonly parentKind: "ask" | "comment";
   readonly sendKey: MutationKey;
@@ -42,14 +42,14 @@ export function CommentBox({
       closed={closed}
       inline
       mutationKey={sendKey}
-      onCancelReply={onLeave}
+      onCancelReply={() => onLeave?.(true)}
       onClose={noClose}
       onSent={() => {
         void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
         if (parentKind === "ask" || (parent.ask_id ?? null) !== null)
           void queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
         void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-        onLeave?.();
+        onLeave?.(false);
       }}
       owner={owner}
       palette="page"
@@ -71,7 +71,7 @@ export function CommentEditBox({
   readonly id: string;
   readonly inAsk?: boolean;
   readonly issueKey: string;
-  readonly onLeave: () => void;
+  readonly onLeave: (byReader: boolean) => void;
 }): ReactNode {
   const queryClient = useQueryClient();
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
@@ -84,7 +84,7 @@ export function CommentEditBox({
       kind="comment"
       mutationKey={mutationKey}
       onClose={onLeave}
-      onSent={onLeave}
+      onSent={() => onLeave(false)}
       owner={owner}
       palette="page"
       saveEdit={async (comment, save) => {

@@ -530,8 +530,7 @@ func awaitConnection(t *testing.T, server *ownedServer, address string) {
 // Every transaction of the package reads search_path as pinnedPath, on a direct connection and
 // through PgBouncer 1.25.2 in transaction mode, the pool the pods reach the session database
 // through: inTransaction's one whole opening pins search_path = pg_catalog, pg_temp before work.
-// TestNoStatementRunsOutsideTheHelper holds every statement to that helper, so this read covers
-// each. It runs through two pools: fresh, with server_lifetime 0, the strictest stand-in; and
+// Every statement of the package runs through that helper, so this read covers each. It runs through two pools: fresh, with server_lifetime 0, the strictest stand-in; and
 // reusing, which keeps one server connection, after a client of the same login left search_path =
 // public on its session. Its controls run in every run:
 //
