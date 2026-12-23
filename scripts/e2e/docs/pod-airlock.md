@@ -4,7 +4,9 @@
 
 It starts `packages/envoy/scripts/dev-airlock.sh` with `DEV_AIRLOCK_PROXIED_GITHUB=1` and `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s`.
 Two brokers then sit behind one API front and one proxy front, and the `github-tls` stand answers `github.com`, `api.github.com` and `uploads.github.com` on 127.0.0.7:443.
-The broker maps those names to loopback. The direct clients use `curl --resolve` and Git's `http.curloptResolve` and trust the stand's CA for that call only. The host's files do not change.
+The broker maps those names to loopback.
+The direct clients use `curl --resolve` and Git's `http.curloptResolve` and trust the stand's CA for that call only.
+The host's files do not change.
 
 The stack's `POD_GITHUB_WRITE` profile is a pod's own GitHub profile, as `GITHUB_WRITE` is a deployment's:
 a value token of `GITHUB_WRITE`'s permissions on the owner `acme`, asked for by the service the pod session enrols as.
@@ -35,9 +37,12 @@ It exits 3 if the stack cannot start.
 
 ## Where it runs
 
-Run `bazel test //scripts:pod_airlock_test` on Linux. Bazel supplies the six broker programs, gh, jq, psql and a PostgreSQL service.
+Run `bazel test //scripts:pod_airlock_test` on Linux.
+Bazel supplies the six broker programs, gh, jq, psql and a PostgreSQL service.
 
-The stand listens on loopback port 443. The test needs permission to bind that port. It uses no `sudo`, `unshare` or system-wide certificate update.
+The stand listens on loopback port 443.
+The test needs permission to bind that port.
+It uses no `sudo`, `unshare` or system-wide certificate update.
 
 ## Evidence
 
