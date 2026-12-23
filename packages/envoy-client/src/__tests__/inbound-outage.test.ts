@@ -647,7 +647,7 @@ describe("one registration", () => {
     ]);
   });
 
-  test("a registration that reached no listener is handed to the host as unreached, and its notice says the session registers again within 15 s until one is accepted", async () => {
+  test("unreached registrations are reported once until acceptance restores inbound", async () => {
     const UNREACHED =
       "POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND";
     const report = reportWording();
@@ -659,18 +659,9 @@ describe("one registration", () => {
     await report.register(() => Promise.resolve("registered"));
 
     expect(report.kinds).toEqual(["unreached", "unreached"]);
-    expect(report.notices).toEqual([
-      envoyNoticeText({
-        notice: "Envoy inbound unavailable",
-        error: UNREACHED,
-        detail:
-          "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again within 15 s until a registration is accepted; what the stream stored meanwhile arrives once a registration is accepted.",
-      }),
-      envoyNoticeText({
-        notice: "Envoy inbound restored",
-        detail:
-          "The listener accepted a registration of this session, so the session receives Envoy messages again. What the stream stored while it received nothing arrives now.",
-      }),
+    expect(report.notices.map(noticeName)).toEqual([
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
     ]);
   });
 

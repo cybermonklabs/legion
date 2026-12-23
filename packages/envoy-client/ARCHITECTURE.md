@@ -39,8 +39,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A session process registers only through its one `registrationLane` (`src/registration-lane.ts`): one registration at a time, in the order asked for, and a session's DELETE after that session's registration in flight.
   So the outcome the lane reads last is always that of the newest registration, and the retry it keeps never has to work out which of several overlapping registrations an outcome belongs to.
   The retry it owes is one registration, never a heartbeat tick, so it does not depend on a tick having started or on the steps a tick takes before it registers.
-  A change of session ends everything the lane held for the old session, so no outcome, retry or acceptance of one session is ever read as another's.
+  A visit is distinct from its session id: leaving and returning to an id cannot revive an old registration, caller or acceptance.
+  A DELETE ends the current visit before the host changes its id, and a new registration of that id waits for every earlier DELETE.
   Once a session's DELETE begins, its registration on the wire sends no further attempt and no resend.
+  A heartbeat's settlement drops only the extra-tick debt it began with, not a debt created later by a send already in flight.
 
 ## Decisions
 

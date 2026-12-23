@@ -3405,7 +3405,7 @@ describe("EnvoyClient", () => {
     expect(mayHaveReachedListener(failure)).toBe(true);
   });
 
-  test("a role claim of separate requests throws EnvoyUnreachedError only when none of them reached the listener, and throws the error its last request built", async () => {
+  test("a role claim of separate requests throws EnvoyUnreachedError only when none of them reached the listener, EnvoyUnansweredError once one got no answer whatever route the later ones take, and the error its last request built", async () => {
     useRowGuard(10_000);
     jest.useFakeTimers();
     const unresolved = () =>
@@ -3475,8 +3475,12 @@ describe("EnvoyClient", () => {
       () => new Response(null, { status: 405 }),
       unresolved
     );
-    expect(afterAnswer).toBeInstanceOf(Error);
-    expect(afterAnswer).not.toBeInstanceOf(EnvoyUnreachedError);
+    expect(afterAnswer).toBeInstanceOf(EnvoyUnansweredError);
+    expect(mayHaveReachedListener(afterAnswer)).toBe(true);
+    expect((afterAnswer as Error).message).toBe(
+      "POST http://listener/v1/roles/set got no answer: getaddrinfo ENOTFOUND"
+    );
+    expect(builtAt(afterAnswer)).toBe(builtAt(unreachedRead));
   });
 
   test("spreads the retries of 1,000 sessions that fail one call together over the retry window", async () => {

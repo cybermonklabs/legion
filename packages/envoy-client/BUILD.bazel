@@ -87,6 +87,10 @@ _DISPATCH_TESTS = glob(
     exclude = _DISPATCH_CLI + _DISPATCH_PROXY + _LONG + _STACK_TESTS,
 )
 
+_SETTINGS_TESTS = glob(["src/__tests__/envoy-*.test.ts"])
+
+_TRANSPORT_TESTS = glob(["src/__tests__/transport*.test.ts"])
+
 _CONNECTION_TESTS = glob(
     [
         "src/__tests__/broker-*.test.ts",
@@ -95,7 +99,7 @@ _CONNECTION_TESTS = glob(
         "src/__tests__/transport*.test.ts",
         "src/token-file-credential.test.ts",
     ],
-    exclude = _LONG + _NATS_LIVE + _STACK_TESTS,
+    exclude = _LONG + _NATS_LIVE + _STACK_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS,
 )
 
 [
@@ -114,9 +118,11 @@ _CONNECTION_TESTS = glob(
     for name, files in [
         ("bun_test", glob(
             ["**/*.test.ts"],
-            exclude = _DISPATCH_CLI + _DISPATCH_PROXY + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
+            exclude = _DISPATCH_CLI + _DISPATCH_PROXY + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
         )),
         ("bun_test_connections", _CONNECTION_TESTS),
+        ("bun_test_settings", _SETTINGS_TESTS),
+        ("bun_test_transport", _TRANSPORT_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
         ("bun_test_dispatch_cli", _DISPATCH_CLI),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),

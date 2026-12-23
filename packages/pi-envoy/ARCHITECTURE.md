@@ -19,6 +19,7 @@ claude-envoy is the same design for Claude Code.
   Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
   Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
   A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.
+  Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.

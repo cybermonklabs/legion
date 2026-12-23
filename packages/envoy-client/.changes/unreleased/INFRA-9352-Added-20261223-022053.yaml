@@ -4,33 +4,39 @@ body: |-
   took throws `EnvoyUnreachedError`, with the message such a call had before, so a caller can tell
   it from a call that may have reached the listener: one that got no answer throws
   `EnvoyUnansweredError`, and a 5xx still throws the listener's error. A conditional role claim,
-  which `setRole` makes as separate requests, throws it only when none of them reached the
-  listener, as the error its last request built. `mayHaveReachedListener` says whether a call's
+  which `setRole` makes as separate requests, preserves unanswered history across its legacy
+  fallback and throws the error its last request built. `mayHaveReachedListener` says whether a call's
   error may have reached the listener. `subscribe` takes an optional `fenced`, which refuses any
   further attempt once it returns true.
   `registrationLane` (`@legion/envoy-client/registration-lane`) is the one path by which a session
   process registers: one registration at a time, in the order asked for, each holding the lane
   until it ends. A request that carries only the session's state rides on the next registration
-  sent and gets its answer, so it waits for at most the registration in flight; one with inputs
-  of its own (a pass's, a tool's) is sent by itself, after the registration in flight and each such
-  request ahead of it, and is dropped unsent once its fence has ended. A change of session drops
-  the old session's waiting requests with `RegistrationSessionChangedError` and ends its short
-  retry, backoff and acceptance, and an outcome from before the change counts for nothing.
+  sent and gets its answer, so within one visit it waits for at most the registration in flight;
+  a rider whose carrying visit ends waits again for the new visit's registration. One with inputs
+  of its own is sent by itself, after the registration in flight and each such
+  request ahead of it, and is dropped unsent once its fence has ended. Each session change and
+  each current session's DELETE begins a new visit, even before the host changes its id.
+  The ended visit's waiting own-input requests reject with `RegistrationSessionChangedError`,
+  its late outcomes cannot establish a session through their callers, and state-only riders
+  move to the new visit. The old short retry, backoff and acceptance end.
   `deregister` fences that session's registration on the wire, so it sends no further attempt or
-  resend, and sends the DELETE after it ends or at the settle bound (`settledWithin`); the lane
-  sends no registration of that session after the DELETE. `stop` drops every waiting request with
-  `RegistrationStoppingError`. The lane keeps what the session owes: a registration that reached
+  resend, and sends the DELETE after it ends or at the settle bound (`settledWithin`). A new
+  registration waits until every older DELETE of that id has ended, even if the first ends last.
+  `stop` drops each waiting request with `RegistrationStoppingError`. The lane keeps what the
+  session owes: a registration that reached
   no listener owes one more registration after half to all of 1 s, each that fails so waiting up
   to twice as long, to 15 s (`unreachedRetryDelayMs`), until one is accepted or the session
-  changes. The heartbeat's one extra tick 20 to 40 s later is owed by an interval tick's failure
-  (`heartbeatFailed`) and by a short retry that ends in a timeout or a 5xx; until it fires, no
-  short retry is owed or sent, and a tick that settled drops one owed before it began
-  (`heartbeatSettled(mark)`). `registerWithRelay` requires `counts`: a registration whose outcome
-  no longer counts tells the outage report nothing.
-  The outage report sorts a registration that reached no listener into a kind of its own,
-  `unreached` (`InboundOutageKind`), whose notice says the session registers again within 15 s
-  until a registration is accepted (`UNREACHED_RETRY_TEXT`); a host that words its lines by kind
-  words this one too.
+  changes. The heartbeat's one extra tick 20 to 40 s later is owed by an interval tick's timeout,
+  5xx or later-step failure (`heartbeatFailed`) and by a short retry that ends in a timeout or a
+  5xx. A tick whose registration reached nothing keeps its short retry. A qualifying failure
+  drops an owed or queued short retry; until the extra tick fires a registration that reaches
+  nothing owes none. Each heartbeat's settle function (`heartbeatBegan`) drops only the debt
+  owed when the heartbeat began, not one created later by a send that had already started.
+  `registerWithRelay` requires `counts`: an ended visit tells the outage report nothing.
+  The outage report's `unreached` notice and the hosts' lines use the lane's retry wording:
+  within 15 s until an acceptance (`UNREACHED_RETRY_TEXT`), or the extra tick when it is owed.
+  Settings and transport tests have separate small Bazel targets, keeping all rows and the
+  existing 60 s limit while reducing the work each command runs.
 time: 2026-12-23T02:20:53Z
 custom:
     Issue: INFRA-9352

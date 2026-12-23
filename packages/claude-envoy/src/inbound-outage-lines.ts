@@ -1,7 +1,7 @@
 import { type InboundOutageKind, UNREACHED_RETRY_TEXT } from "@legion/envoy-client/inbound-outage"
 
 interface OutageLines {
-  readonly line: (why: string) => string
+  readonly line: (why: string, retrying?: string) => string
   readonly told: string
 }
 
@@ -24,8 +24,8 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
   },
   refused: RECEIVES_NOTHING,
   unreached: {
-    line: (why) =>
-      `envoy-channel: this session receives nothing (${why}); ${UNREACHED_RETRY_TEXT}\n`,
+    line: (why, retrying = UNREACHED_RETRY_TEXT) =>
+      `envoy-channel: this session receives nothing (${why}); ${retrying}\n`,
     told: RECEIVES_NOTHING.told,
   },
   no_relay: RECEIVES_NOTHING,

@@ -52,6 +52,7 @@ import {
   inboundRestoredNoticeText,
   inboundUnavailable,
   inboundUnavailableNoticeText,
+  UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { machineID } from "@legion/envoy-client/machine"
@@ -94,6 +95,7 @@ import {
   createEnvoyClient,
   EnvoyApiError,
   type EnvoyClient,
+  EnvoyUnreachedError,
   expandSubscriptionTopics,
   holderStateOf,
   isBusUnanswered,
@@ -1675,8 +1677,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const inboundOutage = inboundUnavailable(
     (outage) => {
       const { line, told } = INBOUND_UNAVAILABLE_LINES[outage.kind]
-      sessionStderr(line(outage.why))
-      showNotice(inboundUnavailableNoticeText(outage)).catch((noticeError: unknown) => {
+      const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
+      sessionStderr(line(outage.why, retrying))
+      showNotice(inboundUnavailableNoticeText(outage, retrying)).catch((noticeError: unknown) => {
         sessionStderr(
           `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
         )
@@ -2036,7 +2039,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     reopenConnection()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
-    const began = registrations.sent()
+    const settleHeartbeat = registrations.heartbeatBegan()
+    let registrationReachedNothing = false
     try {
       const handedOffFrom = await serialized(async () => {
         if (shuttingDown) return undefined
@@ -2048,6 +2052,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         await registrations.register()
       } catch (error) {
         registrationFailed = true
+        registrationReachedNothing = error instanceof EnvoyUnreachedError
         throw error
       }
       await serialized(async () => {
@@ -2066,10 +2071,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       })
       registrationFailed = false
       outageReported = false
-      registrations.heartbeatSettled(began)
+      settleHeartbeat()
     } catch (error) {
       if (shuttingDown) return
-      if (!fromRetry) registrations.heartbeatFailed()
+      if (!fromRetry) registrations.heartbeatFailed(registrationReachedNothing)
       if (outageReported) return
       outageReported = true
       sessionStderr(

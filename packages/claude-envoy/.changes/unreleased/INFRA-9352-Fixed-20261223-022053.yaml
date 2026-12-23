@@ -14,10 +14,13 @@ body: |-
   lane inside the session's chain of registry writes, and registrations asked for together are
   sent as one, after the registration on the wire ends: against a listener that answers nothing,
   one call, up to 10.25 s. Once the old id's DELETE begins, its registration on the wire sends no
-  further attempt or resend. The stderr line and the session's notice say the session registers
-  again within 15 s, as the heartbeat's line does, rather than at every heartbeat. A heartbeat
-  that fails (a timeout, a 5xx, or a later step) is still followed by one extra tick 20 to 40 s
-  later, and so is a retry that ends so; until it comes, no short retry is sent.
+  further attempt or resend. The DELETE ends the visit before the shared identity changes,
+  so a queued request cannot register the old visit. The stderr line and the session's notice
+  use the lane's retry wording: within 15 s until an acceptance, or the extra tick when it is
+  owed. A heartbeat that fails (a timeout, a 5xx, or a later step) is still followed by one extra
+  tick 20 to 40 s later, and so is a retry that ends so. That failure drops an owed or queued
+  short retry, including one inside the registry chain; until the extra tick fires, no short
+  retry is owed or sent. A settled heartbeat drops only the extra-tick debt owed when it began.
 time: 2026-12-23T02:20:53Z
 custom:
     Issue: INFRA-9352

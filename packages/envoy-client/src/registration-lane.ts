@@ -10,11 +10,17 @@ import { EnvoyUnreachedError, mayHaveReachedListener } from "./transport";
 export class RegistrationSessionChangedError extends Error {
   override readonly name = "RegistrationSessionChangedError";
 
-  constructor() {
+  constructor(answered = false) {
     super(
-      "the host left the session this registration was for before it was sent, so it was not sent"
+      answered
+        ? "the host left the session this registration was for before it was answered, so its answer counts for nothing"
+        : "the host left the session this registration was for before it was sent, so it was not sent"
     );
   }
+}
+
+export interface RegistrationVisit {
+  readonly session: string;
 }
 
 export interface RegistrationSend {
@@ -39,8 +45,9 @@ export interface RegistrationLane<Result> {
   register(own?: OwnRegistration<Result>): Promise<Result>;
   deregister<T>(session: string, remove: () => Promise<T>, settleMs?: number): Promise<T>;
   onWire(session: string): Promise<void>;
-  heartbeatFailed(): void;
-  heartbeatSettled(mark: number): void;
+  visit(): RegistrationVisit;
+  heartbeatBegan(): () => void;
+  heartbeatFailed(registrationReachedNothing?: boolean): void;
   retryingText(otherwise: string): string;
   sent(): number;
   acceptedAfter(mark: number): boolean;
@@ -58,19 +65,19 @@ interface Pending<Result> extends Waiter<Result> {
 
 interface Sending<Result> {
   readonly seq: number;
-  epoch: number;
-  session: string;
-  callers: readonly Waiter<Result>[];
+  readonly visit: RegistrationVisit;
+  readonly carried: readonly Waiter<Result>[];
+  own: Pending<Result> | undefined;
   retry: boolean;
   fenced: boolean;
   started: boolean;
+  wired: boolean;
   readonly ended: Promise<void>;
 }
 
 interface Owed {
   readonly kind: "short" | "extra";
   readonly delayMs: number;
-  readonly atSeq: number;
   readonly drop: () => void;
 }
 
@@ -97,13 +104,12 @@ export function registrationLane<Result>(
   let riders: Waiter<Result>[] = [];
   let retryPending = false;
   let inFlight: Sending<Result> | undefined;
-  const removals = new Map<string, Promise<void>>();
+  const removals = new Map<string, Set<Promise<void>>>();
   let lastSent = 0;
   let stopped = false;
   let owed: Owed | undefined;
   let retries = 0;
-  let current: string | undefined;
-  let epoch = 0;
+  let visit: RegistrationVisit | undefined;
   let accepted: number | undefined;
 
   const drop = (): void => {
@@ -111,13 +117,8 @@ export function registrationLane<Result>(
     owed = undefined;
   };
 
-  const sessionNow = (): string => {
-    const session = options.session();
-    if (session === current) return session;
-    const first = current === undefined;
-    current = session;
-    epoch += 1;
-    if (first) return session;
+  const endVisit = (session: string): RegistrationVisit => {
+    visit = { session };
     const left = queue;
     queue = [];
     for (const pending of left) pending.reject(new RegistrationSessionChangedError());
@@ -125,7 +126,14 @@ export function registrationLane<Result>(
     if (owed?.kind === "short") drop();
     retries = 0;
     accepted = undefined;
-    return session;
+    return visit;
+  };
+
+  const visitNow = (): RegistrationVisit => {
+    const session = options.session();
+    if (visit === undefined) visit = { session };
+    if (visit.session === session) return visit;
+    return endVisit(session);
   };
 
   const owe = (kind: Owed["kind"], delayMs: number, run: () => void): void => {
@@ -141,7 +149,6 @@ export function registrationLane<Result>(
     owed = {
       kind,
       delayMs,
-      atSeq: lastSent,
       drop: () => {
         live = false;
         cancel?.();
@@ -150,10 +157,10 @@ export function registrationLane<Result>(
   };
 
   const oweShort = (): void => {
-    const owedIn = epoch;
+    const owedIn = visitNow();
     owe("short", unreachedRetryDelayMs(retries), () => {
-      if (sessionNow() === "" || epoch !== owedIn) return;
-      if (inFlight?.epoch === epoch) {
+      if (visitNow() !== owedIn || owedIn.session === "") return;
+      if (inFlight?.visit === owedIn) {
         inFlight.retry = true;
         return;
       }
@@ -185,11 +192,24 @@ export function registrationLane<Result>(
 
   const finish = (sending: Sending<Result>, end: () => void, outcome: Outcome<Result>): void => {
     inFlight = undefined;
-    sessionNow();
-    if (sending.epoch === epoch) track(sending, outcome);
-    for (const caller of sending.callers) {
-      if (outcome.ok) caller.resolve(outcome.result);
-      else caller.reject(outcome.error);
+    if (visitNow() === sending.visit) {
+      track(sending, outcome);
+      for (const caller of sending.own === undefined
+        ? sending.carried
+        : [sending.own, ...sending.carried]) {
+        if (outcome.ok) caller.resolve(outcome.result);
+        else caller.reject(outcome.error);
+      }
+    } else {
+      sending.own?.reject(
+        stopped
+          ? new RegistrationStoppingError()
+          : new RegistrationSessionChangedError(sending.wired)
+      );
+      for (const rider of sending.carried) {
+        if (stopped) rider.reject(new RegistrationStoppingError());
+        else riders.push(rider);
+      }
     }
     end();
     pump();
@@ -200,47 +220,35 @@ export function registrationLane<Result>(
     const { promise: ended, resolve: end } = Promise.withResolvers<void>();
     const sending: Sending<Result> = {
       seq: lastSent,
-      epoch,
-      session: current ?? "",
-      callers: own === undefined ? carried : [own, ...carried],
+      visit: visitNow(),
+      carried,
+      own,
       retry,
       fenced: false,
       started: false,
+      wired: false,
       ended,
     };
     inFlight = sending;
     const sent: RegistrationSend = {
-      counts: () => {
-        sessionNow();
-        return sending.epoch === epoch;
-      },
+      counts: () => visitNow() === sending.visit,
       fenced: () => sending.fenced,
-    };
-    const dropOwn = (error: unknown): void => {
-      own?.reject(error);
-      own = undefined;
-      sending.callers = carried;
     };
     const run = (): Promise<Result> => {
       if (stopped) throw new RegistrationStoppingError();
       sending.started = true;
-      const session = sessionNow();
-      if (sending.epoch !== epoch) {
-        dropOwn(new RegistrationSessionChangedError());
-        if (carried.length === 0) throw new SkippedRegistration();
-        sending.epoch = epoch;
-        sending.session = session;
-        sending.retry = false;
-        sending.fenced = false;
-      }
-      if (sending.fenced) throw new RegistrationStoppingError();
+      if (visitNow() !== sending.visit) throw new SkippedRegistration();
       try {
-        own?.own.fence?.();
+        sending.own?.own.fence?.();
       } catch (error) {
-        dropOwn(error);
-        if (carried.length === 0 && !sending.retry) throw new SkippedRegistration();
+        sending.own?.reject(error);
+        sending.own = undefined;
       }
-      return own === undefined ? options.register(sent) : own.own.send(sent);
+      if (sending.own === undefined && sending.carried.length === 0 && !sending.retry) {
+        throw new SkippedRegistration();
+      }
+      sending.wired = true;
+      return sending.own === undefined ? options.register(sent) : sending.own.own.send(sent);
     };
     const started =
       options.serialize === undefined
@@ -254,13 +262,9 @@ export function registrationLane<Result>(
 
   const pump = (): void => {
     if (inFlight !== undefined || stopped) return;
-    const session = sessionNow();
+    const { session } = visitNow();
     if (queue.length === 0 && riders.length === 0 && !retryPending) return;
-    const removal = removals.get(session);
-    if (removal !== undefined) {
-      void removal.then(pump);
-      return;
-    }
+    if (removals.has(session)) return;
     const own = queue.shift();
     const carried = riders;
     riders = [];
@@ -269,13 +273,10 @@ export function registrationLane<Result>(
     send(own, carried, retry);
   };
 
-  const onWire = (session: string): Promise<void> =>
-    inFlight?.started === true && inFlight.session === session ? inFlight.ended : Promise.resolve();
-
   return {
     register(own) {
       if (stopped) return Promise.reject(new RegistrationStoppingError());
-      sessionNow();
+      visitNow();
       const { promise, resolve, reject } = Promise.withResolvers<Result>();
       if (own === undefined) riders.push({ resolve, reject });
       else queue.push({ own, resolve, reject });
@@ -283,8 +284,8 @@ export function registrationLane<Result>(
       return promise;
     },
     deregister(session, remove, settleMs = REGISTRATION_SETTLE_MS) {
-      sessionNow();
-      const wire = inFlight?.session === session ? inFlight : undefined;
+      if (!stopped && visitNow().session === session) endVisit(session);
+      const wire = inFlight?.visit.session === session ? inFlight : undefined;
       if (wire !== undefined) wire.fenced = true;
       const ended = wire?.started === true ? wire.ended : undefined;
       const removal = (async () => {
@@ -295,20 +296,34 @@ export function registrationLane<Result>(
         () => undefined,
         () => undefined
       );
-      removals.set(session, done);
+      const pending = removals.get(session) ?? new Set<Promise<void>>();
+      removals.set(session, pending.add(done));
       void done.then(() => {
-        if (removals.get(session) === done) removals.delete(session);
+        pending.delete(done);
+        if (pending.size === 0) removals.delete(session);
         pump();
       });
       return removal;
     },
-    onWire,
-    heartbeatFailed() {
-      sessionNow();
-      if (owed === undefined) oweExtra();
+    onWire: (session) =>
+      inFlight?.started === true && inFlight.visit.session === session
+        ? inFlight.ended
+        : Promise.resolve(),
+    visit: visitNow,
+    heartbeatBegan() {
+      const debt = owed?.kind === "extra" ? owed : undefined;
+      return () => {
+        if (debt !== undefined && owed === debt) drop();
+      };
     },
-    heartbeatSettled(mark) {
-      if (owed?.kind === "extra" && owed.atSeq <= mark) drop();
+    heartbeatFailed(registrationReachedNothing = false) {
+      visitNow();
+      if (owed?.kind === "extra") return;
+      if (registrationReachedNothing) return;
+      retryPending = false;
+      retries = 0;
+      if (inFlight !== undefined) inFlight.retry = false;
+      oweExtra();
     },
     retryingText(otherwise) {
       if (owed === undefined) return otherwise;
@@ -318,7 +333,7 @@ export function registrationLane<Result>(
     },
     sent: () => lastSent,
     acceptedAfter(mark) {
-      sessionNow();
+      visitNow();
       return accepted !== undefined && accepted > mark;
     },
     stop() {

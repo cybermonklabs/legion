@@ -45,11 +45,17 @@ interface Registration {
   readonly topics: readonly string[];
 }
 
+interface Deleted {
+  readonly sessionID: string;
+  readonly afterSent: number;
+}
+
 interface OutageHost {
   readonly fixture: PiFixture;
   readonly context: SessionContext;
   readonly timeline: Timeline;
   readonly sent: readonly Sent[];
+  readonly deleted: readonly Deleted[];
   readonly notes: readonly { readonly atMs: number; readonly message: string }[];
   readonly switchTo: (id: string) => Promise<unknown>;
   readonly subscribe: (topics: readonly string[]) => Promise<unknown>;
@@ -66,16 +72,28 @@ async function withOutageHost<T>(
       registration: Registration,
       timeline: Timeline
     ) => Answer | Response | Promise<Answer | Response>;
+    readonly other?: (
+      url: URL,
+      timeline: Timeline
+    ) => Response | undefined | Promise<Response | undefined>;
   },
   body: (host: OutageHost) => Promise<T>
 ): Promise<T> {
   const timeline = new Timeline(options.startMs);
   const sent: Sent[] = [];
+  const deleted: Deleted[] = [];
   const failedAttempts = new Map<string, number>();
   let hostID = options.firstID;
   globalThis.fetch = standInFetch(async (input, init) => {
-    if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") {
-      return responseWithRegistration(input, init, {});
+    const url = new URL(input.toString());
+    if (url.pathname !== "/v1/interests/subscribe") {
+      if (init?.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
+        deleted.push({
+          sessionID: decodeURIComponent(url.pathname.slice("/v1/sessions/".length)),
+          afterSent: sent.length,
+        });
+      }
+      return (await options.other?.(url, timeline)) ?? responseWithRegistration(input, init, {});
     }
     const request = JSON.parse(String(init?.body));
     const registration: Registration = {
@@ -121,6 +139,7 @@ async function withOutageHost<T>(
       context,
       timeline,
       sent,
+      deleted,
       notes,
       switchTo: (id) => {
         hostID = id;
@@ -635,6 +654,197 @@ describe("envoy OMP extension", () => {
             expect(registered()).toHaveLength(1);
           }
         );
+      })
+    );
+
+    test(
+      "a start whose registration is held while the host goes to another session and back does not end on that answer: the session opens its relay again and registers after its DELETE",
+      inRow(async () => {
+        const A = "ses_held_start_a";
+        const release = Promise.withResolvers<void>();
+        let holding = true;
+        await withOutageHost(
+          {
+            query: "held-start-return",
+            firstID: A,
+            startMs: 0,
+            answer: async (registration) => {
+              if (holding && registration.sessionID === A) {
+                holding = false;
+                await release.promise;
+              }
+              return "accept";
+            },
+          },
+          async (host) => {
+            const started = host.start();
+            await until(
+              "the start's registration to reach the listener",
+              rowProbe(() => !holding)
+            );
+            void host.switchTo("ses_held_start_b");
+            await settle();
+            void host.switchTo(A);
+            await settle();
+            release.resolve();
+            await started;
+            await host.run(() => START_CADENCE_MS);
+            await settle();
+            const deleted = host.deleted.filter((each) => each.sessionID === A).at(-1);
+            expect(deleted).toBeDefined();
+            expect(
+              host.sent
+                .slice(deleted?.afterSent)
+                .filter((each) => each.sessionID === A && each.accepted)
+            ).not.toEqual([]);
+            expect(
+              host.notes.filter(({ message }) => message.includes("holds no relay subject"))
+            ).toEqual([]);
+            expect(
+              host.notes.filter(({ message }) => message === "envoy: this session is registered")
+            ).toEqual([]);
+          }
+        );
+      })
+    );
+
+    test(
+      "a start that first failed does not end on its held pass's old acceptance after the host left and returned; it ends on the next visit's acceptance",
+      inRow(async () => {
+        const A = "ses_retry_start_return_a";
+        const release = Promise.withResolvers<void>();
+        let holding = false;
+        await withOutageHost(
+          {
+            query: "retry-start-return",
+            firstID: A,
+            startMs: 0,
+            answer: async (_registration, timeline) => {
+              if (timeline.now === START_CADENCE_MS && !holding) {
+                holding = true;
+                await release.promise;
+                return "accept";
+              }
+              return timeline.now < START_CADENCE_MS * 2 ? "unavailable" : "accept";
+            },
+          },
+          async (host) => {
+            await host.start();
+            host.timeline.at(16_000, async () => {
+              void host.switchTo("ses_retry_start_return_b");
+              await settle();
+            });
+            host.timeline.at(17_000, async () => {
+              void host.switchTo(A);
+              await settle();
+            });
+            host.timeline.at(18_000, () => release.resolve());
+            await host.run(() => START_CADENCE_MS * 2 - 1);
+            expect(
+              host.notes.filter(({ message }) => message === "envoy: this session is registered")
+            ).toEqual([]);
+            await host.run(() => START_CADENCE_MS * 2);
+            expect(
+              host.notes.filter(({ message }) => message === "envoy: this session is registered")
+            ).toEqual([
+              { atMs: START_CADENCE_MS * 2, message: "envoy: this session is registered" },
+            ]);
+            expect(
+              host.notes.filter(({ message }) => message.includes("holds no relay subject"))
+            ).toEqual([]);
+          }
+        );
+      })
+    );
+
+    async function roleTickHost(
+      query: string,
+      events: (host: OutageHost, failRoleRead: () => void) => void
+    ): Promise<OutageHost> {
+      const role = "legion-controller";
+      const id = `ses_${query.replaceAll("-", "_")}`;
+      const failed = Promise.withResolvers<void>();
+      let captured: OutageHost | undefined;
+      await withOutageHost(
+        {
+          query,
+          firstID: id,
+          startMs: 1_000 - SESSION_HEARTBEAT_MS,
+          answer: (_registration, timeline) =>
+            timeline.now > 1_000 && timeline.now < 21_000 ? "unreached" : "accept",
+          other: async (url, timeline) => {
+            if (url.pathname === "/v1/roles/set") return claimGranted(id, role);
+            if (url.pathname !== `/v1/roles/${role}`) return undefined;
+            if (timeline.now >= 1_000 && timeline.now < 2_000) {
+              await failed.promise;
+              return Response.json({ error: "listener overloaded" }, { status: 503 });
+            }
+            return response({ role, holder: id, last_seen: 1 });
+          },
+        },
+        async (host) => {
+          captured = host;
+          await host.start();
+          await host.fixture.tools
+            .find((tool) => tool.name === "envoy_role_set")
+            ?.execute("", { role });
+          events(host, () => {
+            failed.resolve();
+          });
+          await host.run(() => 21_000 + 1_000);
+        }
+      );
+      if (captured === undefined) throw new Error("the outage host never ran");
+      return captured;
+    }
+
+    const tickFailed = (host: OutageHost) =>
+      until(
+        "the tick to fail at its role read",
+        rowProbe(() =>
+          host.notes.some(({ message }) => message.includes("registry heartbeat failed"))
+        )
+      );
+
+    test(
+      "an interval tick that fails after its registration, at its role read, drops the short retry a reconnect's registration that reached nothing owed, and nothing is sent until the extra tick",
+      inRow(async () => {
+        const host = await roleTickHost("tick-role-read-after-reconnect", (each, failRoleRead) => {
+          each.timeline.at(1_100, () => pushNatsStatus("reconnect"));
+          each.timeline.at(1_200, () => {
+            failRoleRead();
+            return tickFailed(each);
+          });
+        });
+        expect(
+          host.sent
+            .filter((each) => each.atMs >= 1_000)
+            .map(({ atMs, accepted }) => ({ atMs, accepted }))
+        ).toEqual([
+          { atMs: 1_000, accepted: true },
+          { atMs: 1_100, accepted: false },
+          { atMs: 21_200, accepted: true },
+        ]);
+      })
+    );
+
+    test(
+      "a registration that reaches nothing while an interval tick's failure owes the extra tick tells the session that retry, never a registration within 15 s",
+      inRow(async () => {
+        const host = await roleTickHost("tick-role-read-then-unreached", (each, failRoleRead) => {
+          failRoleRead();
+          each.timeline.at(1_100, async () => {
+            await tickFailed(each);
+            pushNatsStatus("reconnect");
+          });
+        });
+        const outages = host.notes
+          .map(({ message }) => message)
+          .filter((message) => message.includes("inbound messages are unavailable"));
+        expect(outages).toHaveLength(1);
+        expect(outages[0]).toContain("; retrying once in 20 s, then every heartbeat");
+        expect(outages[0]).not.toContain("within 15 s");
+        expect(host.sent.filter((each) => each.atMs > 1_100 && each.atMs < 21_000)).toEqual([]);
       })
     );
 

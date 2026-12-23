@@ -1122,6 +1122,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           const deadline = performance.now() + 30_000;
           let wait = 250;
           let afterReached = false;
+          let afterUnanswered = conditioned;
           for (;;) {
             let unanswered = false;
             let notSent = false;
@@ -1134,7 +1135,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                 {
                   actingSession: input.sessionID,
                   retry: false,
-                  afterUnanswered: conditioned,
+                  afterUnanswered,
                   afterReached,
                   timeoutMs: Math.min(timeoutMs, remaining, ROUND_MS),
                   lastWord: remaining <= 2 * ROUND_MS + ROUND_WAIT_MAX_MS,
@@ -1149,6 +1150,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               break;
             } catch (error) {
               afterReached ||= !(error instanceof EnvoyUnreachedError);
+              afterUnanswered ||= unanswered;
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
                 retryState.legacy = true;
                 retryState.conditioned = false;
@@ -1156,6 +1158,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                 raw = await post("setRole", "/v1/roles/set", body, {
                   actingSession: input.sessionID,
                   afterReached,
+                  afterUnanswered,
                 });
                 break;
               }

@@ -133,6 +133,7 @@ import {
   inboundRestoredNoticeText,
   inboundUnavailable,
   inboundUnavailableNoticeText,
+  UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage";
 import { connectListenerRelay } from "@legion/envoy-client/listener-relay";
 import { machineID } from "@legion/envoy-client/machine";
@@ -196,6 +197,7 @@ import {
 import {
   createEnvoyClient,
   EnvoyApiError,
+  EnvoyUnreachedError,
   expandSubscriptionTopics,
   holderStateOf,
   type Interest,
@@ -3166,7 +3168,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         });
 
   const ledgerOpen = (): boolean =>
-    !shuttingDown && sessionID !== "" && registrationState.inboundOpenSession() === sessionID;
+    !shuttingDown &&
+    sessionID !== "" &&
+    registrationState.inboundOpenVisit() === registrations.visit();
   const ledgerFollowedChanged = async (
     unfollowed?: readonly string[],
     exactShortKeys?: readonly string[]
@@ -4767,6 +4771,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const registrationState = createRegistrationState({
     client: () => requireEnvoy().client,
     sessionOpen,
+    visit: () => registrations.visit(),
     stopping: () => shuttingDown,
     deadlineMs: passDeadlineMs,
     notify: (message, level) => notify(activeSessionContext, message, level),
@@ -4857,9 +4862,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const inboundOutage = inboundUnavailable(
     (outage) => {
       const lines = INBOUND_UNAVAILABLE_LINES[outage.kind];
+      const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
-      notify(activeSessionContext, lines.pane(outage.why), "warning");
-      sendNotice(inboundUnavailableNoticeText(outage));
+      notify(activeSessionContext, lines.pane(outage.why, retrying), "warning");
+      sendNotice(inboundUnavailableNoticeText(outage, retrying));
     },
     {
       restored: ({ kind }) => {
@@ -4897,8 +4903,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const sendRegistrationNow = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     sent: RegistrationSend,
-    relayMissing?: string,
-    dropped?: string[]
+    relayMissing?: string
   ): Promise<SubscribeResult> => {
     if (shuttingDown) return Promise.reject(new RegistrationStoppingError());
     const place = tmuxPlaces.place();
@@ -4946,9 +4951,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
       },
       drop: (topics, reason) => {
-        dropped?.push(...topics);
-        for (const pending of pendingSubscriptions)
-          if (pending !== dropped) pending.push(...topics);
+        for (const pending of pendingSubscriptions) pending.push(...topics);
         if (sessionID !== registeringFor) return;
         const stillFollowed = topics.filter(dropFollow);
         for (const topic of topics) directSubagents.delete(legacyTwin(topic) ?? topic);
@@ -4980,25 +4983,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const sendRegistration = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     sent: RegistrationSend,
-    relayMissing?: string,
-    dropped?: string[]
+    relayMissing?: string
   ): Promise<SubscribeResult> => {
     const id = sessionID;
     const removing = childRemovalsOnWire.get(id);
-    if (removing === undefined) return sendRegistrationNow(send, sent, relayMissing, dropped);
+    if (removing === undefined) return sendRegistrationNow(send, sent, relayMissing);
     return removing.then(() => {
       if (shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
-      return sendRegistrationNow(send, sent, relayMissing, dropped);
+      return sendRegistrationNow(send, sent, relayMissing);
     });
   };
 
-  const registerSession = (dropped?: string[]) =>
-    dropped === undefined
-      ? registrations.register()
-      : registrations.register({
-          send: (sent) =>
-            sendRegistration(registrationState.refreshRegistration, sent, undefined, dropped),
-        });
+  const registerSession = () => registrations.register();
 
   let writtenTitle: { readonly sessionID: string; readonly title: string } | undefined;
   const writeDispatchTitle = (context: SessionContext): void => {
@@ -5080,13 +5076,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return;
       }
       healing = true;
-      const began = registrations.sent();
+      const settleHeartbeat = registrations.heartbeatBegan();
+      let registrationReachedNothing = false;
       const afterOutage = registrationFailed;
       const settled = (decided: boolean) => {
         if (decided) registrationFailed = false;
         heartbeatOutageNotified = false;
         stallNotified = false;
-        registrations.heartbeatSettled(began);
+        settleHeartbeat();
       };
       void reconcile(context, { heartbeat: true, afterOutage })
         .then(
@@ -5112,13 +5109,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               noteStall(messageFor(error));
               return;
             }
-            if (error instanceof RegistrationError) registrationFailed = true;
+            if (error instanceof RegistrationError) {
+              registrationFailed = true;
+              registrationReachedNothing = error.cause instanceof EnvoyUnreachedError;
+            }
             throw error instanceof RegistrationError ? error.cause : error;
           }
         )
         .catch((error) => {
           if (shuttingDown) return;
-          if (!fromRetry) registrations.heartbeatFailed();
+          if (!fromRetry) registrations.heartbeatFailed(registrationReachedNothing);
           if (heartbeatOutageNotified) return;
           heartbeatOutageNotified = true;
           notify(
@@ -5455,9 +5455,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   ): Promise<boolean> => {
     if (shuttingDown) return false;
     const host = context.sessionManager.getSessionId();
-    handle.actFor(host);
     noteMove(host);
     if (sessionID !== host) restoreLocalSessionState(context);
+    handle.actFor(host);
     if (registrationState.establishedFor() !== host) {
       if ((process.env.DISPATCH_SESSION_ID ?? "") !== host) {
         bindDispatchSession(host);
@@ -5486,7 +5486,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return true;
     }
     let inboundFailure: unknown;
-    const opening = inbound && registrationState.inboundOpenSession() !== host;
+    const visit = registrations.visit();
+    const opening = inbound && registrationState.inboundOpenVisit() !== visit;
     if (
       opening ||
       (inbound &&
@@ -5506,7 +5507,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if ((context.sessionManager.getBranch?.() ?? []).length > 0) {
             await recoverRegisteredInterests(handle);
           }
-          handle.markInboundOpen(host);
+          handle.markInboundOpen(visit);
         }
       } catch (error) {
         inboundFailure = error;
@@ -6184,13 +6185,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const failedAtRegistration = error instanceof RegistrationError;
       let established = false;
       let attempting = false;
+      const accepted = (): boolean => failedAtRegistration && registrations.acceptedAfter(began);
       const registered = (): void => {
         established = true;
         notify(context, "envoy: this session is registered", "warning");
       };
       context.setInterval(() => {
         if (established || attempting || shuttingDown) return;
-        if (failedAtRegistration && registrations.acceptedAfter(began)) {
+        if (accepted()) {
           registered();
           return;
         }
@@ -6200,10 +6202,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             reconcileNow(context, failedAtRegistration ? { registeredSince: began } : {}, handle)
           )
           .then((completed) => {
-            if (
-              completed !== undefined ||
-              (failedAtRegistration && registrations.acceptedAfter(began))
-            ) {
+            if (failedAtRegistration ? accepted() : completed !== undefined) {
               registered();
             }
           })
@@ -6857,7 +6856,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             const dropped: string[] = [];
             pendingSubscriptions.add(dropped);
             try {
-              warnings = warningsForNamedTopics(await registerSession(dropped), named);
+              warnings = warningsForNamedTopics(await registerSession(), named);
             } catch (error) {
               registrationError = messageFor(error);
             } finally {

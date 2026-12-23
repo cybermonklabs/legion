@@ -57,10 +57,7 @@ const UNAVAILABLE_NOTICES: Record<
       "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat.",
   },
   refused: NO_CONSUMER_NOTICE,
-  unreached: {
-    notice: NO_CONSUMER_NOTICE.notice,
-    detail: `The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and ${UNREACHED_RETRY_TEXT}; what the stream stored meanwhile arrives once a registration is accepted.`,
-  },
+  unreached: NO_CONSUMER_NOTICE,
   no_relay: NO_CONSUMER_NOTICE,
 };
 
@@ -89,9 +86,19 @@ const RESTORED_NOTICES: Record<
   no_relay: RECEIVES_AGAIN_NOTICE,
 };
 
-export function inboundUnavailableNoticeText({ kind, why }: InboundOutage): string {
+const unreachedDetail = (retrying: string) =>
+  `The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works; ${retrying}; what the stream stored meanwhile arrives once a registration is accepted.`;
+
+export function inboundUnavailableNoticeText(
+  { kind, why }: InboundOutage,
+  retrying = UNREACHED_RETRY_TEXT
+): string {
   const { notice, detail } = UNAVAILABLE_NOTICES[kind];
-  return envoyNoticeText({ notice, error: why, detail });
+  return envoyNoticeText({
+    notice,
+    error: why,
+    detail: kind === "unreached" ? unreachedDetail(retrying) : detail,
+  });
 }
 
 export function inboundRestoredNoticeText(kind: InboundOutageKind): string {
