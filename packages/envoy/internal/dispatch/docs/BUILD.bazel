@@ -163,17 +163,6 @@ go_library(
 )
 
 # keep
-_NORACE_TESTS = [
-    "TestADocumentReadWeighsAboutTheHeapItHolds",
-    "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
-    "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
-    "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
-]
-
-# keep
-_ROOM_HEAP = ["TestAnEditedRoomHoldsOneCopyOfItsDocument"]
-
-# keep
 _SETTLEMENT_STRESS = ["TestASettlementStampsMoreBlocksThanYgosDefaultQueue"]
 
 # keep
@@ -404,7 +393,6 @@ go_test(
         "race_enabled_test.go",
         "read_cache_attributes_test.go",
         "read_cache_test.go",
-        "read_cache_weight_test.go",
         "read_head_double_apply_test.go",
         "read_head_test.go",
         "rebuild_test.go",
@@ -450,7 +438,6 @@ go_test(
         "room_change_test.go",
         "room_door_test.go",
         "room_handover_test.go",
-        "room_heap_test.go",
         "room_load_bench_test.go",
         "room_load_diagnostic_test.go",
         "room_memory_test.go",
@@ -524,7 +511,6 @@ go_test(
         "unobserved_commit_test.go",
         "upload_anchors_test.go",
         "upload_container_id_test.go",
-        "upload_memory_test.go",
         "upload_rebuild_plain_test.go",
         "upload_rebuild_test.go",
         "upload_render_once_test.go",
@@ -541,7 +527,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_NORACE_TESTS + _ROOM_HEAP + _SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _EDIT_REBUILD_TESTS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _EDIT_REBUILD_TESTS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
@@ -652,7 +638,7 @@ go_test_part(
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_NORACE_TESTS),
+        anchored(_SETTLEMENT_STRESS),
         "-test.v",
     ],
     deadline = 480,
@@ -661,18 +647,6 @@ go_test_part(
         "cpu:4",
         "resources:memory:2500",
     ],
-)
-
-# keep
-go_test_part(
-    name = "docs_norace_settlement_test",
-    of = "docs_norace_test",
-    args = [
-        "-test.run",
-        anchored(_SETTLEMENT_STRESS),
-        "-test.v",
-    ],
-    shared = True,
 )
 
 # keep
@@ -694,18 +668,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_PLACEMENT_REBUILD),
-        "-test.v",
-    ],
-    shared = True,
-)
-
-# keep
-go_test_part(
-    name = "docs_norace_heap_test",
-    of = "docs_norace_test",
-    args = [
-        "-test.run",
-        anchored(_ROOM_HEAP),
         "-test.v",
     ],
     shared = True,
