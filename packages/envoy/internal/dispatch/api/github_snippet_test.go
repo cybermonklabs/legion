@@ -579,6 +579,8 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			joined := make(chan string, 20)
 			rig.served.githubSnippets.joined = func(key string) { joined <- key }
 			hold := make(chan struct{})
+			release := sync.OnceFunc(func() { close(hold) })
+			defer release()
 			rig.github.mu.Lock()
 			rig.github.hold = hold
 			rig.github.mu.Unlock()
@@ -601,7 +603,7 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			for range 18 {
 				testwait.Receive(t, "a request to wait on a read another request started", joined)
 			}
-			close(hold)
+			release()
 			for range 20 {
 				got := testwait.Receive(t, "a snippet's answer", answers)
 				answer, _ := snippetAnswer(t, got.response)
