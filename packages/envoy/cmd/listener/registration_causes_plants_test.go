@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -239,24 +238,22 @@ func plantNothingKept(t *testing.T) {
 	c.fullThenUnchanged(t, s, "a restart of the listener")
 }
 
-// The entry written by another writer: an edge renewal through the answering listener's registry,
-// and a repository gap mark a second listener sets.
+// A rewrite can move the entry's revision without changing its registration fields.
 func plantEntryWrittenByAnother(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "entry", "notifications.team.causes")
 	c.keep(t, s)
 	ctx := testwait.Context(t)
 
-	if err := c.a.harness.sessions.RenewWithin(ctx, s.id, func(session.SessionEntry) bool { return true }, nil); err != nil {
-		t.Fatalf("renew the entry of %s: %v", s.id, err)
+	rewrite := func(rig *causeRig, where string) {
+		t.Helper()
+		if _, outcome, err := rig.harness.sessions.RewriteUnchanged(ctx, s.id, nil); err != nil || outcome != session.RewriteLanded {
+			t.Fatalf("rewrite the entry of %s on %s: outcome %v, error %v; want a landed write", s.id, where, outcome, err)
+		}
+		c.fullThenUnchanged(t, s, "an entry rewrite on "+where)
 	}
-	c.fullThenUnchanged(t, s, "an edge renewal of the entry on this listener")
-
-	b := c.second(t, causeRigConfig{})
-	if err := b.harness.sessions.SetRepositoryGap(ctx, s.id, id.New(), nil); err != nil {
-		t.Fatalf("mark the repository gap of %s: %v", s.id, err)
-	}
-	c.fullThenUnchanged(t, s, "a repository gap mark a second listener set on the entry")
+	rewrite(c.a, "this listener")
+	rewrite(c.second(t, causeRigConfig{}), "a second listener")
 }
 
 // The interest row moved: an unsubscribe on the answering listener, and one on a second listener.

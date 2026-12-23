@@ -1,30 +1,20 @@
 package api
 
-// project_repositories_test.go holds GET /api/v2/access/projects/{key}/repositories and its
-// /api/v1 path (project_repositories.go) to what it answers and to whom: the repositories every
-// issue of the project resolves to, in the one body the broker's client reads
-// (internal/cipher/projectrepos), and only to a verified service-account token whose subject and
-// issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names.
+// The repository route is served only at /api/v2 and only to a verified
+// service-account token whose subject and issuer are listed as repository readers.
 
 import (
-	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
-	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // projectRepositoryReader is the subject of the service-account token the tests' servers list as
@@ -309,44 +299,5 @@ func TestTheProjectRepositoriesOfAProjectWithAChainTooDeepAreARefusal(t *testing
 	}
 	if body := response.Body.String(); strings.Contains(body, "acme/gadgets") || strings.Contains(body, "repositories") {
 		t.Errorf("the refusal %s carries a list", body)
-	}
-}
-
-// The broker's own client of this route (projectrepos.Client), presenting the reader's projected
-// token from a file as cipherd does, reads exactly what the route answers: the list for PRIV, the
-// empty list, never nil, for a project with no issue, an error naming the 404 for a project
-// Dispatch does not hold, and dispatchread.ErrBrokerRefused for a token whose subject the setting
-// does not list. So the route and the client hold to one path and one body.
-func TestTheBrokersProjectRepositoriesClientReadsThisRoute(t *testing.T) {
-	t.Parallel()
-	issuer := newServiceTokenIssuer(t)
-	rig := projectRepositoriesServer(t, issuer, projectRepositoryReader)
-	seedPrivateProjectIssues(t, rig.handler, rig.database)
-	createTestProject(t, rig.handler, "EMPTY")
-	server := httptest.NewServer(rig.handler)
-	testcleanup.Add(t, server.Close)
-	tokenFile := func(token string) ciphertoken.Account {
-		path := filepath.Join(t.TempDir(), "token")
-		if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return ciphertoken.NewAccountToken("BROKER_PROJECT_REPOSITORIES_TOKEN_FILE", path)
-	}
-	reader := projectrepos.New(server.URL, tokenFile(issuer.mintAs(t, projectRepositoryReader)), server.Client())
-	ctx := t.Context()
-
-	got, err := reader.Repositories(ctx, "PRIV")
-	if want := []string{"acme/gadgets", "acme/widgets", "other/thing"}; err != nil || !slices.Equal(got, want) {
-		t.Errorf("the client read PRIV's repositories as %q, %v; want %q", got, err, want)
-	}
-	if got, err := reader.Repositories(ctx, "EMPTY"); err != nil || got == nil || len(got) != 0 {
-		t.Errorf("the client read EMPTY's repositories as %#v, %v; want an empty list that is not nil", got, err)
-	}
-	if got, err := reader.Repositories(ctx, "GONE"); err == nil || got != nil || !strings.Contains(err.Error(), fmt.Sprint(http.StatusNotFound)) {
-		t.Errorf("the client read a project Dispatch does not hold as %q, %v; want an error naming the 404", got, err)
-	}
-	unlisted := projectrepos.New(server.URL, tokenFile(issuer.mint(t, serviceTokenAudience)), server.Client())
-	if got, err := unlisted.Repositories(ctx, "PRIV"); !errors.Is(err, dispatchread.ErrBrokerRefused) || got != nil {
-		t.Errorf("an unlisted subject's client read PRIV's repositories as %q, %v; want dispatchread.ErrBrokerRefused", got, err)
 	}
 }

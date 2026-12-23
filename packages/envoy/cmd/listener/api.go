@@ -4222,11 +4222,7 @@ func (d *listenerDeps) registerPass(
 		previous, err := d.sessions.Get(body.SessionID)
 		registered.epochChanged = err != nil || previous.Delivery != session.DeliveryConsumer || previous.Epoch != outcome.epoch
 	}
-	// The gap mark the session is owed (session.SessionEntry.RepositoryGap) is the write's own to
-	// carry over from the entry it replaces, read at the revision it writes over
-	// (session.SessionRegistry.PutWithin), so a registration never clears a mark no frame has
-	// carried, also one another listener set after this listener's copy last read the entry. The
-	// registration time the write stamped is kept for the renewal (registeredSession.registeredAt).
+	// Keep the timestamp from the write that lands so the role renewals use the same heartbeat.
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, session.SessionEntry{}, hold.edgeBinding())
 	entry.AdmissionToken = admissionToken
 	written, registeredAt, err := d.sessions.PutWithin(locked, body.SessionID, entry, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions"))

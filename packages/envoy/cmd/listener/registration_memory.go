@@ -69,7 +69,7 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "session.KnownSessions.AdmitRegistration and LeaderHoldsAdmission, read last", reaches: reachDecision},
 	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, a mark, a 503 after registrationPlanAttempts, any answer but 200",
 		arises: "the listener's own memory of the session", reaches: reachLocal},
-	{cause: causeEntryWrittenByAnother, what: "the entry written by another writer: a role claim's PutClearingGap, an edge renewal, a gap mark set or cleared, a delete or a reap on any listener, a lapse",
+	{cause: causeEntryWrittenByAnother, what: "the entry written by another writer: a role claim's refresh, a consumer repair rewrite, a delete or a reap on any listener, a lapse",
 		arises: "session.SessionRegistry's other writes and deletes", reaches: reachRevision},
 	{cause: causeInterestRowMoved, what: "the interest row moved: an unsubscribe, an admin delete, a claim's or a takeover's SetRoleWithPrevious, an edge prune, another listener's registration, the interest reaper's stop",
 		arises: "those writers of the interest bucket", reaches: reachRevision},

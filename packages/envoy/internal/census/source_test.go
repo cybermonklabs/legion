@@ -44,14 +44,14 @@ func TestTheCensusSourceSnapshotsRegistrationsBeforeFollowingChanges(t *testing.
 	if got := sourceRegistrations(source)["ses_census_source"]; got.AdmissionToken != token("a") {
 		t.Fatalf("the initial registration snapshot holds %+v", got)
 	}
-	if err := registry.Put("ses_census_source", session.SessionEntry{MachineID: "envoy-hub", AdmissionToken: token("b")}); err != nil {
+	if err := registry.Put("ses_census_source", session.SessionEntry{MachineID: "gke", AdmissionToken: token("b")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RenewWithin(t.Context(), "ses_census_source", func(session.SessionEntry) bool { return true }, nil); err != nil {
+	if _, _, _, err := registry.PutClaimRefresh(t.Context(), "ses_census_source", "envoy-hub", true, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := sourceRegistrations(source)["ses_census_source"]; got.AdmissionToken != token("b") || got.MachineID != "envoy-hub" || got.UpdatedAt != got.WrittenAt {
-		t.Fatalf("registration and renewal callbacks left %+v", got)
+		t.Fatalf("registration and claim refresh callbacks left %+v", got)
 	}
 	if err := registry.Delete(testwait.Context(t), "ses_census_source"); err != nil {
 		t.Fatal(err)

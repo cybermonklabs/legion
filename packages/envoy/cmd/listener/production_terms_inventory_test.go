@@ -47,7 +47,6 @@ const (
 	termEdgeBindingCreate       = "edge binding create (envoy_edge_session_writes_total)"
 	termEdgeBindingRelease      = "edge binding release (envoy_edge_session_writes_total)"
 	termEdgeBindingRecheck      = "edge binding recheck (envoy_edge_session_writes_total)"
-	termNoProductionCaller      = "session writers with no production caller"
 	termMarkerPurge             = "none: a purge of one subject moves no sequence"
 	termRolesOnly               = "none of the three buckets: envoy_roles alone"
 )
@@ -124,9 +123,6 @@ var bucketWriterTerms = []bucketWriterTerm{
 	{member: "session.SessionRegistry.ReleaseEdgeBinding", caller: "main.listenerDeps.releaseEdgeBinding", term: termEdgeBindingRelease + " or " + termFullRegistrationWrites, series: `EdgeSessionWrites{kind="binding_release"}`, alternateSeries: `FullRegistrationWrites{bucket="sessions"}`},
 	{member: "session.SessionRegistry.RecheckEdgeWithin", caller: "main.edgeCheckHandler", term: termEdgeBindingRecheck, series: `EdgeSessionWrites{kind="binding_recheck"}`},
 	{member: "session.SessionRegistry.RecheckEdgeWithin", caller: "main.relaySockets.checkBinding", term: termEdgeBindingRecheck, series: `EdgeSessionWrites{kind="binding_recheck"}`},
-	{member: "session.SessionRegistry.RenewWithin", caller: writerOnlyMembersCall, term: termNoProductionCaller},
-	{member: "session.SessionRegistry.SetRepositoryGap", caller: writerOnlyMembersCall, term: termNoProductionCaller},
-	{member: "session.SessionRegistry.ClearRepositoryGap", caller: writerOnlyMembersCall, term: termNoProductionCaller},
 	{member: "store.Registry.Remove", caller: writerOnlyMembersCall, term: termRecordWrites},
 	{member: "store.Registry.StartInterestMarkerCollector", caller: "main.main", term: termMarkerPurge},
 	{member: "session.KnownSessions.purgeChunkMarkers", caller: "session.KnownSessions.sweepUntilStopped", term: termMarkerPurge},

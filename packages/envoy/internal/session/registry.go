@@ -21,15 +21,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
-// rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
-// more than the writers of one session's entry at once - its processes registering and heartbeating
-// through any pod of the machine, a relay marking the entry, an outage renewal - each of which lands
-// in turn, so a write that reaches it is one a run of other writers kept from landing, and it ends
-// rather than holding a registration, or a relay and the session's frames behind it, at the
-// bucket's round trip for as long as the caller's context lasts. A copy of the bucket that answers
-// a write behind spends one of them at most: a write reads the leader after it lost one
-// (readLatest).
+// Bound the wait when other writers keep winning the compare-and-set. A stale
+// copy can cost at most one attempt because the next read goes to the leader.
 const entryWriteLosses = 32
 
 // ErrWriteConflict is a write of a session's entry whose compare-and-set lost to another writer on
@@ -150,21 +143,9 @@ type SessionEntry struct {
 	// the registry's own record: no answer of the listener's API carries it.
 	Projects []string     `json:"projects"`
 	Edge     *EdgeBinding `json:"-"`
-	// RepositoryGap is the gap mark the session is owed, "" for none: an edge listener withheld a
-	// GitHub event of the session while no fresh repository answer stood, and no frame carrying
-	// the mark has been sent since (cmd/listener's sessionRelays). It lives on the entry so the
-	// next listener to relay the session, after a move or a restart, sends the mark. Its value is
-	// the id the relay that set it gave it. SetRepositoryGap and ClearRepositoryGap raise and clear
-	// it, and PutClaimRefresh writes it empty for a claim refresh over a record no writer's stands
-	// for, while keeping a standing writer's record's mark; every other write of the entry carries
-	// over the mark of the entry it replaces (PutWithin). It is the registry's own record: no
-	// answer of the listener's API carries it.
-	RepositoryGap string `json:"repository_gap,omitempty"`
 
-	// unknown holds the JSON of every key a stored registration carries that SessionEntry does not
-	// name: a field a newer build writes. encodeSessionEntry writes it back beside the known fields,
-	// so a heartbeat through this build keeps it while pods of two builds take turns writing one
-	// session during a roll. It is never modified once decoded, so copies of an entry may share it.
+	// Keep unrecognized JSON keys while pods of different builds write the same
+	// session. The map is immutable once decoded, so copies of an entry can share it.
 	unknown map[string]json.RawMessage
 }
 
@@ -1169,10 +1150,7 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // last: the write stamps the entry with the moment it was made (stampClaim), so StateOf judges
 // the latest heartbeat on the registry's live/gone windows, whose defaults are LiveWindow and
 // GoneHorizon. It is written by compare-and-set (write), so the registration it ran on is the one
-// replaced. The entry written carries the gap mark of the registration it replaces
-// (SessionEntry.RepositoryGap), whatever entry's own field says (write), and the fields this build
-// does not know of a registration bound to sessionID (stampClaim). Every other field is entry's,
-// so against another listener's write it is last-writer-wins, as it always was.
+// replaced. The write keeps unknown fields from the record naming sessionID (stampClaim).
 //
 // The entry is written naming sessionID (SessionEntry.SessionID) and stamped with this moment, so
 // every reader reads it as sessionID's registration (DecodeEntry). A caller that writes back an
@@ -1202,16 +1180,9 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 
 // write writes sessionID's registration by compare-and-set on its KV revision, so a write another
 // listener made between this one's read and its write is never overwritten. merge computes the value
-// to write from the stored registration (found false when there is none) and the time, and the value
-// written carries the stored registration's gap mark (SessionEntry.RepositoryGap), none where there
-// is none, whatever merge answers: the mark is not write's to change (SetRepositoryGap and
-// ClearRepositoryGap raise and clear it, and PutClaimRefresh writes it empty over a record no
-// writer's stands for), so a registration written over an entry never clears a mark no frame has
-// carried, nor raises one no withheld event owes, and a mark another listener set since this one's
-// read refuses the write, which carries that mark on its next attempt. The value written names
-// sessionID (SessionEntry.SessionID), and one that names no machine is refused with
-// ErrEntryUnbound before anything is written, since DecodeEntry reads such a record as no
-// registration.
+// to write from the stored registration (found false when there is none) and the time.
+// A record without a machine is refused with ErrEntryUnbound because DecodeEntry
+// would not read it as a registration.
 // The first attempt merges onto the cache. A cache miss, or a write the bucket refuses because the
 // revision moved (another listener wrote, or MaxAge removed the key under a cached revision), reads
 // the bucket entry and merges onto that (readStored): Update at the revision of the key's newest
@@ -1227,12 +1198,9 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 // the one it is stored at (kvwatch.Copy.FenceFor), and so does an edge listener's direct get, a
 // stream message get. Another listener's direct get reports a RePublish at its source stream's
 // sequence, from the Nats-Sequence header it carries first, so a write at that is refused and the
-// next attempt reads the leader, which answers it as no record. Where the write lands, the
-// registration carries that record's gap mark, which every relay reads (cmd/listener's
-// sessionRelays.owedRepositoryGap): the session's next frame then carries a false gap marked
-// repository_withheld, and the mark is cleared once that frame is sent (repositoryGapSent). The
-// keys this build does not know ride only from a record bound to the key, one naming it and a
-// machine (stampClaim), so a RePublish whose body names no key carries none. Every other field
+// next attempt reads the leader, which answers it as no record. Keys this build does not know
+// ride only from a record naming this key and a machine (stampClaim), so a RePublish whose
+// body names no key carries none. Every other field
 // written is the registration's own, and a role claim's refresh, which decides from the leader's
 // read and writes at its revision, carries nothing of such a record (PutClaimRefresh).
 //
@@ -1267,15 +1235,15 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		}
 		entry.RegistrationPending = false
 		if (cur.Edge != nil || entry.Edge != nil) && (!found || !cur.BoundTo(entry.Edge.Token())) {
+			if !fromLeader {
+				read, fromLeader = true, true
+				continue
+			}
 			return 0, 0, ErrEdgeNotBound
 		}
 		entry.SessionID = sessionID
 		if entry.MachineID == "" {
 			return 0, 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
-		}
-		entry.RepositoryGap = ""
-		if found {
-			entry.RepositoryGap = cur.RepositoryGap
 		}
 		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, cur.UpdatedAt, cur.WrittenAt, revision, sent)
 		if err != nil {
@@ -1392,7 +1360,7 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 // reads a replicated bucket's answer too): the entry is left as that writer wrote it, and the
 // error is nil. It also owns the written_at stamp: a write that moves UpdatedAt from the
 // revision it read stamps it, and one that keeps UpdatedAt keeps the stamp it read, so no caller
-// can forget the stamp and no gap-only rewrite can hide an older build's write.
+// can forget the stamp or hide an older build's write during an edge recheck.
 //
 // The stop rule of every caller: a conditional write loses to a write that landed, which is
 // another writer's progress, or to a read that a copy of a replicated bucket answered a write
@@ -1569,11 +1537,8 @@ func (r *SessionRegistry) RewriteUnchanged(ctx context.Context, sessionID string
 	return 0, RewriteAnswerLost, fmt.Errorf("write session %s back unchanged at revision %d: %w", sessionID, read.Revision, err)
 }
 
-// rewriteStoredEntry is the change of sessionID's entry as the bucket holds it that
-// SetRepositoryGap, ClearRepositoryGap and RenewWithin share: the entry is read from the stream
-// leader (readEntryFromLeader), handed to change, and written back at the revision read when change
-// reports it changed (writeEntryAt), so a registration or another write that lands between the read
-// and the write is never overwritten: the entry is read again and change asked again, by
+// RecheckEdgeWithin must decide on the record at the revision it replaces. If
+// another writer wins, reread the entry and ask change again, subject to
 // writeEntryAt's stop rule. The leader read, never a direct get, is what a bucket read by a stream
 // message get (an edge listener's) needs so a record the server wrote is never written back as a
 // writer's: a direct get reports such a record at the key's true sequence there, so a write fenced
@@ -1618,7 +1583,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // the record before it. The record a pass reads decides what it writes:
 //   - the session's own writer's record (DecodeEntry binds it and its SessionID is the key): that
 //     record with machineID and selfSubscribed written, UpdatedAt stamped and Port written out, and
-//     every other field kept - its projects, the gap mark, the delivery set (Delivery, Epoch,
+//     every other field kept - its projects, the delivery set (Delivery, Epoch,
 //     ConsumerStart, read together so the record never reads as an earlier release's), the client
 //     instance, capabilities, display fields and the keys this build does not know - so a live
 //     session's own registration is never cleared by this write.
@@ -1630,7 +1595,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 //     and a machine, stampClaim).
 //   - any other - a RePublish, a copy of another key's record, a record naming another key, a
 //     marker, or no message at all: the session's key, machineID, selfSubscribed, projects and
-//     UpdatedAt, stamped, and nothing else, no gap mark, so a forged record is cleared at the
+//     UpdatedAt, stamped, and nothing else, so a forged record is cleared at the
 //     sequence it is stored at.
 //
 // A bound session requires a settled record and a request from its own token. Only a newer
@@ -1645,7 +1610,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // (machineID, selfSubscribed, no port) and a registration time no earlier than this call's start on
 // this registry's clock: such a record was refreshed while the call ran, as a refresh that landed
 // would have left it. Any other record answers ErrWriteConflict, a record stamped before the call
-// among them, since nothing refreshed it: writes that keep a record's time (SetRepositoryGap) can
+// among them, since nothing refreshed it: writes that keep a record's time can
 // make every write lose, and a claim stamped with that older time would land already lapsed. A
 // record another listener refreshed carries that listener's clock. Where that clock runs behind
 // this one by more than the time between this call's start and that refresh, a record refreshed
@@ -1770,57 +1735,6 @@ func (r *SessionRegistry) readForClear(ctx context.Context, kv bus.KeyValue, ses
 		return res.entry, revision, res.written, res.err
 	}
 	return stored, revision, found, err
-}
-
-// SetRepositoryGap writes mark as sessionID's RepositoryGap and nothing else, over any mark the
-// entry holds (rewriteStoredEntry). UpdatedAt is kept as read: the mark says nothing of whether
-// the session answers. An entry that already carries mark is left as it is. An entry the bucket
-// does not hold is the error, matching nats.ErrKeyNotFound: no mark is then stored where a move
-// or a restart finds it, so its caller does not take the mark as kept (cmd/listener's
-// noteRepositoryGap gives its event back). sent is the series the caller counts each write attempt
-// on, nil for none (rewriteStoredEntry).
-func (r *SessionRegistry) SetRepositoryGap(ctx context.Context, sessionID, mark string, sent bus.Sent) error {
-	missing := fmt.Errorf("mark session %s's repository gap: the bucket holds no entry of it: %w", sessionID, nats.ErrKeyNotFound)
-	return r.rewriteStoredEntry(ctx, sessionID, "mark its repository gap", missing, func(entry *SessionEntry) bool {
-		if entry.RepositoryGap == mark {
-			return false
-		}
-		entry.RepositoryGap = mark
-		return true
-	}, sent)
-}
-
-// ClearRepositoryGap clears sessionID's RepositoryGap while it is mark, the mark a frame carried,
-// as SetRepositoryGap writes it. Any other mark is left as it is: a relay of the session set it
-// since, for an event withheld later (each withheld event's mark is a new id), and a later frame
-// clears it. An entry the bucket does not hold carries no mark to clear, and is no error. sent is
-// the series the caller counts each write attempt on, nil for none (rewriteStoredEntry).
-func (r *SessionRegistry) ClearRepositoryGap(ctx context.Context, sessionID, mark string, sent bus.Sent) error {
-	return r.rewriteStoredEntry(ctx, sessionID, "clear its repository gap", nil, func(entry *SessionEntry) bool {
-		if entry.RepositoryGap != mark {
-			return false
-		}
-		entry.RepositoryGap = ""
-		return true
-	}, sent)
-}
-
-// RenewWithin writes sessionID's entry back as the bucket holds it, stamped now, while owns says
-// the stored entry is the caller's to renew (rewriteStoredEntry): a registration another listener
-// wrote between the read and the write is never overwritten with what was read, and owns is asked
-// again of the entry read again. Every other field is kept as read, the gap mark and the keys this
-// build does not know among them. An entry the bucket does not hold, and one owns refuses, are
-// left as they are, and neither is an error. cmd/listener's edge listener renews a session so
-// through a repository outage that refuses its heartbeats. sent is the series the caller counts
-// each write attempt on, nil for none (rewriteStoredEntry).
-func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, owns func(SessionEntry) bool, sent bus.Sent) error {
-	return r.rewriteStoredEntry(ctx, sessionID, "renew it", nil, func(entry *SessionEntry) bool {
-		if !owns(*entry) {
-			return false
-		}
-		entry.UpdatedAt = r.now().UnixMilli()
-		return true
-	}, sent)
 }
 
 // Get returns the entry sessionID's cached record carries, or nats.ErrKeyNotFound when the cache

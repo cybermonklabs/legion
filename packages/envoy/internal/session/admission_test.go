@@ -10,10 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// Registration, heartbeat, role claim, edge renewal, gap marking and clearing, and unchanged
-// rewrites must preserve unknown fields. Renewals stamp written_at beside updated_at; writes
-// that keep updated_at preserve written_at. Writes that do not register a session keep its
-// admission token unchanged.
+// Writes that do not admit a new registration must preserve the admission token
+// and unknown fields. A write that does not move updated_at must not hide an
+// older build's write by replacing written_at.
 func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -72,16 +71,6 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 		{"role claim", true, func() error {
 			_, _, _, err := reg.PutClaimRefresh(t.Context(), key, "listener", true, nil, nil)
 			return err
-		}},
-		{"edge renewal", true, func() error {
-			return reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }, nil)
-		}},
-		{"gap set", false, func() error { return reg.SetRepositoryGap(t.Context(), key, "owed", nil) }},
-		{"gap clear", false, func() error {
-			if err := reg.SetRepositoryGap(t.Context(), key, "owed", nil); err != nil {
-				return err
-			}
-			return reg.ClearRepositoryGap(t.Context(), key, "owed", nil)
 		}},
 		{"unchanged registration", true, func() error {
 			read, err := kv.Get(key)
@@ -158,7 +147,7 @@ func TestTheCensusFieldsAtTheirLargestGrowAnEncodedRegistrationByEightySixBytes(
 		`"dir":"/work/legion","title":"a long-running session","capabilities":["send","subscribe"],"updated_at":1797168645255,`+
 		`"self_subscribed":true,"host":"pod-1","delivery":"consumer",`+
 		`"epoch":"e2","consumer_start":7,"plugin":"@sjawhar/pi-envoy","plugin_version":"1.2.3","client_instance_id":"instance",`+
-		`"projects":["PRIV","PUB"],"repository_gap":"mark","newer_field":{"keep":true}}`))
+		`"projects":["PRIV","PUB"],"newer_field":{"keep":true}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,46 +197,57 @@ func TestTheSharedRecordWriteBoundaryStampsOnlyAChangedUpdatedAt(t *testing.T) {
 	t.Cleanup(reg.StopWatch)
 	kv := reg.watcher.KV()
 	const key = "ses_write_boundary"
-	for _, writer := range []string{"merge", "rewrite"} {
-		for _, renew := range []bool{false, true} {
-			t.Run(writer+map[bool]string{false: "/gap only", true: "/new time"}[renew], func(t *testing.T) {
-				prior := SessionEntry{SessionID: key, MachineID: "gke", UpdatedAt: 9, WrittenAt: 5, Projects: []string{}}
-				raw, err := encodeSessionEntry(prior)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := kv.PutWithin(t.Context(), key, raw); err != nil {
-					t.Fatal(err)
-				}
-				change := func(entry *SessionEntry) bool {
-					entry.RepositoryGap = "gap"
-					entry.WrittenAt = 0
-					if renew {
-						entry.UpdatedAt = 99
-					}
-					return true
-				}
-				if writer == "rewrite" {
-					err = reg.rewriteStoredEntry(t.Context(), key, "exercise the shared write boundary", nil, change, nil)
-				} else {
-					_, _, err = reg.write(t.Context(), key, func(entry SessionEntry, _ bool, _ int64) SessionEntry {
-						change(&entry)
-						return entry
-					}, nil)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				stored, _, found, err := readEntryFromLeader(t.Context(), kv, key)
-				want := int64(5)
-				if renew {
-					want = 99
-				}
-				if err != nil || !found || stored.WrittenAt != want {
-					t.Fatalf("shared %s writer renewed %v: written_at %d, want %d (found %v, error %v)",
-						writer, renew, stored.WrittenAt, want, found, err)
-				}
-			})
-		}
+	for _, row := range []struct {
+		name      string
+		updatedAt int64
+		writtenAt int64
+		checkedAt int64
+		title     string
+		write     func() error
+	}{
+		{"change the title", 9, 5, 1_000, "changed", func() error {
+			_, _, err := reg.write(t.Context(), key, func(entry SessionEntry, _ bool, _ int64) SessionEntry {
+				entry.Title = "changed"
+				entry.WrittenAt = 0
+				return entry
+			}, nil)
+			return err
+		}},
+		{"change the heartbeat", 99, 99, 1_000, "", func() error {
+			_, _, err := reg.write(t.Context(), key, func(entry SessionEntry, _ bool, _ int64) SessionEntry {
+				entry.UpdatedAt, entry.WrittenAt = 99, 0
+				return entry
+			}, nil)
+			return err
+		}},
+		{"recheck the edge token", 9, 5, 2_000, "", func() error {
+			return reg.RecheckEdgeWithin(t.Context(), key, NewEdgeBinding("tok-write-boundary", "ada", 2_000), []string{"NEWER"}, nil)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			prior := SessionEntry{
+				SessionID: key, MachineID: "gke", UpdatedAt: 9, WrittenAt: 5, Projects: []string{"BASE"},
+				Edge: NewEdgeBinding("tok-write-boundary", "ada", 1_000), Delivery: DeliveryConsumer,
+			}
+			raw, err := encodeSessionEntry(prior)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := kv.PutWithin(t.Context(), key, raw); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reg.RefreshFromLeader(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+			if err := row.write(); err != nil {
+				t.Fatal(err)
+			}
+			stored, _, found, err := readEntryFromLeader(t.Context(), kv, key)
+			if err != nil || !found || stored.UpdatedAt != row.updatedAt || stored.WrittenAt != row.writtenAt ||
+				stored.Edge.CheckedAt() != row.checkedAt || stored.Title != row.title {
+				t.Fatalf("stored %+v (found %t, error %v); want updated_at %d, written_at %d, edge check %d, title %q",
+					stored, found, err, row.updatedAt, row.writtenAt, row.checkedAt, row.title)
+			}
+		})
 	}
 }

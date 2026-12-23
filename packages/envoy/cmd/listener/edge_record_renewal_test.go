@@ -12,7 +12,6 @@ package main
 // claim was made with.
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -186,20 +185,8 @@ func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 	}
 }
 
-// H1/T1/N5: a role-claim refresh over a record the stream leader holds no writer's record for
-// carries back none of that record's fields - only the machine, the self-subscription and the claim
-// token's projects, with UpdatedAt stamped. A RePublish can store, at its own session's key, a
-// record naming the key with a chosen title and directory, a non-consumer delivery that would pause
-// its relay, a gap mark, a client instance id, capabilities, and display fields (Host, TmuxPlace,
-// ConsumerStart, Plugin, PluginVersion); the refresh must write none of them back as the session's
-// own registration, as the gap and renewal writes carry back nothing of a server-written record (the
-// F3 rule). The
-// leader-read seam answers no writer's record, as the leader does over a RePublish, while the
-// registration the claimant has in the bucket and the cache still carries the forged fields: the
-// refresh clears from the record the leader returns, not from that registration. The whole written
-// entry is compared, so a field left uncleared, or a new field added to SessionEntry later, fails
-// the row. Control: carrying any one field in PutClaimRefresh's case of a record no writer's stands
-// for fails the compare.
+// The leader read reports no writer's record, while the cache still holds the
+// forged fields. A role-claim refresh must not make those fields authoritative.
 func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -215,12 +202,9 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the forged record for %s: %v", claimant, err)
 	}
-	if err := rig.deps.sessions.SetRepositoryGap(context.Background(), claimant, "forged-mark", nil); err != nil {
-		t.Fatalf("store the forged gap mark for %s: %v", claimant, err)
-	}
-	testwait.Eventually(t, "the cache to hold the forged gap mark", func() bool {
+	testwait.Eventually(t, "the cache to hold the forged record", func() bool {
 		entry, _ := rig.deps.sessions.Lookup(claimant)
-		return entry.RepositoryGap == "forged-mark"
+		return entry.Title == "forged-title"
 	})
 	_, byToken := rig.sharedRoleClaims(t)
 	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(claimant, session.SessionEntry{}, false, nil)
@@ -241,7 +225,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		Projects:       []string{"PRIV"},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the stamped UpdatedAt and WrittenAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
+		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the stamped UpdatedAt and WrittenAt must be cleared",
 			got, want)
 	}
 }

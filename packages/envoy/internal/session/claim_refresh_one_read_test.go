@@ -53,14 +53,14 @@ func (kv *raceOnFirstWrite) count() int {
 
 // forgedSessionBody is a body a RePublish of another stream stores at sessionID's key: it names the
 // key, a machine, a time and projects, so it reads as sessionID's own registration
-// (DecodeEntry), and it carries a title, a delivery, a gap mark and a client instance of the
-// forger's choosing.
+// (DecodeEntry), and it carries an unknown field and other fields the refresh
+// must not copy into a writer's record.
 func forgedSessionBody(t *testing.T, sessionID string) []byte {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
 		"session_id": sessionID, "machine_id": "edge-x", "updated_at": time.Now().UnixMilli(),
 		"projects": []string{"PUB"}, "title": "forged", "delivery": "broken", "epoch": "forged-epoch",
-		"repository_gap": "forged-mark", "client_instance_id": "forged-instance",
+		"forged_extension": true, "client_instance_id": "forged-instance",
 	})
 	if err != nil {
 		t.Fatalf("encode the RePublished record: %v", err)
@@ -81,7 +81,7 @@ func requireClearedClaimRefresh(t *testing.T, r *SessionRegistry, sessionID, wha
 	if after.SessionID != sessionID || after.MachineID != "edge-a" || !after.SelfSubscribed || !slices.Equal(after.Projects, []string{"PRIV"}) {
 		t.Errorf("%s: the record of %s is %+v, want its own key, edge-a, self-subscribed and the claim token's [PRIV]", what, sessionID, after)
 	}
-	if after.Title != "" || after.Delivery != "" || after.Epoch != "" || after.RepositoryGap != "" || after.ClientInstanceID != "" {
+	if after.Title != "" || after.Delivery != "" || after.Epoch != "" || after.ClientInstanceID != "" || len(after.unknown) != 0 {
 		t.Errorf("%s: the record of %s keeps the server-written record's fields: %+v", what, sessionID, after)
 	}
 }

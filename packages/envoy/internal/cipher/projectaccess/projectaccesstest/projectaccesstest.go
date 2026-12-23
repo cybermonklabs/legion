@@ -1,12 +1,7 @@
-// Package projectaccesstest is a stand-in for Dispatch's access routes, the ones the broker's
-// clients of that Dispatch ask: whether a person may see a project, what kind of member a person
-// is and whether Dispatch holds them (projectaccess), and which repositories a project's issues
-// resolve to (projectrepos). One stand-in serves all of them, from the same rows, so a test points
-// both clients at one Dispatch as a deployment does. It holds every caller to the one bearer it
-// mints, counts the calls it answers, and can be made to fail, stall or answer bytes of a test's
-// choosing, so a test can show what the broker does when Dispatch cannot be reached or gives no
-// whole answer. It is an ordinary package rather than a _test.go file so every broker package's
-// tests, and the real binary's, can serve it.
+// Package projectaccesstest serves Dispatch's membership and person routes for
+// broker tests. Credential tests can also change the repositories a project's
+// issues resolve to and check that the broker still uses the grant's targets.
+// The fixture can refuse a request, stall it, or return a test's chosen bytes.
 //
 // It spells the wire on its own, field by field, rather than encoding the clients' own types: a
 // client that read a field under a name Dispatch does not send would then disagree with this
@@ -26,9 +21,7 @@ import (
 	"time"
 )
 
-// The paths of Dispatch's access routes, as projectaccess and projectrepos ask them. The
-// repository answer is served at /api/v2 alone, as Dispatch serves it, so a client asking it at
-// /api/v1 is answered 404.
+// The fixture serves project repositories only at /api/v2, as Dispatch does.
 const (
 	membershipPrefix   = "/api/v1/projects/"
 	membershipSuffix   = "/membership"

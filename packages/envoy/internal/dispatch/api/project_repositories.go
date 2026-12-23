@@ -2,8 +2,7 @@ package api
 
 // project_repositories.go is GET /api/v2/access/projects/{key}/repositories, served at /api/v2
 // alone: the repositories every issue of a project and its pull requests resolve to
-// (refs.ProjectRepositories), which the secrets broker holds the repositories of a GitHub
-// credential to (its client is internal/cipher/projectrepos). The list names a private project's
+// (refs.ProjectRepositories). The list names a private project's
 // repositories, so only a verified service-account token whose subject and issuer an entry of
 // DISPATCH_PROJECT_REPOSITORY_READERS names reads it (readsProjectRepositories). While that setting
 // or DISPATCH_ACCESS_ACCOUNTS lists any entry, a verified service-account token is accepted as a
@@ -131,9 +130,7 @@ func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// projectRepositories is the route's answer. The broker's client reads exactly these two keys,
-// each once and in this case, and refuses a body that holds any other or a null list
-// (projectrepos.readAnswer); refs.ProjectRepositories answers an empty list, never nil.
+// An empty repository list is encoded as [], not null.
 type projectRepositories struct {
 	Project      string   `json:"project" description:"The project's key, as the path names it."`
 	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status (the issue's own, else the nearest one above it in its project, else the project's default), and the repository of each pull request attributed to one of those issues or linked from one. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where none is found."`
