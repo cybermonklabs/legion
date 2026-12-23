@@ -71,7 +71,6 @@ func writeRecordedLeg(t *testing.T, in recordedLegInput) recordedLeg {
 		rewrite(t, w.in.rules, `"stringListValue":[]`, `"stringListValue":["external"]`)
 		rewrite(t, w.in.verdict, `"targets":[`, `"targets":[{"label":"//:unrun","outcome":"INCOMPLETE","complete":false,"reasons":["no result"]},`)
 	}
-	// A second target reads the exact same inputs, but is not in the tree query.
 	rewrite(t, w.in.verdict, `{"label":"//b:b_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`, `{"label":"//b:b_test","outcome":"FAIL","complete":true,"status":"FAILED"}`)
 	write(filepath.Join(w.in.inputs, "2.txt"), "//b:b_test\n//a:BUILD.bazel\n//a:a_test.sh\n//a:link.txt\n//a:data\n")
 	if !in.defects {
