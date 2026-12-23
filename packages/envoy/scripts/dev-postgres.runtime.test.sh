@@ -44,17 +44,22 @@ digest="${pinned##*@sha256:}"
 [ "${loaded##*-}" = "${digest:0:8}" ] ||
   fail "dev-postgres.sh pins $pinned, but the loaded image is $loaded, which is not that digest's tag"
 "$real_docker" image inspect "$loaded" >/dev/null || fail "the loaded image $loaded is not in this Docker"
-
-temporary_dir="$(mktemp -d)"
-readonly temporary_dir
-readonly run_id="$$-${RANDOM}"
-readonly container="dispatch-pg-rt-${run_id}"
-readonly old_container="${container}-old"
 # Cleanup removes what docker lists under run_label, which the wrapper and the -old run below put
 # on each create. docker run exits 125 both when it made the container and then failed to start
 # it and when another process took the name after the check below; docker labels only a container
-# it made, so the label, not the exit, tells which containers are this run's to remove.
-readonly run_label="dispatch-pg-rt-run=${run_id}"
+# it made, so the label, not the exit, tells which containers are this run's to remove. The label
+# holds 16 random bytes, not the names' $$ and $RANDOM: another run of this harness, in another
+# PID namespace on the same daemon, can draw that pair and hold these names, and its containers
+# must not carry this run's label.
+if ! run_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || ! [[ "$run_token" =~ ^[0-9a-f]{32}$ ]]; then
+  fail "cannot read 16 random bytes from /dev/urandom for this run's container label"
+fi
+readonly run_label="dispatch-pg-rt-run=${run_token}"
+
+temporary_dir="$(mktemp -d)"
+readonly temporary_dir
+readonly container="dispatch-pg-rt-$$-${RANDOM}"
+readonly old_container="${container}-old"
 cleanup() {
   local labelled=()
   mapfile -t labelled < <("$real_docker" ps -aq --filter "label=${run_label}" 2>/dev/null)

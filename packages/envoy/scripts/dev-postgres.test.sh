@@ -650,26 +650,52 @@ EOF
 fi
 
 # dev-postgres.runtime.test.sh removes, as it exits, exactly the containers docker created for it,
-# whatever docker run exited with: a create refused on a name another process took after the
-# harness checked it leaves that name to whoever holds it, and a create whose start then failed
-# leaves a container that is the harness's to remove. The harness runs here on a fake docker first
-# on PATH, which answers the calls of a whole run (the -old container's server allows no prepared
-# transaction), records every call and the label of each container it creates, lists the
-# containers of a label to ps, and fails the one create a case names, first (the container
-# dev-postgres.sh creates) or old (the one the harness creates itself): FAKE_TAKEN refuses it on a
-# taken name and creates nothing, and FAKE_START_FAILS creates it and then fails its start.
+# whatever docker run exited with, and never a container of a run that holds one of its names:
+# another run of the harness, in another PID namespace on the same daemon, can draw the same $$
+# and $RANDOM and so the same names. A name held at the harness's check stops it before any
+# create, a create refused on a name taken after the check leaves that name to its holder, and a
+# create whose start then failed leaves a container that is the harness's to remove. The harness
+# runs here on a fake docker first on PATH, which answers the calls of a whole run (the -old
+# container's server allows no prepared transaction), records every call and the label of each
+# container docker holds, lists the containers of a label to ps, and meets trouble at the one name
+# a case names, first (the container dev-postgres.sh creates) or old (the one the harness creates
+# itself): FAKE_HELD gives that name a holder before the check, FAKE_TAKEN gives it one at its
+# create, which docker then refuses, and FAKE_START_FAILS creates it and then fails its start. A
+# holder carries the label dispatch-pg-rt-run=<the id the names share>, so a harness whose label
+# comes from its names would list the holder's container as its own.
 readonly runtime="${project_root}/packages/envoy/scripts/dev-postgres.runtime.test.sh"
 readonly runtime_created="${temporary_dir}/runtime-created"
 readonly runtime_labels="${temporary_dir}/runtime-labels"
+readonly runtime_holders="${temporary_dir}/runtime-holders"
 mkdir -p "${temporary_dir}/bin-runtime"
 cat >"${temporary_dir}/bin-runtime/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${FAKE_CALLS:?}"
+exists() {
+  local name label
+  while read -r name label; do
+    if [ "$name" = "$1" ]; then
+      return 0
+    fi
+  done <"${FAKE_LABELS:?}"
+  return 1
+}
+hold() {
+  local id="${1#dispatch-pg-rt-}"
+  printf '%s dispatch-pg-rt-run=%s\n' "$1" "${id%-old}" >>"${FAKE_LABELS:?}"
+  printf '%s\n' "$1" >>"${FAKE_HOLDERS:?}"
+}
+role() {
+  case "$1" in *-old) echo old ;; *) echo first ;; esac
+}
 case "$1" in
   image) printf 'sha256:fake\n' ;;
   container)
     name="${*: -1}"
-    grep -qxF -- "$name" "${FAKE_CREATED:?}" || { echo "Error: No such container: $name" >&2; exit 1; }
+    if [ "$(role "$name")" = "${FAKE_HELD:?}" ] && ! exists "$name"; then
+      hold "$name"
+    fi
+    exists "$name" || { echo "Error: No such container: $name" >&2; exit 1; }
     case "$*" in
       *"{{.Id}}"*) printf '%s true 2026-12-22T00:00:00Z\n' "$name" ;;
       *"{{.Image}}"*) printf 'sha256:fake\n' ;;
@@ -688,8 +714,9 @@ case "$1" in
       esac
     done
     [ -n "$name" ] || { echo 'fake docker: a run with no --name' >&2; exit 2; }
-    case "$name" in *-old) create=old ;; *) create=first ;; esac
+    create="$(role "$name")"
     if [ "$create" = "${FAKE_TAKEN:?}" ]; then
+      exists "$name" || hold "$name"
       echo "docker: Error response from daemon: Conflict. The container name \"/$name\" is already in use." >&2
       exit 125
     fi
@@ -727,10 +754,12 @@ case "$1" in
 esac
 EOF
 chmod +x "${temporary_dir}/bin-runtime/docker"
-for runtime_case in none taken:first taken:old start-fails:first start-fails:old; do
+for runtime_case in none held:first taken:first taken:old start-fails:first start-fails:old; do
+  held=none
   taken=none
   start_fails=none
   case "$runtime_case" in
+    held:*) held="${runtime_case#held:}" ;;
     taken:*) taken="${runtime_case#taken:}" ;;
     start-fails:*) start_fails="${runtime_case#start-fails:}" ;;
   esac
@@ -739,24 +768,36 @@ for runtime_case in none taken:first taken:old start-fails:first start-fails:old
   : >"$calls"
   : >"$runtime_created"
   : >"$runtime_labels"
+  : >"$runtime_holders"
   status=0
   env PATH="${temporary_dir}/bin-runtime:${PATH}" FAKE_CALLS="$calls" FAKE_CREATED="$runtime_created" \
-    FAKE_LABELS="$runtime_labels" FAKE_TAKEN="$taken" FAKE_START_FAILS="$start_fails" \
+    FAKE_LABELS="$runtime_labels" FAKE_HOLDERS="$runtime_holders" FAKE_HELD="$held" FAKE_TAKEN="$taken" \
+    FAKE_START_FAILS="$start_fails" \
     DEV_POSTGRES_RUNTIME_IMAGE_TAG="pgvector-textsearch-${pinned_id:7:8}" bash "$runtime" >"$out" 2>"$err" || status=$?
   created="$(sort "$runtime_created")"
   created_count="$(grep -c . "$runtime_created" || true)"
   removed="$(sed -n 's/^rm -f -v //p' "$calls" | tr ' ' '\n' | sort)"
-  if [ "$runtime_case" = none ]; then
+  held_removed="$(printf '%s\n' "$removed" | grep -xFf "$runtime_holders" || true)"
+  if [ -n "$held_removed" ]; then
+    fail "the runtime harness ($runtime_case) removed ${held_removed//$'\n'/ }, which another run holds"
+  elif [ "$runtime_case" = none ]; then
     if [ "$status" -ne 0 ] || [ "$created_count" -ne 2 ] || [ "$removed" != "$created" ]; then
       fail "the runtime harness on a fake docker whose creates all succeed: it passes and removes both containers it created (${created//$'\n'/ })"
     else
       printf 'PASS: the runtime harness removes both containers it created\n'
     fi
+  elif [ "$held" != none ]; then
+    if [ "$status" -eq 0 ] || ! grep -qF 'already exists; this run removes only containers it created' "$err" \
+      || [ "$created_count" -ne 0 ] || [ "$removed" != "$created" ]; then
+      fail "the runtime harness whose $held name another run holds at its check: it fails before any create and removes nothing (${created//$'\n'/ })"
+    else
+      printf 'PASS: the runtime harness whose %s name another run holds at its check fails before any create and removes nothing\n' "$held"
+    fi
   elif [ "$taken" != none ]; then
     if [ "$status" -eq 0 ] || ! grep -qF 'is already in use' "$err" || [ "$removed" != "$created" ]; then
-      fail "the runtime harness whose $taken create fails on a taken name: it fails and removes only the containers it created (${created//$'\n'/ })"
+      fail "the runtime harness whose $taken create fails on a name another run took: it fails and removes only the containers it created (${created//$'\n'/ })"
     else
-      printf 'PASS: the runtime harness whose %s create fails on a taken name removes only the containers it created\n' "$taken"
+      printf 'PASS: the runtime harness whose %s create fails on a name another run took removes only the containers it created\n' "$taken"
     fi
   else
     want_created=1
