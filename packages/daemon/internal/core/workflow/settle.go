@@ -27,11 +27,12 @@ type OpenRun struct {
 
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
 // (EventSettle), in order: where no task verifies, the end of each wait for a verifying
-// (releaseVerifying), the attestation settle, the end of the issue's own runs that are over, the
-// release of its own retro held for its children, the join of its own tasks whose join wait a
-// re-admission carried, and the return of each task whose own head's read lacks an input
-// (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues of the tree
-// too; what it decides of them stays the engine's.
+// (releaseVerifying), the attestation settle, whose rounds begin with the owner's sign-offs
+// (settleAttestations), the end of the issue's own runs that are over, the release of its own retro
+// held for its children, the join of its own tasks whose join wait a re-admission carried, and the
+// return of each task whose own head's read lacks an input (returnLacking). The engine's settle of a
+// fact (SettleFact) reads the other issues of the tree too; what it decides of them stays the
+// engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.releaseVerifying()
@@ -156,6 +157,68 @@ func (st *stepping) returnLacking() {
 			st.readForward(t, head)
 		}
 	}
+}
+
+// settleSignOffs moves on each task the owner signed off at its acceptance (signedOff), in task
+// order, where the tree does not linger and none of the three holds on the acceptance holds it
+// (signOffHeld): the task moves as a pass of its acceptance moves it, carrying the report of the
+// step the owner accepted (acceptedReport), the acceptance's run ended passed, and tells the owner
+// nothing, since the owner signed off. On a plan that attests the move is moveOn's too: passAttested
+// writes the task's passed and joined heads and holds a task that merges at the merge's gate, where
+// it waits for its attestation at the acceptance (the review of cybermonklabs/legion#11047, M1: the
+// core takes the sign-off's move on every plan). A hold refuses every sign-off, and a task that
+// stands anywhere else is left. Each round of the attestation settle begins with this pass
+// (settleAttestations).
+//
+// Obligations (C5): those of the moves it makes: a move opens what the entry of the task's next
+// place opens (the step obligation of the task it owes there, or the start obligation of a busy
+// agent's held start) and withdraws what that entry supersedes; a move past the task's last place
+// opens, closes and withdraws none.
+func (st *stepping) settleSignOffs() {
+	if st.s.Lingers || signOffHeld(st.s) {
+		return
+	}
+	for ti := range st.s.Tasks {
+		t := st.s.Tasks[ti]
+		if !SignedOff(st.s, t) {
+			continue
+		}
+		step, _ := stepAt(t, t.At)
+		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
+		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
+		_, worked := endingOf(st.s, t, Accepting, row, entry)
+		owed := len(st.effects)
+		st.moveOn(ti, acceptedReport(st.s, t), Notice{}, worked)
+		st.acceptedMove(step.Phase, t, owed)
+	}
+}
+
+// signOffHeld says whether one of the three holds on the issue's acceptance holds it
+// (acceptanceHoldOf, the one reader of the holds).
+func signOffHeld(s State) bool {
+	_, _, holds := acceptanceHoldOf(s)
+	return holds
+}
+
+// SignedOff says whether t stands signed off at its owner's acceptance: running there with no wait
+// and the acceptance's row completed, which is how the loader presents the owner's sign-off. A
+// sign-off is of one visit: the store clears a place's sign-off when that place's next run starts,
+// and the entry into the acceptance (enter) and a rejoin into it (rejoinedRow) clear its row's
+// completion, which the save then deletes from the store, so a completed row of the acceptance t
+// stands at is a sign-off of this visit. The settle's sign-off pass moves such a task, and the
+// loader reads its pull request for that move.
+func SignedOff(s State, t Task) bool {
+	step, ok := stepAt(t, t.At)
+	return ok && t.State == TaskRunning && t.Wait == "" && step.Phase == Accepting &&
+		rowAt(s.Rows, t.ID, t.At, step.Role).Completed != 0
+}
+
+// acceptedReport is the report the sign-off of t's acceptance hands on: the report of the step
+// before it, the step the owner accepted, read as lastReport reads a step's report; none where the
+// acceptance is t's first step, as on the line of a task that implements nothing whose one step is
+// the owner's acceptance (the engine's acceptedReport).
+func acceptedReport(s State, t Task) Handoff {
+	return reportAt(s, t, t.At-1)
 }
 
 // settleStart is the settle before a start of starting's task at its place (EventSettleStart, the
@@ -307,7 +370,13 @@ func (st *stepping) releaseHeldRetro() {
 // lastReport is the report of t's last step, which the pass of that step carries into the place
 // after it: its row's handoff, named by its phase's word where the step's role writes that record.
 func lastReport(s State, t Task) Handoff {
-	place := stepCount(t)
+	return reportAt(s, t, stepCount(t))
+}
+
+// reportAt is the report of the step at place on t's line: its row's handoff, every field of it,
+// named by its phase's word where the step's role writes that record; none where place is no step
+// of the line (stepAt). acceptedReport and lastReport read a step's report through it alone.
+func reportAt(s State, t Task, place int64) Handoff {
 	step, ok := stepAt(t, place)
 	if !ok {
 		return Handoff{}
