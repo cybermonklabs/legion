@@ -3050,8 +3050,9 @@ var errEnvelopeBodyCut = errors.New("the envelope's body was cut, so a trailer p
 // commitPageLimit (*githubapp.ResponseTooLargeError), a page that does not decode
 // (githubapp.ErrCommitPageUndecodable), a repository the App cannot read (RepositoryUnreadable:
 // githubapp.ErrNoInstallation or githubapp.ErrRepositoryUnreadable), a history whose answers do
-// not add up for a pull request that is not open (a *commitListIncompleteError that is Final), or
-// a comparison past maxHistoryCommits (errHistoryTooLong): historyRefusedForGood.
+// not add up for a pull request that is not open (a *commitListIncompleteError that is Final), a
+// comparison past maxHistoryCommits (errHistoryTooLong), or one at GitHub's cap (errHistoryAtCap):
+// historyRefusedForGood.
 func commitReadRefusedForGood(err error) bool {
 	var refused *githubapp.StatusError
 	var tooLarge *githubapp.ResponseTooLargeError

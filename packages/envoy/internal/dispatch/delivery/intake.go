@@ -1267,8 +1267,9 @@ const comparePageSize = 250
 
 // maxHistoryCommits bounds a history read: a comparison that counts more fails after its page 1
 // (errHistoryTooLong), which the same read meets again, and so does one that counts
-// githubCommitCap, where GitHub stops counting, so the longest history a read takes whole is 9,999
-// commits. The longest history measured on cybermonklabs/legion is #10241's, 6,829 commits.
+// githubCommitCap, where GitHub stops counting (errHistoryAtCap), so the longest history a read
+// takes whole is 9,999 commits. The longest history measured on cybermonklabs/legion is #10241's,
+// 6,829 commits.
 const maxHistoryCommits = 10_000
 
 // commitPageLimit bounds the body of one page of a pull request's commit list or of its

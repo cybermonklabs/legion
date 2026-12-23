@@ -822,7 +822,8 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 // the background, each joining another read's fetch of its pair where one is under way
 // (prefetchCommitPulls), and walks the results while they run (readThroughHead). It waits for every
 // fetch before it keeps the answers of a request cut short (keepFetched) and before it returns, and
-// removes the flights its fetches registered (commitPullFlights) once it returns.
+// removes the flights its fetches registered (commitPullFlights) once every fetch has returned, on
+// every path out, a panic in the walk included.
 //
 // Only a `before_merge` check reaches GitHub this way, since a check compared with branches
 // is compared with no head. The memo is readThroughKey's: a result read through once in this read
@@ -842,7 +843,10 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 	}
 	c.resolveUnproven(ctx, checks)
 	fetches := c.prefetchCommitPulls(ctx, checks)
-	defer c.server.commitPullFlights.leave(fetches.reads)
+	defer func() {
+		fetches.wait()
+		c.server.commitPullFlights.leave(fetches.reads)
+	}()
 	if c.server.resultsPrefetched != nil {
 		c.server.resultsPrefetched()
 	}
@@ -1772,14 +1776,14 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		c.log.Warn("dispatch: store the pull requests GitHub named for a result's commit",
 			"repo", repo, "commit", sha, "error", storeErr)
 		c.answers.Add(pulls)
-		c.endClaim(repo, sha, claimed, claimCauses, read.failedBy(ctx, claimed))
+		c.endClaim(ctx, repo, sha, claimed, claimCauses, read)
 		if len(causes) > 0 {
 			stored := readCause{key: causeKey{dependency: dependencyStore, repo: repo, commit: sha}, err: storeErr}
 			return commitDiscovery{learned: true, causes: append(causes, stored)}
 		}
 		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha), incomplete: incomplete}
 	case len(claimCauses) > 0:
-		c.endClaim(repo, sha, claimed, claimCauses, read.failedBy(ctx, claimed))
+		c.endClaim(ctx, repo, sha, claimed, claimCauses, read)
 		if len(causes) > 0 {
 			return commitDiscovery{learned: written > 0, causes: causes}
 		}
@@ -1799,25 +1803,38 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 	return commitDiscovery{learned: written > 0, recheck: unattributedAt(pulls, sha), incomplete: incomplete}
 }
 
-// endClaim ends the claim granted at claimed on sha in repo whose answer left causes: it releases
-// the claim where the read's own GitHub deadline cut every read behind them, none among them
-// (cutByTheDeadline), and fails it with them otherwise, naming failed as the failed read.
-func (c *comparisonReader) endClaim(repo, sha string, claimed time.Time, causes []readCause, failed delivery.EarlierRead) {
+// endClaim ends the claim granted at claimed on sha in repo whose answer, read, left causes: it
+// releases the claim where the read's own GitHub deadline cut every read behind them, none among
+// them (cutByTheDeadline), and fails it with them otherwise, naming the read they fail by and its
+// error (commitPullRead.failedMark).
+func (c *comparisonReader) endClaim(ctx context.Context, repo, sha string, claimed time.Time, causes []readCause, read commitPullRead) {
 	if cutByTheDeadline(causes) {
 		c.server.commitPulls.Release(repo, sha, claimed)
 		return
 	}
-	c.server.commitPulls.Fail(repo, sha, claimed, failed, causesErr(causes))
+	failed, err := read.failedMark(ctx, claimed, causes)
+	c.server.commitPulls.Fail(repo, sha, claimed, failed, err)
 }
 
-// failedBy is the read a failure of the claim granted at claimed on what read holds names: the
-// leader's, for an answer taken from a fetch the read joined, since the read asked GitHub nothing,
-// and else the read ctx carries, at its claim.
-func (r commitPullRead) failedBy(ctx context.Context, claimed time.Time) delivery.EarlierRead {
-	if r.leader.By != "" {
-		return r.leader
+// failedMark is the read a failure of the claim granted at claimed on what r holds names, and that
+// read's error, from causes: where every cause is taken from the fetch r joined (an
+// EarlierReadError naming its leader), the leader's read and the errors it met, since r asked
+// GitHub nothing for them; and else the read ctx carries, at its claim, with the causes' errors,
+// since a cause of its own is among them.
+func (r commitPullRead) failedMark(ctx context.Context, claimed time.Time, causes []readCause) (delivery.EarlierRead, error) {
+	own := delivery.EarlierRead{By: delivery.ReadIDOf(ctx), At: claimed}
+	if r.leader.By == "" || len(causes) == 0 {
+		return own, causesErr(causes)
 	}
-	return delivery.EarlierRead{By: delivery.ReadIDOf(ctx), At: claimed}
+	errs := make([]error, len(causes))
+	for index, cause := range causes {
+		var earlier *delivery.EarlierReadError
+		if !errors.As(cause.err, &earlier) || earlier.Read.By != r.leader.By || !earlier.Read.At.Equal(r.leader.At) {
+			return own, causesErr(causes)
+		}
+		errs[index] = errors.New(earlier.Read.Cause)
+	}
+	return r.leader, errors.Join(errs...)
 }
 
 // holdsUntilHeadMoves is whether a writer's answer about a commit of repo that names no pull
