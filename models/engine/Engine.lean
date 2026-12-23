@@ -12,3 +12,10 @@ import Engine.ControlProofs
 import Engine.Contracts
 import Engine.NativeTimingControls
 import Engine.NativeDrainControls
+import Engine.Proofs.Outbox.DispositionHistory
+import Engine.Proofs.Outbox.DrainQueueSupport
+import Engine.Proofs.Outbox.GrantCurrency
+import Engine.Proofs.Outbox.GrantSlotFrame
+import Engine.Proofs.Outbox.IssueBasis
+import Engine.Proofs.Outbox.WorkCapture
+import Engine.Proofs.Outbox.WorkRows
