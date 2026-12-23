@@ -13,6 +13,33 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestStreamStateUnchanged(t *testing.T) {
+	t.Parallel()
+	base := StreamState{Created: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), FirstSeq: 2, LastSeq: 5, Msgs: 3}
+	otherZone := base
+	otherZone.Created = base.Created.In(time.FixedZone("other", 3600))
+	rows := []struct {
+		name  string
+		state StreamState
+		want  bool
+	}{
+		{"same", base, true},
+		{"same instant in another zone", otherZone, true},
+		{"created", StreamState{Created: base.Created.Add(time.Second), FirstSeq: 2, LastSeq: 5, Msgs: 3}, false},
+		{"first sequence", StreamState{Created: base.Created, FirstSeq: 3, LastSeq: 5, Msgs: 3}, false},
+		{"last sequence", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 6, Msgs: 3}, false},
+		{"messages", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 5, Msgs: 2}, false},
+		{"unrelated metadata", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 5, Msgs: 3, Name: "other", MaxAge: time.Hour, FromLeader: true}, true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			if got := base.Unchanged(row.state); got != row.want {
+				t.Errorf("Unchanged(%+v) = %t, want %t", row.state, got, row.want)
+			}
+		})
+	}
+}
+
 // lostStreamRead starts a NATS server of the test's own whose JetStream store is in memory
 // (testnats.StartOnMemoryFilesystem), connects SessionConsumers to it through a relay that drops
 // the first STREAM.INFO of the notification stream it is armed for, starts session A's read of the
