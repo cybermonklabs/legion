@@ -54,7 +54,11 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		return
 	}
 	if !accepted {
-		s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "the claim has no attempt in the current run; nothing was recorded")
+		message := "the claim has no attempt in the current run; nothing was recorded"
+		if stored.ID != "" {
+			message = "waitId is already taken; declare the wait with a new waitId"
+		}
+		s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", message)
 		return
 	}
 	if s.engineWaitChanged != nil {

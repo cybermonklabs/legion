@@ -590,7 +590,9 @@ func TestLegacyArchitectWaitStillNeedsAnOpenPhase(t *testing.T) {
 		ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
 		WaitingOn: "worker report", WakeAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
 	}, nil)
-	refused(t, res, http.StatusConflict, "WAIT_NOT_OPEN_PHASE")
+	if got := refused(t, res, http.StatusConflict, "WAIT_NOT_OPEN_PHASE"); got != "this claim works no stored phase run; nothing was recorded" {
+		t.Fatalf("A1 architect wait refusal: %q", got)
+	}
 }
 
 func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
@@ -695,5 +697,8 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		t.Fatalf("exact retry returned %+v; want %+v", retried.Wait, answer.Wait)
 	}
 	req.WaitingOn = "a different worker report"
-	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil), http.StatusConflict, "WAIT_NOT_OPEN_PHASE")
+	reused := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
+	if got := refused(t, reused, http.StatusConflict, "WAIT_NOT_OPEN_PHASE"); got != "waitId is already taken; declare the wait with a new waitId" {
+		t.Fatalf("reused wait ID refusal: %q", got)
+	}
 }
