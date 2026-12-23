@@ -17,7 +17,7 @@ results=e2e/test-results/e2e_visual
 started="$work/started"
 touch "$started"
 status=0
-e2e/visual-run.sh --output "$results" || status=$?
+e2e/visual-run.sh --bazel --output "$results" || status=$?
 if [ -d "$results" ]; then
   mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/test-results"
   cp -R "$results/." "$TEST_UNDECLARED_OUTPUTS_DIR/test-results/"

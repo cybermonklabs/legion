@@ -5,9 +5,8 @@
 #   e2e/visual-run.sh                      # compare every baseline
 #   e2e/visual-run.sh --update-snapshots   # take them again
 #
-# Every argument it is given is passed on to Playwright, so the update path is the same command
-# with one more flag: a baseline a person takes and a baseline CI compares come out of the same
-# run of the same binaries in the same image, which is the whole point of the layer.
+# Every argument except the internal --bazel selector is passed on to Playwright.
+# Bazel supplies Chromium and its runtime; the manual command uses the pinned image.
 #
 # Bazel keeps the visual target's comparison results, new baselines and logs in its test outputs
 # (e2e/visual-sandbox.sh). The actual image for a failed row is under test-results/; a baseline
@@ -73,6 +72,13 @@ package=$(CDPATH='' cd -- "$here/.." && pwd)
 root=$(CDPATH='' cd -- "$package/../.." && pwd)
 cd "$package"
 
+bazel=false
+if [ "${1:-}" = --bazel ]; then
+  bazel=true
+  shift
+  : "${PLAYWRIGHT_BROWSERS_PATH:?Bazel must supply Chromium}"
+fi
+
 image=ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 if [ -n "${LEGION_TEST_PLAYWRIGHT_IMAGE:-}" ]; then
   short=$(printf '%.8s' "${image##*:}")
@@ -85,6 +91,9 @@ if [ -n "${LEGION_TEST_PLAYWRIGHT_IMAGE:-}" ]; then
   esac
 fi
 
+if [ "$bazel" = true ]; then
+  mounts=${TMPDIR:-/tmp}
+else
 # Where the files the container mounts go (the header says why), and the install's store where it
 # is outside the root.
 mounts=${TEST_TMPDIR:-${TMPDIR:-/tmp}}
@@ -112,6 +121,7 @@ if [ -n "${DISPATCH_E2E_WEB_DIST:-}" ]; then
   [ -d "$dist_mount" ] || { echo "visual-run: web dist is not a directory: $dist_mount" >&2; exit 1; }
   export DISPATCH_E2E_WEB_DIST="$dist_mount"
   dist_mode=:ro
+fi
 fi
 
 # WHY ONE STACK IS ENOUGH, AND WHY NO SECOND ONE CAN ARISE. The seed below runs on the host,
@@ -197,6 +207,13 @@ done
 
 bun e2e/visual-seed.ts "$seed_json"
 
+status=0
+if [ "$bazel" = true ]; then
+  DISPATCH_E2E_VISUAL_SEED=$seed_json \
+    node --require ./e2e/tools/module-timing-preload.cjs node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
+    --project=visual --project=visual-phone "$@" || status=$?
+else
+
 # The library every Chromium of the suite preloads so no change of the host's network fails its
 # requests (e2e/chromium-network.ts): the container runs on the host's network, so its Chromium
 # needs it as much as any, and the image has no C compiler to build it. So it is built here, on
@@ -246,7 +263,6 @@ fi
 # a new baseline, a diff, a trace - owned by the person who ran it, and `HOME=/tmp` gives that
 # uid, which the image has no home for, a writable one. The store's mount is there only where the
 # store is outside the root (above).
-status=0
 # shellcheck disable=SC2086
 docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   --cpus 2 --memory 4g \
@@ -262,6 +278,7 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   "$image" \
   node --require ./e2e/tools/module-timing-preload.cjs node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
   --project=visual --project=visual-phone "$@" || status=$?
+fi
 
 # A failed run says where a failed row's shots go, as what holds if a row ran and failed: the
 # script cannot tell that a row ran.
