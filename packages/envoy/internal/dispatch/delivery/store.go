@@ -79,9 +79,6 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 	if err != nil {
 		return DeliverySettings{}, fmt.Errorf("encode delivery settings author: %w", err)
 	}
-	// pgx sends a nil slice as SQL NULL, not the column default: an explicit insert value always
-	// wins over the default, so a nil slice here would violate the not-null constraint instead
-	// of quietly becoming '{}'.
 	populationAuthors, excludedRepos := settings.PopulationAuthors, settings.ExcludedRepos
 	if populationAuthors == nil {
 		populationAuthors = []string{}
@@ -265,8 +262,6 @@ func ScanPullRequest(row pgx.Row) (DeliveryPullRequest, error) {
 	return scanPullRequest(row)
 }
 
-// scanPullRequest is ScanPullRequest for a row that selects more columns after
-// PullRequestColumns, scanned into extra in order.
 func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 	var pr DeliveryPullRequest
 	var inputs AttributionInputs
@@ -308,23 +303,11 @@ func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullReq
 	})
 }
 
-// upsertPullRequestRow is UpsertPullRequest's one statement, on q, and also marks the row's stored
-// inputs stale where stale is set (storeCompletedPullRequest). A write that carries inputs read
-// GitHub, so it ends any back-off a gone answer set (attributionGoneBackOff).
 func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool) error {
 	sessions := pr.Sessions
 	if sessions == nil {
-		// pgx sends a nil slice as SQL NULL, not the column default: an explicit insert value
-		// always wins over the default, so a nil Sessions here would violate the not-null
-		// constraint instead of quietly becoming '{}'.
 		sessions = []string{}
 	}
-	// A write that carries no attribution inputs (a search result, a partial envelope row) keeps
-	// the ones stored, which only a read of the pull request's text replaces. A write that carries
-	// them stores all six, never a nil slice (SQL NULL), and the head repository where its read
-	// named one (AttributionInputs.HeadRepo), keeping the stored one where it carries none. No
-	// write here ends an edit's stale mark (ForgetAttributionInputs): this write does not say when
-	// its read began, so only the backfill's store, which does, ends it (StoreAttributionInputs).
 	var inputs [6][]string
 	var headRepo *string
 	if a := pr.Attribution; a != nil {
@@ -428,11 +411,6 @@ func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo stri
 	return err
 }
 
-// attributionGoneBackOff backs off the stale row $1#$2 the backfill listed at updated_at $3, which
-// GitHub answered gone: the backfill lists it again (ListUnreadAttributionPullRequests) only after
-// a wait as long as the time it has been gone, at least 15 minutes and at most a day, so the waits
-// double from 15 minutes. It leaves updated_at alone, so the walk and a concurrent store are
-// unaffected, and writes nothing of a row an edit or a head write marked since the listing.
 const attributionGoneBackOff = `
 	update delivery_pull_requests
 	set attribution_gone_since = coalesce(attribution_gone_since, now()),
@@ -519,7 +497,6 @@ func ListPullRequestsWaitingAt(ctx context.Context, pool *store.Pool, deployRepo
 	return waiting, rows.Err()
 }
 
-// pullRequestsWaitingAtQuery is ListPullRequestsWaitingAt's read, built once, at start.
 var pullRequestsWaitingAtQuery = `
 		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
 		from delivery_pull_requests pr
@@ -528,13 +505,6 @@ var pullRequestsWaitingAtQuery = `
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
 		limit $3`
 
-// shippingJobs is the from and where clauses of the successful production jobs (jobNames), alias j,
-// of the deploy runs on main of repo, alias r, as Production.Conclusion reads a job, applyStep being
-// its step. A run on another branch, or one stored before head_branch was (null until the
-// reconcile's backfill fills it), counts for nothing. Each statement that embeds it adds its own
-// bounds on j.completed_at and on the run's creation (runCreatedAt). repo, jobNames and applyStep
-// are the placeholders of the query that embeds it, bound to the deploy repository,
-// Production.JobNames and Production.ApplyStep.
 func shippingJobs(repo, jobNames, applyStep string) string {
 	return `from delivery_runs r
 			join delivery_run_jobs j on j.repo = r.repo and j.run_id = r.run_id and j.name = any(` + jobNames + `)
@@ -542,13 +512,6 @@ func shippingJobs(repo, jobNames, applyStep string) string {
 				and (` + applyStep + `::text is null or j.apply_step is distinct from ` + applyStep + ` or j.apply_step_conclusion in (` + passingJobConclusionsSQL + `))`
 }
 
-// firstShipCompletion is the SQL of the completion of a successful production job (shippingJobs)
-// of the deploy run on main GitHub created first among those created after a moment, created
-// being the condition on the run's creation that says after what (`>= $3`), or null when no such
-// run holds one. It bounds the apply runs a window reads (applyRunsCreated): a run's job completes
-// after the run is created, so a run created after this completion completes after it too. It
-// decides no deploy. The read of delivery_runs_kind_created oldest first ends at the first run
-// holding such a job, rather than probing the jobs of every run created since.
 func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 	return `select j.completed_at
 			` + shippingJobs(repo, jobNames, applyStep) + `
@@ -617,22 +580,6 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 	`)
 }
 
-// attributionInputsUnread is the condition on a delivery_pull_requests row whose attribution
-// inputs the backfill reads from GitHub, the one statement of that rule: the inputs were never
-// read (a row stored before they were), the trailer keys were not (a row stored before
-// 20261128154633, or by the release before it, which names neither column), the head repository
-// was not (a row stored before 20261215043907, or by the release before it), or an edit after the
-// merge marked them stale (ForgetAttributionInputs), or a complete head write that credited
-// another issue than the row held did (followHeadIssue), which only a backfill read that began
-// after the mark ends (StoreAttributionInputs). The batch reads a null trailer column as no
-// trailer, so such a row read no further would be judged by its mentions alone for good, while
-// its head row is judged by its trailer; and it cannot tell a fork's head without the head
-// repository. So the walk of the stored rows writes nothing but its checked stamp of a row while
-// this holds (AttributePullRequests), and judges it after the read. Every write of this build
-// stores all six inputs or none, so the body's trailer keys stand for both, and every read of this
-// build stores a head repository (readAttributionInputs stores one for a pull request GitHub
-// answers gone). delivery_pull_requests_attribution_unread is partial on it. Only the first term may lead
-// to MarkPullRequestUnfetchable: a row with stored inputs keeps them (readAttributionInputs).
 const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_inputs_stale)`
 
 // ListUnreadAttributionPullRequests lists up to limit complete rows whose attribution inputs
@@ -670,10 +617,6 @@ func listPullRequests(ctx context.Context, pool *store.Pool, query string, args 
 // RunColumns is the delivery_runs select list ScanRun reads, in scan order.
 const RunColumns = `repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt`
 
-// runCreatedAt is when GitHub created the delivery_runs row r: DeliveryRun.Created in SQL, whose
-// comment says why a row without created_at reads started_at. delivery_runs_kind_created
-// (migration 0108) indexes (repo, kind, this expression), so every query that filters or orders
-// on it writes it exactly so, over the alias r.
 const runCreatedAt = `coalesce(r.created_at, r.started_at)`
 
 func ScanRun(row pgx.Row) (DeliveryRun, error) {
@@ -809,9 +752,6 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			}
 		}
 	}
-	// One statement writes each name once, so a listing that repeats a name is folded here by the
-	// statement's own rule (a finished job is never replaced by an unfinished one), leaving the
-	// stored row as writing each job in turn would.
 	type foldedJob struct {
 		name                                       string
 		startedAt, completedAt                     *time.Time
@@ -850,8 +790,6 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		names[i], started[i], completed[i], conclusions[i], steps[i], stepConclusions[i] =
 			row.name, row.startedAt, row.completedAt, row.conclusion, row.applyStep, row.applyStepConclusion
 	}
-	// An empty listing (GitHub has not created a running run's jobs yet) writes the run row alone:
-	// its arrays are empty, and the jobs' upsert inserts nothing.
 	var found, current bool
 	return appliedOnce(ctx, pool, effectRunJobs, func(q dbWriter) error {
 		if err := q.QueryRow(ctx, `
@@ -914,8 +852,6 @@ func JobsComplete(jobs []DeliveryRunJob) bool {
 	return true
 }
 
-// jobUnfinished reports whether GitHub has given job neither a completion time nor a conclusion; a
-// skipped job may have a conclusion and no completion time.
 func jobUnfinished(job DeliveryRunJob) bool {
 	return job.CompletedAt == nil && job.Conclusion == nil
 }
@@ -1059,15 +995,6 @@ func ListRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64
 	return jobs, nil
 }
 
-// runJobsNamedForRunsQuery is ListRunJobsForRuns' read: an Index Only Scan of
-// delivery_run_jobs_named (repo, name, run_id; migration 20261117100023), whose index condition
-// holds all three of its conditions and which includes every other column of JobColumns. The index
-// holds a repository's jobs of one name together, so the read of a few names over many runs reads a
-// few leaf pages for each name and never a run's other jobs, and it reads no heap page the
-// visibility map marks all-visible. Through the primary key (repo, run_id, name) the read fetched
-// each run's named jobs from a heap page of their own: on the farm at ten times the stated run
-// rate, a cold settings change's 80 such reads read 54,677 blocks from disk in 1,123 ms
-// (dispatch://INFRA-2916, R14).
 const runJobsNamedForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and name = any($3)`
 
 var (
@@ -1075,8 +1002,6 @@ var (
 	failingJobConclusionsSQL = jobConclusionLiterals(cievidence.ClassFail)
 )
 
-// jobConclusionLiterals derives a SQL literal set from the stored enum and the one class table.
-// These sets are built once, not bound, so a generic plan can prove a partial index's predicate.
 func jobConclusionLiterals(class cievidence.ConclusionClass) string {
 	conclusions := make([]string, 0, len(DeliveryJobConclusions))
 	for _, conclusion := range DeliveryJobConclusions {
@@ -1087,20 +1012,8 @@ func jobConclusionLiterals(class cievidence.ConclusionClass) string {
 	return store.QuoteLiterals(conclusions)
 }
 
-// runJobsFailedForRunsQuery is listRunJobsFailedForRuns' read: each run's failed jobs not named
-// $3, through delivery_run_jobs_failing (migration 20261211100639), the partial index of the stored
-// jobs whose conclusion classes as fail, keyed by the run. `name <> all($3)` leaves a named job
-// that failed to the read by name (runJobsNamedForRunsQuery), so the two answer no job in common.
-// The class table's failing stored conclusions are written as literals, not bound, so the planner
-// proves the index's predicate under a generic plan too. The plan's index condition is the
-// repository and the run alone. It is a statement of its own rather than a `union all` with the
-// read by name: Postgres planned that union
-// as a Parallel Append under a Gather, whose worker read the named part in 12 ms where the read by
-// name alone read the same rows in 3.3 ms, and the union cost 21 to 24 ms of the 84-day timeline's
-// first paint at INFRA's size (dispatch://INFRA-2916, R8).
 var runJobsFailedForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and conclusion in (` + failingJobConclusionsSQL + `) and name <> all($3)`
 
-// everyRunJobForRunsQuery is listEveryRunJobForRuns' read: every job of each run.
 const everyRunJobForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2)`
 
 // ListRunJobsForRuns lists the jobs named names of every run in runIDs on repo in one query (not
@@ -1125,26 +1038,10 @@ func ListRunJobsForRuns(ctx context.Context, q store.Queryer, repo string, runID
 	return runJobsByRun(ctx, q, runIDs, runJobsNamedForRunsQuery, repo, runIDs, names)
 }
 
-// listRunJobsFailedForRuns lists, of every run in runIDs on repo, every job that failed and is not
-// named names, in one query (runJobsFailedForRunsQuery), each run's in ListRunJobs' order: with
-// the jobs ListRunJobsForRuns reads by names (namedAndFailedJobs), the timeline's read of the
-// deploy runs it lists. It judges each run by its production jobs (Production.JudgedJobNames), as
-// every other reader does, and lists each with its failed jobs and the job that failed first
-// (FailedJobs, RootFailingJob), which keep the jobs whose conclusion classes as fail and so answer
-// from these jobs what they answer from every job. It reads each run's failed jobs through
-// an index that holds no other, so it reads in proportion to the runs' failures, where a read of
-// every job read all of a run's jobs to judge its one production job. names empty reads every
-// failed job.
 func listRunJobsFailedForRuns(ctx context.Context, pool *store.Pool, repo string, runIDs []int64, names []string) (map[int64][]DeliveryRunJob, error) {
-	// A nil list binds as NULL, under which `name <> all($3)` holds for no job; an empty one holds
-	// for every job.
 	return runJobsByRun(ctx, pool, runIDs, runJobsFailedForRunsQuery, repo, runIDs, nonNil(names))
 }
 
-// namedAndFailedJobs is, of each of runs, its jobs named holds (ListRunJobsForRuns) and those
-// failed holds (listRunJobsFailedForRuns, nil for none), in ListRunJobs' order, with no entry for a
-// run neither holds a job of: what one read of both answers. The two reads answer no job in
-// common. A run with no failed job keeps named's own list.
 func namedAndFailedJobs(runs []DeliveryRun, named, failed map[int64][]DeliveryRunJob) map[int64][]DeliveryRunJob {
 	jobs := make(map[int64][]DeliveryRunJob, len(runs))
 	for _, run := range runs {
@@ -1166,20 +1063,10 @@ func namedAndFailedJobs(runs []DeliveryRun, named, failed map[int64][]DeliveryRu
 	return jobs
 }
 
-// listEveryRunJobForRuns lists every job of every run in runIDs on repo, as ListRunJobsForRuns
-// lists the named ones, for the callers that read every job a run ran: the Pipeline's PR checks
-// time every job of every run and tally every job that failed (measures.PRChecks), and the jobs
-// they report are whichever the runs hold, so no list of names can stand in for them.
 func listEveryRunJobForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64) (map[int64][]DeliveryRunJob, error) {
 	return runJobsByRun(ctx, q, runIDs, everyRunJobForRunsQuery, repo, runIDs)
 }
 
-// runJobsByRun runs query, a read of delivery_run_jobs over the runs runIDs, and answers its jobs
-// keyed by run id, each run's in ListRunJobs' order (collectJobsByRun); no run is no read. Each
-// run's jobs are sorted in Go rather than by an order by: Postgres cannot read delivery_run_jobs'
-// primary key in (run_id, ...) order for `run_id = any($2)`, so an order by sorts the whole 28-day
-// read (about 50,000 rows), on disk past work_mem, where sorting each run's few jobs costs a few
-// milliseconds.
 func runJobsByRun(ctx context.Context, q store.Queryer, runIDs []int64, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
 	if len(runIDs) == 0 {
 		return make(map[int64][]DeliveryRunJob), nil
@@ -1210,19 +1097,8 @@ func collectJobsByRun(ctx context.Context, q store.Queryer, runs int, query stri
 	return byRun, nil
 }
 
-// maxRunsPerWindow bounds listRuns' read for the same reason ListPullRequestsInWindow is bounded:
-// an unbounded caller should fail loudly rather than exhaust memory.
 const maxRunsPerWindow = 50_000
 
-// listRuns lists every run of kind on repo that GitHub created at since or later (runCreatedAt),
-// oldest creation first, narrowed to one head branch when branch is non-empty (a null head_branch
-// never matches it): the production applies' input (ProductionApplies), which ReadApplyRows reads
-// with "main", since the delivery timeline records a deploy of a production job on main alone.
-// It reads by creation rather than by head commit time because creation bounds which merges a
-// run's commit can hold: a run whose commit holds a merge made in the window was created after
-// that merge's commit reached main, while its head commit, which a merge queue writes before the
-// merge is recorded, can be timed before the window's start. delivery_runs_kind_created indexes
-// (repo, kind, runCreatedAt) to match this exact filter/order.
 func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch string, since time.Time) ([]DeliveryRun, error) {
 	rows, err := q.Query(ctx, `
 		select `+RunColumns+`
@@ -1237,20 +1113,8 @@ func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRu
 	return collectRuns(rows)
 }
 
-// windowApplyRunsCreated is the creation of a window's apply runs (listWindowRuns) over the alias
-// r: at $2, the window's start, or later, and no later than firstShipCompletion's bound of the
-// deploy runs created at or after $3, the window's end. The timeline lists the runs started in the
-// window, and a run created after the window's end started after it too, so a run past the bound
-// shows on no route; and the measures of a window in the past read every run from its start to the
-// present without it, twice the window's own for the 84-day compare range, which cost 37 to 49 ms
-// of its first paint at INFRA's size (dispatch://INFRA-2916, R8). A window ending at the present
-// holds no run created after it, so nothing bounds it. $4 and $5 are Production.JobNames and
-// Production.ApplyStep.
 var windowApplyRunsCreated = applyRunsCreated("$2", "$3")
 
-// applyRunsCreated is windowApplyRunsCreated of the window from start to end, two SQL expressions:
-// the window's own placeholders, or the columns of a list of windows the statement reads each of
-// (daysRunsQuery). $1, $4 and $5 are windowApplyRunsCreated's.
 func applyRunsCreated(start, end string) string {
 	return runCreatedAt + ` >= ` + start + ` and ` + runCreatedAt + ` <= coalesce((
 			` + firstShipCompletion("$1", "$4", "$5", ">= "+end) + `
@@ -1266,11 +1130,6 @@ var windowApplyRunsQuery = `
 		order by ` + runCreatedAt + `, r.run_id
 		limit $6`
 
-// windowRunsQuery is listWindowRuns' read of a window's apply runs and of its deploys, the deploy
-// runs on main started in [$2, $3), as one list oldest creation first, each run flagged by which of
-// the two it is: the apply runs, then each run started in the window that is not one of them.
-// Nearly every deploy of a window is one of its apply runs, so the second part reads the window's
-// runs through delivery_runs_kind_started_at and answers the few GitHub created before its start.
 var windowRunsQuery = `
 		select ` + RunColumns + `, applies, started from (
 			select ` + RunColumns + `, true as applies, r.started_at >= $2 and r.started_at < $3 as started
@@ -1285,12 +1144,6 @@ var windowRunsQuery = `
 		order by ` + runCreatedAt + `, r.run_id
 		limit $6`
 
-// listWindowRuns lists the apply runs of [from, to) of the deploy repository repo, oldest creation
-// first (windowApplyRunsCreated): the runs listRuns lists from from, but for those created after
-// the bound. With started it lists the window's deploys too, the runs listRunsStartedIn lists of
-// it on main, oldest start first and those started in one instant by run id: one read of both,
-// whose runs are nearly all one list's and the other's, rather than two. production is the rule
-// the bound judges a deploy by. Bounded by maxRunsPerWindow, as listRuns is.
 func listWindowRuns(ctx context.Context, pool *store.Pool, repo string, production Production, from, to time.Time, started bool) (windowRuns, error) {
 	query := windowApplyRunsQuery
 	if started {
@@ -1330,14 +1183,6 @@ type windowRuns struct {
 	ids            []int64
 }
 
-// listRunsStartedIn lists every run of kind on repo with started_at in [from, to), oldest start
-// first and runs started in one instant by run id, narrowed to one head branch when branch is
-// non-empty and to one GitHub event when event is non-empty (a null head_branch or event never
-// matches a non-empty filter: it is a row the backfill has not rewritten yet). The measures'
-// deploy population is ("main", ""), the Pipeline's deploy cards ("main", "push"), PR checks ("",
-// "pull_request"): the prototype's `withinWindow(run.started_at)`, `branch=main` and
-// `event=pull_request` listings. Bounded by maxRunsPerWindow, as listRuns is;
-// delivery_runs_kind_started_at serves the filter and order.
 func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) ([]DeliveryRun, error) {
 	rows, err := q.Query(ctx, `
 		select `+RunColumns+`
@@ -1353,13 +1198,8 @@ func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind D
 	return collectRuns(rows)
 }
 
-// deployRunsOnMain is the deploy runs on main of a repository ($1), whatever their event: the
-// measures' deploy population (listRunsStartedIn's ("main", "")) over the whole history, which
-// HistoryRows reads.
 const deployRunsOnMain = `from delivery_runs where repo = $1 and kind = 'deploy' and head_branch = 'main'`
 
-// listDeployRunsOnMain lists every deploy run on main of repo, in listRunsStartedIn's order and
-// with no limit: HistoryRows' runs.
 func listDeployRunsOnMain(ctx context.Context, pool *store.Pool, repo string) ([]DeliveryRun, error) {
 	rows, err := pool.Query(ctx, `select `+RunColumns+` `+deployRunsOnMain+` order by started_at, run_id`, repo)
 	if err != nil {
@@ -1368,9 +1208,6 @@ func listDeployRunsOnMain(ctx context.Context, pool *store.Pool, repo string) ([
 	return collectRuns(rows)
 }
 
-// listDeployRunJobsOnMain lists the jobs named names of every deploy run on main of repo, keyed by
-// run id, each run's in ListRunJobs' order: HistoryRows' jobs. It names the runs by the read that
-// lists them rather than by their ids, so it waits on no read of them.
 func listDeployRunJobsOnMain(ctx context.Context, pool *store.Pool, repo string, names []string) (map[int64][]DeliveryRunJob, error) {
 	if len(names) == 0 {
 		return make(map[int64][]DeliveryRunJob), nil
@@ -1379,7 +1216,6 @@ func listDeployRunJobsOnMain(ctx context.Context, pool *store.Pool, repo string,
 		where repo = $1 and name = any($2) and run_id in (select run_id `+deployRunsOnMain+`)`, repo, names)
 }
 
-// collectRuns reads rows of RunColumns, in their order, and closes them.
 func collectRuns(rows pgx.Rows) ([]DeliveryRun, error) {
 	defer rows.Close()
 	runs := []DeliveryRun{}
@@ -1406,19 +1242,12 @@ type RunsWithJobs struct {
 	Jobs map[int64][]DeliveryRunJob
 }
 
-// listRunsWithJobsStartedIn is listRunsStartedIn's runs with ListRunJobsForRuns' jobs named names
-// of them: the Pipeline page's deploy runs of its shown days, read for the jobs its deploy cards
-// follow (measures.DeployJobs reads no other), and the measures' deploys of a window, read for the
-// jobs a deploy is judged by (ReadDeploys).
 func listRunsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, names []string) (RunsWithJobs, error) {
 	return runsWithJobsStartedIn(ctx, q, repo, kind, branch, event, from, to, func(runIDs []int64) (map[int64][]DeliveryRunJob, error) {
 		return ListRunJobsForRuns(ctx, q, repo, runIDs, names)
 	})
 }
 
-// listRunsWithEveryJobStartedIn is listRunsStartedIn's runs with listEveryRunJobForRuns' jobs of
-// them: the Pipeline page's PR-checks runs of its shown days, whose job timings and failing jobs
-// read every job a run ran.
 func listRunsWithEveryJobStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) (RunsWithJobs, error) {
 	return runsWithJobsStartedIn(ctx, q, repo, kind, branch, event, from, to, func(runIDs []int64) (map[int64][]DeliveryRunJob, error) {
 		return listEveryRunJobForRuns(ctx, q, repo, runIDs)
@@ -1437,11 +1266,6 @@ func runsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, ki
 	return RunsWithJobs{Runs: runs, Jobs: byRun}, nil
 }
 
-// maxPullRequestsPerWindow bounds ListPullRequestsInWindow: a window a caller (the API, a future
-// script) opens too wide should fail loudly against this limit rather than return an unbounded
-// result set that could exhaust memory -- 28 days of this population is on the order of a few
-// thousand rows (CONTRACT.md: "28 days is roughly 3,500 PRs"), so this is generous headroom, not
-// a tight production ceiling.
 const maxPullRequestsPerWindow = 50_000
 
 // ListPullRequestsInWindow lists every population pull request merged in [from, to), oldest
@@ -1468,8 +1292,6 @@ func scanPullRequests(rows pgx.Rows, err error) ([]DeliveryPullRequest, error) {
 	return collectPullRequests(rows)
 }
 
-// listPullRequestsMergedBefore lists every population pull request merged before to, in
-// ListPullRequestsInWindow's order, with its deploy and with no limit: HistoryRows' pull requests.
 func listPullRequestsMergedBefore(ctx context.Context, pool *store.Pool, to time.Time) ([]DeliveryPullRequest, error) {
 	rows, err := pool.Query(ctx, `
 		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
@@ -1496,10 +1318,6 @@ func collectPullRequests(rows pgx.Rows) ([]DeliveryPullRequest, error) {
 	return prs, rows.Err()
 }
 
-// openP0KeysQuery is OpenP0Keys' read: the descent of every read of the open P0 issues
-// (openP0Descent in unowned.go), which reads its seeds through issues_open_p0 and issues_done_p0
-// and the issues under them through issues_parent_key, rather than scanning every issue of every
-// project, and keeps what it reaches that is not done.
 var openP0KeysQuery = openP0Descent + `select key from p0 where ` + openP0Rule
 
 // OpenP0Keys is every open P0 issue's key, across every project: each issue not done whose

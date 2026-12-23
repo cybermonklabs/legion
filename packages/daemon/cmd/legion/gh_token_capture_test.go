@@ -47,6 +47,7 @@ func sentWithoutCredentials(requests []capturedRequest) string {
 	return strings.Join(sent, ", ")
 }
 
+// If this test fails because it is brittle, delete it.
 // Through the real gh and the real git, against a capture proxy standing in for GitHub: every
 // request `legion gh` and `legion git-credential` let through goes to GitHub alone and carries the
 // token of the owner of the repository it targets — -R before the command, a selector after `--`,
