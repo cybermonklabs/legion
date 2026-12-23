@@ -76,7 +76,7 @@ spec:
         # .github/scripts/postgres-service-settings.sh --command. The test container starts once
         # the server answers on 127.0.0.1:5432, and the runner reads each setting back.
         - name: postgres
-          image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+          image: ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
           restartPolicy: Always
           args: ${PG_ARGS}
           securityContext:
@@ -113,7 +113,7 @@ spec:
         # adds, which the client reads from bazel/postgres/BUILD.bazel, on port 5433. The client
         # runs a step on it where its package's BUILD.bazel runs the step's tests there.
         - name: postgres-pg-stat
-          image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+          image: ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
           restartPolicy: Always
           args: ${PG_STAT_ARGS}
           securityContext:
