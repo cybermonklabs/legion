@@ -163,6 +163,7 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 			{title: "Gadgets publish a changelog", verification: doneByChecksBeforeOnly, number: doneByChecksGadgetsPull, head: doneByChecksGadgetsHead},
 			{title: "Sprockets rotate under load", verification: doneByChecksVerification, number: doneByChecksSprocketPull, head: doneByChecksSprocketHead, reviewing: true},
 		}})
+		r.readAfterDispatchMerge = true
 		first, second, third := r.issues[0].key, r.issues[1].key, r.issues[2].key
 		thirdSeeded(r, third)
 		look := firstToItsMerge(r, first)

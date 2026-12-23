@@ -145,6 +145,7 @@ type doneByChecksRig struct {
 	// (registerController): its session holds the controller's role at the listener, and its
 	// registration secret mints the grant its requests take.
 	controllerSession, controllerSecret string
+	readAfterDispatchMerge              bool
 }
 
 // newDoneByChecksRigWith starts the GitHub stand-in and a scratch Dispatch whose App reads it, with
@@ -675,11 +676,38 @@ func (r *doneByChecksRig) mergeFact(number int) time.Time {
 	t := r.t
 	t.Helper()
 	pull, _ := r.standIn.pullRequest(number)
+	if r.readAfterDispatchMerge {
+		issue := r.key
+		r.heldOutbox.hold(issue, record.OutboxKindCloseRead)
+		defer r.heldOutbox.releaseKind(issue, record.OutboxKindCloseRead)
+	}
 	event := r.publishPull(number, "closed")
 	processedAt := r.awaitProcessed("github", event)
+	if r.readAfterDispatchMerge {
+		r.awaitDispatchMerge(number, pull.merge)
+	}
 	t.Logf("the merge fact applied: processed_events row (source github, event_id %s, processed_at %s) of GitHub's merge of #%d at %s, head %s, onto %s",
 		event, processedAt.UTC().Format(time.RFC3339Nano), number, pull.merge, pull.head, pull.base)
 	return processedAt
+}
+
+func (r *doneByChecksRig) awaitDispatchMerge(number int, commit string) {
+	t := r.t
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatalf("connect to Dispatch's database: %v", err)
+	}
+	defer conn.Close(context.Background())
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, fmt.Sprintf("Dispatch to record the merge of #%d as %s", number, commit), func() bool {
+		var recorded bool
+		if err := conn.QueryRow(t.Context(), `select exists (
+			select 1 from pull_request_heads where repo = $1 and number = $2 and state = 'merged' and merge_commit_sha = $3
+		)`, liveRepo, number, commit).Scan(&recorded); err != nil {
+			t.Fatalf("read Dispatch's merge of #%d: %v", number, err)
+		}
+		return recorded
+	})
 }
 
 // awaitProcessed waits for the daemon's processed_events row of event from source and answers its
