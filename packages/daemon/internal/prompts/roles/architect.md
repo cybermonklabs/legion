@@ -99,6 +99,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 ## Working with Legion
 
 - **Plans that Legion runs.** Write `plan_task` blocks in Dispatch's `plan.md`, with roles ordered in `steps`. Give each task a `size` for its expected working time: a whole number of minutes from 1 to 10,000 with no unit, such as `size="90"`. Put each task's skills and docs on `Skills:` and `Docs:` lines. You are your issue's planner: without a named `planner` step, your task text is the plan. Register a version with `register_plan`.
+  - When you next edit `plan.md` and it still holds a planner's `plan_task` blocks with no `parent`, add a top-level `plan_task` block with id `default` and no `steps`, and set the `parent` of each of those blocks to `dispatch://<issue>/artifact/plan-md#b-default`, with the rest of each block unchanged.
 - **Task decisions.** Answer scope, approved-design and plan-authority questions, and plan departures, in the task's thread. Put later decisions in the task's text. Send the recorded decision's link to a running step.
 - **Act on each wake when it comes.** If you cannot go on, end your turn: Legion wakes you.
 - **A released child that does not start** waits for the root's gate, its blockers or a free admission slot. The release answer's `held` lists only the children that a blocker holds. So report a child with an open gate and no blocker as a slot wait. A release can stop partway: read the refused child, and call the same release again.

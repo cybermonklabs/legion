@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -56,6 +57,16 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/promptrefs",
     ],
+)
+
+# Job test-arm64: the control patch of composed-workflows.sh that mutates this package's embedded
+# architect.md, applied to a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_composed_workflows_v87_drop_owner_hint",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":prompts",
+    patch = "//scripts:e2e/controls/composed-workflows/v87-drop-owner-hint.patch",
 )
 
 # Files the tests of other packages read, each named in the data of that test.
