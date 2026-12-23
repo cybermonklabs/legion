@@ -18,7 +18,7 @@ import (
 
 // identifierRefusalBuildClassCommit is the tested main whose code the route classes below cite,
 // the commit the route event census was taken at.
-const identifierRefusalBuildClassCommit = "222d669e29aab70d1db101aacab7ceabe60deaa2"
+const identifierRefusalBuildClassCommit = "ccd91893fa34555c182f7d76a900ce083359971d"
 
 // identifierRefusalBuildKinds is, by route, the events one accepted refusal-build request of the
 // route appends at B, in id order, each kind cited to the code under
@@ -28,67 +28,75 @@ const identifierRefusalBuildClassCommit = "222d669e29aab70d1db101aacab7ceabe60de
 // route, follower, mention or delivery, no claim a person's event reaches, no previous claim by
 // another session. So each class predicts no item.
 var identifierRefusalBuildKinds = map[string][]string{
-	"DELETE /api/v1/messages/{id}":                                   {"message.deleted"},                           // api/message_corrections.go:289
-	"DELETE /api/v2/messages/{id}":                                   {"message.deleted"},                           // api/message_corrections.go:289
-	"PATCH /api/v1/artifacts/{id}":                                   {"artifact.renamed"},                          // api/artifact_rename.go:133
-	"PATCH /api/v1/issues/{key}":                                     {"issue.updated"},                             // api/issue_patch.go:1035, :1500
-	"PATCH /api/v1/messages/{id}":                                    {"message.edited"},                            // api/message_corrections.go:173
-	"PATCH /api/v1/priorities/{id}":                                  {"priority.updated"},                          // api/priorities.go:643
-	"PATCH /api/v2/artifacts/{id}":                                   {"artifact.renamed"},                          // api/artifact_rename.go:133
-	"PATCH /api/v2/messages/{id}":                                    {"message.edited"},                            // api/message_corrections.go:173
-	"PATCH /api/v2/priorities/{id}":                                  {"priority.updated"},                          // api/priorities.go:643
-	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":             {"decision.kept"},                             // api/decisions.go:355, :448
-	"POST /api/v1/artifacts/{id}/comments":                           {"comment.created"},                           // api/comment_create.go:1009, :1501
-	"POST /api/v1/artifacts/{id}/edits":                              {"artifact.version"},                          // api/artifacts.go:2139
-	"POST /api/v1/artifacts/{id}/plan-reviews":                       {"artifact.approved"},                         // docs/approval_review.go:124
-	"POST /api/v1/artifacts/{id}/rebuild":                            {"artifact.version"},                          // api/artifacts.go:2139
-	"POST /api/v1/artifacts/{id}/reviews":                            {"artifact.changes_requested"},                // docs/approval_review.go:126
-	"POST /api/v1/artifacts/{id}/versions":                           {"artifact.version"},                          // api/artifacts.go:2139
-	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":          {"artifact.changes_requested"},                // docs/approval_review.go:126
-	"POST /api/v1/comments/{id}/accept":                              {"artifact.version", "suggestion.accepted"},   // api/artifacts.go:2139; api/comment_actions.go:723
-	"POST /api/v1/comments/{id}/reject":                              {"suggestion.rejected"},                       // api/comment_actions.go:725
-	"POST /api/v1/comments/{id}/reopen":                              {"comment.reopened"},                          // api/comment_actions.go:239
-	"POST /api/v1/comments/{id}/reply":                               {"comment.answered"},                          // api/comment_delivery.go:2262
-	"POST /api/v1/comments/{id}/resolve":                             {"comment.resolved"},                          // api/comment_actions.go:607
-	"POST /api/v1/issues":                                            {"issue.created"},                             // api/issue_create.go:695
-	"POST /api/v1/issues/{key}/artifacts":                            {"artifact.created"},                          // api/artifacts.go:1179
-	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":               {"artifact.version"},                          // api/artifacts.go:2139
-	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert":   {"document.retired"},                          // docs/retire.go:184, :190
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":            {"artifact.version"},                          // api/artifacts.go:2139
-	"POST /api/v1/issues/{key}/claim":                                {"issue.claimed"},                             // api/issue_claim.go:784
-	"POST /api/v1/issues/{key}/comments":                             {"comment.created"},                           // api/comment_create.go:1009, :1501
-	"POST /api/v1/issues/{key}/handoffs/{phase}":                     {"handoff.recorded"},                          // api/handoffs.go:198
-	"POST /api/v1/issues/{key}/messages":                             {"message.created"},                           // api/message_delivery.go:736; api/messages.go:530
-	"POST /api/v1/issues/{key}/results":                              {"result.recorded"},                           // api/results.go:686
-	"POST /api/v1/issues/{key}/status-change":                        {"issue.updated"},                             // api/issue_patch.go:1035, :1500
-	"POST /api/v1/issues/{key}/status-writes":                        {"issue.updated"},                             // api/issue_patch.go:1035, :1500
-	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":         {"message.accepted"},                          // api/message_delivery.go:238
-	"POST /api/v1/messages/{id}/reply":                               {"message.answered"},                          // api/message_delivery.go:1740
-	"POST /api/v1/priorities":                                        {"priority.updated"},                          // api/priorities.go:643
-	"POST /api/v1/projects":                                          {"project.created"},                           // api/projects.go:234
-	"POST /api/v1/projects/{key}/artifacts":                          {"artifact.created"},                          // api/artifacts.go:1179
-	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":             {"artifact.version"},                          // api/artifacts.go:2139
-	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":          {"artifact.version"},                          // api/artifacts.go:2139
-	"POST /api/v1/results/{id}/retract":                              {"result.retracted"},                          // api/results_retract.go:173
-	"POST /api/v2/artifacts/{id}/comments":                           {"comment.created"},                           // api/comment_create.go:1009, :1501
-	"POST /api/v2/artifacts/{id}/edits":                              {"artifact.version"},                          // api/artifacts.go:2139
-	"POST /api/v2/artifacts/{id}/plan-reviews":                       {"artifact.approved"},                         // docs/approval_review.go:124
-	"POST /api/v2/artifacts/{id}/rebuilds":                           {"artifact.version"},                          // api/artifacts.go:2139
-	"POST /api/v2/artifacts/{id}/reviews":                            {"artifact.changes_requested"},                // docs/approval_review.go:126
-	"POST /api/v2/artifacts/{id}/versions":                           {"artifact.version"},                          // api/artifacts.go:2139
-	"POST /api/v2/comments/{id}/replies":                             {"comment.answered"},                          // api/comment_delivery.go:2262
-	"POST /api/v2/issues":                                            {"issue.created"},                             // api/issue_create.go:695
-	"POST /api/v2/issues/{key}/artifacts":                            {"artifact.created"},                          // api/artifacts.go:1179
-	"POST /api/v2/issues/{key}/comments":                             {"comment.created"},                           // api/comment_create.go:1009, :1501
-	"POST /api/v2/issues/{key}/handoffs":                             {"handoff.recorded"},                          // api/handoffs.go:198
-	"POST /api/v2/issues/{key}/messages":                             {"message.created"},                           // api/message_delivery.go:736; api/messages.go:530
-	"POST /api/v2/issues/{key}/results":                              {"result.recorded"},                           // api/results.go:686
-	"POST /api/v2/issues/{key}/status-writes":                        {"issue.updated"},                             // api/issue_patch.go:1035, :1500
-	"POST /api/v2/messages/{id}/replies":                             {"message.answered"},                          // api/message_delivery.go:1740
-	"POST /api/v2/priorities":                                        {"priority.updated"},                          // api/priorities.go:643
-	"POST /api/v2/projects":                                          {"project.created"},                           // api/projects.go:234
-	"POST /api/v2/projects/{key}/artifacts":                          {"artifact.created"},                          // api/artifacts.go:1179
+	"DELETE /api/v1/messages/{id}":                                 {"message.deleted"},                         // api/message_corrections.go:289
+	"DELETE /api/v2/messages/{id}":                                 {"message.deleted"},                         // api/message_corrections.go:289
+	"PATCH /api/v1/artifacts/{id}":                                 {"artifact.renamed"},                        // api/artifact_rename.go:133
+	"PATCH /api/v1/issues/{key}":                                   {"issue.updated"},                           // api/issue_patch.go:1035, :1500
+	"PATCH /api/v1/messages/{id}":                                  {"message.edited"},                          // api/message_corrections.go:173
+	"PATCH /api/v1/priorities/{id}":                                {"priority.updated"},                        // api/priorities.go:643
+	"PATCH /api/v2/artifacts/{id}":                                 {"artifact.renamed"},                        // api/artifact_rename.go:133
+	"PATCH /api/v2/messages/{id}":                                  {"message.edited"},                          // api/message_corrections.go:173
+	"PATCH /api/v2/priorities/{id}":                                {"priority.updated"},                        // api/priorities.go:643
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           {"decision.kept"},                           // api/decisions.go:355, :448
+	"POST /api/v1/artifacts/{id}/comments":                         {"comment.created"},                         // api/comment_create.go:1009, :1501
+	"POST /api/v1/artifacts/{id}/edits":                            {"artifact.version"},                        // api/artifacts.go:2139
+	"POST /api/v1/artifacts/{id}/plan-reviews":                     {"artifact.approved"},                       // docs/approval_review.go:124
+	"POST /api/v1/artifacts/{id}/rebuild":                          {"artifact.version"},                        // api/artifacts.go:2139
+	"POST /api/v1/artifacts/{id}/reviews":                          {"artifact.changes_requested"},              // docs/approval_review.go:126
+	"POST /api/v1/artifacts/{id}/versions":                         {"artifact.version"},                        // api/artifacts.go:2139
+	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":        {"artifact.changes_requested"},              // docs/approval_review.go:126
+	"POST /api/v1/comments/{id}/accept":                            {"artifact.version", "suggestion.accepted"}, // api/artifacts.go:2139; api/comment_actions.go:723
+	"POST /api/v1/comments/{id}/reject":                            {"suggestion.rejected"},                     // api/comment_actions.go:725
+	"POST /api/v1/comments/{id}/reopen":                            {"comment.reopened"},                        // api/comment_actions.go:239
+	"POST /api/v1/comments/{id}/reply":                             {"comment.answered"},                        // api/comment_delivery.go:2262
+	"POST /api/v1/comments/{id}/resolve":                           {"comment.resolved"},                        // api/comment_actions.go:607
+	"POST /api/v1/issues":                                          {"issue.created"},                           // api/issue_create.go:695
+	"POST /api/v1/issues/{key}/artifacts":                          {"artifact.created"},                        // api/artifacts.go:1179
+	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":             {"artifact.version"},                        // api/artifacts.go:2139
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {"document.retired"},                        // docs/retire.go:184, :190
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":          {"artifact.version"},                        // api/artifacts.go:2139
+	"POST /api/v1/issues/{key}/claim":                              {"issue.claimed"},                           // api/issue_claim.go:784
+	"POST /api/v1/issues/{key}/comments":                           {"comment.created"},                         // api/comment_create.go:1009, :1501
+	"POST /api/v1/issues/{key}/handoffs/{phase}":                   {"handoff.recorded"},                        // api/handoffs.go:198
+	"POST /api/v1/issues/{key}/messages":                           {"message.created"},                         // api/message_delivery.go:736; api/messages.go:530
+	"POST /api/v1/issues/{key}/results":                            {"result.recorded"},                         // api/results.go:686
+	"POST /api/v1/issues/{key}/status-change":                      {"issue.updated"},                           // api/issue_patch.go:1035, :1500
+	"POST /api/v1/issues/{key}/status-writes":                      {"issue.updated"},                           // api/issue_patch.go:1035, :1500
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":       {"message.accepted"},                        // api/message_delivery.go:238
+	"POST /api/v1/messages/{id}/reply":                             {"message.answered"},                        // api/message_delivery.go:1740
+	"POST /api/v1/priorities":                                      {"priority.updated"},                        // api/priorities.go:643
+	"POST /api/v1/projects":                                        {"project.created"},                         // api/projects.go:234
+	"POST /api/v1/projects/{key}/artifacts":                        {"artifact.created"},                        // api/artifacts.go:1179
+	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":           {"artifact.version"},                        // api/artifacts.go:2139
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":        {"artifact.version"},                        // api/artifacts.go:2139
+	"POST /api/v1/results/{id}/retract":                            {"result.retracted"},                        // api/results_retract.go:173
+	"POST /api/v2/artifacts/{id}/comments":                         {"comment.created"},                         // api/comment_create.go:1009, :1501
+	"POST /api/v2/artifacts/{id}/edits":                            {"artifact.version"},                        // api/artifacts.go:2139
+	"POST /api/v2/artifacts/{id}/plan-reviews":                     {"artifact.approved"},                       // docs/approval_review.go:124
+	"POST /api/v2/artifacts/{id}/rebuilds":                         {"artifact.version"},                        // api/artifacts.go:2139
+	"POST /api/v2/artifacts/{id}/reviews":                          {"artifact.changes_requested"},              // docs/approval_review.go:126
+	"POST /api/v2/artifacts/{id}/versions":                         {"artifact.version"},                        // api/artifacts.go:2139
+	"POST /api/v2/comments/{id}/replies":                           {"comment.answered"},                        // api/comment_delivery.go:2262
+	"POST /api/v2/issues":                                          {"issue.created"},                           // api/issue_create.go:695
+	"POST /api/v2/issues/{key}/artifacts":                          {"artifact.created"},                        // api/artifacts.go:1179
+	"POST /api/v2/issues/{key}/comments":                           {"comment.created"},                         // api/comment_create.go:1009, :1501
+	"POST /api/v2/issues/{key}/handoffs":                           {"handoff.recorded"},                        // api/handoffs.go:198
+	"POST /api/v2/issues/{key}/messages":                           {"message.created"},                         // api/message_delivery.go:736; api/messages.go:530
+	"POST /api/v2/issues/{key}/results":                            {"result.recorded"},                         // api/results.go:686
+	"POST /api/v2/issues/{key}/status-writes":                      {"issue.updated"},                           // api/issue_patch.go:1035, :1500
+	"POST /api/v2/messages/{id}/replies":                           {"message.answered"},                        // api/message_delivery.go:1740
+	"POST /api/v2/priorities":                                      {"priority.updated"},                        // api/priorities.go:643
+	"POST /api/v2/projects":                                        {"project.created"},                         // api/projects.go:234
+	"POST /api/v2/projects/{key}/artifacts":                        {"artifact.created"},                        // api/artifacts.go:1179
+	// Each refusal-build request of a step or plan route writes a run its case has not written, or a
+	// field the run does not hold, so the write sets a field of its record and appends the record's
+	// event (commitRecordWrite, api/steps.go:449-466; a write that sets none appends none, :450-452).
+	"PUT /api/v1/issues/{key}/plans/{id}":                            {"plan.recorded"},                             // api/plans.go:167; api/steps.go:453
 	"PUT /api/v1/issues/{key}/role-holders":                          {"issue.role_holders_changed"},                // api/issue_role_holders.go:731
+	"PUT /api/v1/issues/{key}/steps/{id}":                            {"step.recorded"},                             // api/steps.go:437, :453
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set":                 {"step.recorded"},                             // api/steps.go:437, :453
+	"PUT /api/v1/issues/{key}/steps/{id}/experiment":                 {"step.recorded"},                             // api/steps.go:437, :453
+	"PUT /api/v1/issues/{key}/steps/{id}/rating":                     {"step.recorded"},                             // api/steps.go:437, :453
 	"PUT /api/v1/me/agents/{session_id}/state":                       {"user_agent_state.updated"},                  // internal/dispatch/api/state.go:392
 	"PUT /api/v1/me/asks/{id}/snooze":                                {"user_state.updated"},                        // api/ask_snooze.go:261
 	"PUT /api/v1/me/issues/{key}/state":                              {"user_state.updated"},                        // internal/dispatch/api/state.go:261
@@ -101,8 +109,13 @@ var identifierRefusalBuildKinds = map[string][]string{
 	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}":         {"settings.spec_source.updated"},              // api/spec_source.go:126
 	"PUT /api/v2/issues/{key}/claim":                                 {"issue.claimed"},                             // api/issue_claim.go:784
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state":            {"decision.kept"},                             // api/decisions.go:355, :448
+	"PUT /api/v2/issues/{key}/plans/{id}":                            {"plan.recorded"},                             // api/plans.go:167; api/steps.go:453
 	"PUT /api/v2/issues/{key}/role-holder-session-set":               {"issue.role_holders_changed"},                // api/issue_role_holders.go:731
 	"PUT /api/v2/issues/{key}/role-holder-set":                       {"issue.role_holders_changed"},                // api/issue_role_holders.go:731
+	"PUT /api/v2/issues/{key}/steps/{id}":                            {"step.recorded"},                             // api/steps.go:437, :453
+	"PUT /api/v2/issues/{key}/steps/{id}/commit-set":                 {"step.recorded"},                             // api/steps.go:437, :453
+	"PUT /api/v2/issues/{key}/steps/{id}/experiment":                 {"step.recorded"},                             // api/steps.go:437, :453
+	"PUT /api/v2/issues/{key}/steps/{id}/rating":                     {"step.recorded"},                             // api/steps.go:437, :453
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state":           {"message.accepted"},                          // api/message_delivery.go:238
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {"settings.architecture_source.updated"},      // api/architecture_source.go:199
 	"PUT /api/v2/projects/{key}/controller":                          {"project.controller_changed"},                // api/project_controller.go:195
@@ -132,19 +145,9 @@ var identifierRefusalBuildNoEvent = []string{
 	"POST /api/v2/session-groups",
 	"PUT /api/v1/asks/{id}/agreement",
 	"PUT /api/v1/issues/{key}/design-gates",
-	"PUT /api/v1/issues/{key}/plans/{id}",
-	"PUT /api/v1/issues/{key}/steps/{id}",
-	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
-	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
-	"PUT /api/v1/issues/{key}/steps/{id}/rating",
 	"PUT /api/v1/me/documents/{id}/read",
 	"PUT /api/v1/projects/{key}/legion/daemon",
 	"PUT /api/v1/settings/delivery",
-	"PUT /api/v2/issues/{key}/plans/{id}",
-	"PUT /api/v2/issues/{key}/steps/{id}",
-	"PUT /api/v2/issues/{key}/steps/{id}/commit-set",
-	"PUT /api/v2/issues/{key}/steps/{id}/experiment",
-	"PUT /api/v2/issues/{key}/steps/{id}/rating",
 	"PUT /api/v2/projects/{key}/legion/daemon",
 	"PUT /api/v2/settings/delivery",
 }
