@@ -86,12 +86,13 @@ type relayLiveRig struct {
 	binary   string
 	unsigned *http.Client
 	// broker is the real broker, nil on a rig whose replicas ask stub. access is its project
-	// check's Dispatch stand-in, and proxy the address the replicas call the broker at, which a
-	// row closes to stop the broker for them.
-	broker *ciphertest.Rig
-	access *projectaccesstest.Server
-	proxy  *httptest.Server
-	stub   *ciphertokentest.StubBroker
+	// check's Dispatch stand-in, projects the broker's own client of it, and proxy the address the
+	// replicas call the broker at, which a row closes to stop the broker for them.
+	broker   *ciphertest.Rig
+	access   *projectaccesstest.Server
+	projects *projectaccess.Client
+	proxy    *httptest.Server
+	stub     *ciphertokentest.StubBroker
 	// a and b are the two replicas: a holds the sessions' registrations, b serves their sockets.
 	a, b *listenerProcess
 }
@@ -135,12 +136,12 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		rig.access = projectaccesstest.NewServer(t,
 			map[string]projectaccesstest.Row{relayLiveProject: {Visibility: "private", Owner: "owner@example.com", Listed: []string{relayLivePerson, relayLiveOtherPerson}}},
 			map[string]string{relayLivePerson: "restricted", relayLiveOtherPerson: "restricted"})
-		access := projectaccess.New(rig.access.URL, rig.access.Account, nil)
+		rig.projects = projectaccess.New(rig.access.URL, rig.access.Account, nil)
 		if options.accessClock != nil {
-			access.UseClock(options.accessClock)
+			rig.projects.UseClock(options.accessClock)
 		}
 		rig.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(relayLiveTokenLife),
-			ciphertest.WithProjectAccess(access))
+			ciphertest.WithProjectAccess(rig.projects))
 		transport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
 		t.Cleanup(transport.CloseIdleConnections)
 		rig.unsigned = &http.Client{Transport: transport}
@@ -334,6 +335,15 @@ func (r *relayLiveRig) mustTradeInWait(t *testing.T, s *relayLiveSession) (trade
 		t.Fatalf("the trade of %s was answered %d %q", s.id, answer.status, answer.description)
 	}
 	return answer, nil
+}
+
+// askPersonNow reads person on Dispatch's person route through the broker's own client, past a
+// failure that client keeps and any call it has in flight (projectaccess.AskedNow), so the
+// broker's next reads of the person take this answer. No project answer is read. A failure is not
+// the row's verdict: it leaves the next trade's 503, which the row asks through to its give-up.
+func (r *relayLiveRig) askPersonNow(t *testing.T, person string) {
+	t.Helper()
+	_, _ = r.projects.MemberKind(projectaccess.AskedNow(testwait.Context(t)), person)
 }
 
 // revoke ends token at the broker, as Dispatch relays a person's revoke.
@@ -825,9 +835,8 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 // trade is refused naming the project once the broker's answer about the person ages out
 // (projectaccess.CacheTTL from the removal, the bound the broker gives a removal). The broker ages
 // its answers on a clock the row holds, not on a loaded machine's wall clock: it stands from the
-// rig's start, so every answer the setup fetched was asked at the removal by it, and the row moves
-// it to the removal plus CacheTTL before the reopen's trade. Control, in the same row: the other
-// person, kept on the list, is traded a fresh token and opens the socket again.
+// rig's start, so every answer the setup fetched was asked at the removal by it. Control, in the
+// same row: the other person, kept on the list, is traded a fresh token and opens the socket again.
 func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	t.Parallel()
 	answers := clocktest.New(time.Now())
@@ -848,10 +857,16 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	}
 	requireClosed(t, keptClient, testwait.UntilGiveUp(t), relaySocketCloseExpired, relaySocketReasonExpired, relayLiveOtherPerson+"'s token")
 
+	// Every try of the reopen's trade meets the broker's project answer exactly CacheTTL old: the
+	// clock stays there, so a broker that keeps that answer any longer mints the token at whichever
+	// try first reaches the project check, however many 503s came before it.
 	answers.Set(removedAt.Add(projectaccess.CacheTTL))
 	var reopened tradeAnswer
 	for {
 		answer, gaveUp := rig.tradeInWait(t, removed)
+		if gaveUp != nil && reopened.status == 0 {
+			t.Fatalf("gave up waiting for the broker's decision on the reopen's trade for %s: no trade had an answer by the give-up: %v", relayLivePerson, gaveUp)
+		}
 		if gaveUp != nil {
 			t.Fatalf("gave up waiting for the broker's decision on the reopen's trade for %s: its last answer was %d %q, and the next trade had no answer by the give-up: %v", relayLivePerson, reopened.status, reopened.description, gaveUp)
 		}
@@ -860,9 +875,10 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 		}
 		// 503 is the broker's answer while it cannot ask Dispatch, which asks to be tried again. The
 		// token route refills its bucket every 500 ms (api.DefaultTokenLimit), so it is asked once a
-		// second, and the clock moves a second with it, so the failure the broker keeps ages out.
+		// second. The broker keeps a failed read of the person route for a span of the held clock,
+		// which never passes, so the row asks that route itself before the next try.
 		time.Sleep(time.Second)
-		answers.Advance(time.Second)
+		rig.askPersonNow(t, relayLivePerson)
 	}
 	if reopened.status != http.StatusBadRequest || !strings.Contains(reopened.description, relayLiveProject) {
 		t.Fatalf("the reopen's trade for %s was answered %d %q with the broker's clock %s after the removal, want 400 naming %s once %s has passed",
