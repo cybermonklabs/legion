@@ -165,6 +165,7 @@ go_test(
         "ci_event_intake_watch_test.go",
         "ci_event_intake_window_test.go",
         "ci_event_replay_owed_test.go",
+        "ci_merged_heads_test.go",
         "ci_prefix_recovery_test.go",
         "ci_record_marks_test.go",
         "ci_repair_rig_test.go",

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os/exec"
@@ -12,10 +13,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -186,4 +192,121 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	waitPass(before)
 	wantVerify(true)
 	wantWindow(true)
+}
+
+func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
+	s := newBootReadsServer(t, nil)
+	delete(s.env, "DISPATCH_APP_PEM_B64")
+	delete(s.env, "DISPATCH_CANCEL_APP_PEM_B64")
+	s.env["DISPATCH_APP_CLIENT_ID"] = "Iv1.keyless-login"
+	s.env["DISPATCH_APP_ID"] = "123"
+	s.env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
+	s.env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "2s"
+
+	conn := testnats.Connect(t, s.natsURL)
+	t.Cleanup(conn.Close)
+	const ttl = 8 * time.Second
+	// The boot fixture provisions the bucket before the listener opens it.
+	info, err := s.lane.js.StreamInfo("KV_" + bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("read the legacy CI bucket's stream: %v", err)
+	}
+	config := info.Config
+	config.MaxAge = ttl
+	config.Duplicates = min(config.Duplicates, ttl)
+	if _, err := s.lane.js.UpdateStream(&config); err != nil {
+		t.Fatalf("shorten the legacy CI bucket's MaxAge: %v", err)
+	}
+	legacy := listenertest.OpenCIStore(t, conn, cistore.WithTTL(ttl))
+	bucket := ciStateBucket(t, s.natsURL)
+	process := s.start("keyless login")
+	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
+	pull := bootReadsPulls[0]
+	number := strconv.Itoa(pull.number)
+	key := cistore.Key(bootReadsOwner, bootReadsName, number, pull.head)
+
+	ctx := t.Context()
+	record := func(t *testing.T) {
+		t.Helper()
+		if err := legacy.Record(ctx, contracts.CIObservation{
+			Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: pull.head,
+			CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), Status: "completed", Conclusion: "success",
+			ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		}); err != nil {
+			t.Fatalf("write the sole legacy CI record: %v", err)
+		}
+	}
+	readState := func(t *testing.T) string {
+		t.Helper()
+		var state string
+		if err := s.database.Pool.QueryRow(ctx, `select coalesce((
+			select state from check_states where issue_key = $1 and repo = $2 and head_sha = $3
+			and check_block_id = 'k1' and event_seq > 0), '')`, pull.issue, bootReadsRepo, pull.head).Scan(&state); err != nil {
+			t.Fatalf("read the published check state: %v", err)
+		}
+		return state
+	}
+	awaitState := func(t *testing.T, want string) {
+		t.Helper()
+		if !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return readState(t) == want }) {
+			t.Fatalf("published check state = %q, want %q", readState(t), want)
+		}
+	}
+	awaitExpiry := func(t *testing.T) {
+		t.Helper()
+		if _, err := bucket.Get(key); err != nil {
+			t.Fatalf("the sole legacy record was not readable before expiry: %v", err)
+		}
+		if !testwait.Holds(ttl+5*time.Second, testwait.Poll, func() bool {
+			_, err := bucket.Get(key)
+			return errors.Is(err, nats.ErrKeyNotFound)
+		}) {
+			t.Fatal("JetStream did not expire the sole legacy CI record")
+		}
+	}
+
+	t.Run("before serve", func(t *testing.T) {
+		record(t)
+		process.call(t, http.MethodPost, "/api/v1/issues/"+pull.issue+"/artifacts",
+			encodedBody(t, map[string]string{"name": "verification.md", "content": bootReadsVerification}), http.StatusCreated)
+		awaitState(t, "yes")
+		awaitExpiry(t)
+		awaitState(t, "unknown")
+	})
+
+	bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "keyless-expiry")
+	l := s.lane
+	l.awaitApplied(l.publishWhole([]map[string]any{bootReadsRunObject(pull.head, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU,
+		bootReadsNameR2, s.base, s.base.Add(time.Minute), "failure")},
+		bootReadsSuiteObject(pull.head, pull.number, bootReadsSuiteU, 1, "failure", s.base, s.base.Add(time.Minute)),
+		bootReadsWorkflowRunObject(pull.head, bootReadsWorkflowU, bootReadsSuiteU, 1, "failure", s.base, s.base.Add(time.Minute))))
+	if _, err := s.database.Pool.Exec(ctx, `update ci_lane_controls set backfill_completed_at = clock_timestamp() where generation = 1`); err != nil {
+		t.Fatalf("record the completed full backfill fixture: %v", err)
+	}
+	record(t)
+	if err := cievents.SetServing(ctx, s.database.Pool, 1, true); err != nil {
+		t.Fatalf("enable event serving: %v", err)
+	}
+	t.Run("event serving", func(t *testing.T) {
+		awaitState(t, "no")
+		awaitExpiry(t)
+		if got := readState(t); got != "no" {
+			t.Fatalf("published check state after the legacy record expired = %q, want the event-derived failure", got)
+		}
+	})
+
+	record(t)
+	if err := cievents.SetServing(ctx, s.database.Pool, 0, false); err != nil {
+		t.Fatalf("roll back to legacy serving: %v", err)
+	}
+	t.Run("after rollback", func(t *testing.T) {
+		awaitState(t, "yes")
+		awaitExpiry(t)
+		awaitState(t, "unknown")
+	})
+
+	var reconciled int
+	if err := s.database.Pool.QueryRow(ctx, `select count(*) from ci_reconcile_passes`).Scan(&reconciled); err != nil || reconciled != 0 {
+		t.Fatalf("CI reconcile on keyless login: %d passes, %v; want no passes", reconciled, err)
+	}
 }
