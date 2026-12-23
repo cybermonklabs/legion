@@ -12,14 +12,16 @@ import (
 
 // A daemon upgraded over a record whose answered ancestry read holds its digest alone, as a release
 // before the compared inputs were stored beside the digest wrote it, judges that read through its
-// loader. The plan: a implements; b implements and needs a; c tests b. The walk waits until b's read
+// loader. The plan: a implements, and its own tester attests it, since Legion refuses a task no step
+// attests; b implements and needs a; c tests b. So b's read finds a at its head and a's attestation
+// by its tester, at step 2, at that head. The walk waits until b's read
 // is answered and no read of b is queued, so no row of the old read can run after the boot and write
 // the answer again; stops the daemon; rewrites b's stored read of the plan generation it reads, as
 // such a release wrote it, its compared inputs removed; reads that row back while the daemon is
 // stopped; and boots the daemon and walks to the end.
-//   - The digest of the inputs the read found (a at its head): the loader takes the read as known
-//     for those inputs, which are the inputs b needs, so b finishes with no fresh read; its stored
-//     read is left as the earlier release wrote it.
+//   - The digest of the inputs the read found (a and its attestation at a's head): the loader takes
+//     the read as known for those inputs, which are the inputs b needs, so b finishes with no fresh
+//     read; its stored read is left as the earlier release wrote it.
 //   - The digest of other inputs (a stored digest that does not match what the read found): the
 //     loader does not take the read as known, so the daemon asks a fresh read of b's head, whose
 //     answer stores the compared inputs beside their digest, and b finishes after it.
@@ -40,7 +42,7 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 			t.Parallel()
 			r := newTasksRig(t, false)
 			r.giveTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"b": {"a"}, "c": {"b"}},
-				steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester"}})
+				steps: map[string]string{"a": "implementer tester", "b": "implementer", "c": "tester"}})
 			r.openGate(phase.Implementing)
 			r.walkOn(func() bool { return r.took("b", phase.Implementing) == 1 })
 			compared, digestKey := record.ReadComparedKey("b"), record.ReadInputsKey("b")
@@ -59,8 +61,9 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 					found[key] = head
 				}
 			}
-			if len(found) != 1 || found["a"] == "" || answered[digestKey] != record.ReadInputsDigest(found) {
-				t.Fatalf("b's answered read is not one of a at a head, under its digest: %v", answered)
+			attestation := "attestation:a:a:2" // a's attestation by its own tester, at step 2
+			if len(found) != 2 || found["a"] == "" || found[attestation] != found["a"] || answered[digestKey] != record.ReadInputsDigest(found) {
+				t.Fatalf("b's answered read is not one of a and its attestation at a's head, under its digest: %v", answered)
 			}
 			digest := record.ReadInputsDigest(found)
 			if c.others {

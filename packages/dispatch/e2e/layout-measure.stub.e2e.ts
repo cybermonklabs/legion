@@ -16,10 +16,10 @@ import { expect, type Page, type Route } from "@playwright/test";
 
 import { webDistOf } from "./harness-processes";
 import {
-  expectDrawnInPinnedFaces,
+  expectPinnedFaces,
   judgeReading,
-  PINNED_FACE_SHEET,
   PINNED_FAMILIES,
+  PINNED_STACK_SHEET,
   pinFontFaces,
 } from "./layout-check";
 import { type LayoutReading, measureLayout } from "./layout-measure";
@@ -568,7 +568,7 @@ test("every font stack the app sets opens with a pinned face", async ({ page }) 
       "</body></html>"
   );
   for (const sheet of sheets) await page.addStyleTag({ path: join(assets, sheet) });
-  await page.addStyleTag({ content: PINNED_FACE_SHEET });
+  await page.addStyleTag({ content: PINNED_STACK_SHEET });
   const overridden = OVERRIDDEN_STACKS.map(
     ({ selector, property }) => `${selector} { ${property}: `
   );
@@ -613,19 +613,18 @@ test("a window scrolled sideways reads as it does unscrolled", async ({ page }) 
   expect(said(await page.evaluate(measureLayout, { column: false }))).toEqual(expected);
 });
 
-// A row that measures text requires each pinned face to load (`pinFontFaces`, which it calls once,
-// before the text it measures has drawn): it passes once the faces load, and again after the next
-// load, and a face the route answers with a 404 fails it, as a sheet that never reached the page
-// would. And a page can replace its document after `page.goto` returns: the app reloads when a
-// lazy chunk fails to download, which a loaded box provokes (`net::ERR_NETWORK_CHANGED`, seen in a
-// trace of the agents row). The layout sheet reaches the new document without another call, so
-// the reading taken there is still in the pinned faces and with no transitions. A layout reading
-// requires only the faces its page draws, and loads none itself (`expectDrawnInPinnedFaces`). On
-// pages whose root is in `Inter`, as the app's is, a page of words passes it with `Inter` 400 the
-// one pinned face loaded, and still passes with the bold face answered with a 404, which fails a
-// page whose words hold bold (`Inter` 700); a 404 for the face of its words fails the page of
-// words (`Inter` 400).
-test("a pinned face that does not load fails pinFontFaces, one the page draws fails a reading, and the layout sheet reaches a document the page replaces", async ({
+// A row that measures text pins its faces before its first load (`pinFontFaces`), and holds
+// that each pinned face is in the document it reads (`expectPinnedFaces`), as a layout reading
+// does of the document current when it reads. The check passes once the faces are made, and
+// again after the next load, with no font file requested; a face missing from the document fails
+// it, as a sheet that never reached the page would, and so does a face made from bytes the
+// browser cannot read. And a page can replace its document after `page.goto` returns: the app
+// reloads when a lazy chunk fails to download, which a loaded box provokes
+// (`net::ERR_NETWORK_CHANGED`, seen in a trace of the agents row). The layout sheet and the faces
+// reach the new document without another call, so the reading taken there is still in the pinned
+// faces and with no transitions. Plant each fault after the page loads so the controls do
+// not depend on the execution order of two Playwright init scripts.
+test("a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces", async ({
   page,
 }) => {
   const origin = "http://layout-fonts.test";
@@ -635,63 +634,60 @@ test("a pinned face that does not load fails pinFontFaces, one the page draws fa
       contentType: "text/html",
     })
   );
-  await page.goto(`${origin}/`);
+  const fontRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.resourceType() === "font") fontRequests.push(request.url());
+  });
   await pinFontFaces(page);
+  await page.goto(`${origin}/`);
+  await expectPinnedFaces(page);
 
   const firstDocument = await page.evaluate(() => performance.timeOrigin);
-  await Promise.all([page.waitForEvent("load"), page.evaluate(() => window.location.reload())]);
+  await page.reload();
   expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(firstDocument);
-  const sheet = await page.evaluate(() => {
-    const style = document.getElementById("layout-pinned-sheet");
-    return {
-      fontFaces: style?.textContent?.match(/@font-face/g)?.length ?? 0,
-      noTransitions: style?.textContent?.includes("transition: none !important") ?? false,
-      transition: getComputedStyle(document.querySelector("p") as Element).transitionDuration,
-    };
+  const pinned = await page.evaluate(() => ({
+    loadedFaces: [...document.fonts].filter((face) => face.status === "loaded").length,
+    noTransitions:
+      document
+        .getElementById("layout-pinned-sheet")
+        ?.textContent?.includes("transition: none !important") ?? false,
+    transition: getComputedStyle(document.querySelector("p") as Element).transitionDuration,
+  }));
+  expect(pinned).toEqual({ loadedFaces: 10, noTransitions: true, transition: "0s" });
+  await expectPinnedFaces(page);
+  expect(fontRequests).toEqual([]);
+
+  await page.evaluate(() => {
+    for (const face of [...document.fonts]) {
+      if (face.family.replace(/"/g, "") === "Liberation Sans" && face.weight === "700") {
+        document.fonts.delete(face);
+      }
+    }
   });
-  expect(sheet).toEqual({ fontFaces: 10, noTransitions: true, transition: "0s" });
+  await expect(expectPinnedFaces(page)).rejects.toThrow("Liberation Sans 700 (no FontFace)");
 
   await page.goto(`${origin}/`);
-  await pinFontFaces(page);
-  await page.route("**/__layout-fonts/liberation/LiberationSans-Bold.ttf", (route) =>
-    route.fulfill({ body: "gone", status: 404 })
+  await page.evaluate(() => {
+    const unreadable = new FontFace("Inter", new Uint8Array([0, 1, 2, 3]), { weight: "400" });
+    unreadable.loaded.catch(() => undefined);
+    document.fonts.add(unreadable);
+  });
+  await expect(expectPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
+});
+
+// A page that loaded a document before its first pin is refused: that document drew in other
+// faces, and a width the page measured then would stay.
+test("pinFontFaces refuses a page that loaded a document before its first pin", async ({
+  page,
+}) => {
+  const origin = "http://layout-fonts.test";
+  await page.route(`${origin}/`, (route) =>
+    route.fulfill({ body: "<!doctype html><p>words</p>", contentType: "text/html" })
   );
   await page.goto(`${origin}/`);
-  await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700");
-
-  for (const [path, words] of [
-    ["/words", "words"],
-    ["/bold", "words <b>bold</b>"],
-  ]) {
-    await page.route(`${origin}${path}`, (route) =>
-      route.fulfill({
-        body: `<!doctype html><html style="font-family: Inter"><p>${words}</p></html>`,
-        contentType: "text/html",
-      })
-    );
-  }
-  await page.goto(`${origin}/words`);
-  await expectDrawnInPinnedFaces(page);
-  // The check loaded no face: the one loaded is the face the words are drawn in.
-  expect(
-    await page.evaluate(() =>
-      [...document.fonts]
-        .filter((face) => face.status === "loaded")
-        .map((face) => `${face.family.replace(/^"|"$/g, "")} ${face.weight}`)
-    )
-  ).toEqual(["Inter 400"]);
-  await page.route("**/__layout-fonts/dejavu/DejaVuSans-Bold.ttf", (route) =>
-    route.fulfill({ body: "gone", status: 404 })
+  await expect(pinFontFaces(page)).rejects.toThrow(
+    "pinFontFaces comes before the page's first goto"
   );
-  await page.goto(`${origin}/bold`);
-  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 700 (error)");
-  await page.goto(`${origin}/words`);
-  await expectDrawnInPinnedFaces(page);
-  await page.route("**/__layout-fonts/dejavu/DejaVuSans.ttf", (route) =>
-    route.fulfill({ body: "gone", status: 404 })
-  );
-  await page.goto(`${origin}/words`);
-  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
 });
 
 /** The poll of the settle wait from which the settle row lets the shown document's own count

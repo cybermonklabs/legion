@@ -301,15 +301,17 @@ func StepID(issue string, generation uint64, place record.StepPlace, starts int6
 // named ("" for none) and the commit the end read: the head a review decision names, else the
 // commit the ending role's completion reported ("" for none, where endRun names the head of the
 // pull request the run names, runHead).
+// PullRequest is the recorded source of a review decision's commit, where known.
 // before is the generation of a relaunch of the run's agent on another role profile, which stops
 // the run there and opens another of the same step (splitAtProfile): the run's launches are those
 // before it (runLaunches). It is 0 for every other end.
 type StepEnd struct {
-	Result     StepResult
-	ReturnedTo *int
-	Report     string
-	before     uint64
-	Commit     string
+	Result      StepResult
+	ReturnedTo  *int
+	Report      string
+	before      uint64
+	Commit      string
+	PullRequest *record.StepPullRequest
 }
 
 // stepStopped is the end of a step that no completion and no move of the table ended: the issue
@@ -430,7 +432,8 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, run record.Run, before 
 // ending completion's commit), else the head of the pull request the run names (runHead), none
 // where it names none — and the session and the model of one read of the run's claim now, the only
 // write that names either (startStep). It also carries the role profile, set model and answers
-// of the run's own launches (writeCounts).
+// of the run's own launches (writeCounts). Only the end names the pull request: it can change
+// while the run is open, and Dispatch keeps the first value it receives.
 func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end StepEnd, identity func(ended record.Run) record.StepRecord) (bool, error) {
 	endCommit := end.Commit
 	if endCommit == "" {
@@ -445,6 +448,10 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 		return false, err
 	}
 	write := identity(ended)
+	write.StepPullRequest = end.PullRequest
+	if write.StepPullRequest == nil {
+		write.StepPullRequest = record.RunPullRequestOf(ended)
+	}
 	if !ended.StartedAt.IsZero() {
 		write.StartedAt = new(ended.StartedAt)
 	}
@@ -686,20 +693,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		return err
 	}
 	if agent == "" {
-		if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace(), 0, ""); err != nil {
-			return err
-		}
-		latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
-		if err != nil {
-			return err
-		}
-		head := headOf(pull.row)
-		if !pull.decided || pull.first {
-			if head, err = e.taskHead(ctx, tx, s.taskID); err != nil {
-				return err
-			}
-		}
-		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, head, head)
+		return e.startMadeMerge(ctx, tx, s, step, pull)
 	}
 	if step.at == phase.Accepting {
 		place := step.place.TaskPlace()
@@ -710,19 +704,36 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{}, pull)
 }
 
+func (e *Engine) startMadeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, pull taskPull) error {
+	if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace(), 0, ""); err != nil {
+		return err
+	}
+	latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
+	if err != nil {
+		return err
+	}
+	row := pull.row
+	if !pull.decided || pull.first {
+		if row, err = e.store.PullRequestRowOfTask(ctx, tx, s.taskID); err != nil {
+			return err
+		}
+	}
+	return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, headOf(row), row)
+}
+
 // recordMadeMerge writes the record of step, the merge of issue that GitHub made before any merger
 // started (startAgent's ""), whole: its start and its end at once, role merger, no agent, passed,
 // the end with the start's id and moment, as an end of a run carries them (endRun), the start at
-// startCommit and the end at endCommit, each none where "". No agent runs that merge, so the store
-// keeps no run of it (record.Store.StartRun refuses a run with no claim) and nothing ends it later;
+// startCommit and the end at the merged pull request's head, each omitted if empty. No agent runs
+// that merge, so the store keeps no run of it (record.Store.StartRun refuses a run with no claim)
+// and nothing ends it later.
 // Dispatch's record is what a person reads as the step. Its count is the one the place's next
 // start would take: one past latest, the place's latest run (record.Store.LatestRun), where ran,
-// else 1. The move into merging writes it (startNamedStep), at the head of the task's own pull
-// request, which the merge merged, at its start and its end, as a start and the end of the run it
-// opened name a merge's commits; and so does the boot for such a merge the release before left in
-// merging (recordUpgradedMerge), whose start, as each run the boot opens, names no commit.
+// else 1. The move into merging records the head of the pull request that satisfied the merge
+// as its start and end. A merge the boot recovers (recordUpgradedMerge) names no start commit.
+// Only the end names the pull request, from the same row as its commit.
 func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, latest record.Run, ran bool,
-	startCommit, endCommit string,
+	startCommit string, merged *record.PullRequest,
 ) error {
 	starts := int64(1)
 	if ran {
@@ -736,10 +747,13 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 	start.StartedAt = new(e.now().Truncate(time.Microsecond))
 	end := start
 	end.EndedAt, end.Result = new(e.now()), new(string(ResultPassed))
+	if merged != nil {
+		end.StepPullRequest = &record.StepPullRequest{Repo: merged.Repo, Number: merged.Number}
+	}
 	if startCommit != "" {
 		start.StartCommit = new(startCommit)
 	}
-	if endCommit != "" {
+	if endCommit := headOf(merged); endCommit != "" {
 		end.EndCommit = new(endCommit)
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
@@ -766,11 +780,11 @@ func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil || ran && latest.Ref.Generation() == issue.Generation {
 		return err
 	}
-	head, err := e.taskHead(ctx, tx, task)
+	row, err := e.store.PullRequestRowOfTask(ctx, tx, task)
 	if err != nil {
 		return err
 	}
-	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", head)
+	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", row)
 }
 
 // stepClaim is the claim token of role on key, in issue's project.
@@ -845,6 +859,7 @@ func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite,
 	}
 	if reviewed := reviewedCommitOf(trigger, handoff); reviewed != "" {
 		end.Commit = reviewed
+		end.PullRequest = handoff.Decision.PullRequestAt(reviewed)
 	}
 	return end
 }

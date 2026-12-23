@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -51,4 +52,14 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
     ],
+)
+
+# Job test-arm64: the control patch of issue-create-receiver.sh that mutates this package, applied
+# to a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_pod_name",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":kubernetes",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-pod-name.patch",
 )

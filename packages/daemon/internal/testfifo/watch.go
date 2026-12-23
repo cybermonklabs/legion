@@ -33,11 +33,11 @@ type Watch struct {
 
 // WatchBeside watches the fifos at paths beside the row's own wait for the code under test, once
 // start is closed (nil: at once), asking each Watch every testwait.Poll until the returned stop is
-// called. The row waits for the code's answer with testwait.Receive, which sets no span of its
-// own, and calls stop when it has the answer: stop answers the path of a fifo the code opened
-// plainly, or an error from the kernel's record, or neither. A Watch that finds a plain open has
-// been the writer that open needed, so the code under test answers, and the row's wait ends with
-// it. stop may be called more than once, and from a deferred call of a row that has failed.
+// called. The row waits for the code's answer with testwait.Receive and calls stop when it has the
+// answer: stop answers the path of a fifo the code opened plainly, or an error from the kernel's
+// record, or neither. A Watch that finds a plain open has been the writer that open needed, so the
+// code under test answers, and the row's wait ends with it. stop may be called more than once, and
+// from a deferred call of a row that has failed.
 func WatchBeside(start <-chan struct{}, paths ...string) (stop func() (string, error)) {
 	type answer struct {
 		opened string

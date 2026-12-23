@@ -164,3 +164,8 @@ reading the whole list as one identity reports a non-problem.
 by forward merge, which rewrites nothing and changes no committer, so another role's commit
 carrying you as committer is evidence a rewrite moved commits that were not yours — report it
 rather than accept it. `skills/legion-worker/SKILL.md` carries the current rule.
+
+**Superseded 2026-12-21 (INFRA-3570, cybermonklabs/legion#11698):** the adoption that Facts 2 and
+3 place at assignment is gone. A task's delivery changes no working copy, and the push step of
+`legion jj` gives each commit it sends the author of the role its `Legion-Role` trailer names
+(`cmd/legion/jj.go`). Fact 2's jj behaviour still holds.

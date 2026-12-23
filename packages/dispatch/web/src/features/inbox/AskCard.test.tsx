@@ -61,6 +61,45 @@ beforeAll(async () => {
 
 installAskCardApiMocks();
 
+test("choosing an option does not revisit another option's reference read", async () => {
+  const user = userEvent.setup();
+  const ask = answeredAsk({
+    answer: null,
+    id: "ask-pick-render",
+    options: [{ label: "Ship" }, { description: "See #rollout before choosing.", label: "Hold" }],
+    question: "Which way should we go?",
+    state: "open",
+  });
+  const mapKey = ["references", "questions", "ask", ask.id];
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  client.setQueryData(mapKey, { document: "spec-1", questions: [] });
+  const getQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue({
+    document: "spec-1",
+    questions: [],
+  });
+  const normalise = spyOn(client, "defaultQueryOptions");
+  const questions = () =>
+    normalise.mock.calls.filter(
+      ([options]) =>
+        Array.isArray(options.queryKey) && options.queryKey.join("/") === mapKey.join("/")
+    ).length;
+  const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />, client);
+  try {
+    const ship = await view.findByRole("radio", { name: "Ship" });
+    expect(questions()).toBeGreaterThan(0);
+    normalise.mockClear();
+    await user.click(ship);
+    expect(ship).toBeChecked();
+    expect(questions()).toBe(0);
+  } finally {
+    view.unmount();
+    normalise.mockRestore();
+    getQuestions.mockRestore();
+  }
+});
+
 test("the answerer can change an answer and sees both answers immediately", async () => {
   const user = userEvent.setup();
   const before = answeredAsk();

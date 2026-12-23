@@ -88,7 +88,8 @@ export function readDist(dir: string): Dist {
   for (const file of listed) {
     if (notLoaded.test(file.name)) continue;
     const path = join(file.parentPath, file.name);
-    if (!(file.isFile() || (file.isSymbolicLink() && statSync(path).isFile()))) continue;
+    // A dist a target reads from its runfiles holds a link to each file, not the file.
+    if (!file.isFile() && !(file.isSymbolicLink() && statSync(path).isFile())) continue;
     const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
     files.set(`/assets/${relative(assets, path)}`, sha256);
   }

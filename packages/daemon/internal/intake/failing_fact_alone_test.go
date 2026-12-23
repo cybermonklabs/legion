@@ -33,9 +33,9 @@ func TestAFailingGitHubFactHoldsUpNoFactStoredAfterIt(t *testing.T) {
 	spec.NakDelay, spec.NakDelayCap = time.Hour, time.Hour
 	// The failing push must come back only by its nak: a lapsed acknowledgement window is a second
 	// way a message falls due, which a loaded machine can reach inside consumerSpec's 200 ms and which
-	// would deliver the push again before the base push. So the window is what is left of the test
-	// binary's deadline, as TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour's is,
-	// and the handler limit stays the one the 200 ms window derives.
+	// would deliver the push again before the base push. So the window is testwait.Remaining, as
+	// TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour's is, and the handler
+	// limit stays the one the 200 ms window derives.
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
 	spec.AckWait = testwait.Remaining(t)
 	stop := startConsume(t, js, spec, pool, handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {

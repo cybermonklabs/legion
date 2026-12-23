@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # //packages/dispatch:e2e_multiprocess runs the two-builds rows with the pinned release's
 # dashboard as B, two concurrent one-worker dashboard shards, then the cross-process sign-in.
-# Each run starts its own stack, with PostgreSQL from PGBIN and the declared Chromium.
+# Each run starts its own stack with the declared Chromium. If the caller names neither
+# PostgreSQL provider, the target uses the declared PostgreSQL tree in PGBIN.
 #
 # The argument is the previous release directory (web/ beside COMMIT), either an absolute
 # path or its path in TEST_SRCDIR. Retention and stall files stay under TEST_TMPDIR.
@@ -27,8 +28,19 @@ esac
 [[ -d "$previous/web" && -f "$previous/COMMIT" ]] ||
   { echo "e2e/multiprocess-run.sh: $previous holds no web/ beside a COMMIT, so it is no build of build-dispatch-build.sh" >&2; exit 2; }
 : "${TEST_TMPDIR:?e2e/multiprocess-run.sh keeps its retention pair and stall directory under TEST_TMPDIR, which Bazel sets}"
-: "${PGBIN:?e2e/multiprocess-run.sh starts each stack from the PostgreSQL tree PGBIN names, which the postgresql_server tool sets}"
-export DISPATCH_E2E_PG_BIN=$PGBIN
+if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
+  if [[ -z "${PGBIN:-}" ]]; then
+    echo "e2e/multiprocess-run.sh: set DISPATCH_E2E_PG_IMAGE or DISPATCH_E2E_PG_BIN, or run with the Bazel tool (PGBIN)" >&2
+    exit 2
+  fi
+  for program in initdb pg_ctl psql pg_dump pg_restore; do
+    if [[ ! -f "$PGBIN/$program" || ! -x "$PGBIN/$program" ]]; then
+      echo "e2e/multiprocess-run.sh: declared PostgreSQL executable is missing or not executable: $PGBIN/$program" >&2
+      exit 2
+    fi
+  done
+  export DISPATCH_E2E_PG_BIN=$PGBIN
+fi
 output=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/test-results}
 output=${output:-e2e/test-results/e2e_multiprocess}
 
@@ -69,6 +81,8 @@ cleanup_dashboard() {
   if [[ -n "$stall_root" ]]; then rm -rf -- "$stall_root"; fi
 }
 trap cleanup_dashboard EXIT
+cancelled=0
+trap 'exit 143' TERM
 for shard in 1 2; do
   shard_env=()
   if [[ -n "$stall_root" ]]; then
@@ -79,17 +93,24 @@ for shard in 1 2; do
     mkdir -p "$report_dir"
     shard_env+=("TEST_UNDECLARED_OUTPUTS_DIR=$report_dir")
   fi
+  # Do not run EXIT cleanup between starting a shard and saving its PID.
+  trap 'cancelled=1' TERM
   env "${shard_env[@]}" \
     bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &
   pids+=("$!")
+  trap 'exit 143' TERM
+  if ((cancelled)); then exit 143; fi
 done
 dashboard_status=0
-for pid in "${pids[@]}"; do
-  wait "$pid" || dashboard_status=1
+for i in "${!pids[@]}"; do
+  wait "${pids[i]}" || {
+    printf 'dashboard shard %s/2 failed (status %s)\n' "$((i + 1))" "$?" >&2
+    dashboard_status=1
+  }
 done
 pids=()
 cleanup_dashboard
-trap - EXIT
+trap - EXIT TERM
 if ((dashboard_status != 0)); then exit "$dashboard_status"; fi
 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc \
   NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \

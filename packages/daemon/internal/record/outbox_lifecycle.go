@@ -244,6 +244,9 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // pod with no live claim, which marks no release and stops no role: its clean read queues the
 // Sandbox suspension alone, fenced on TurnStart. Such a row names no Role, since no role's shim
 // reads it; a decline it records tells the issue's architect (workspace-kept, WorkspaceKeptNotice).
+// With AllHeads it is also the check of the idle release of a pod a stop of a project's pause
+// covers (internal/daemon's idleReleaseRows), since no role's shim
+// makes that read: the release's mark names the role it tells, and the row names none.
 // A release before these two fields refuses a row that carries either (DisallowUnknownFields), so
 // a rollback waits for such rows to run (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps
 // no saved workspace").
@@ -271,8 +274,9 @@ type IssueWorkspaceCheck struct {
 	Launcher   bool         `json:"launcher,omitempty"`
 	Close      bool         `json:"close,omitempty"`
 	PodUID     string       `json:"podUid,omitempty"`
-	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld,
-	// internal/daemon's unownedReleaseRows), asks the launcher for its all-heads read
+	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld)
+	// or one a stop of a project's pause covers (pods.IdleView.PauseStopCovers; internal/daemon's
+	// unownedReleaseRows and idleReleaseRows), asks the launcher for its all-heads read
 	// (workspace.ReadAllWork) rather than the ordinary one, and takes the read as made only where
 	// the launcher's reply affirms that scope (shimwire.WorkspaceWorkResult.AllHeads): a launcher
 	// that cannot make it keeps the pod and its hold. A release before this field refuses a row
@@ -311,11 +315,32 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // this field refuses a row that carries it (DisallowUnknownFields), so a rollback waits for such
 // rows to run, an issue_release row behind its check among them (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back
 // the release that keeps no saved workspace").
+//
+// ReadScope is the scope of the read the release's workspace check made before the teardown, in
+// the words the daemon's lines name a read's scope by (shimwire.ReadScope):
+// shimwire.ReadScopeAllHeads for the pod's launcher's read of every head of the disk, which a
+// release of a pod a project's pause holds or one of its stops covers makes
+// (IssueWorkspaceCheck.AllHeads), and shimwire.ReadScopeOrdinary for the read of the work under
+// working copies and bookmarks. The teardown names it in its line, with the pod and what the read
+// found. "" is a release whose check read no disk (the release of a pod no claim owns whose Sandbox
+// keeps the volume), and on an idle release's row one the release before wrote, whose check made
+// the ordinary read. No row carries "unrecorded", which is only a word of the teardown's line
+// (internal/daemon's teardownScope). A release before this field refuses a row that carries it
+// (DisallowUnknownFields), so the way back of 20261222022812_pause_stop_pod takes the key off each
+// queued issue_release row; the release before then names no scope.
+//
+// ReadConfirmed is true when explicit no-reader confirmation let the workspace check proceed,
+// rather than a read proving the workspace clean. ReadScope stays set for the teardown's log, but
+// a confirmed all-head check is no clean-read proof. Missing or false preserves existing clean
+// checks. A release before this field refuses a row that carries it (DisallowUnknownFields), so
+// the way back of 20261222022812_pause_stop_pod takes it off each queued issue_release row.
 type IssueRelease struct {
 	Tree           string `json:"tree"`
 	Generation     uint64 `json:"generation"`
 	TreeGeneration uint64 `json:"treeGeneration"`
 	PodUID         string `json:"podUid,omitempty"`
+	ReadScope      string `json:"readScope,omitempty"`
+	ReadConfirmed  bool   `json:"readConfirmed,omitempty"`
 }
 
 func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
@@ -420,12 +445,17 @@ type TaskBranch struct {
 	AttestationEntry    int64 `json:"attestationEntry,omitempty"`
 	// Heads is the full commit id each need's branch stood at when the row first read it, by
 	// branch, kept on the row under its lease before its first merge (store.CheckpointTaskBranch):
-	// each merge of a need sends that commit as its head. GitHub's merge API takes no idempotency
-	// key, so a retry after an answer that was lost merges what the first attempt merged, never a
-	// commit pushed to the need since. Nil until the row's first run reads them, and again once a
-	// newer row of the task is queued (supersedeTaskBranchHeads), so the row then joins the needs
-	// as they stand. A release before this field refuses a row that carries it
-	// (DisallowUnknownFields), so a rollback past this field first takes it off every row:
+	// each merge of a need sends that commit as its head. Under task attestations a need's head is
+	// the commit the plan records, kept by itself once the join branch's head is kept beside it.
+	// Under the join branch's name it holds the commit the join branch stood at once the needs were
+	// merged into it, kept before the join branch's merge into the task's branch, which sends that
+	// commit while the needs the row joins are the ones kept beside it. GitHub's merge API takes no
+	// idempotency key, so a retry after an answer that was lost merges what the first attempt
+	// merged, never a commit pushed to a need or the join branch since. Nil until the row's first
+	// run reads them, and again once a newer row of the task is queued (supersedeTaskBranchHeads),
+	// so the row then joins the needs as they stand.
+	// A release before this field refuses a row that carries it (DisallowUnknownFields), so a
+	// rollback past this field first takes it off every row:
 	// update outbox set payload = payload - 'heads' where kind = 'task_branch'.
 	Heads map[string]string `json:"heads,omitempty"`
 }
@@ -454,6 +484,9 @@ type CheckWakeDue struct {
 	OpenedAt time.Time `json:"openedAt,omitzero"`
 	WakeAt   time.Time `json:"wakeAt,omitzero"`
 	Reason   string    `json:"reason"`
+	// RecheckHold tests whether the role can start before opening another look. It has
+	// no WakeAt because it does not reserve a look. The rollback removes these rows.
+	RecheckHold bool `json:"recheckHold,omitempty"`
 }
 
 func (CheckWakeDue) OutboxKind() OutboxKind { return OutboxKindCheckWake }

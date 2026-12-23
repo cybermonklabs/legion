@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,9 +54,9 @@ type editedFile struct {
 // nextReleaseVariable names the directory of this tree's next releases that a Bazel target holds
 // (dispatch_next_release_build, packages/envoy/scripts/defs.bzl): for each set of migrations a row
 // edits, a directory named by their file names joined with commas, which holds release N+1's
-// envoy-dispatch, built from this tree with each of them edited, and each edited file. The
-// target's runner (packages/envoy/scripts/dispatch-build-test.sh --declare) names it by its
-// absolute path.
+// envoy-dispatch, built from this tree with each of them edited, and each edited file, and beside
+// it <set>.left-out, the names of the baselines that build left out. The target's runner
+// (packages/envoy/scripts/dispatch-build-test.sh --declare) names it by its absolute path.
 const nextReleaseVariable = "DISPATCH_NEXT_RELEASE_BUILDS"
 
 // nextRelease is release N+1: this tree, N, with each of names edited in place as a pull request
@@ -63,7 +64,11 @@ const nextReleaseVariable = "DISPATCH_NEXT_RELEASE_BUILDS"
 // check requires (pgmigrate.CheckEdits). It answers the binary and, in the order of names, each
 // file as N loads it with N+1's text of it. The binary is the one the target declares
 // (nextReleaseVariable), whose edited files must be the texts this row edits them to; with none
-// declared, it is built here with go build -overlay, so the checkout is not changed.
+// declared, it is built here with go build -overlay, so the checkout is not changed. Either build
+// leaves out each baseline that covers an edited file (an overlay's Replace entry of "" deletes a
+// file, go help buildflag): a database N+1 migrates from empty then applies each edited file and
+// records N+1's runner's rows of them, which are what a test reads, where it would otherwise take
+// the baseline's pinned rows and apply none of them.
 func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFile) {
 	t.Helper()
 	set, err := pgmigrate.Load(os.DirFS(filepath.Join("..", "..", "internal", "dispatch", "store")), "migrations")
@@ -71,6 +76,7 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 		t.Fatalf("load this tree's migrations: %v", err)
 	}
 	var files []editedFile
+	editedVersions := map[int]bool{}
 	for _, name := range names {
 		index := slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return m.Name == name })
 		if index < 0 {
@@ -79,6 +85,13 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 		release := set[index]
 		edited := []byte(release.SQL + "\n-- an edit of release N+1\n-- replaces: " + release.Identity().String() + "\n")
 		files = append(files, editedFile{release: release, edited: edited})
+		editedVersions[release.Version] = true
+	}
+	var leftOut []string
+	for _, migration := range set {
+		if migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool { return editedVersions[covered.Version] }) {
+			leftOut = append(leftOut, migration.Name)
+		}
 	}
 	current := currentTwoBuildExecutable(t)
 	current.input.Control = "migration-overlay"
@@ -92,6 +105,13 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 			if string(got) != string(file.edited) {
 				t.Fatalf("the declared next release's %s is not the text this row edits it to:\n%s\nwant:\n%s", file.release.Name, got, file.edited)
 			}
+		}
+		got, err := os.ReadFile(variant + ".left-out")
+		if err != nil {
+			t.Fatalf("%s holds no list of the baselines the next release editing %s left out: %v", nextReleaseVariable, strings.Join(names, ", "), err)
+		}
+		if gotLeftOut := strings.Fields(string(got)); !slices.Equal(gotLeftOut, leftOut) {
+			t.Fatalf("the declared next release left out the baselines %v; this row leaves out %v", gotLeftOut, leftOut)
 		}
 		current.path = filepath.Join(variant, "envoy-dispatch")
 		return current, files
@@ -108,6 +128,9 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 		}
 		replace[source] = replacement
 	}
+	for _, name := range leftOut {
+		replace[testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", name))] = ""
+	}
 	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +139,7 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp)
+	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp, serverTag)
 	command.Flags = append(command.Flags, "-overlay", overlayFile)
 	current.path = cmdtest.BuildCommand(t, command)
 	return current, files
@@ -161,8 +184,8 @@ func refusedBoot(t *testing.T, b *twoBuilds, url, binary, which, want string) {
 	}
 }
 
-// Release N is this tree, and N+1 the next release (nextRelease). The row's database is the lane's
-// (laneDatabase): the previous build migrated it from empty and this tree migrated it forward.
+// Release N is this tree, and N+1 the next release (nextRelease). The previous build migrated
+// the lane's starting database from empty, and this tree migrated it forward.
 // N+1 boots over it and accepts the row of the edited version as it is, so N, and the release
 // before this change, boot over it again. The control writes the row N+1's runner would have
 // written had it moved the row to the file's own identity, the earlier design: N then refuses the
@@ -225,26 +248,64 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 // build, since its runner judges the applied text, and N+1 (nextRelease) for the pull request's
 // tree, which edits 0001_init, #4466's migration and the three migrations whose statements an edit
 // before the statement rule changed, each of which records a later text of its chain than its first
-// (store's earlierTexts). The row's database comes from laneDatabase, where every row's database
-// comes from, given N as the earlier build and N+1 as the later: N migrates it from empty and N+1
-// migrates it forward, so it records N's text of each edited version as applied, and N boots over
-// it. A database N+1 migrated from empty records, of each edited version, the earlier text N
-// records (pgmigrate.Migration.AppliedChecksum), since N+1's edit changed comments alone, and N
-// boots over it too, as a rolling update and a rollback of a database the later release created
+// (store's earlierTexts). N migrates the starting schema from empty and seeds through its API.
+// N+1 migrates it forward, so the database records N's text of each edited version as applied,
+// and N boots over it. A database N+1 migrated from empty records the earlier text N records
+// (pgmigrate.Migration.AppliedChecksum), since N+1's edit changed comments alone. N boots over
+// it too, as a rolling update and a rollback of a database the later release created
 // need. The control writes, in each edited version's row, the edit's own text, as a runner before
 // pgmigrate.EarlierTexts recorded it: N refuses that database and exits 1, naming each.
 func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration(t *testing.T) {
 	t.Parallel()
-	b := newTwoBuilds(t)
+	previous := openPreviousBuild(t)
+	_, commit := twoBuildCurrentSource(t)
+	var current twoBuildExecutable
+	var pair *twoBuilds
+	if previous.commit == commit {
+		current = twoBuildCurrentBeside(t, previous)
+	} else {
+		// Let the ordinary lane finish before starting N's boot and N+1's migrate step on the
+		// edited database, so they do not contend with both reference cold starts. The pair also
+		// checks its own lane's order, the previous build's step first and this tree's migrate
+		// step second (requireEarlierBuildFirst), and provides the NATS connection and boot
+		// options.
+		pair = newTwoBuildsOf(t, previous)
+		current = pair.executable
+	}
 	ctx := context.Background()
-	next, files := nextRelease(t, append([]string{editedMigration, attributionRule}, laterTextMigrations...)...)
+	names := append([]string{editedMigration, attributionRule}, laterTextMigrations...)
+	next, files := nextRelease(t, names...)
 
-	lane := laneDatabase(t, "release N, then N+1 editing "+strings.Join(append([]string{editedMigration, attributionRule}, laterTextMigrations...), ", "), b.executable, next)
-	options := b.options(nil)
-	release := b.executable.start(t, databaseURLOf(t, lane), options)
+	var lane string
+	if pair == nil {
+		// The unstamped same-source control has no matching solo template.
+		lane = storetest.Empty(t)
+	} else {
+		database := storetest.OpenBuilt(t, soloMigrationTemplate(t, current))
+		lane = databaseURLOf(t, database)
+		database.Pool.Close()
+		if err := clearCopiedLaneSteps(ctx, lane, current.stamp); err != nil {
+			t.Fatalf("prepare the copied database for the edited rollout: %v", err)
+		}
+	}
+	migrateLaneDatabase(t, lane, current, next)
+	// N's boot and N+1's migrate step have exited, and the fixture closes its own connections,
+	// before this check. The grace preserves the clone's check for a future client that stays
+	// connected.
+	if err := storetest.WaitForNoClientSessions(t, lane); err != nil {
+		t.Fatalf("check for client sessions on the edited rollout database: %v", err)
+	}
+	var options dispatchOptions
+	if pair != nil {
+		options = pair.options(nil)
+	} else {
+		_, nats := multiprocessNATS(t)
+		options = dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey}
+	}
+	release := current.start(t, lane, options)
 	waitTwoBuildHealthy(t, release)
 	stop(t, release)
-	t.Logf("release N booted over the lane's database (laneDatabase), which N migrated from empty and N+1 migrated forward")
+	t.Log("release N booted over the seeded database: N migrated its starting schema from empty and N+1 migrated it forward")
 
 	embedded, err := store.EmbeddedMigrations()
 	if err != nil {
@@ -255,7 +316,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 		recordsOf[m.Name] = m.AppliedChecksum()
 	}
 	fresh := storetest.Empty(t)
-	migrateInOrder(t, fresh, next)
+	migrateInOrder(t, fresh, laneStep{next, "migrate"})
 	conn, err := pgx.Connect(ctx, fresh)
 	if err != nil {
 		t.Fatalf("connect to the database N+1 migrated from empty: %v", err)
@@ -270,7 +331,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 			t.Errorf("N+1 recorded %s as applied for %s; want %s, the text N records, not the edit's own %s", applied, file.release.Name, want, pgmigrate.Checksum(file.edited))
 		}
 	}
-	release = b.executable.start(t, fresh, b.options(nil))
+	release = current.start(t, fresh, options)
 	waitTwoBuildHealthy(t, release)
 	stop(t, release)
 	t.Log("release N booted over a database N+1 migrated from empty")
@@ -282,8 +343,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 		}
 	}
 	// One boot: its refusal names every refused version, so each file's line is read from it.
-	options = b.options(nil)
-	options.Binary = b.executable.path
+	options.Binary = current.path
 	refused := startDispatchProcessWith(t, fresh, options)
 	refused.WaitExit(t, "control: release N over rows that record N+1's own texts")
 	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
@@ -294,5 +354,67 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 		if want := appliedTextRefusal(file.release, pgmigrate.Checksum(file.edited)); !strings.Contains(output, want) {
 			t.Errorf("control: release N's refusal does not say %q:\n%s", want, output)
 		}
+	}
+}
+
+// The seed counts display trees through their parent, not through tables retention can drop.
+// Its required tables still have to grow, regardless of what happened to the display trees.
+func TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement(t *testing.T) {
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("connect to the census fixture: %v", err)
+	}
+	defer conn.Close(context.Background())
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatalf("census fixture %q: %v", sql, err)
+		}
+	}
+	exec(`
+		create table public.text_trees (version int) partition by range (version);
+		create table public.text_trees_legacy partition of public.text_trees for values from (minvalue) to (11);
+		create table public.text_trees_v11 partition of public.text_trees for values from (11) to (12);
+		create table public.text_trees_v12 partition of public.text_trees for values from (12) to (13);
+		create table public.text_trees_v11_cache (id int);
+		insert into public.text_trees values (10), (11), (12), (12);
+		insert into public.text_trees_v11_cache values (1);
+	`)
+	checkCensus := func(wantTrees int64) {
+		t.Helper()
+		want := map[string]int64{"text_trees": wantTrees, "text_trees_v11_cache": 1}
+		if got := tableRowCounts(t, conn); !maps.Equal(got, want) {
+			t.Fatalf("census = %v, want %v", got, want)
+		}
+	}
+	checkCensus(4)
+	exec(`alter table public.text_trees detach partition public.text_trees_legacy concurrently`)
+	exec(`alter table public.text_trees detach partition public.text_trees_v11 concurrently`)
+	checkCensus(2) // The retired tables still exist but are no longer part of the parent.
+	exec(`drop table public.text_trees_legacy, public.text_trees_v11`)
+	checkCensus(2)
+
+	for _, seeded := range seededTables {
+		exec("create table " + pgx.Identifier{"public", seeded.table}.Sanitize() + " (id int)")
+	}
+	exec(`insert into public.people values (1)`)
+	before := tableRowCounts(t, conn)
+	for _, seeded := range seededTables {
+		if seeded.table != "people" && seeded.table != "events" {
+			exec("insert into " + pgx.Identifier{"public", seeded.table}.Sanitize() + " values (1)")
+		}
+	}
+	exec(`drop table public.events`)
+	want := []string{
+		"people (the test's person, whom the earlier build records at its first request (header identity))",
+		"events (every write, the change of an issue's status (PATCH /api/v1/issues/{key}) among them)",
+	}
+	if got := seededTablesWithoutGrowth(before, tableRowCounts(t, conn)); !slices.Equal(got, want) {
+		t.Fatalf("missing or unchanged required tables = %q, want %q", got, want)
+	}
+	exec(`insert into public.people values (2); create table public.events (id int); insert into public.events values (1)`)
+	if got := seededTablesWithoutGrowth(before, tableRowCounts(t, conn)); len(got) > 0 {
+		t.Fatalf("all required tables grew, but the seed would refuse %q", got)
 	}
 }

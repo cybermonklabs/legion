@@ -54,7 +54,7 @@ func (b previousBuild) executable() twoBuildExecutable {
 func currentTwoBuildExecutable(t *testing.T) twoBuildExecutable {
 	t.Helper()
 	dir, commit := twoBuildCurrentSource(t)
-	path := cmdtest.BuildStamped(t, "envoy-dispatch", commit)
+	path := cmdtest.BuildStamped(t, "envoy-dispatch", commit, serverTag)
 	keepTwoBuildCurrentBuild(t, "envoy-dispatch", path, twoBuildServerBuilder("cmdtest.BuildStamped"), dir, commit)
 	return twoBuildExecutable{path: path, stamp: commit,
 		input: twoBuildInput{Directory: dir, CheckoutCommit: commit}}
@@ -63,7 +63,7 @@ func currentTwoBuildExecutable(t *testing.T) twoBuildExecutable {
 func unstampedTwoBuildExecutable(t *testing.T, control string) twoBuildExecutable {
 	t.Helper()
 	dir, commit := twoBuildCurrentSource(t)
-	return twoBuildExecutable{path: cmdtest.Build(t, "envoy-dispatch"), input: twoBuildInput{
+	return twoBuildExecutable{path: cmdtest.Build(t, "envoy-dispatch", serverTag), input: twoBuildInput{
 		Directory: dir, CheckoutCommit: commit, Control: control,
 	}}
 }
@@ -311,24 +311,40 @@ func recordTwoBuildServer(t *testing.T, process *dispatchProcess) {
 // Subcommands consume the same native binary but make no healthy-server identity claim.
 func runTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) ([]byte, error) {
 	t.Helper()
+	file := openTwoBuildCommand(t, binary, command)
+	output, runErr := command.CombinedOutput()
+	recordTwoBuildCommand(t, binary, file, command)
+	return output, runErr
+}
+
+// openTwoBuildCommand measures command's executable at its path before it runs. A command that
+// runs asynchronously, such as a lane's migrate step, keeps the file for recordTwoBuildCommand.
+func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) *twoBuildFile { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+	t.Helper()
 	file, err := twoBuildDigests.open(binary.path)
 	if err != nil {
 		t.Fatalf("measure command executable: %v", err)
 	}
 	file.requirePath(t, command.Path)
-	output, runErr := command.CombinedOutput()
+	return file
+}
+
+// recordTwoBuildCommand checks, once command has ended, that its executable kept its identity at
+// its path, and records the run with its exit code when it started.
+func recordTwoBuildCommand(t *testing.T, binary twoBuildExecutable, file *twoBuildFile, command *exec.Cmd) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+	t.Helper()
 	file.requirePath(t, command.Path)
-	if command.ProcessState != nil {
-		code := command.ProcessState.ExitCode()
-		path, err := filepath.Abs(command.Path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		keepTwoBuildConsumption(t, twoBuildConsumption{Kind: "command", Input: binary.input,
-			Component: "envoy-dispatch", Path: path, SHA256: file.sha256, Measurement: "pre-post-path-identity",
-			PID: command.Process.Pid, ExitCode: &code})
+	if command.ProcessState == nil {
+		return
 	}
-	return output, runErr
+	code := command.ProcessState.ExitCode()
+	path, err := filepath.Abs(command.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepTwoBuildConsumption(t, twoBuildConsumption{Kind: "command", Input: binary.input,
+		Component: "envoy-dispatch", Path: path, SHA256: file.sha256, Measurement: "pre-post-path-identity",
+		PID: command.Process.Pid, ExitCode: &code})
 }
 
 // The Bazel output is mandatory when its variable is set. Native local runs follow the existing
