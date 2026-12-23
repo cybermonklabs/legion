@@ -14,3 +14,5 @@ use (
 // websocket carries the same line, for a build with no workspace.
 // The hold ends when a ygo fork release fixes that handshake; then remove it here and in each go.mod.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+replace github.com/reearth/ygo => ./third_party/ygo-onedecode
