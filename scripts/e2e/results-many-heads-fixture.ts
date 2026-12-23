@@ -786,9 +786,10 @@ const sizedPageBytes: readonly number[] = (() => {
  *  cybermonklabs/legion (pull request 10593) at 250 commits a page. */
 const secondPageOneBytes = 1_055_087;
 
-/** The commits of the pull request the 9q cell announces: maxHistoryCommits (delivery), the most a
- *  history read reads, 40 compare pages at comparePageCommits. */
-const widthCommits = 10_000;
+/** The commits of the pull request the 9q cell announces: the most a history read reads whole, one
+ *  under GitHub's cap of 10,000 on a comparison's total, at which delivery refuses the history as
+ *  cut (githubCommitCap), 40 compare pages at comparePageCommits. */
+const widthCommits = 9_999;
 
 /** The bytes of each shared open pull request's body. Page 1 of a commit-pulls answer that names
  *  29 of them beside the merged pull request, at GitHub's 30 a page, comes to about 1.4 MB, past
@@ -919,7 +920,7 @@ export function historyPullOf(pulls: readonly HistoryPull[], name: HistoryPullNa
  *    #12003's newest trailers held_newest and its oldest y3; #12004's oldest alone trailers y4;
  *    #12005's newest alone trailers x5; #12007 is #12003's case for y7, with a compare page 1
  *    over 1 MiB and 300 files. Each issue passes at its pull request's head.
- *  - #12010, open, and #12110, closed, answer a compare total past the 10,000 commits Dispatch
+ *  - #12010, open, and #12110, closed, answer a compare total past the 9,999 commits Dispatch
  *    reads; #12108, closed, answers a total one short of its count. y10 passes at #12010's head
  *    and at its own open pull request's; w8 and w10 pass at their closed pull request's head and
  *    at their own open one's.
@@ -1052,7 +1053,7 @@ export function historyCaseOf(keys: HistoryKeys): HistoryCase {
       head_ref: "work/change-12020",
       history: {},
       messages: plain(widthCommits),
-      title: "A change of 10,000 commits' history",
+      title: "A change of 9,999 commits' history",
     }),
     {
       ...cut("closed_a8", 12108, "never", keys.w8, keys.held_newest, { total_commits: 299 }),

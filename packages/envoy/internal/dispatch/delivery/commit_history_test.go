@@ -473,6 +473,88 @@ func TestAPullRequestThatNamesNoCountGivesNoCount(t *testing.T) {
 	}
 }
 
+// TestAHistoryAtGitHubsCountCapIsNeverWhole: GitHub's counts of a history stop at 10,000. For a
+// branch 10,844 commits ahead of its base it answers the pull request's count as 10,000 and its
+// comparison's total as 10,000, and the comparison lists the newest 10,000 commits. So a total of
+// 10,000 is no count of a whole history, whatever the pull request counts. The read fails as past
+// the limit (errHistoryTooLong), which GitHub's answers refuse for good (historyRefusedForGood),
+// after page 1 of the comparison alone; its error names GitHub's cap, and it answers no message.
+// An intake's head write of the branch of 10,844 commits, whose newest commit's trailer names an
+// issue, stores its row incomplete, crediting nobody, with no whole-read marker and no history
+// keys.
+func TestAHistoryAtGitHubsCountCapIsNeverWhole(t *testing.T) {
+	t.Parallel()
+	step := func(i int) string { return fmt.Sprintf("step %d", i) }
+	atCap := 10_000
+	ahead := historyOfLength(6152, 10_844, step)
+	for _, row := range []struct {
+		name    string
+		history *servedHistory
+	}{
+		{name: "a pull request that counts 10,000 of a branch 10,844 ahead",
+			history: &servedHistory{history: ahead, commits: &atCap, compared: ahead[len(ahead)-atCap:]}},
+		{name: "a comparison whose total is 10,000 beside a count of 300",
+			history: &servedHistory{history: historyOfLength(6152, 300, step), total: &atCap}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := row.history
+			h.repo, h.number, h.base = "acme/widgets", 6152, fmt.Sprintf("%040d", 0)
+			fake := newFakeGitHub(t)
+			calls := serveHistory(t, fake, h)
+			client := fake.newTestClient()
+			token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+			messages, made, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number,
+				historyOptions{head: h.headSHA(), base: h.base})
+			if messages != nil || !errors.Is(err, errHistoryTooLong) || !historyRefusedForGood(err) {
+				t.Fatalf("the read answered %d messages and %v, want none and a history past the limit, refused for good", len(messages), err)
+			}
+			if !strings.Contains(err.Error(), "cap of 10000") {
+				t.Errorf("the error reads %q, want it to name GitHub's cap of 10000", err)
+			}
+			if got := [3]int32{calls.pull.Load(), calls.list.Load(), calls.compare.Load()}; got != [3]int32{1, 3, 1} || made != 5 {
+				t.Errorf("the fake served %d pull request reads, %d list pages and %d comparison pages, and the read counted %d calls; want 1, 3, 1 and 5",
+					got[0], got[1], got[2], made)
+			}
+		})
+	}
+	t.Run("an intake's head write", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		issues := seedFirstSourceIssues(t, ctx, pool)
+		const number = 6153
+		history := historyOfLength(number, 10_844, func(i int) string {
+			if i == 10_843 {
+				return "The newest step\n\nDispatch: " + issues.own
+			}
+			return step(i)
+		})
+		h := &servedHistory{repo: "acme/gadgets", number: number, base: fmt.Sprintf("%040d", 0), title: "Tidy the build", branch: "topic",
+			history: history, commits: &atCap, compared: history[len(history)-atCap:]}
+		fake := newFakeGitHub(t)
+		calls := serveHistory(t, fake, h)
+		tuning := tuningFor(t)
+		tuning.clock = fakeIntakeClock()
+		intake := newIntake(tuning, nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+		envelope := envelopePayload(t, map[string]any{"action": "opened", "repository": map[string]any{"full_name": h.repo}, "pull_request": h.pullJSON(false)})
+		if _, err := intake.handlePullRequestEnvelope(ctx, nil, envelope); err != nil {
+			t.Fatalf("handle the envelope: %v", err)
+		}
+		var complete, wholeRead, keysKept bool
+		if err := pool.QueryRow(ctx, `select attribution_complete, attribution_whole_read_at is not null, attribution_commit_keys_head is not null
+			from pull_request_heads where repo = $1 and number = $2`, h.repo, number).Scan(&complete, &wholeRead, &keysKept); err != nil {
+			t.Fatalf("read the head of #%d: %v", number, err)
+		}
+		if head := readHead(t, ctx, pool, h.repo, number); complete || wholeRead || keysKept || head.IssueKey != nil {
+			t.Fatalf("the head of #%d is complete = %t, with a whole-read marker %t and history keys %t, credited to %q; want it incomplete, crediting nobody, with neither",
+				number, complete, wholeRead, keysKept, creditedTo(head.IssueKey))
+		}
+		if got := calls.compare.Load(); got != 1 {
+			t.Errorf("the intake asked %d pages of the comparison, want page 1 alone: its total is at GitHub's cap", got)
+		}
+	})
+}
+
 // TestAnIntakeWhoseHistoryReadPassesItsDeadlineWritesTheRowIncomplete: an intake's head
 // write whose history read GitHub holds past the read's own deadline (intakeTuning.historyTimeout,
 // on the intake's clock) writes the head row anyway, within the handler's message timeout, which

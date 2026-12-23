@@ -11,7 +11,7 @@
   one read asks GitHub each dependency key once;
   every credential class a process reaches without a broker or an OIDC issuer is answered at the head as at the baseline;
   the default read and Delivery read a pull request's whole history where GitHub lists its newest 250 commits alone, inside the client's bound at a measured history latency, with the cause of each check whose answer rests on a read that did not answer (by its pass, a result, a subject of its pass or its CI) written at Info on its own request, beside a prior build that counts the cut list whole and a build before that walks the history one page at a time;
-  Delivery's intake reads a history of 10,000 commits whole inside its own 40 s deadline at that latency, two compare pages at a time, beside the build before, which asks them one at a time and leaves the row incomplete;
+  Delivery's intake reads a history of 9,999 commits whole inside its own 40 s deadline at that latency, two compare pages at a time, beside the build before, which asks them one at a time and leaves the row incomplete;
   a GitHub that never answers one route of the read, at production's timeouts, leaves the read not known with its cause inside 50 s, beside the build before, which waits out a commit's pull requests, a pull request's read, the compares and the repositories' reads past the client's bound;
   and a cold read of the large issue at production's latency, on each GitHub route `productionLatency` names and, through the delay proxy by default, on its database, ends 10 s inside the client's bound with its time, statements, GitHub calls and calls in flight recorded, beside the prior build's, which does not
 
@@ -58,7 +58,7 @@ It also proves what the head answers where GitHub fails it:
 a failed discovery of a result's pull requests leaves the check not known in the full, `--brief` and `--json` reads, while a read `--at` an open head, which the failure does not reach, answers as the baseline's does under the same fault (cell 5i); a failure the baseline already answers as not known, a failed compare or check-runs read, stays that way in `--json` (cells 5d and 5e).
 Cell 5h proves the words the head's client prints for that answer beside a released client's.
 The once-per-key gate proves that one read asks GitHub for each dependency key once, by the fake GitHub's own counts.
-The history cells (9a to 9j and 9q) prove the history read of `delivery/commit_history.go` on the same wire and through Delivery's intake and reconcile: a pull request whose commits GitHub lists only the newest 250 of is attributed from its whole history, a results read asks its compare pages side by side inside its deadline, Delivery's intake reads a history of 10,000 commits inside its own deadline two compare pages at a time (9q), and each check a planted failure leaves not known names its cause on its own request.
+The history cells (9a to 9j and 9q) prove the history read of `delivery/commit_history.go` on the same wire and through Delivery's intake and reconcile: a pull request whose commits GitHub lists only the newest 250 of is attributed from its whole history, a results read asks its compare pages side by side inside its deadline, Delivery's intake reads a history of 9,999 commits inside its own deadline two compare pages at a time (9q), and each check a planted failure leaves not known names its cause on its own request.
 The never-answering cells (9m) prove that where GitHub never answers one route of the read (eight routes: a commit's pull requests, a pull request read again as unproven or for its time of merge, a history's commit list or compare pages, a head's check runs, the compares, the repositories' reads), at production's timeouts, the read answers inside 50 s, not known where that route could change a check, with the cause on its own request; and cells 9n and 9o plant a rate limit on a history's commit list and a failed read of a pull request read again.
 The cold-read cells (9k and 9l) prove the whole default read of that issue, its answer phase included, at production's latency on each GitHub route `productionLatency` names and, through the delay proxy by default, on the database: the first read after a deploy, which also reads again 41 merged rows credited by title, and a read after the records of the read before expired each end at least 10 s inside the client's 60 s, beside the prior build's first read, which does not.
 
@@ -230,7 +230,7 @@ The repository pages its commits' pull requests 30 a page, and each pull request
 - #12003, #12004, #12005 and #12007 hold 300 commits each: #12003's newest commit trailers `held_newest` and its oldest `y3`; #12004's oldest alone trailers `y4`; #12005's newest alone trailers `x5`; #12007 is #12003's case for `y7`, with a compare page 1 of 1,200,000 bytes and 300 files.
   Each of those issues passes at its pull request's head.
 
-- #12010, open, and #12110, closed, answer a compare total of 10,001 commits, past the 10,000 Dispatch reads; #12108, closed, answers a total of 299 beside its 300 commits.
+- #12010, open, and #12110, closed, answer a compare total of 10,001 commits, past the 9,999 Dispatch reads; #12108, closed, answers a total of 299 beside its 300 commits.
   `y10` passes at #12010's head and at its own open pull request's; `w8` and `w10` pass at their closed pull request's head and at their own open one's.
 
 - #12200 is #12003's case for `x_seeded` (its oldest commit) and `y_seeded` (its newest): `x_seeded` passes at its oldest commit and `y_seeded` at its head.
@@ -393,7 +393,7 @@ A prior cell but 9f's two, which are recorded beside the head's, or a cell of th
   The head reads the pass of each issue its cell reads `yes`.
   The prior build credits #12003 to `held_newest`, #12004 to nobody and, in the read-through cells, #12007 to `held_newest`, from the cut list, so `y3`, `y4` and `y7` read no `yes`; it credits #12005 to `x5`, whom the whole history names too, which reads `yes` beside the head (the control the two builds agree on)
 
-- 9e, a history past the 10,000 commits Dispatch reads (`c9e-a10-head`) — `y10`, with #12010 unannounced
+- 9e, a history past the 9,999 commits Dispatch reads (`c9e-a10-head`) — `y10`, with #12010 unannounced
 
   `y10`'s pass and its result at #12010's head read not known, #12010's head row is incomplete, its compare is read at page 1 alone, and the not-known answer's cause names `acme/many-heads-history` and #12010 on its own request (["Diagnostics"](#diagnostics))
 
@@ -442,8 +442,8 @@ A prior cell but 9f's two, which are recorded beside the head's, or a cell of th
 
   some check reads not known with its cause on its own request, and a cause line names `a pull request`, the own repository, #1001 and the planted status in its error
 
-- 9q, the intake of a history of 10,000 commits at the history latency (`c9q-intake-width-before`, `c9q-intake-width-head`) — no read.
-  Each cell publishes the envelope of #12020, an open pull request of 10,000 commits, the most Dispatch reads, whose title, body, branch and commits name no issue, so only a whole read of its history completes its row; the fake serves each of its history calls at 1,370 ms, and its counts start at the envelope
+- 9q, the intake of a history of 9,999 commits at the history latency (`c9q-intake-width-before`, `c9q-intake-width-head`) — no read.
+  Each cell publishes the envelope of #12020, an open pull request of 9,999 commits, the most Dispatch reads whole, one under GitHub's cap of 10,000, whose title, body, branch and commits name no issue, so only a whole read of its history completes its row; the fake serves each of its history calls at 1,370 ms, and its counts start at the envelope
 
   the head stores #12020's head row complete with a whole read's marker, whose moment (`attribution_whole_read_at`) is less than 40 s, the intake's own history deadline (`intakeTuning.historyTimeout`), after the driver published the envelope; the fake served its 3 list pages and its 40 compare pages and kept `compare_history` at most 2 in flight, the intake's width (`intakeHistoryWidth`).
   Its 44 calls, the 3 list pages, the read of the pull request, compare page 1 and the 39 pages after it two at a time, take 25 rounds of 1,370 ms, about 34 s, about 6 s inside the deadline; the cell's notes give the time from the envelope to the whole read and the peak in flight, so a slow runner shows as a number.

@@ -742,8 +742,9 @@ export function readFailedWordsProblems(
 
 // --- GitHub requests --------------------------------------------------------------------------
 
-/** `maxHistoryCommits` (delivery/intake.go): the most commits of a pull request's history Dispatch
- *  reads before it stops the history incomplete. */
+/** `maxHistoryCommits` (delivery/intake.go): the most commits of a comparison a history read takes
+ *  before it stops the history incomplete. A total at GitHub's cap of 10,000 stops it too
+ *  (`githubCommitCap`, delivery/commit_history.go), so the most it reads whole is 9,999. */
 export const maxHistoryCommits = 10_000;
 /** The pages Dispatch reads of a route at most: a pull request's commits at GitHub's 3 pages, which
  *  hold the newest 250 commits it lists; a commit's pull requests at 10 pages, 30 a page; a
@@ -1374,9 +1375,9 @@ export const intakeHistoryWidth = 2;
  *  history read, two thirds of its 60 s message timeout. */
 export const intakeHistoryDeadlineMs = 40_000;
 
-/** What the intake-width cell (9q) kept of the intake of a pull request of maxHistoryCommits
- *  commits whose history calls the fake served at a measured latency: when the driver published
- *  its envelope, its head row after the intake and when a whole read marked it
+/** What the intake-width cell (9q) kept of the intake of a pull request of 9,999 commits, the most
+ *  a history read reads whole, whose history calls the fake served at a measured latency: when the
+ *  driver published its envelope, its head row after the intake and when a whole read marked it
  *  (attribution_whole_read_at), each moment in milliseconds since the epoch on the runner's clock,
  *  and the fake's counts since the envelope: the peak of compare pages in flight, the list and
  *  compare pages asked, and when the last history call of the pull request ended. */

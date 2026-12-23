@@ -548,14 +548,15 @@ const intakeMaxAckPending = 4
 
 // intakeHistoryWidth is how many of a comparison's pages after page 1 each history read of a
 // pull-request envelope asks at once (withHistoryWidth, handlePullRequestEnvelope). The head
-// write's cold read of the longest history a read takes, maxHistoryCommits' 10,000 commits, costs
-// 44 calls: 3 pages of its commit list, the pull request and its comparison's page 1, one after
-// another, and then 39 pages two at a time, 25 rounds of calls in all, about 34 s at 1.37 s a page,
-// about 6 s inside its history deadline (intakeTuning.historyTimeout, 40 s). The merge
-// completion's cold read of it, which reads no pull request (completePullRequest), costs 43 calls
-// in 24 rounds. That holds where GitHub serves a comparison 250 commits a page (comparePageSize);
-// 1.37 s is the slowest page #10241's reads measured, not a figure GitHub states. Each message's
-// read has its own two, so what the intake's other messages read takes none of them.
+// write's cold read of the longest history a read takes whole, 9,999 commits, one under
+// githubCommitCap, costs 44 calls: 3 pages of its commit list, the pull request and its
+// comparison's page 1, one after another, and then 39 pages two at a time, 25 rounds of calls in
+// all, about 34 s at 1.37 s a page, about 6 s inside its history deadline
+// (intakeTuning.historyTimeout, 40 s). The merge completion's cold read of it, which reads no pull
+// request (completePullRequest), costs 43 calls in 24 rounds. That holds where GitHub serves a
+// comparison 250 commits a page (comparePageSize); 1.37 s is the slowest page #10241's reads
+// measured, not a figure GitHub states. Each message's read has its own two, so what the intake's
+// other messages read takes none of them.
 const intakeHistoryWidth = 2
 
 // ackWait is how long NATS waits for an acknowledgement before redelivering. Derived from the
@@ -1261,8 +1262,9 @@ const pullRequestCommitListCap = 250
 const comparePageSize = 250
 
 // maxHistoryCommits bounds a history read: a comparison that counts more fails after its page 1
-// (errHistoryTooLong), which the same read meets again. The longest history measured on
-// cybermonklabs/legion is #10241's, 6,829 commits.
+// (errHistoryTooLong), which the same read meets again, and so does one that counts
+// githubCommitCap, where GitHub stops counting, so the longest history a read takes whole is 9,999
+// commits. The longest history measured on cybermonklabs/legion is #10241's, 6,829 commits.
 const maxHistoryCommits = 10_000
 
 // commitPageLimit bounds the body of one page of a pull request's commit list or of its

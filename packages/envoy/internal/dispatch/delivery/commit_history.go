@@ -26,9 +26,17 @@ import (
 // (fetchCommitMessagesWithToken).
 const historyCaller = accesslog.HistoryCaller
 
-// errHistoryTooLong is the comparison's answer for a history past maxHistoryCommits
-// (githubapp.CompareCommitList), which the same read meets again.
+// errHistoryTooLong is a history read past the limit, which the same read meets again: a
+// comparison past maxHistoryCommits (githubapp.CompareCommitList), or one whose total reaches
+// githubCommitCap (fetchCommitMessagesWithToken).
 var errHistoryTooLong = githubapp.PageLimitError((maxHistoryCommits + comparePageSize - 1) / comparePageSize)
+
+// githubCommitCap is where GitHub stops counting a history: a pull request's `commits` and a
+// comparison's `total_commits` answer at most 10,000
+// (`gh api repos/cybermonklabs/legion/pulls/12291` answered `commits: 10000` for a branch 10,844
+// commits ahead of its base). A total at the cap can be of a history GitHub cut there, which also
+// matches a pull request's count cut alike, so the read refuses it as past the limit.
+const githubCommitCap = 10_000
 
 // errCommitListIncomplete is what a commitListIncompleteError unwraps to.
 var errCommitListIncomplete = errors.New("the pull request's commits do not add up to its whole history")
@@ -59,7 +67,8 @@ func (e *commitListIncompleteError) Error() string {
 func (e *commitListIncompleteError) Unwrap() error { return errCommitListIncomplete }
 
 // historyRefusedForGood reports whether err is a history read GitHub's answers refuse for good:
-// one that does not add up for a pull request that is not open, or one past maxHistoryCommits.
+// one that does not add up for a pull request that is not open, or one past the limit
+// (errHistoryTooLong).
 func historyRefusedForGood(err error) bool {
 	var incomplete *commitListIncompleteError
 	return errors.As(err, &incomplete) && incomplete.Final || errors.Is(err, errHistoryTooLong)
@@ -359,13 +368,14 @@ func comparePagesWide(ctx context.Context) int {
 // A longer or capped list takes the pull request's count, base and head (options.pull, or a read
 // of the pull request through options.reads), and an uncapped list as long as that count, ending
 // at that head, is whole. Past that, the history is the comparison of base...head, its pages after
-// page 1 asked comparePagesWide at a time, accepted only where page 1's total is the count (checked
-// before any other page, so it costs one page), every page holds that total, the commits read are
-// that total, the last is the head and every listed commit is among them. A miss of the count, of
-// the head or of a listed commit is a *commitListIncompleteError, and so is a read of the pull
-// request whose head is not the caller's (options.head). A later page whose total is not page 1's,
-// and pages whose commits do not add up to it, fail with CompareCommitList's own errors; a
-// comparison past maxHistoryCommits is errHistoryTooLong.
+// page 1 asked comparePagesWide at a time, accepted only where page 1's total is under
+// githubCommitCap and is the count (both checked before any other page, so they cost one page),
+// every page holds that total, the commits read are that total, the last is the head and every
+// listed commit is among them. A miss of the count, of the head or of a listed commit is a
+// *commitListIncompleteError, and so is a read of the pull request whose head is not the caller's
+// (options.head). A later page whose total is not page 1's, and pages whose commits do not add up
+// to it, fail with CompareCommitList's own errors; a comparison past maxHistoryCommits, or whose
+// total reaches githubCommitCap, is errHistoryTooLong.
 //
 // The process's memo of whole histories (options.memo) is asked twice: before any page, at the
 // caller's base and head (options.base, options.head); and just before the comparison's page 1,
@@ -466,6 +476,10 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	}
 	commits, pages, err := client.CompareCommitList(ctx, owner, repo, pull.base, pull.head, comparePageSize, maxHistoryCommits, comparePagesWide(ctx), commitPageLimit,
 		token, countedRetry, func(total, pagesLeft int) error {
+			if total >= githubCommitCap {
+				return fmt.Errorf("the history of PR #%d at %s...%s may be cut: its comparison counts %d commits, and GitHub counts none past its cap of %d: %w",
+					number, pull.base, pull.head, total, githubCommitCap, errHistoryTooLong)
+			}
 			if total != want {
 				return incomplete(total, "the comparison counts another number of commits")
 			}

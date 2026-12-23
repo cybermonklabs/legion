@@ -1002,10 +1002,11 @@ func TestAHistoryReadAsksTheWidthItsCallerGives(t *testing.T) {
 }
 
 // TestAnIntakeHistoryOfMaxCommitsFitsItsDeadlineAtWidthTwo: the intake's head write
-// (recordPullRequestHead) of a pull request of maxHistoryCommits' 10,000 commits, every page of
-// whose history GitHub answers after the slowest latency #10241's reads measured, 1.37 s on the
-// intake's clock, reads it whole inside its history deadline (intakeTuning.historyTimeout, 40 s) at
-// intakeHistoryWidth, 44 calls in 25 rounds, and stores the row complete.
+// (recordPullRequestHead) of a pull request of 9,999 commits, the longest history a read takes
+// whole, one under githubCommitCap, every page of whose history GitHub answers after the slowest
+// latency #10241's reads measured, 1.37 s on the intake's clock, reads it whole inside its history
+// deadline (intakeTuning.historyTimeout, 40 s) at intakeHistoryWidth, 44 calls in 25 rounds, and
+// stores the row complete.
 // TestAnIntakeHistoryOfMaxCommitsPassesItsDeadlineAtWidthOne is its control.
 func TestAnIntakeHistoryOfMaxCommitsFitsItsDeadlineAtWidthTwo(t *testing.T) {
 	t.Parallel()
@@ -1026,7 +1027,7 @@ func TestAnIntakeHistoryOfMaxCommitsPassesItsDeadlineAtWidthOne(t *testing.T) {
 }
 
 // writeIntakeHeadOfMaxCommits runs the intake's head write of pull request number, a history of
-// maxHistoryCommits whose every page GitHub answers 1.37 s after it is asked on the intake's fake
+// 9,999 commits whose every page GitHub answers 1.37 s after it is asked on the intake's fake
 // clock, width pages of its comparison at a time, and answers whether the row is stored complete
 // and how far the clock moved. It moves the clock one latency only once the round's pages, the
 // commit list's 3, the pull request and the comparison's page 1 one at a time and then
@@ -1037,7 +1038,7 @@ func writeIntakeHeadOfMaxCommits(t *testing.T, number, width int) (complete bool
 	pool, _ := deliveryTestPool(t)
 	clock := fakeIntakeClock()
 	h := &servedHistory{repo: deliveryRepo, number: number, base: fmt.Sprintf("%08x%032x", number, 0), title: "Tidy the build", branch: "topic",
-		history: historyOfLength(number, maxHistoryCommits, func(i int) string { return fmt.Sprintf("step %d", i) }),
+		history: historyOfLength(number, githubCommitCap-1, func(i int) string { return fmt.Sprintf("step %d", i) }),
 		fail: func(_ http.ResponseWriter, r *http.Request, _ string, _ int) bool {
 			select {
 			case <-clock.After(latency):
@@ -1062,7 +1063,7 @@ func writeIntakeHeadOfMaxCommits(t *testing.T, number, width int) (complete bool
 		done <- err
 	}()
 	rounds := []int{1, 1, 1, 1, 1}
-	for left := maxHistoryCommits/comparePageSize - 1; left > 0; left -= width {
+	for left := (githubCommitCap-1+comparePageSize-1)/comparePageSize - 1; left > 0; left -= width {
 		rounds = append(rounds, min(width, left))
 	}
 	waiting := func(armed []time.Time, due time.Time) int {
