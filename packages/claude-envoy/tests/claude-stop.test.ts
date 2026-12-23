@@ -58,11 +58,6 @@ import {
 import { withHandoffRoutes } from "./dispatch-handoffs"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
-// Each bridge's inbox socket stands in for `legion claude-bridge`'s, which Go binds
-// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
-// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory made
-// under TMPDIR when its path fits there and under /tmp otherwise, which says so (`socketRoot`). The
-// maker names a directory <prefix>-XXXXXX.
 const prefix = "claude-stop"
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("claude-stop.test.ts's inbox", (root) =>
@@ -84,29 +79,6 @@ interface Request {
   readonly wait_start?: string
 }
 
-/** The bridge rig. `withdrawing`, where given, holds each withdrawal's record back from the
- *  session's turn state until `written` settles, saying `entered` as each one comes.
- *  `atWithdrawal`, where given, runs on the session's turn state as each withdrawal's record
- *  comes, just before the turn state takes it. With `receipts`, Dispatch answers each accept and
- *  each recovery with a pending write receipt, so the session holds a reservation of every Send
- *  it accepted. With `receiptBridge`, the bridge takes receipts (`createInboxNotifier`), and the
- *  session keeps a turn state of receipts; the receipts connection's own lines are not among
- *  `requests`. `recovered`, asked as each recovery comes, gives what Dispatch's recovery answer
- *  says beside that. `restored` is the turn state the server starts from, in `stateFile` where
- *  given, as a restarted server reads a file a server before it wrote. `nativeRows` is the
- *  restore's read of Claude Code's transcript: the user rows it found, or the read that failed,
- *  whose `read` each recovery pass makes again (`userTurnState`). `thread`, where given, is the
- *  attempts Dispatch's thread of a message holds (`DispatchClient.getMessageThread`). `now` is the
- *  clock the turn state times its withdrawals by. A card whose event cut its body is read whole
- *  from a Dispatch whose HTTP answer the rig holds back until the test sends it (`wholeRead`), and
- *  the card holds its place in claude-envoy's queue until then, as a card does while Dispatch is
- *  slow to answer that read. Dispatch holds the handoff of each accept pending where
- *  `handoffPending` says so of its message, and answers each handoff record as `handoff` says:
- *  undefined takes it, and an error refuses it; `handoffsAsked` lists the message of each record
- *  asked for, and `handoffsRecorded` each one taken. `retryAfter` is the router's retry timer of an
- *  owed handoff record. Each Stop's switch point passes only when the test passes it
- *  (`passSwitch`), in the order the Stops came, and `switchArmed` says whether a Stop's switch is
- *  still armed. */
 async function bridge(
   beforeAccept?: (id: string) => Promise<void> | Promise<string | undefined>,
   withdrawing?: { readonly entered: () => void; readonly written: Promise<void> },
@@ -120,11 +92,8 @@ async function bridge(
     readonly recovered?: (id: string) => Readonly<Record<string, unknown>>
     readonly nativeRows?: ReadonlySet<string> | UnreadNativeRows
     readonly thread?: (id: string) => readonly number[]
-    /** Waits inside each reply, after `replies` records its start. */
     readonly replying?: () => Promise<void>
-    /** The bridge reads waiting lines (`INBOX_WAITING_VARIABLE` names its socket). */
     readonly waiting?: boolean
-    /** Records each take the router records; none where not given. */
     readonly taken?: UserTurnRouterOptions["taken"]
     readonly handoffPending?: (id: string) => boolean
     readonly handoff?: (id: string) => Error | undefined
@@ -136,7 +105,6 @@ async function bridge(
     line: Request
     answer: (answer: object) => void
     disconnect: () => void
-    /** Whether the client closed the connection the line came on. */
     closed: () => boolean
   }
   const requests: InboxRequest[] = []
@@ -178,12 +146,10 @@ async function bridge(
   const logs: string[] = []
   const accepted: string[] = []
   const recoveries: string[] = []
-  /** Each attempt whose write receipt the session posted, as `<message>#<attempt>`. */
   const written: string[] = []
   const handoffsAsked: string[] = []
   const handoffsRecorded: string[] = []
   const replies: { id: string; body?: string; error?: string }[] = []
-  // A guarded bridge, whose guard variable names its own inbox.
   const notifier = createInboxNotifier(
     socketPath,
     socketPath,
@@ -325,7 +291,6 @@ async function bridge(
       })
     }) as typeof fetch,
   )
-  /** Each Stop's switch point, in the order the Stops came, while it is armed. */
   const switches: { readonly passed: () => void; armed: boolean }[] = []
   const delivery = createChannelDelivery({
     identity: new SessionIdentity(SESSION, process.cwd()),
@@ -366,7 +331,6 @@ async function bridge(
       nextRequest.set(index, arrival.resolve)
       return arrival.promise
     },
-    /** The `index`th read of a card's cut body whole that reached Dispatch, once it has. */
     async wholeRead(index: number) {
       const read = wholeReads[index]
       if (read !== undefined) return read
@@ -374,7 +338,6 @@ async function bridge(
       nextWholeRead.set(index, arrival.resolve)
       return arrival.promise
     },
-    /** Passes the switch point of the `index`th Stop, as its timer would: one disarmed stays. */
     passSwitch(index: number) {
       const point = switches[index]
       if (point === undefined) throw new Error(`no Stop ${index} armed a switch point`)
@@ -392,8 +355,6 @@ function messageId(sequence: number): string {
   return `33000000-0000-4000-8000-${String(sequence).padStart(12, "0")}`
 }
 
-/** A Dispatch message frame to this session. `cut` is that its event carried only the first part
- *  of the body (`body_truncated`): claude-envoy reads the body whole before it writes the card. */
 function send(
   sequence: number,
   {
@@ -446,29 +407,20 @@ function send(
   }
 }
 
-/** An agent's message to this session whose event cut its body (`send`'s `cut`): its card holds
- *  its place in claude-envoy's own queue while the rig holds Dispatch's answer to the whole-body
- *  read (`wholeRead`), so each frame queued behind it waits in that queue, unwritten. */
 function cutCard(sequence: number) {
   return send(sequence, { kind: "session", cut: true })
 }
 
-/** Has every save of the turn file `file` fail until the answer is called: a directory takes the
- *  file's path, and no save renames a file over it. Synchronous, so a step of the turn state's
- *  write queue can make it between two saves. */
 function refuseSaves(file: string): () => Promise<void> {
   rmSync(file, { force: true })
   mkdirSync(file)
   return () => rm(file, { recursive: true })
 }
 
-/** Whether the session's stderr says that a save of a Stop's records failed
- *  (`UserTurnState.withdraw`). */
 function stopSaveFailed(logs: readonly string[]): boolean {
   return logs.some((line) => line.startsWith("envoy-channel: could not save a Stop's records"))
 }
 
-/** `stopped`, the outcome of a Stop the test answers next, with whether it has come yet. */
 function watched<T>(stopped: Promise<T>): { readonly outcome: Promise<T>; answered(): boolean } {
   let answered = false
   const outcome = stopped.then((value) => {
@@ -615,9 +567,6 @@ test("Stop withdraws a person message still waiting for Dispatch acceptance", as
   }
 })
 
-// Dispatch marks Not run the messages a Stop's answer names, so the answer goes out only once the
-// session's own record of each withdrawal is on disk: however slow that write, no restart after
-// the answer can find the Send unrecorded and write it.
 test("a Stop's answer waits until its withdrawal is on disk, however slow the record's write", async () => {
   const acceptance = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
@@ -661,14 +610,6 @@ test("a Stop's answer waits until its withdrawal is on disk, however slow the re
   }
 })
 
-// A Stop names nothing of a Send whose line is still on its way to the bridge, and covers it while
-// this process's write holds it, so that no frame hands it over after the Stop. The save of that
-// cover fails: the cover stays in memory, and the save goes again on the turn file's write queue
-// until one lands; only then does the Stop answer, with no error reply. The session then restarts,
-// and the line on its way is lost with it: the restart reads the cover as the Stop's unknown mark,
-// the frame that comes back hands the bridge nothing, and the cannot-tell reply comes at the Send's
-// bound. Controls: a cover save whose failure only logs (`cover-save-logs`); a Stop that answers
-// before its save lands (`stop-answers-unsaved`); a save that does not go again (`save-once`).
 for (const receiptBridge of [false, true]) {
   test(`a Stop whose save of its cover fails answers once a later save lands, and the covered Send is handed over no more after a session restart, its cannot-tell reply at its bound (${receiptBridge ? "beside a bridge that takes receipts" : "where records are kept"})`, async () => {
     const id = messageId(1)
@@ -705,8 +646,6 @@ for (const receiptBridge of [false, true]) {
     } finally {
       rig.close()
     }
-    // The session restarts from the file this process saved, beside a bridge that lost the line on
-    // its way; what this process does as it ends goes to no file the next one reads.
     await sent
     const resumed = await bridge(undefined, undefined, {
       receipts: true,
@@ -735,13 +674,6 @@ for (const receiptBridge of [false, true]) {
   })
 }
 
-// A restarted process holds a Send's reservation whose frame has not come back, and a Stop
-// withdraws it by the session's own record. The save of that withdrawal fails: the withdrawal
-// stays in memory while the save goes again on the turn file's write queue, so the frame that comes
-// back meanwhile reads it and hands the bridge nothing, and the Stop names the Send once a save
-// lands, with no error reply. Controls: a failed save that takes the withdrawal back
-// (`save-takes-back`); a Stop that answers before its save lands (`stop-answers-unsaved`); a save
-// that does not go again (`save-once`).
 test("a Stop whose save of its withdrawal of a restored reservation fails keeps the withdrawal, so the frame coming back hands the bridge nothing, and names the Send once a later save lands", async () => {
   const id = messageId(1)
   const key = `${id}#1`
@@ -777,14 +709,6 @@ test("a Stop whose save of its withdrawal of a restored reservation fails keeps 
   }
 })
 
-// Beside a bridge that takes receipts, the bridge refuses a Send's line having written nothing,
-// and the frame goes back to the relay. A Stop withdraws the reservation by the session's own
-// record. A save queued before the Stop's own takes its snapshot once the withdrawal is in memory,
-// so it lands the withdrawal, and the Stop's own save then fails. The withdrawal stays in memory,
-// so the frame that comes back hands the bridge nothing, and the Stop names the Send once a later
-// save lands: the Send never runs, and its one answer is the Stop's, also after a restart.
-// Controls: a failed save that takes the withdrawal back (`save-takes-back`); a Stop that answers
-// before its save lands (`stop-answers-unsaved`); a save that does not go again (`save-once`).
 test("beside a bridge that takes receipts, a Stop's withdrawal that an earlier save landed and whose own save then fails is kept, so the Send never runs, and the Stop names it once a later save lands", async () => {
   const id = messageId(1)
   const key = `${id}#1`
@@ -796,7 +720,6 @@ test("beside a bridge that takes receipts, a Stop's withdrawal that an earlier s
     stateFile,
     atWithdrawal: (state) => {
       void state.queuedAtHost(`${messageId(2)}#1`)
-      // A step of the write queue between that save and the Stop's own, which starts no command.
       void state.startCommand(
         `${messageId(3)}#1`,
         () => {
@@ -851,14 +774,6 @@ test("beside a bridge that takes receipts, a Stop's withdrawal that an earlier s
   }
 })
 
-// A Stop withdraws a restored reservation and names it. A second Stop while that Stop reply is
-// owed leaves it out, since its scan of restored reservations skips one already withdrawn, and
-// records no second withdrawal: the file keeps the first one's reason and time, so the window of
-// the Stop answer that may name it never grows, and the Send's Stop reply posts once. Control: a
-// later Stop that withdraws an already withdrawn reservation again (`stop-rescans-withdrawn`). The
-// Stop that recorded a withdrawal reading canWithdraw yes while its reply is owed is the table
-// test's cell ("a Stop's withdrawal whose reply is owed"); a withdrawal made again keeping the
-// first one's time is the turn state's row ("a withdrawal made again after a restart keeps…").
 test("a second Stop of a Send a first Stop withdrew while its answer is owed records no second withdrawal and posts one Stop reply", async () => {
   let clock = 1_000_000
   const id = messageId(1)
@@ -898,14 +813,6 @@ test("a second Stop of a Send a first Stop withdrew while its answer is owed rec
   }
 })
 
-// A process before this one handed Send K to a guarded bridge and saved it `handed`, and the
-// bridge still holds K's line; the restore's read of Claude Code's transcript holds no row of K.
-// A Stop's bridge answers that it withdrew no line, as where its cancel ended with Claude Code
-// starting K. Only the bridge's own answer withdraws a Send handed to it, so the Stop names
-// nothing of K, and answers the person at once with K still owed; so does a second Stop. K's own
-// row then lands, and the next pass posts K's write receipt once and records its take once, with
-// no Stop's reply. Control: a Stop that withdraws a handed record by its own record
-// (`stop-withdraws-handed-by-record`).
 test("a Stop whose bridge answer leaves out a restored handed Send names nothing of it, nor does a second Stop, and its own row landing after gets one write receipt and one take", async () => {
   const id = messageId(410)
   const key = `${id}#1`
@@ -942,9 +849,6 @@ test("a Stop whose bridge answer leaves out a restored handed Send names nothing
   }
 })
 
-/** Sends a frame again (`again`), and waits until that frame ends or hands the bridge a line, which
- *  `requests` then holds: a frame that hands the Send over again waits for an answer no line of
- *  the row gives. */
 async function sendAgain(
   requests: readonly unknown[],
   again: () => Promise<unknown>,
@@ -961,23 +865,10 @@ async function sendAgain(
   })
 }
 
-// A Send whose line went to a guarded bridge on a connection that ended before the bridge answered
-// it: the bridge read the line and keeps it, so it may still hand it to Claude Code, and the Send
-// stays handed, no Stop's to withdraw by this session's own record. A Stop whose bridge withdrew no
-// line names nothing of it and leaves it unknown, resting on its line's own row: its frame that
-// comes back hands nothing over again, no pass inside its bound posts its cannot-tell reply, and the
-// first pass past it posts one, since no answer of the bridge can come on that ended connection. Its
-// own row then lands and supersedes that reply with one write receipt and one take. Controls: an
-// unanswered line that puts the record back to reserved, which the Stop withdraws and names
-// (`pane-unanswered-unhands`); a Stop that leaves the handed Send as it is, whose frame hands it
-// over again (`stop-covers-nothing`); a mark whose reply the first pass after the Stop posts
-// (`unknown-mark-posts-at-stop`).
 test("a Send whose line's connection ended before the bridge answered is named by no Stop, its frame hands nothing over again, its cannot-tell reply comes at its bound, and its own row then gets one write receipt and one take", async () => {
   const id = messageId(1)
   const key = `${id}#1`
   const takes: TakenMessage[] = []
-  // The server stamps each frame's wait start from the wall clock, so the turn state's clock starts
-  // there.
   let clock = Date.now()
   const rig = await bridge(undefined, undefined, {
     receipts: true,
@@ -1017,12 +908,6 @@ test("a Send whose line's connection ended before the bridge answered is named b
   }
 })
 
-// A Stop comes while a guarded bridge still holds a Send's line unanswered, and withdrew no line.
-// The Stop covers the Send while its write holds it. Its bound is the bridge's own: past 30 s from
-// the Send's arrival no pass posts a cannot-tell reply while the bridge can still answer the line,
-// and when the bridge answers it at its bound, transcript_unread, the next pass posts one, and none
-// after. Control: the plugin's own clock ends the wait for the bridge's answer 30 s from the Send's
-// arrival, so a pass posts the reply before the bridge answers (`held-send-clock-from-arrival`).
 test("a Send a guarded bridge still holds at a Stop that names nothing of it gets its cannot-tell reply when the bridge answers its line at its bound, and none before", async () => {
   const id = messageId(1)
   const key = `${id}#1`
@@ -1057,15 +942,6 @@ test("a Send a guarded bridge still holds at a Stop that names nothing of it get
   }
 })
 
-// A Stop covers a Send whose line a guarded bridge still holds, and the line's connection then ends
-// before the bridge answered it: the bridge may still hand the line to Claude Code, so the Send is
-// left unknown, as the Stop that covered it leaves it, and its frame that comes back hands nothing
-// over again. No answer of the bridge can come on the ended connection, so its cannot-tell reply
-// comes from the first pass past its bound. Controls: a Stop that covers no Send a write still
-// holds, so the ended connection leaves the Send handed and its frame hands it over again
-// (`stop-covers-no-held-send`); a Stop that leaves every handed Send as it is
-// (`stop-covers-nothing`); a mark whose reply the first pass after the Stop posts
-// (`unknown-mark-posts-at-stop`).
 test("a Send a Stop covered while a guarded bridge held its line, whose connection then ended unanswered, is never handed over again and gets its cannot-tell reply at its bound", async () => {
   const id = messageId(1)
   const key = `${id}#1`
@@ -1096,14 +972,6 @@ test("a Send a Stop covered while a guarded bridge held its line, whose connecti
   }
 })
 
-// A pane whose bridge took receipts answered attempt 1 of a message cannot-tell, transcript_unread,
-// and watched it for the bridge's later line, which never came; the reply confirmed its receipt. The
-// pane comes back beside a bridge that takes no receipts, whose session keeps records and no
-// watches, and a Stop whose bridge answer withdrew a line of that message finds no candidate of it:
-// the restore made the confirmed attempt no Stop's to withdraw, and dropped the watch, so the Stop
-// names nothing, and attempt 1, which may have run, never reads Not run. Control: a record session
-// that restores the watch, so the Stop takes it as the message's one candidate
-// (`record-session-keeps-watches`).
 test("a Stop of a message whose attempt a restored file of receipt states watched with neither row nor take, in a session that keeps records, names nothing", async () => {
   const id = messageId(1)
   const key = `${id}#1`
@@ -1130,12 +998,6 @@ test("a Stop of a message whose attempt a restored file of receipt states watche
   }
 })
 
-// The Stop names a Send only once the session's record of its withdrawal is on disk, since Dispatch
-// marks Not run every message the answer names. A save of that record that fails goes again on the
-// turn file's write queue until one lands, with the withdrawal kept meanwhile, so the frame, which
-// has read it, never writes the Send: the Stop answers once the save lands, naming the Send, and no
-// error reply is posted. Controls: a Stop that answers before its save lands
-// (`stop-answers-unsaved`); a save that does not go again (`save-once`).
 test("a Stop whose save of its withdrawal of a waiting Send fails names the Send once a later save lands, with no error reply", async () => {
   const acceptance = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
@@ -1163,7 +1025,6 @@ test("a Stop whose save of its withdrawal of a waiting Send fails names the Send
     })
     expect(await sent).toBe("withdrawn")
     release.resolve()
-    // The next line the bridge is handed is this notice: the Send never reached it.
     const notice = rig.delivery.notice("non-person message")
     const next = await rig.next(1)
     expect(next.line.content).toBe("non-person message")
@@ -1212,8 +1073,6 @@ test("the person's messages waiting in claude-envoy's own queue when the stop ca
   try {
     const first = rig.delivery.enqueue(send(1), openDelivery)
     const active = await rig.next(0)
-    // The card behind it holds its place while Dispatch has not answered the read of its cut body,
-    // so each frame queued after it waits in claude-envoy's own queue.
     const card = rig.delivery.enqueue(cutCard(7), openDelivery)
     const read = await rig.wholeRead(0)
     const waiting = [2, 3, 4].map((sequence) => rig.delivery.enqueue(send(sequence), openDelivery))
@@ -1353,12 +1212,6 @@ test("a message that arrives after the stop is not withdrawn", async () => {
   }
 })
 
-// A person's slash command runs through the mod, in no order the bridge keeps, so behind a line the
-// bridge has not answered it waits in claude-envoy's own queue for that line's first answer, as
-// before the queue wrote lines ahead of their answers, and the plugin announces it to the bridge
-// meanwhile: a waiting line on a connection of its own, naming its message and the start of its
-// person's wait, which the bridge reports held. Once the line ahead is answered, the command
-// starts, and its announcement ends with that connection.
 test("a slash command behind a line the bridge has not answered waits, announced, for that line's answer, then starts and ends its announcement", async () => {
   const rig = await bridge(
     async (id) => (id === messageId(2) ? "/compact" : undefined),
@@ -1393,12 +1246,6 @@ test("a slash command behind a line the bridge has not answered waits, announced
   }
 })
 
-// A person's Send queued behind a slash command that waits in claude-envoy's own queue waits there
-// too, its line unwritten, so the plugin announces it as it announces the command: a waiting line on
-// a connection of its own, under the id and row ids its line will carry and the start of its own
-// wait. Once the command starts, the Send's line goes to the bridge with those ids and that start,
-// and the Send's announcement ends only once the bridge has answered that line, so the bridge holds
-// the line before the announcement ends.
 test("a Send queued behind a waiting slash command is announced under its line's ids until the bridge answers its line", async () => {
   const rig = await bridge(
     async (id) => (id === messageId(2) ? "/compact" : undefined),
@@ -1461,9 +1308,6 @@ test("a Send queued behind a waiting slash command is announced under its line's
   }
 })
 
-// A Stop withdraws a person's slash command that waits, announced, in claude-envoy's own queue, as
-// it withdraws one that waits unannounced: the command never starts, and its announcement ends as
-// its frame leaves the queue, so the bridge drops the held line it showed of it.
 test("a Stop that withdraws a slash command waiting, announced, behind a line ends the command's announcement", async () => {
   const rig = await bridge(
     async (id) => (id === messageId(2) ? "/compact" : undefined),
@@ -1503,11 +1347,6 @@ test("a Stop that withdraws a slash command waiting, announced, behind a line en
   }
 })
 
-// The person's wait starts as claude-envoy takes the frame into its queue. A card whose event cut
-// its body waits there while Dispatch is read for the whole body, and a Send queued behind it waits
-// too: each line gives the start of its own frame's wait (`wait_start`), stamped before that read
-// began, not when the line is written once Dispatch answers, so the bridge counts the wait the
-// person sees.
 test("a card whose cut body is read whole, and a Send queued behind it, give wait starts stamped as each was queued, before that read", async () => {
   const rig = await bridge()
   let card: Promise<unknown> = Promise.resolve()
@@ -1541,11 +1380,6 @@ test("a card whose cut body is read whole, and a Send queued behind it, give wai
   }
 })
 
-// The pane hands the bridge each Send once the line before it is written, so the Sends behind the
-// line a Stop stops are at the bridge, not in claude-envoy's own queue, when the Stop comes: the
-// bridge withdraws them with that line and names them in its answer, and each frame settles
-// withdrawn, with no reply. The issue's card, the agent's card and the phase notice behind them
-// reach the bridge in their order too, and are taken.
 test("a Stop that took withdraws and names the person's messages already at the bridge behind the line it stopped", async () => {
   const rig = await bridge()
   try {
@@ -1583,9 +1417,6 @@ test("a Stop that took withdraws and names the person's messages already at the 
   }
 })
 
-// The Sends behind the line a Stop stops are at the bridge when the Stop comes. Where there was
-// nothing to stop, or the stop did not take, the bridge gives them back to its queue, and each goes
-// to Claude Code once, in its order: the pane wrote each line once, and records no withdrawal.
 test("the person's messages already at the bridge go on, each once and in order, when there was nothing to stop or the stop did not take", async () => {
   for (const answer of [
     { ok: true, outcome: "nothing" },
@@ -1615,8 +1446,6 @@ test("the person's messages already at the bridge go on, each once and in order,
   }
 })
 
-// A Send that reaches the bridge after the stop line is no part of what that Stop takes out: the
-// Stop names only the Sends whose lines came before it, and the later Send goes on and is taken.
 test("a message whose line reaches the bridge after the stop line is not withdrawn", async () => {
   const rig = await bridge()
   try {
@@ -1648,10 +1477,6 @@ test("a message whose line reaches the bridge after the stop line is not withdra
   }
 })
 
-// Partner of "the bridge refuses the 101st queued person message…" on the pipelined queue: the
-// hundred Sends are at the bridge, each line unanswered, not in claude-envoy's own queue. They still
-// hold their places against the queue's bound, so the 101st is refused before acceptance; the Stop
-// names all 100 the bridge withdrew; and the next Send is accepted and handed over.
 test("with 100 person messages' lines waiting at the bridge, the 101st is refused before acceptance, a Stop names all 100, and the next Send is accepted", async () => {
   const rig = await bridge()
   try {
@@ -1689,12 +1514,6 @@ test("with 100 person messages' lines waiting at the bridge, the 101st is refuse
   }
 })
 
-// Partner of "a closed relay's reservations neither refuse nor enter the next relay's Stop
-// snapshot" on the pipelined queue: the closed relay's hundred Sends are at the bridge, their lines
-// unanswered, so none waits in claude-envoy's own queue for a Stop to take. Nor do they count
-// against the next relay's queue bound: its Send is accepted and handed over, with no refusal. Its
-// answer, which comes before the answers to the hundred lines ahead of it on that connection, is
-// its own by its id.
 test("a closed relay's Sends whose lines wait at the bridge do not refuse the next relay's Send, which is accepted and handed over", async () => {
   const rig = await bridge()
   let open = true
@@ -1721,18 +1540,12 @@ test("a closed relay's Sends whose lines wait at the bridge do not refuse the ne
   }
 })
 
-// Partner of the rows whose relay closes on a Send waiting behind a card, on the pipelined queue:
-// the Send's line goes to the bridge behind an earlier line the bridge has not answered, and its
-// frame starts as that line is written, which ends what its relay's close would post. A relay that
-// closes then posts no moved-Send reply, which would say the Send reaches the agent only if the
-// session resumes, while the bridge holds its line; the bridge's answer settles the Send.
 test("a relay that closes while its Send's line waits at the bridge behind an unanswered line posts no moved-Send reply, and the bridge's answer settles the Send", async () => {
   const rig = await bridge()
   let open = true
   let closeReply: ClosableDelivery["closeReply"]
   const relay = {
     isOpen: () => open,
-    // The relay's own lifetime drops the close's reply once the frame starts (`deliverRelayed`).
     started: () => {
       closeReply = undefined
     },
@@ -1757,12 +1570,6 @@ test("a relay that closes while its Send's line waits at the bridge behind an un
   }
 })
 
-// Partner of the restored-attempt Stops on the pipelined queue: the person's retry Z/8 of a
-// restored Send Z/7 whose transcript read failed has its line at the bridge, unanswered, when the
-// person presses Stop. The bridge withdraws the line, which the session records with the bridge's
-// reason as that answer comes, and answers `stopped [Z]`: the Stop names Z/8 alone, whose frame
-// still waits on its line, and leaves Z/7 unknown, as when Z/8 waited in claude-envoy's own queue:
-// a withdrawal of Z/7 would show a Send that may have run as Not run.
 test("a Stop the bridge answers for a message whose restored attempt's transcript read failed, beside a retry whose line waits at the bridge, withdraws and names the retry alone and leaves the restored attempt unknown", async () => {
   const id = messageId(385)
   const restoredKey = `${id}#7`
@@ -1798,10 +1605,6 @@ test("a Stop the bridge answers for a message whose restored attempt's transcrip
   }
 })
 
-// Partner of "a Stop that withdraws more Sends than its answer can name…" on the pipelined queue:
-// both of the person's live Sends are at the bridge, their lines unanswered, beside the restored
-// reservations. The bridge withdraws both and names them, and the answer names that many, the
-// bridge's first; each withdrawal it leaves out is answered with the Stop's error reply at once.
 test("a Stop whose bridge names Sends waiting at the bridge beside more restored reservations than its answer can name names that many, the bridge's first, and answers the rest with an error reply at once", async () => {
   const restored = Array.from({ length: AGENT_STREAM_LIMITS.withdrawnMessages }, (_, index) =>
     messageId(500 + index),
@@ -1869,7 +1672,6 @@ test("a stop the bridge answers not_taken, or does not answer by 4.5 s, is answe
       expect(stop.capability.stoppable).toBe(true)
       expect(rig.logs[index]).toContain('"outcome":"not_taken"')
     }
-    // A timeout closed the stop socket and did not cache its answer; a later press can work.
     const retried = stop.stopTurn(TURN)
     const request = await rig.next(2)
     request.answer({ ok: true, outcome: "nothing" })
@@ -1893,8 +1695,6 @@ test("a delivery the bridge withdraws after this server gave up on its stop at 4
       outcome: "cannot_stop",
       reason: expect.stringContaining("the turn runs on"),
     })
-    // The bridge took the stop line late and its turn ended interrupted near its own bound, so
-    // its `stopped` answer reached no one, and it withdraws the delivery all the same.
     const reason = `withdrawn by a stop of turn ${TURN}`
     active.answer({ ok: false, code: "withdrawn", error: reason })
     expect(await first).toBe("refused")
@@ -1928,8 +1728,6 @@ test("a withdrawal that arrives before this server's stop answers waits for that
     const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
     const stop = await rig.next(1)
     active.answer({ ok: false, code: "withdrawn", error: `withdrawn by a stop of turn ${TURN}` })
-    // A line behind the withdrawal on the same connection: once it is answered, the withdrawal
-    // has arrived too.
     const behind = rig.notifier.notification({ content: "behind the withdrawal" })
     const line = await rig.next(2)
     line.answer({ ok: true })
@@ -1956,7 +1754,6 @@ test("a withdrawal that arrives before this server's stop answers waits for that
 test("each stop is logged with its session, path, turn, outcome, withdrawn ids and time", async () => {
   const rig = await bridge()
   try {
-    // The stop names a Send this server handed the bridge, which the bridge withdrew.
     const sent = rig.delivery.enqueue(send(9), openDelivery)
     const held = await rig.next(0)
     const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
@@ -2085,12 +1882,6 @@ test("a closed relay's reservations neither refuse nor enter the next relay's St
   }
 })
 
-// The Legion bridge keeps no record of a Send it withdrew, so the Stop's answer names such a Send
-// only once this server's own record of its withdrawal is on disk: Dispatch marks Not run every
-// message the answer names. Where that answer never reaches Dispatch, and the Send's own line from
-// the bridge is lost with this server, the server that starts next reads the withdrawal and when it
-// was recorded, owes its answer once the Stop answer's window has passed, and hands the bridge
-// nothing when a frame of the Send comes back.
 test("a Send the bridge withdrew is named by the Stop only once its withdrawal is on disk, and after a lost answer and a restart is answered once the answer's window has passed and never handed over again", async () => {
   let clock = 1_000_000
   const written = Promise.withResolvers<void>()
@@ -2115,7 +1906,6 @@ test("a Send the bridge withdrew is named by the Stop only once its withdrawal i
         return outcome
       })
     const stop = await rig.next(1)
-    // The bridge names the Send it withdrew, and the Send's own line is never answered.
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
     await settled()
     expect(answered).toBe(false)
@@ -2126,7 +1916,6 @@ test("a Send the bridge withdrew is named by the Stop only once its withdrawal i
     written.resolve()
     rig.close()
   }
-  // This server is gone with the Send's line, and the Stop's answer never reached Dispatch.
   await sent.catch(() => undefined)
   const resumed = await bridge(undefined, undefined, {
     receipts: true,
@@ -2134,8 +1923,6 @@ test("a Send the bridge withdrew is named by the Stop only once its withdrawal i
     stateFile: rig.stateFile,
     now: () => clock,
   })
-  // The file keeps when the withdrawal was recorded: the resumed server waits out the Stop's
-  // answer window from then before it owes the answer.
   clock += STOP_ANSWER_WINDOW_MS
   try {
     expect(await resumed.delivery.enqueue(send(301), openDelivery)).toBe("withdrawn")
@@ -2147,10 +1934,6 @@ test("a Send the bridge withdrew is named by the Stop only once its withdrawal i
   }
 })
 
-/** Runs a bridge server whose Send `sequence` the bridge withdrew from its line, with the bridge's
- *  reason, and whose Stop's answer then named it: the Send settles as withdrawn with no reply, and
- *  the turn file holds the withdrawal with that reason, recorded on `now`'s clock. The server is
- *  then gone; this resolves its turn file. */
 async function namedBridgeWithdrawal(sequence: number, now: () => number): Promise<string> {
   const id = messageId(sequence)
   const reason = `withdrawn by a stop of turn ${TURN}`
@@ -2173,13 +1956,6 @@ async function namedBridgeWithdrawal(sequence: number, now: () => number): Promi
   return rig.stateFile
 }
 
-// A Send the bridge withdrew from its line, which the Stop's answer then named, settles in
-// silence. The server that starts next reads the withdrawal back with the bridge's reason, and
-// cannot know whether that answer reached Dispatch or is still on its way: a frame of the Send that
-// comes back inside the Stop answer's window from the saved withdrawal posts nothing, neither the
-// bridge's reason nor the Stop's error reply, and hands the bridge nothing. Once the window has
-// passed, the frame's accept reads Dispatch's outcome: where Dispatch recorded the Stop's answer
-// nothing is posted, and where it never did the Stop's error reply is posted once.
 for (const dispatch of ["never records the Stop's answer", "records the Stop's answer"] as const) {
   const recorded = dispatch === "records the Stop's answer"
   test(`a restored bridge withdrawal the Stop named gets no reply from a frame inside the Stop answer's window, and ${recorded ? "none" : "the Stop's error reply once"} after it, where Dispatch ${dispatch}`, async () => {
@@ -2195,14 +1971,12 @@ for (const dispatch of ["never records the Stop's answer", "records the Stop's a
       ...(recorded ? { recovered: () => ({ answered: true }) } : {}),
     })
     try {
-      // Inside the window of the Stop's answer, which may still be on its way to Dispatch.
       clock += STOP_ANSWER_WINDOW_MS - 1
       const outcome = recorded ? true : "withdrawn"
       expect(await resumed.delivery.enqueue(send(sequence), openDelivery)).toBe(outcome)
       expect(resumed.recoveries).toEqual([id])
       expect(resumed.replies).toEqual([])
       expect(resumed.requests).toEqual([])
-      // The window has passed.
       clock += 1
       expect(await resumed.delivery.enqueue(send(sequence), openDelivery)).toBe(outcome)
       expect(resumed.replies).toEqual(
@@ -2215,11 +1989,6 @@ for (const dispatch of ["never records the Stop's answer", "records the Stop's a
   })
 }
 
-// The window of the Stop's answer can pass while a frame's accept waits on Dispatch. The accept
-// asked before the answer was owed, so it posts nothing; the frame then reads the restored
-// withdrawal owed and, rather than post the bridge's reason, starts a recovery pass of the router.
-// That pass reads Dispatch's outcome under the attempt's owner and posts the Stop's error reply
-// once.
 test("a frame of a restored bridge withdrawal whose Stop answer's window passes during its accept posts no bridge refusal, and a recovery pass posts the Stop's error reply once", async () => {
   let clock = 1_000_000
   const sequence = 322
@@ -2231,7 +2000,6 @@ test("a frame of a restored bridge withdrawal whose Stop answer's window passes 
     restored: await readUserTurnState(stateFile),
     stateFile,
     now: () => clock,
-    // Dispatch answers each recovery once the window of the Stop's answer has passed.
     recovered: () => {
       clock = Math.max(clock, 1_000_000 + STOP_ANSWER_WINDOW_MS)
       return {}
@@ -2251,12 +2019,6 @@ test("a frame of a restored bridge withdrawal whose Stop answer's window passes 
   }
 })
 
-// A Stop the bridge answers not_taken did not take, so the bridge gives back every Send it took
-// out: it never answers their lines withdrawn, and answers each taken once it ran. The session
-// records no withdrawal of such a Send and posts no reply for it, neither the Stop's error reply
-// nor the bridge's reason, also once the Stop answer's window has passed, and the Send settles
-// taken. Fed the answers a bridge before the release rule gave, the line withdrawn at its durable
-// record and then the Stop not_taken, the session records the withdrawal of a Send that ran.
 test("a Send a not_taken Stop gave back gets no withdrawal record and no reply", async () => {
   let clock = 1_000_000
   const id = messageId(330)
@@ -2281,12 +2043,6 @@ test("a Send a not_taken Stop gave back gets no withdrawal record and no reply",
   }
 })
 
-// The bridge keeps no record of a Send it withdrew, so the Stop names it once this server's own
-// record of the withdrawal is on disk. A save of that record that fails goes again until one lands,
-// with the withdrawal kept meanwhile: the Stop names the Send then, and its frame settles in
-// silence, with neither the bridge's reason nor the Stop's error reply. Controls: a Stop that
-// answers before its save lands (`stop-answers-unsaved`); a save that does not go again
-// (`save-once`).
 test("a Send the bridge withdrew whose withdrawal's save fails is named by the Stop once a later save lands, and its frame settles with no reply", async () => {
   const id = messageId(302)
   const reason = `withdrawn by a stop of turn ${TURN}`
@@ -2317,8 +2073,6 @@ test("a Send the bridge withdrew whose withdrawal's save fails is named by the S
   }
 })
 
-/** A bridge rig whose Dispatch holds the accept of `waiting` until the answer is called, once
- *  `accepting` has said it began. */
 async function bridgeHoldingAccept(waiting: string) {
   const accepting = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
@@ -2335,13 +2089,6 @@ async function bridgeHoldingAccept(waiting: string) {
   return { rig, accepting: accepting.promise, release: () => release.resolve() }
 }
 
-// Dispatch takes a Stop's answer only until its request + 5 s + 60 s and drops a later one in
-// silence, so a Stop answers only before its switch point, a margin before that cutoff. Here the
-// Stop's records are on disk only past it: the Stop sends no answer, and each Send it withdrew gets
-// the Stop's error reply once, whether its frame or the recovery pass the Stop starts posts it,
-// while the Send whose line is still on its way, which the Stop only covered, gets none and goes
-// on as its line's answer says. No Send is handed over again. Control: a Stop that answers
-// whenever its records land (`answers-past-switch`).
 test("a Stop whose records are on disk only past its switch point sends no answer, and each Send it withdrew gets the Stop's error reply once, the covered Send none", async () => {
   const covered = messageId(321)
   const atBridge = messageId(322)
@@ -2385,9 +2132,6 @@ test("a Stop whose records are on disk only past its switch point sends no answe
   }
 })
 
-// Partner of the row above: the Stop's records are on disk before its switch point, so the Stop
-// answers naming each Send it withdrew, its switch is disarmed, and no reply is posted. Control: a
-// Stop that sends no answer whenever a save of its records failed (`late-before-switch`).
 test("a Stop whose records are on disk before its switch point answers naming each Send it withdrew, and posts no reply", async () => {
   const atBridge = messageId(325)
   const waiting = messageId(326)
@@ -2426,14 +2170,6 @@ test("a Stop whose records are on disk before its switch point answers naming ea
   }
 })
 
-// The bridge answers a stop and the lines it withdrew on separate connections. Here the withdrawn
-// line of the Send the Stop withdrew comes while the Stop's records are not on disk, and they land
-// only past its switch point: the Stop sends no answer, and the frame, which first waits for its
-// own record of the withdrawal, posts the Stop's error reply, not the bridge's reason, since a Stop
-// of this server recorded that withdrawal. Without write receipts no recovery pass owes that
-// reply, so the frame alone posts it. Controls: a Stop that answers whenever its records land
-// (`answers-past-switch`); the bridge's reason for a withdrawal a Stop recorded
-// (`bridge-reason-past-switch`).
 test("past a Stop's switch point, the bridge's withdrawn line of a Send the Stop recorded gets the Stop's error reply, not the bridge's reason", async () => {
   const atBridge = messageId(329)
   const reason = `withdrawn by a stop of turn ${TURN}`
@@ -2464,16 +2200,6 @@ test("past a Stop's switch point, the bridge's withdrawn line of a Send the Stop
   }
 })
 
-// From a Stop's switch point nothing waits for its answer, though its records are not on disk
-// yet: the wait for each Stop still to answer, which a refused line reads (`stopsSettled`) and so
-// does a frame the bridge answered withdrawn (`bridgeWithdrew`), ends there. Such a frame cannot
-// show it while the turn file takes no save, since it first saves its own record of the bridge's
-// withdrawal, which joins the Stop's save, and no later frame or Stop reaches the bridge meanwhile.
-// Here the frame is of a Send whose line was on its way when the Stop came, so the Stop only
-// covered it, and the bridge then withdrew it at a stop another client of its inbox wrote: no
-// Stop of this server recorded that withdrawal, so once the save lands the frame posts the
-// bridge's reason, not the Stop's error reply. Control: a Stop waited for until its records land
-// (`waits-past-switch`).
 test("past a Stop's switch point nothing waits for its answer while its records are not on disk, and a Send it covered that another client's stop withdrew gets the bridge's reason", async () => {
   const other = messageId(328)
   const otherReason = "withdrawn by a stop of turn another-turn"
@@ -2547,12 +2273,6 @@ test.each([false, true])(
   },
 )
 
-// The process before a restart accepted Send S/1, and a Stop withdrew it there. This session's
-// Dispatch was built before write receipts. S/1's frame comes back to the restarted process and
-// waits behind a card: its recovery reads the withdrawal, so it hands the bridge nothing, and
-// Dispatch answers it accepted with no write receipt. The relay closes while the frame waits. A
-// moved Send's reply says the Send can reach the agent if this session resumes, and a withdrawn
-// Send never runs, so the closed relay posts no reply on S/1.
 test("a relay that closes on the frame of a withdrawn Send, which Dispatch answered without write receipts, posts no moved-Send reply", async () => {
   const id = messageId(340)
   const key = `${id}#1`
@@ -2563,7 +2283,6 @@ test("a relay that closes on the frame of a withdrawn Send, which Dispatch answe
       withdrawn: [[key, ""]],
       withdrawn_recorded_at: [[key, 1_000_000]],
     },
-    // Inside the window of the Stop's answer, so S/1 is owed no error reply.
     now: () => 1_001_000,
   })
   const relay = closableDelivery()
@@ -2580,7 +2299,6 @@ test("a relay that closes on the frame of a withdrawn Send, which Dispatch answe
       "S/1's recovery answered without a write receipt",
     )
     expect(rig.recoveries).toEqual([id])
-    // The relay closes: it settles the waiting frame with what the frame left to post on close.
     relay.close()
     expect(await relay.closeReply?.()).toBe("nak")
     expect(rig.replies).toEqual([])
@@ -2598,14 +2316,6 @@ test("a relay that closes on the frame of a withdrawn Send, which Dispatch answe
   }
 })
 
-// The process before a restart accepted Send S/1, and this session's Dispatch was built before
-// write receipts. A Stop's snapshot holds S/1 as a restored reservation, and S/1's frame comes
-// after that snapshot: Dispatch answers its recovery accepted with no write receipt, and the frame
-// waits behind a card whose cut body is read whole first, owning S/1's handoff. The relay closes
-// while the bridge's answer to the Stop is on its way, and the frame posts the moved Send's reply,
-// which says the Send can reach the agent if this session resumes. The Stop then records its
-// withdrawals and leaves S/1 to its frame: a withdrawal named now would show S/1 Not run after
-// that reply.
 test("a Stop leaves alone a restored Send whose frame, accepted after the Stop's snapshot, posted the moved Send's reply as its relay closed", async () => {
   const id = messageId(366)
   const key = `${id}#1`
@@ -2646,12 +2356,6 @@ test("a Stop leaves alone a restored Send whose frame, accepted after the Stop's
   }
 })
 
-// The bridge retains S/1's line from before the restart. Its returned frame is accepted without
-// write receipts after the Stop's snapshot and waits behind a card. The closed relay starts the
-// moved Send's reply under S/1's owner before the bridge answers the Stop. Even while that reply
-// is being posted, the Stop must leave S/1 alone and count its message covered, not refuse the
-// Stop or record a withdrawal that would keep S/1 from ever arriving under that reply. The legacy
-// accept retired its reservation, so a later copy reaches the bridge as a card with its words.
 test("a bridge-named Stop leaves an attempt alone while its moved Send reply is posting, and its next frame reaches the bridge", async () => {
   const id = messageId(376)
   const key = `${id}#1`
@@ -2712,14 +2416,6 @@ test("a bridge-named Stop leaves an attempt alone while its moved Send reply is 
   }
 })
 
-// This session's Dispatch was built before write receipts, so each accept retires its attempt's
-// reservation. M/1's frame waits behind a card, and its closed relay posts the moved Send's reply.
-// Later the person's retry, M/2, is accepted the same way and hands the bridge its line, and the
-// inbox socket closes before the bridge answers: the frame fails, and the bridge keeps the line.
-// The bridge withdraws that line and answers a Stop naming M. M/2 holds no reservation and no
-// frame here, so nothing identifies its attempt, and M/1's moved reply cannot cover a line that
-// may be M/2's: the Stop answers stopped and leaves M out of its answer, which a stderr line says,
-// and records no withdrawal.
 test("a moved Send reply covers no bridge withdrawal of its message once a frame of a retry came: a Stop naming the message that no attempt here accounts for leaves it out", async () => {
   const id = messageId(378)
   const first = `${id}#1`
@@ -2772,12 +2468,6 @@ test("a moved Send reply covers no bridge withdrawal of its message once a frame
   }
 })
 
-// This session's Dispatch was built before write receipts. A Stop snapshots the restored M/1. M/1's
-// returned frame comes after the snapshot, its recovery is accepted with no write receipt, which
-// retires its reservation, and it waits behind a card; its relay closes, and the moved Send's
-// reply posts. The card ends and M/1's frame with it. A frame of the person's retry, M/2, hands
-// the bridge its line. The bridge then answers the Stop: the moved reply is M/1's outcome, and a
-// frame of another attempt does not change that, so the Stop neither withdraws nor names M/1.
 test("a Stop never withdraws a snapshot-restored attempt whose moved Send reply posted, though a frame of a retry came after the reply", async () => {
   const id = messageId(380)
   const first = `${id}#1`
@@ -2829,12 +2519,6 @@ test("a Stop never withdraws a snapshot-restored attempt whose moved Send reply 
   }
 })
 
-// This session's Dispatch was built before write receipts. The person's retry, M/2, came first: it
-// is accepted, which retires its reservation, and hands the bridge its line, and the inbox socket
-// closes before the bridge answers, so the frame fails and the bridge keeps the line. Then M/1's
-// frame waits behind a card, its relay closes, and the moved Send's reply posts. The bridge
-// withdraws M/2's line and answers a Stop naming M. That line may be M/2's, which no attempt here
-// accounts for, so M/1's moved reply covers nothing: the Stop answers stopped and leaves M out.
 test("a moved Send reply covers no bridge withdrawal of its message where a frame of a retry came before the reply: the Stop leaves the message out", async () => {
   const id = messageId(382)
   const first = `${id}#1`
@@ -2886,9 +2570,6 @@ test("a moved Send reply covers no bridge withdrawal of its message where a fram
   }
 })
 
-/** The turn state a pane's server restarts from where the process before it accepted attempt
- *  `attempt` of message `id`, handed its Send to the bridge and died before it recorded the
- *  bridge's write. */
 function reservedAttempt(id: string, attempt: number): UserTurnStateFile {
   const key = `${id}#${attempt}`
   return {
@@ -2900,24 +2581,10 @@ function reservedAttempt(id: string, attempt: number): UserTurnStateFile {
   }
 }
 
-/** The restore's read of Claude Code's transcript, which failed: each recovery pass makes it again,
- *  and that read finds the user rows `rows`. */
 function unreadTranscript(rows: readonly string[]): UnreadNativeRows {
   return { read: async () => new Set(rows) }
 }
 
-// A pane's process handed the bridge Z/7's Send, and died before it recorded the bridge's write.
-// The restarted process's read of Claude Code's transcript failed, so whether Claude Code has Z/7
-// is unknown. The person's retry, Z/8, is accepted and handed to the bridge, which queues its line.
-// The bridge answers a Stop `stopped [Z]`: the line it withdrew is Z/8's, or Z/7's had Z/7 still
-// waited there, and a message's id cannot tell which. So the Stop withdraws and names Z/8, whose
-// line this process handed over, and neither withdraws nor names Z/7, which stays unknown: a later
-// read of the transcript that finds no row of Z/7 does not make it known, no frame hands it over
-// again, and recovery answers it with the cannot-tell reply, which names the unread transcript as
-// every cannot-tell reply does (decision 376), so the attempt stays open and a later real reply
-// replaces it. A later read that finds Z/7's own row counts it written, and nothing writes it
-// again. Control: the reply's reason read from what this process held in memory, none for a
-// Stop's mark (`unknown-reply-by-memory`).
 for (const found of [false, true] as const) {
   test(`a Stop the bridge answers for a message whose restored attempt's transcript read failed, beside a newer attempt the bridge queued, withdraws and names the newer alone, and a later read that finds ${found ? "the restored attempt's row counts it written" : "no row of the restored attempt leaves it unknown, answered with an error"}, with no second write`, async () => {
     const sequence = found ? 331 : 330
@@ -2961,7 +2628,6 @@ for (const found of [false, true] as const) {
           }),
         ])
       }
-      // A frame of Z/7 that comes back hands the bridge nothing.
       expect(await rig.delivery.enqueue(send(sequence, { attempt: 7 }), openDelivery)).toBe(true)
       expect(rig.requests).toHaveLength(2)
       expect(rig.written).toEqual(found ? [restoredKey] : [])
@@ -2972,10 +2638,6 @@ for (const found of [false, true] as const) {
   })
 }
 
-// The process stops after the Stop, before recovery. Only Z/8 is withdrawn, and Z/7's saved unknown
-// mark prevents another handoff after a restart, even when a transcript read then finds no row. Its
-// cannot-tell reply names the unread transcript. Control: as the row above's
-// (`unknown-reply-by-memory`).
 for (const restart of ["finds no row of it", "fails"] as const) {
   test(`a Stop saves its unknown mark across a restart whose read ${restart}`, async () => {
     const sequence = restart === "fails" ? 334 : 333
@@ -3029,7 +2691,6 @@ for (const restart of ["finds no row of it", "fails"] as const) {
         }),
       ])
       expect(restarted.written).toEqual([])
-      // A frame of Z/7 that comes back hands the bridge nothing.
       expect(await restarted.delivery.enqueue(send(sequence, { attempt: 7 }), openDelivery)).toBe(
         true,
       )
@@ -3041,10 +2702,6 @@ for (const restart of ["finds no row of it", "fails"] as const) {
   })
 }
 
-// The same restored Z/7 with no other unsettled attempt of its message: the line the bridge
-// withdrew can only be its own, so the Stop withdraws and names it, its withdrawal on disk first.
-// Left alone, the next recovery pass would read the transcript, find no row of Z/7, and hand its
-// frame over again, so the Send the person stopped would run.
 test("a Stop the bridge answers for a message whose one unsettled attempt is a restored Send whose transcript read failed withdraws and names it, and a later recovery pass and its frame hand it over to nobody", async () => {
   const id = messageId(332)
   const key = `${id}#7`
@@ -3070,8 +2727,6 @@ test("a Stop the bridge answers for a message whose one unsettled attempt is a r
   }
 })
 
-/** The turn state a pane's server restarts from where the process before it saved the record
- *  `record` of attempt `attempt` of message `id`, a reservation or a handed Send, and died. */
 function restoredRecord(
   id: string,
   attempt: number,
@@ -3087,15 +2742,6 @@ function restoredRecord(
   }
 }
 
-// The process before this one accepted a Send, saved its reservation and died before its frame
-// acted on it, and the restarted process's read of Claude Code's transcript failed. A reservation
-// this release saved with no write of it went out (`rv` 1, no `wrote`) was never handed over, so a
-// Stop whose bridge withdrew no line withdraws and names it at once, also while the read is
-// pending, and its frame after the pass hands the bridge nothing. One an earlier release saved
-// (no `rv`) shows nothing of its writes, so it waits for the read: the Stop names nothing of it,
-// and once the read finds no row of it, its frame hands it over. Controls: the pending read keeps
-// every reservation from a Stop (`pending-read-blocks-reserved`); it keeps no reservation an earlier
-// release saved from one (`pending-read-withdraws-earlier-release`).
 for (const saved of ["this release", "an earlier release"] as const) {
   test(`a Stop while a restored read is pending ${saved === "this release" ? "withdraws and names at once a reservation this release saved, whose frame then hands nothing over" : "names nothing of a reservation an earlier release saved, whose frame hands it over once the read finds no row of it"}`, async () => {
     const sequence = saved === "this release" ? 470 : 471
@@ -3142,10 +2788,6 @@ for (const saved of ["this release", "an earlier release"] as const) {
   })
 }
 
-// The same restored reservation, which this release saved reserved again after a refusal, where an
-// earlier write of it may have written unseen (`wrote` unknown): `rv` 1 alone does not show that
-// no write of it ran, so it waits for the read, and the Stop names nothing of it. Control: a Stop
-// that reads `rv` alone (`rv-alone`).
 test("a Stop while a restored read is pending names nothing of a reservation an earlier write of which may have written unseen", async () => {
   const id = messageId(472)
   const key = `${id}#7`
@@ -3166,13 +2808,6 @@ test("a Stop while a restored read is pending names nothing of a reservation an 
   }
 })
 
-// The process before this one saved a Send handed and died, and the restarted process's read of
-// Claude Code's transcript failed. The bridge may still hold the Send's line, so a Stop whose
-// bridge withdrew no line withdraws nothing of it by its record and leaves it unknown instead: no
-// frame hands it over after the Stop, no pass inside its bound posts its cannot-tell reply, and
-// the first pass past it posts one. Controls: a Stop that withdraws a handed record while the read
-// is pending (`pending-read-withdraws-handed`); a Stop that leaves alone a handed Send whose read
-// is pending (`cover-skips-pending-read`).
 test("a Stop while a restored read is pending leaves a handed Send unknown, which no frame hands over after it and whose cannot-tell reply comes at its bound", async () => {
   const id = messageId(473)
   const key = `${id}#7`
@@ -3213,14 +2848,6 @@ test("a Stop while a restored read is pending leaves a handed Send unknown, whic
   }
 })
 
-// The restarted process's read of Claude Code's transcript failed, so whether Claude Code has the
-// restored Z/7 is unknown. The person's retry, Z/8, is accepted and handed to the bridge, and the
-// inbox socket closes before the bridge answers: Z/8's frame rejects and leaves its slot, while the
-// bridge keeps its line queued. Before a frame of Z/8 is handed again, the person presses Stop, and
-// Z/8 is a reservation the Stop withdraws on its own record, or a frame of it that came again waits
-// in the queue behind a card. The bridge answers `stopped [Z]` for Z/8's line. Z/8 is a candidate
-// for that line beside Z/7, so the Stop withdraws and names Z/8 alone, and leaves Z/7 unknown: a
-// withdrawal of Z/7 would show a Send that may have run as Not run.
 for (const retry of ["a reservation", "a frame waiting in the queue"] as const) {
   test(`a Stop the bridge answers for a message whose restored attempt's transcript read failed, beside a retry whose frame failed while the bridge kept its line and which is now ${retry}, withdraws and names the retry alone and leaves the restored attempt unknown`, async () => {
     const queued = retry === "a frame waiting in the queue"
@@ -3241,8 +2868,6 @@ for (const retry of ["a reservation", "a frame waiting in the queue"] as const) 
       const line = await rig.next(0)
       line.disconnect()
       await expect(sent).rejects.toThrow("closed before it answered")
-      /** Answers the read of the cut card's body and then the card's line, which Z/8's next frame
-       *  waits behind; unset with no such frame. */
       let answerCard: (() => Promise<void>) | undefined
       if (queued) {
         card = rig.delivery.enqueue(cutCard(365), openDelivery)
@@ -3284,16 +2909,6 @@ for (const retry of ["a reservation", "a frame waiting in the queue"] as const) 
   })
 }
 
-// A Send's frame handed its line to the bridge, and the inbox socket closed before the bridge
-// answered: the frame failed, the bridge kept the line queued, and the server kept the
-// reservation. A Stop snapshots that reservation. A returned frame of the attempt comes after the
-// snapshot: its recovery answers the accept pending, and it waits behind a card whose cut body is
-// read whole first, owning the attempt's handoff. The bridge withdraws the earlier line and
-// answers `stopped` naming the message, so that line may be the attempt's own: the Stop withdraws
-// the attempt and records it before its answer names it, and the returned frame then reads the
-// withdrawal and hands the bridge nothing. Beside a restored attempt of the message whose read of
-// the transcript failed, the returned attempt is a candidate for that line, so the restored attempt
-// stays unknown.
 for (const beside of [false, true] as const) {
   test(`a Stop the bridge answers for a message whose returned frame came after the Stop's snapshot and owns its handoff withdraws and names that attempt${beside ? ", leaves a restored attempt of the message whose transcript read failed unknown" : ""}, and the frame hands the bridge nothing`, async () => {
     const sequence = beside ? 371 : 369
@@ -3351,11 +2966,6 @@ for (const beside of [false, true] as const) {
   })
 }
 
-// A retry first accepted after the Stop's snapshot has never had a bridge line. Its frame waits
-// behind a card whose cut body is read whole first, queued after an older handed line, or while the
-// older restored attempt's transcript is unread. It is not a candidate for the line the bridge
-// withdrew. The Stop names the older attempt alone, and the fresh retry goes on to the bridge once
-// the earlier channel write ends.
 for (const older of ["handed", "unread"] as const) {
   test(`a Stop names only the ${older} older attempt when a fresh retry is accepted after its snapshot`, async () => {
     const live = older === "handed"
@@ -3373,7 +2983,6 @@ for (const older of ["handed", "unread"] as const) {
     let card: Promise<unknown> = Promise.resolve()
     let later: Promise<unknown> = Promise.resolve()
     try {
-      /** Answers the older attempt's handed line withdrawn; unset where that attempt is unread. */
       let withdrawEarlier: (() => void) | undefined
       if (live) {
         earlier = rig.delivery.enqueue(send(sequence), openDelivery)
@@ -3424,12 +3033,6 @@ for (const older of ["handed", "unread"] as const) {
   })
 }
 
-// A restarted server restores every reservation its turn state holds, and those count against no
-// admission bound, so a Stop can withdraw more Sends than the most one answer names
-// (`AGENT_STREAM_LIMITS.withdrawnMessages`, which Dispatch takes no answer past). The answer
-// names that many, the bridge's and the queue's first; each other withdrawal stays on disk and is
-// owed its answer at once, so the recovery pass that follows posts the Stop's error reply on its
-// attempt, not the Stop's answer window later. A repeated Stop names none of them again.
 test("a Stop that withdraws more Sends than its answer can name names that many, answers the rest with an error reply at once, and a repeated Stop keeps that bound", async () => {
   const restored = Array.from({ length: AGENT_STREAM_LIMITS.withdrawnMessages }, (_, index) =>
     messageId(400 + index),
@@ -3508,8 +3111,6 @@ test("a bridge withdrawal keeps its actual reservation when its delivery socket 
     const line = await rig.next(0)
     const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
     const stop = await rig.next(1)
-    // The bridge retains this queued line after its client's socket closes. The delivery
-    // rejects and frees its live slot, after the Stop excluded its live host hold from restore.
     line.disconnect()
     await expect(sent).rejects.toThrow("closed before it answered")
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
@@ -3523,18 +3124,12 @@ test("a bridge withdrawal keeps its actual reservation when its delivery socket 
   }
 })
 
-/** Whether `logs` say once that the Legion bridge withdrew message `id`, which the Stop's answer
- *  left out since no attempt of this session accounts for it. */
 function leftOutOnce(logs: readonly string[], id: string): boolean {
   return (
     logs.filter((line) => line.includes(`withdrew message ${id}, which no attempt`)).length === 1
   )
 }
 
-// A Stop whose bridge answer names only a message this session cannot identify still answers its
-// outcome, and names the Send it withdrew from this queue on its own record. The unknown message
-// is left out of the answer, and a stderr line says so. Refused for that message, the Stop would
-// answer cannot_stop and answer the queued Send with the Stop's error reply.
 test("an unidentifiable bridge withdrawal leaves the Stop stopped, naming its known queued withdrawal and leaving the unknown message out", async () => {
   const accepting = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
@@ -3567,13 +3162,6 @@ test("an unidentifiable bridge withdrawal leaves the Stop stopped, naming its kn
   }
 })
 
-// A Stop whose bridge answer names a Send this session holds beside a message it cannot identify
-// answers stopped, names the Send, and leaves the other message to its own late withdrawal. No
-// record of this session holds that message's withdrawal, so the answer does not report it, and a
-// stderr line says so. The known Send's withdrawal is on disk before the answer names it, so no
-// error reply is posted on it, the bridge's answer withdrawing its line posts nothing more, and a
-// frame of its attempt that comes back is answered withdrawn with no line to the bridge. Refused
-// for the unknown message, the Stop would answer cannot_stop and name nothing.
 test("a Stop whose bridge answer names a known Send beside an unidentifiable message answers stopped, names the known Send, and leaves the other to its late withdrawal", async () => {
   const id = messageId(308)
   const key = `${id}#1`
@@ -3601,12 +3189,6 @@ test("a Stop whose bridge answer names a known Send beside an unidentifiable mes
   }
 })
 
-// A message the bridge withdrew that no attempt of this session accounted for when the Stop's
-// answer came is settled by the bridge's own answer of its line. Envoy delivers its frame again
-// after the Stop, and this process holds that frame when the bridge answers its line withdrawn, as
-// the bridge answers each later line of a Send it withdrew: the frame posts the bridge's withdrawal
-// once, and a later copy of the frame posts nothing more and writes no line. Refused for that
-// message, the Stop would answer cannot_stop.
 test("a message a Stop could not identify gets the bridge's withdrawal reply once, from the frame of it this process holds when the bridge answers its line", async () => {
   const id = messageId(397)
   const reason = `withdrawn by a stop of turn ${TURN}`
@@ -3642,9 +3224,7 @@ function terminalStop(
     readonly verify?: TmuxPaneInput["verify"]
     readonly sessionId?: () => string
     readonly signal?: AbortSignal
-    /** What the mod answers a cancel with: the withdrawal it already committed, if any. */
     readonly cancel?: (token: string) => Promise<ModWithdrawal | undefined>
-    /** The messages the mod holds an unread row of, as its `session.state` answers. */
     readonly unread?: () => readonly string[]
   } = {},
 ) {
@@ -3826,10 +3406,6 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
   expect(terminal.logs[0]).toContain('"path":"tmux"')
 })
 
-// The mod's commit names every waiting message the withdrawal was armed with. As on the bridge
-// path, the stop's answer names those the queue's records name (`StopQueueMark.finish`), and no
-// other: one the queue leaves out, as past the most an answer can name, is not named, so Dispatch
-// does not mark it Not run.
 test("a tmux stop's answer leaves out each armed waiting message the queue's records leave out", async () => {
   const terminal = terminalStop({
     mark: () => ({
@@ -3925,7 +3501,6 @@ test("a withdrawal the mod committed before the deadline, whose note lands after
     await terminal.keyed
     const { token } = await terminal.armed
     jest.advanceTimersByTime(3_000)
-    // The turn ended aborted just before the deadline; the mod's note is still being appended.
     await cancelled.promise
     expect(terminal.cancelBounds).toEqual([1_000])
     expect(finishes).toEqual([])
@@ -3953,14 +3528,12 @@ test("a withdrawal whose note the mod could not append withdraws nothing and ans
       return []
     },
   })
-  // At the turn's end: the mod committed the stop's token, but with the error that kept the note out.
   const ended = terminalStop({ mark })
   const stop = ended.stop.stopTurn(TURN)
   await ended.keyed
   const { token } = await ended.armed
   ended.complete({ stopReason: "aborted", stop: { token, withdrawn: [], error: reason } })
   expect(await stop).toEqual({ outcome: "cannot_stop", reason })
-  // On a cancel after the timer: the mod answers with the same failed withdrawal.
   jest.useFakeTimers()
   try {
     const cancelled = Promise.withResolvers<void>()
@@ -3979,7 +3552,6 @@ test("a withdrawal whose note the mod could not append withdraws nothing and ans
   } finally {
     jest.useRealTimers()
   }
-  // Neither stop withdrew a person's message: each gives its marks back.
   expect(finishes).toEqual([undefined, undefined])
 })
 
@@ -4079,15 +3651,12 @@ for (const [scenario, title, attempts, expectedAttempts] of [
       reply,
       stderr: (line) => logs.push(line),
     })
-    // The restored case uses the router test's reserved attempt 1, but hands the retry to the
-    // mod as an unread row rather than a prompt Claude Code already holds.
     if (restored) await state.handle(`${id}#1`)
     for (const attempt of attempts) {
       expect(await delivery.enqueue(send(311, { attempt }), openDelivery)).toBe(true)
     }
     expect(cards).toHaveLength(card ? 1 : 0)
     expect(unread).toHaveLength(ambiguous ? 2 : 1)
-    // A row inherited from an earlier server has no handed-attempt record in this process.
     if (mixed) unread.push(unknown)
     const terminal = terminalStop({
       mark: delivery.markWaitingPersonMessages,
@@ -4119,16 +3688,6 @@ for (const [scenario, title, attempts, expectedAttempts] of [
   })
 }
 
-/** A terminal session's queue over a router whose mod takes each person's Send as `write` says,
- *  by default storing it as an unread row (`keep`). `unread` holds the message of each row the mod
- *  stored, and `written` each message the mod was handed, in order. `restored` is an attempt the
- *  session holds reserved from before a restart. `stateFile` resumes that file, and `now` times
- *  its withdrawals. Dispatch answers each accept and each recovery with a pending write receipt;
- *  its thread holds attempt 1 delivered, with no reply, and withdrawn at `withdrawnAt` where given,
- *  as Dispatch records a Stop's answer that named it (`withdrawn_at`). Each recovery of an
- *  attempt waits for `recovering`, then merges `recovered` into its answer. Replies wait for
- *  `replying` before they enter `replies`; `replyAttempts` records their actual attempt keys.
- *  `receipts` records actual native-write confirmation calls, which wait for `confirming`. */
 async function terminalSession(
   input: {
     readonly restored?: string
@@ -4268,17 +3827,6 @@ async function terminalSession(
   }
 }
 
-// The mod's commit at the turn's end withdraws the person's rows it still watches and the waiting
-// messages the Stop armed it with, and names apart the rows its note withdrew (`rows`). The Stop's
-// snapshot of the unread rows comes before it arms the mod, and a row can leave the watch or join
-// it after that snapshot. Here attempt 1 of a message is a restored reservation the Stop arms, and
-// the person's retry, attempt 2, is a row the mod was handed. Where a step read the row before the
-// commit, the commit withdrew no row of the message though the snapshot held one: the Stop names
-// attempt 1 alone, and attempt 2, which the model read and no note told it to drop, is not marked
-// Not run. Where the mod stored the row after the snapshot and the commit's note withdrew it, the
-// Stop names attempt 2 beside attempt 1. A mod that names no rows leaves the snapshot to decide.
-// Each holds whether the commit is answered as the turn's end or as the answer to the Stop's
-// cancel.
 for (const [window, sequence, title] of [
   [
     "left",
@@ -4316,7 +3864,6 @@ for (const [window, sequence, title] of [
       else expect(await retried).toBe(true)
       const rows = window === "older mod" ? {} : { rows: landed ? [id] : [] }
       const commit = (token: string): ModWithdrawal => ({ token, withdrawn: [id], ...rows })
-      /** The mod stores the landing row once the Stop has taken its snapshot. */
       const afterSnapshot = async (): Promise<void> => {
         if (!landed) return
         land.resolve()
@@ -4364,13 +3911,6 @@ for (const [window, sequence, title] of [
   }
 }
 
-// The mod stored the row of a person's Send, attempt 1 of its message, and its answer to that
-// write was lost, so the frame returns to the listener with no write recorded. A Stop's note then
-// withdraws the row, and the Stop's answer names the attempt the server handed the mod. The note
-// keeps no record this server's write path reads, and the mod writes one Envoy event once, which a
-// frame of the attempt under another event id passes. So the Stop records the withdrawal in the
-// session's turn state before its answer names the attempt, and that frame, which comes before
-// Dispatch has recorded the answer, hands the mod nothing.
 test("a tmux Stop records the withdrawal of an attempt whose row the mod withdrew before its answer names it, and a frame of that attempt under another event id hands the mod nothing", async () => {
   const sequence = 350
   const id = messageId(sequence)
@@ -4378,7 +3918,6 @@ test("a tmux Stop records the withdrawal of an attempt whose row the mod withdre
   const asked = Promise.withResolvers<void>()
   const lost = Promise.withResolvers<void>()
   let writes = 0
-  // The first write's answer is lost; any later write is answered as the mod stores it.
   const session = await terminalSession({
     write: async (keep) => {
       const row = keep()
@@ -4419,8 +3958,6 @@ test("a tmux Stop records the withdrawal of an attempt whose row the mod withdre
   }
 })
 
-// Dispatch confirmed the native write, but never received the Stop's answer. The saved withdrawal
-// owes that answer apart from the write receipt, after its original window, not the restart's.
 test("a confirmed unread row whose Stop answer is lost across a restart gets the error reply after the saved window and not before", async () => {
   const sequence = 384
   const id = messageId(sequence)
@@ -4440,7 +3977,6 @@ test("a confirmed unread row whose Stop answer is lost across a restart gets the
   terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [id], rows: [id] } })
   expect(await pending).toEqual({ outcome: "stopped", withdrawn: [id], withdrawn_attempts: [1] })
   await session.state.idle()
-  // A new server reads the file. Dispatch's thread has no withdrawal, since the answer was lost.
   now += 1_000
   const restarted = await terminalSession({ stateFile: session.stateFile, now: () => now })
   await restarted.router.recover()
@@ -4461,10 +3997,6 @@ test("a confirmed unread row whose Stop answer is lost across a restart gets the
   expect(restarted.written).toEqual([])
 })
 
-// The Stop's answer reached Dispatch, which recorded the withdrawal of the confirmed row. Once the
-// saved window has passed, a restarted server's recovery reads that withdrawal in Dispatch's
-// thread: it posts no error reply, the withdrawal owes nothing more, and the write receipt stays
-// confirmed.
 test("a confirmed unread row whose Stop answer reached Dispatch gets no error reply after the saved window", async () => {
   const sequence = 390
   const id = messageId(sequence)
@@ -4503,10 +4035,6 @@ test("a confirmed unread row whose Stop answer reached Dispatch gets no error re
   expect(restarted.written).toEqual([])
 })
 
-// The mod stored the row, but its answer comes only after the Stop's commit withdrew the row and
-// the Stop named it: the withdrawal is recorded while the Send is still reserved, and the native
-// write after it. That withdrawal owes the Stop's answer apart from the write receipt all the
-// same, so a restart that lost the answer posts the error reply once the saved window has passed.
 test("a row whose write is recorded after the Stop withdrew and named it, and whose Stop answer is lost across a restart, gets the error reply after the saved window and not before", async () => {
   const sequence = 387
   const id = messageId(sequence)
@@ -4539,12 +4067,10 @@ test("a row whose write is recorded after the Stop withdrew and named it, and wh
     expect(await pending).toEqual({ outcome: "stopped", withdrawn: [id], withdrawn_attempts: [1] })
     expect(session.state.nativeWritten(key)).toBe(false)
     expect(session.state.receiptConfirmed(key)).toBe(false)
-    // The mod's answer lands now, and the router records and confirms the write.
     land.resolve()
     expect(await first).toBe(true)
     await until("the late write's receipt", () => session.state.receiptConfirmed(key))
     await session.state.idle()
-    // A new server reads the file. Dispatch's thread has no withdrawal, since the answer was lost.
     now += 1_000
     const restarted = await terminalSession({ stateFile: session.stateFile, now: () => now })
     await restarted.router.recover()
@@ -4566,12 +4092,6 @@ test("a row whose write is recorded after the Stop withdrew and named it, and wh
   }
 })
 
-// The mod stored the row of a person's Send and its answer to that write was lost, so no write of
-// the attempt is recorded. A Stop's note withdraws the row, and the save of the Stop's record of
-// that withdrawal fails: the record stays in memory and goes again until a save lands, and the
-// Stop's answer names the attempt only then, with no error reply. A frame of the attempt under
-// another event id reads that record and hands the mod nothing. Controls: a Stop that answers
-// before its save lands (`stop-answers-unsaved`); a save that does not go again (`save-once`).
 test("a tmux Stop whose save of its record of a row the mod withdrew, whose write is not recorded, fails names the attempt once a later save lands, with no error reply, and a frame of it under another event id hands the mod nothing", async () => {
   const sequence = 360
   const id = messageId(sequence)
@@ -4633,19 +4153,12 @@ test("a tmux Stop whose save of its record of a row the mod withdrew, whose writ
   }
 })
 
-/** As many messages as a Stop's answer can name (`AGENT_STREAM_LIMITS.withdrawnMessages`), none of
- *  whose attempts this session holds: rows the mod's note names before another row, which the
- *  answer names as given, so that it leaves that other row out. */
 function fullAnswer(): string[] {
   return Array.from({ length: AGENT_STREAM_LIMITS.withdrawnMessages }, (_, index) =>
     messageId(600_000 + index),
   )
 }
 
-// The mod's commit names, before the row its note withdrew, as many rows as the Stop's answer can
-// name, so the answer leaves that row out. The row is recorded withdrawn. It owes an answer apart
-// from its confirmed write receipt (`stopAnswerDue`), so the recovery pass the Stop starts posts
-// its error reply at once.
 test("a tmux Stop whose answer is full answers a row the mod withdrew, whose write is confirmed, with the Stop's error reply", async () => {
   const id = messageId(361)
   const full = fullAnswer()
@@ -4707,7 +4220,6 @@ test("an unnamed confirmed row's error post fails once and is posted by the next
   await until("the first Stop error post to fail", () =>
     session.logs.some((line) => line.includes("Dispatch is unavailable")),
   )
-  // Join the pass the Stop started before asking the next pass to retry the post.
   await session.stopRecoveries[0]
   expect(posts).toBe(1)
   expect(session.replies).toEqual([])
@@ -4722,12 +4234,6 @@ test("an unnamed confirmed row's error post fails once and is posted by the next
   expect(session.written).toHaveLength(1)
 })
 
-// The Stop's commit withdraws a row whose write the mod has not yet answered, and names before it
-// as many rows as the Stop's answer can name, so the row is unnamed. The mod's answer lands after
-// the recovery pass the Stop started has taken the attempt and before that pass reaches Dispatch:
-// the pass then finds the write recorded and confirms it rather than answering the withdrawal.
-// The withdrawal still owes the Stop's error reply apart from that receipt, and the next pass
-// posts it.
 test("an unnamed row whose write lands before the Stop's recovery pass reaches Dispatch still gets the Stop's error reply", async () => {
   const sequence = 388
   const id = messageId(sequence)
@@ -4768,8 +4274,6 @@ test("an unnamed row whose write lands before the Stop's recovery pass reaches D
     expect((await pending).outcome).toBe("stopped")
     expect(session.state.withdrawal(key)).toBe("")
     await reached.promise
-    // The mod's answer lands while the pass waits for Dispatch: the router records the write at
-    // once, and confirms it once the pass lets the attempt go.
     land.resolve()
     await until("the late write's record", () => session.state.nativeWritten(key))
     proceed.resolve()
@@ -4790,9 +4294,6 @@ test("an unnamed row whose write lands before the Stop's recovery pass reaches D
   }
 })
 
-// Recovery owns the attempt while it posts the unnamed Stop's error. The mod's delayed write
-// answer records native evidence immediately, but its receipt waits behind that owner. Neither
-// the posted-error record nor the shared withdrawal's answered callback may confirm that receipt.
 for (const failedReceipt of [false, true]) {
   test(
     failedReceipt
@@ -4871,7 +4372,6 @@ for (const failedReceipt of [false, true]) {
           ? await terminalSession({
               stateFile: session.stateFile,
               now: () => 1_000_000,
-              // Dispatch kept the Stop error, but not the failed native receipt.
               recovered: () => ({ answered: true }),
             })
           : session
@@ -5020,9 +4520,6 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
     expect(await after).toBe(true)
     expect(accepted).toEqual([100, 102].map(messageId))
   } finally {
-    // The router records each delivered row in a write this row does not await, and that write
-    // makes the row's directory again where it is gone (`writeAtomicStateFile`): it settles before
-    // the directory's `afterEach` removes it.
     await router.idle()
   }
 })
@@ -5085,8 +4582,6 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
   },
 )
 
-/** The router's retry timer of an owed handoff record as a row drives it: each wait the router asks
- *  is listed in `waits`, and its try runs only at `fire`. */
 function manualRetries() {
   const waits: number[] = []
   const pending: (() => void)[] = []
@@ -5103,16 +4598,12 @@ function manualRetries() {
   }
 }
 
-/** Dispatch's router's answer to a route its build does not serve (`writeNoRoute`), as a Dispatch
- *  older than the handoff record answers that record. */
 function noHandoffRoute(): DispatchServiceError {
   return new DispatchServiceError("NO_ROUTE", 404, "no route for POST /api/v1/messages/handoff", {
     hint: "GET /api/v2 lists every route",
   })
 }
 
-/** Resolves once the rig's held handoff record waits for its next try, or a line reached the
- *  bridge. */
 async function heldOrWritten(
   rig: Awaited<ReturnType<typeof bridge>>,
   retries: ReturnType<typeof manualRetries>,
@@ -5123,12 +4614,6 @@ async function heldOrWritten(
   )
 }
 
-// In a session that keeps records, an owed handoff record Dispatch's router answers 404 NO_ROUTE
-// holds its frame in place, so a later Send queued behind it waits unwritten; at
-// HANDOFF_ROUTE_RECHECK_MS the frame is handed over and the later Send follows, in order, and the
-// record is asked again late until Dispatch takes it, which stderr names. Controls: the
-// fail-and-resend form, under which the frame fails and the later Send goes first; one that never
-// records the Send after the bound.
 test("in a session that keeps records, a Send whose owed handoff record Dispatch's router answers 404 NO_ROUTE holds its place with a later Send behind it, goes at HANDOFF_ROUTE_RECHECK_MS with the later Send after it, and gets its record late", async () => {
   let now = Date.now()
   const start = now
@@ -5178,11 +4663,6 @@ test("in a session that keeps records, a Send whose owed handoff record Dispatch
   }
 })
 
-// So does every failure of the record that says nothing of whether Dispatch can take it, with no
-// bound: a rate limit, an authentication failure, a 5xx, a timeout and a Dispatch that is down each
-// hold the frame in place past the route's bound, on the same timer, so no later Send overtakes
-// it, and both go in order once Dispatch takes the record, the later Send after a record of its
-// own. Control: a version that gives up on every refusal.
 for (const [answer, error] of [
   [
     "Dispatch's 429",
@@ -5246,9 +4726,6 @@ for (const [answer, error] of [
   })
 }
 
-// Dispatch's own refusal of the record for good gives the Send up there too: its frame settles with
-// nothing handed over, its reservation retired with no reply owed, stderr names the cause, and the
-// later Send goes on, after a record of its own.
 for (const [refusal, error] of [
   [
     "404 MESSAGE_NOT_FOUND",

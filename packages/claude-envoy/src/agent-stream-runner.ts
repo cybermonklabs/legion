@@ -1,5 +1,3 @@
-// The Agents page's live Claude conversation, turn state and Stop control.
-// The channel server supplies the mod link, turn controller and NATS connection.
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
@@ -34,9 +32,6 @@ import type { waitForTranscript } from "./legion-claim"
 import type { BridgeTurn, PaneCard, PaneCardInbox } from "./legion-inbox"
 import type { ModLink } from "./mod-link"
 
-/** How long the live view waits for the mod to answer one of its reads (`$.session.model()`,
- *  `$.config.list()`, `$.command.list()`). Each is served out of the session's own memory, so a
- *  wait this long means the mod is gone rather than busy, and the header keeps its last values. */
 export const AGENT_STREAM_CALL_TIMEOUT_MS = 5_000
 
 export const LIVE_VIEW_READ_FAILED = "the live view could not read this session's "
@@ -62,141 +57,48 @@ function stopReason(reason: unknown): string {
 
 export interface AgentStreamOptions {
   readonly link: ModLink
-  /** The session's own NATS connection: the frames go out on it, and the control subject is
-   *  taken on it. The session's NATS user may already publish and subscribe to both. */
   readonly connection: ChannelConnection
-  /** The session id the Agents page knows this session by, which both subjects name. */
   readonly sessionId: string
-  /** The configuration directory and Claude's own id, which may differ from the Envoy id. */
   readonly transcript?: {
     readonly configDir: string
     readonly sessionId: string
     readonly discover?: typeof waitForTranscript
   }
-  /**
-   * Whether the stream follows the session's id through a `/clear`. Claude Code mints a new one on
-   * `/clear` and the channel rebinds to it (`adoptHandoff`), so the two are the same id; the
-   * stream moves at the mod's report of it, in the order of the conversation's own events, and at
-   * the server's adoption of it (`sessionAdopted`), which covers a report the link made before the
-   * stream listened. Under the `ENVOY_SESSION_ID` override the session registers a fixed id of
-   * its own and the Claude id names nothing Dispatch knows, so the stream stays where it started.
-   */
   readonly followsSessionId: boolean
-  /**
-   * Settles once the session's NATS connection is admitted as `session`, where the connection is
-   * admitted as one session at a time: under its broker token a `/clear`'s new id is the
-   * connection's only once the move lands (`followSession`), and a subscribe before then is
-   * refused and closed by the server. Where this is absent the connection may take every id's
-   * subjects, and the new control subject is taken at once.
-   */
   readonly admitted?: (session: string) => Promise<void>
-  /** Whether a viewer can take this session: false over the listener's relay socket, which
-   *  carries no agent stream (`ControlSubscriptionOptions.liveView`). The mod's events still
-   *  reach `observe`. True by default. */
   readonly liveView?: boolean
-  /** Whether this session is a Legion pane, whose first command the daemon's bridge writes
-   *  rather than a person (`./agent-stream-claude`, `PANE_SEEDED_COMMAND`). */
   readonly isPane?: boolean
   readonly paneCards?: Pick<PaneCardInbox, "take" | "move">
-  /** The bridge or verified tmux controller; without one Stop is unavailable. */
   readonly turnStop?: ClaudeStop
   readonly now?: () => number
-  /** Where a line of the session's own is written: a failure that must not stop the session, and
-   *  the stop line of a press this stream answers without a stop. The server's stderr, through
-   *  its tell gate (`./stop-gates`), so a read the link's close at the stop ends says nothing. */
   readonly warn: (text: string) => void
-  /**
-   * Takes every event this stream reads, before the stream records it. The link's events have one
-   * consumer and this is it, so whatever else needs them - the router of a person's messages, and
-   * the turn tracking behind it - is handed them here. A proven pane card is not a candidate
-   * for the Dispatch router's person-message match.
-   */
   readonly observe?: (event: ModEvent, paneCard: boolean) => void
-  /** The Dispatch message a row of the conversation is, which tags that row so the Agents page
-   *  shows a person's own message once rather than beside its stored copy. */
   readonly tagFor?: (row: string) => string | undefined
-  /** The end of the router's hold of the user row `row` (`UserTurnRouter.heldRow`), which it
-   *  holds while a Send of the row's words writes, since only that write's answer or end can say
-   *  which Dispatch message the row is. The stream draws the row, and every frame after it, only
-   *  once the hold ends, so the row is drawn once, tagged with the message decided (`tagFor`).
-   *  Undefined for a row the router does not hold, which is drawn at its event. */
   readonly heldRow?: (row: string) => Promise<void> | undefined
-  /** Whether a row of the `command` door is the echo row a `$.command.run` of this session's
-   *  claimed (`./mod-session`, `runsCommandRow`), asked by the row's own id. The order below is
-   *  what makes it answer for the row being recorded - `observe` hands the session each event
-   *  before this stream records it. */
   readonly runsCommandRow?: (row: string) => boolean
-  /** Whether a row of the `prompt` door is the row Claude Code wrote for this session's prompt
-   *  at the messages a turn never read (`./mod-session`, `runsUnreadPrompt`), asked by the
-   *  row's own id: the view draws nothing of it, since that prompt quotes rows it has already
-   *  drawn. Answered for the row being recorded by the same order `runsCommandRow` relies on. */
   readonly runsUnreadPrompt?: (row: string) => boolean
-  /** Whether this session appended a delivery. The claimed row keeps its ordinary Dispatch
-   *  message match. `observe` claims it before the view records the same mod event. */
   readonly appendedRow?: (row: string) => boolean
 }
 
 export interface AgentStreamRunner {
-  /** Stop the transcript reader and control subject. The input observer ends with the mod link. */
   readonly stop: () => void
-  /** Read the session's model and levels again and publish them: a pick has just changed one,
-   *  and the header must show it before the reply naming it reaches the page. */
   readonly refresh: () => void
-  /** The effort a person's pick put in force, shown by the header at once: Claude Code reports
-   *  an effort only on a request of its own, and an idle session makes none. */
   readonly pickedEffort: (effort: ModEffort) => void
-  /** The session's NATS connection closed for good and the server opened `connection` in its
-   *  place: frames go out on it from now on, and the control subject is taken on it again. */
   readonly useConnection: (connection: ChannelConnection) => void
-  /**
-   * The server adopted a `/clear`, moving the session from `previous` to `next`
-   * (`ChannelSessionOptions.adopted`): a stream still on `previous` moves to `next`. The link tells
-   * its listeners of the mod's report of the new id once, and the stream starts only once the
-   * session has, so a `/clear` early in the session can be reported before the stream listens; the
-   * adoption is what then moves it. A stream the mod's report already moved on is left where it
-   * is: the adoption of an earlier `/clear` must not move it back.
-   */
   readonly sessionAdopted: (previous: string, next: string) => void
 }
 
-/** One event's draw on the live view, waiting its turn in the mod's order, with the router's hold
- *  of the event's own row where it has one (`AgentStreamOptions.heldRow`). */
 interface WaitingDraw {
   hold: Promise<void> | undefined
   readonly row: string | undefined
   readonly draw: () => void
 }
 
-/** One restore of the transcript while it runs (`restoreTranscript`). */
 interface RestoreAttempt {
-  /** Settles once the restore has applied, failed or been given up. */
   readonly done: Promise<void>
-  /** The step each row identity noted while this restore applies names, by row uuid: a step named
-   *  while the restore that read its row was still applying is superseded once it has. A row noted
-   *  before the restore began needs no note: while the follower runs, its step stands at or above
-   *  the restore's cut (`ClaudePlacement.restoreCut`); once the follower has stopped, the restore's
-   *  read draws the row under its step from the identity the transcript keeps
-   *  (`ClaudeTranscript.noteRow`). Either way the restore draws no copy of it. A restore given up
-   *  takes its notes with it, so the next one starts with none. */
   readonly notedSteps: Map<string, string>
 }
 
-/**
- * Publish this session's conversation for the Agents page's live view (INFRA-1026).
- *
- * The mod's events become messages on the shared publisher (`./agent-stream-claude`), and this
- * answers the viewer's control subject the way Oh My Pi does (`packages/pi-envoy`,
- * `pumpAgentStreamControl`). History never arms a viewer, and a replay from a client that never
- * attached a viewer gets an empty history before arming it. An interrupt uses the turn
- * controller and arms no viewer.
- *
- * What differs from an Oh My Pi session is where the header's values come from. That host reads
- * its model, its levels and its commands out of its own memory; here they are three calls on the
- * mod, over a socket, which a session with no mod never answers. So a refresh is asked for and
- * not waited on: a control message is answered from what the mod said last, and a changed answer
- * reaches the viewer as its own frame a moment later. A session whose mod never connects
- * publishes no settings and no commands, and its conversation stays empty.
- */
 export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner {
   const { link, turnStop, warn } = options
   const isPane = options.isPane === true
@@ -207,7 +109,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     : (link.sessionId() ?? options.transcript?.sessionId)
   options.paneCards?.move(runtimeSession)
   let transcript: ClaudeTranscriptFollower | undefined
-  /** One read-through at a time. Hold only projected rows, never the mod's raw events. */
   let journalRead: { readonly rows: ProjectedRow[]; full: boolean } | undefined
   let awaitsSessionEvent =
     !options.followsSessionId &&
@@ -217,21 +118,13 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let lastStepIndex: number | undefined
   let connection = options.connection
   let nativeTranscript: ClaudeTranscript | undefined
-  /** The transcript key the restore drew each response row under that no step identity named then
-   *  (`responseKeys`), once the restore has applied. Until it has, the live view has not restored
-   *  the transcript. It is the read's map alone, so the read itself is not kept. */
   let restoredKeys: ReadonlyMap<string, string> | undefined
   let restoring: RestoreAttempt | undefined
-  // The link can announce /clear before delivering the queued events that preceded it.
   let observedSession = session
   let turn: BridgeTurn | undefined
   let lastTurnId: string | undefined
   let discardedTurnId: string | undefined
   const seenRows = new Set<string>()
-  /** The draws of the mod's events, in the mod's order, each with the router's hold of its own
-   *  row where it has one (`heldRow`): an event is drawn as soon as nothing held is ahead of it,
-   *  which is at once where no row is held, and no read of the transcript draws the rows whose
-   *  draws wait here (`createClaudeTranscript`'s `liveHolds`). */
   const behindHeld: WaitingDraw[] = []
 
   const readTwice = (uuid: string): boolean => {
@@ -280,7 +173,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (journalRead === undefined || journalRead.full) return placement.publish(row)
       journalRead.rows.push(row)
       if (journalRead.rows.length === AGENT_STREAM_LIMITS.historyMessages) {
-        // A slow disk must not grow this queue or hold new frames indefinitely.
         journalRead.full = true
         for (const held of journalRead.rows) placement.publish(held)
         journalRead.rows.length = 0
@@ -310,19 +202,12 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
   })
 
-  /** A restore draws a response under its transcript key when no step identity named its row yet:
-   *  a step's first snapshot can reach this process after the restore read the row. Once the row's
-   *  identity names its step and the restore has drawn the copy, the step's frame supersedes that
-   *  copy (`supersede`). */
   function supersedeRestored(uuid: string, stepId: string): void {
     const copy = restoredKeys?.get(uuid)
     if (copy === undefined) return
     publisher.supersede(framesSubject(), `m:${claudeStepStreamId(stepId)}`, `m:${copy}`)
   }
 
-  /** The bound drops the oldest step noted while a restore applies (`RestoreAttempt.notedSteps`).
-   *  The restore may have drawn that row under its transcript key, and then the copy stays beside
-   *  the step. */
   function droppedNotedStep(uuid: string, stepId: string): void {
     warn(
       `the live view noted more than ${AGENT_STREAM_SEEN_ROWS_MAX} rows while the restore of the transcript applies and dropped its note that row ${uuid} is step ${stepId}: if the restore drew that row under its transcript key, that copy stays beside the step`,
@@ -366,8 +251,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       .read()
       .then(async (read) => {
         if (read === undefined || !current()) return
-        // A restore of a row the live view has not drawn yet would draw a response under its
-        // transcript identity beside the live one.
         const priorTo = placement.restoreCut(read)
         const applied = await publisher.restoreHistory(read, priorTo, current)
         if (applied && current()) {
@@ -384,24 +267,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     restoring = { done, notedSteps }
     return done
   }
-  /** What the mod last said of the session's model, its `/config` rows and its commands. They
-   *  survive a session id change: the process and its model do not change with the id. */
   let model: string | undefined
   let configRows: readonly ModConfigRow[] | undefined
   let listedCommands: readonly AgentStreamCommand[] | undefined
   let readingSettings = false
   let readingCommands = false
-  /** Whether a viewer has ever armed this session, and when a watch last refreshed the commands:
-   *  both as the Oh My Pi pump keeps them. */
   let viewerAttached = false
   let commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
   let reannounce = false
-  /** Whether the mod has said anything at all, which is when its reads are first worth making. */
   let primed = false
 
-  /** Stops the follower. No follower places a row after it, so the rows that wait for one, for a
-   *  place or for a read through the journal head, go out first at the publisher's own place, under
-   *  the session they were reported in. */
   const stopTranscript = (): void => {
     const owner = transcript
     const read = journalRead
@@ -466,9 +341,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       })
   }
 
-  /** Draws the mod's event `event`, as `named`, after every event drawn before it: the places it
-   *  gives, the read through the journal head a response or a delivery waits for, and the frames
-   *  the stream records of it. `paneCard` is the card the pane's inbox claimed its row as. */
   const draw = (event: ModEvent, named: ModEvent, paneCard: PaneCard | undefined): void => {
     const firstStep =
       event.kind === "step" && (event.turnId !== lastStepTurn || event.index !== lastStepIndex)
@@ -485,20 +357,14 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         event.door === "delivery" &&
         event.origin.kind !== "composer" &&
         event.origin.kind !== "peer")
-    // Read through an already-followed file before a response or delivery is drawn. Only the
-    // projected frames wait; the next event still reaches the input router immediately.
     if ((firstStep && event.at !== undefined && Number.isFinite(event.at)) || runtimeDelivery) {
       readThrough()
     }
     if (event.kind === "append" && placement.transcriptHolds(event.uuid)) return
     stream.record(framesSubject(), named, paneCard?.text)
-    // A step is the one event that can change the thinking level, and the model event is the
-    // mod's own report of a model change: neither is worth a read of the mod to notice.
     if (event.kind === "step" || event.kind === "model") publishSettings()
   }
 
-  /** Draws one frame that waited in `behindHeld`. A draw that throws is told, and the frames after
-   *  it are still drawn. */
   const drawWaiting = (waiting: WaitingDraw): void => {
     try {
       waiting.draw()
@@ -507,9 +373,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
   }
 
-  /** Draws the frames that wait in `behindHeld`, in order, up to the first whose row the router
-   *  still holds, and draws on from there once the router's hold of that row ends, however it
-   *  ends: a hold that rejects ends it too (`heldRow` promises only that it settles). */
   const drawDecided = (): void => {
     for (let next = behindHeld[0]; next !== undefined; next = behindHeld[0]) {
       const { hold } = next
@@ -527,9 +390,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
   }
 
-  /** Draws every frame that waits in `behindHeld` now, in order, each row with the tag the router
-   *  gives it now: the view stops, the mod's events end or the conversation ends, and nothing
-   *  would draw them later. */
   const drawBehindHeld = (): void => {
     for (const waiting of behindHeld.splice(0)) drawWaiting(waiting)
   }
@@ -593,7 +453,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         break
       case "turn-start":
         if (options.followsSessionId && observedSession !== session) {
-          // A pane verification can repeat this event's id later.
           discardedTurnId = event.turnId
         } else if (turnStop?.watchTurns === undefined) {
           reportTurn({ running: true, turn: event.turnId })
@@ -607,15 +466,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
   }
 
-  /** The answer to Dispatch's stop request `request`, or undefined where none goes out: a Stop
-   *  whose records were on disk only past its switch point (`ClaudeStopOutcome`'s `late`). */
   async function answerInterrupt(
     request: AgentStreamInterrupt,
   ): Promise<AgentStreamInterruptAnswer | undefined> {
     const v = AGENT_STREAM_PROTOCOL
     const began = performance.now()
-    // A press answered here reaches no stop path, so its stop line is written here, in the
-    // shape `./claude-stop` writes the others in.
     const logPress = (outcome: "cannot_stop" | "nothing"): void => {
       const capability = turnStop?.capability
       const path = capability?.stoppable === true ? capability.path : "none"
@@ -669,8 +524,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     if (listedCommands !== undefined) publisher.setCommands(framesSubject(), listedCommands)
   }
 
-  /** Read the session's model and its `/config` rows, and publish what they say. One read at a
-   *  time: a watch arrives every ten seconds and the answers rarely change. */
   const refreshSettings = (): void => {
     if (control.stopped || readingSettings || !link.connected()) return
     readingSettings = true
@@ -708,16 +561,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       })
   }
 
-  /** Answers one `replay` or `watch` message on the control subject of `forSession`
-   *  (`ControlSubscriptionOptions.answer`), the way every Oh My Pi session does
-   *  (`packages/pi-envoy`, `pumpAgentStreamControl`). A declaration: the control subscription is
-   *  made before it. */
   function answerControl(
     request: AgentStreamControlMessage,
     replying: boolean,
     forSession: string,
   ): string | undefined | Promise<string | undefined> {
-    // The mod link has no disconnect event; the viewer's watch also checks liveness.
     publishTurn()
     refreshSettings()
     if (
@@ -728,8 +576,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       refreshCommands()
       if (request.type === "watch" && viewerAttached) commandsRefreshedOnWatchAt = now()
     }
-    // Taken before this message arms anything, so a bare replay from a client that never
-    // attached a viewer gets an empty history rather than the ring.
     const wantsReplay = request.type === "replay" && replying
     const arming = !publisher.watched
     const bare = wantsReplay && arming ? JSON.stringify(publisher.replay(forSession)) : undefined
@@ -750,8 +596,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     })
   }
 
-  /** A `/clear` ends the conversation and the process goes on under `next`: the ring holds the
-   *  previous one, and a viewer opening the new id must not be served it. */
   const moveTo = (next: string): void => {
     if (control.stopped || next === runtimeSession) return
     const sameSubject = !options.followsSessionId
@@ -767,7 +611,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     if (sameSubject) {
       publisher.resetConversation()
       publisher.replaceConversation(framesSubject())
-      // The next watch also covers a viewer that did not receive the clearing frame.
       reannounce = true
       publishSettings()
     } else {
@@ -776,7 +619,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       viewerAttached = false
       reannounce = false
       commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
-      // Settings and commands still hold after the conversation resets.
       publishSettings()
       publishCommands()
     }
@@ -784,9 +626,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     attachTranscript(sameSubject)
     follow()
   }
-  // The link announces the id before the matching event reaches the iterator. Fence the old
-  // file immediately. Earlier mod events in that batch still reach the input router, but do not
-  // enter the new conversation.
   link.onSessionId((next) => {
     if (control.stopped || next === runtimeSession) return
     awaitsSessionEvent = true
@@ -811,20 +650,13 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       }
       if (event.kind === "append" && readTwice(event.uuid)) continue
       if (event.kind === "model") model = event.model
-      // Every event, before the gates below: the turn state follows the mod's own order,
-      // including the events a `/clear` keeps out of the new conversation.
       if (!isPane && options.liveView !== false) observeTurnEvent(event)
       const paneCard =
         control.stopped || awaitsSessionEvent ? undefined : options.paneCards?.take(event)
-      // A pane card that delivered a person's Dispatch message names it on its row's event, as the
-      // mod's stamp names a terminal card's (`ModEvent`'s `dispatchMessageId`): the router
-      // records the row as that message, and the stream draws it as the person's row.
       const named: ModEvent =
         paneCard?.dispatchMessageId !== undefined && event.kind === "append"
           ? { ...event, dispatchMessageId: paneCard.dispatchMessageId }
           : event
-      // The router tags ordinary rows before the stream records them, including a person's
-      // SDK prompt carrying the same words as a card.
       options.observe?.(named, paneCard !== undefined)
       if (control.stopped) continue
       if (awaitsSessionEvent) {
@@ -837,9 +669,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         continue
       }
       if (event.kind === "append") placement.reported(event.uuid)
-      // Nothing decides a held row for a conversation that has ended, so what waits is drawn now.
       if (event.kind === "session-end") drawBehindHeld()
-      // A row the router holds is drawn once the router decides it, and each later event after it.
       const hold = event.kind === "append" ? options.heldRow?.(event.uuid) : undefined
       behindHeld.push({
         draw: () => draw(event, named, paneCard),
@@ -879,9 +709,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
     },
     stop(): void {
-      // Frames can still wait in a read through the journal head, or for their place, once nothing
-      // waits behind a held row, and only a transcript stopped while the view still runs publishes
-      // them: so a stop draws every waiting frame and stops the transcript before the view.
       try {
         drawBehindHeld()
         stopTranscript()
@@ -896,7 +723,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       unwatchTurn?.()
     },
     useConnection(next: ChannelConnection): void {
-      // A NATS reconnection changes where a frame goes, not which Claude transcript owns it.
       reannounce = true
       if (connection !== next) {
         connection = next

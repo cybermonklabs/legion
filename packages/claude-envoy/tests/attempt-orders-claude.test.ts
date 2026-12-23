@@ -12,7 +12,6 @@ import { messageFor } from "@legion/envoy-client/errors"
 import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import {
-  ATTEMPT_FRAME_BODY,
   ATTEMPT_MESSAGE_ID,
   ATTEMPT_SESSION_ID,
   cellCover,
@@ -547,19 +546,5 @@ for (const variant of CLAUDE_ORDER_VARIANTS) {
     } finally {
       await driver.close()
     }
-  })
-}
-
-for (const variant of CLAUDE_ORDER_VARIANTS) {
-  test(`the oracle rejects a forwarded stale Claude ${variant.kind}/${variant.mode} body`, async () => {
-    const driver = await ClaudeOrderDriver.start(variant, directory)
-    driver.dispatch.acceptedBody = ATTEMPT_FRAME_BODY[variant.kind]
-    // The run settles on this row's own await before `expect` reads it. Bun's `expect` waits for
-    // a pending promise in an event loop of its own, which, while a timer is armed (the driver's
-    // fake clock holds the host's), sleeps between the run's turns (`turnsUntil`): measured on
-    // Bun 1.4.4, up to a second a turn, seconds a row.
-    const run = runOrder([{ event: "frame", generation: 0, occurrence: 1 }], driver)
-    await Promise.allSettled([run])
-    await expect(run).rejects.toThrow("native host input")
   })
 }

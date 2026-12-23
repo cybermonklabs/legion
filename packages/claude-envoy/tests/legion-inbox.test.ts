@@ -15,11 +15,6 @@ import {
 } from "../src/legion-inbox"
 import { waitFor } from "./channel-session-harness"
 
-// Each inbox's unix socket stands in for the bridge's, which Go binds
-// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
-// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory of its
-// own, made under TMPDIR when its path fits there and under /tmp otherwise, which says so
-// (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
 const prefix = "claude-inbox"
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("legion-inbox.test.ts's inbox", (root) =>
@@ -45,8 +40,6 @@ interface InboxLine {
   readonly turn?: string
 }
 
-/** A stand-in for the bridge's inbox (`claudebridge/inbox.go`): it records each line and answers
- * it with `answer`. */
 async function inbox(answer: (line: InboxLine, socket: Socket) => object | undefined) {
   const dir = scratch()
   const socketPath = join(dir, "inbox.sock")
@@ -114,10 +107,6 @@ test("rejects when no bridge listens at the socket", async () => {
   ).rejects.toThrow("the Legion inbox")
 })
 
-// On a bridge that guards them, a row id names the message and the attempt: a card of the Send's
-// own attempt is written once with it, and a retry's card is a row of its own, which proves
-// nothing of the first attempt. Each line also names its message's tag, which the bridge checks
-// against an earlier release's rows and lines.
 test("on a guarded bridge a native Send and a card of its own attempt carry one UUID despite different envelope ids and text, another attempt's card carries its own, and each names its message's tag", async () => {
   const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
   const notifier = createInboxNotifier(socketPath, socketPath)
@@ -140,17 +129,10 @@ test("on a guarded bridge a native Send and a card of its own attempt carry one 
   })
   expect(lines[1]?.uuid).toBe(lines[0]?.uuid)
   expect(lines[2]?.uuid).not.toBe(lines[0]?.uuid)
-  // None is the message's own id, which a row an earlier release wrote carries: that is the
-  // legacy tag each line names beside its own.
   expect(lines.map(({ uuid }) => uuid)).not.toContain(message)
   expect(lines.map((line) => line.legacy_uuid)).toEqual([message, message, message])
 })
 
-// The guard variable advertises the attempt's own row ids only where it names this very inbox
-// socket, as the stop variable does: a value naming another socket was inherited from an older
-// bridge's parent, and that bridge, like one with no value, matches a line only by an equal id.
-// So a line carries its attempt's own row id beside its message's tag only on the advertised
-// bridge, and the message's tag alone, as an earlier release wrote it, on every other one.
 test("a line carries its attempt's own row id beside its message's tag only where the guard variable names this inbox, and the message's tag alone otherwise", async () => {
   const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
   const message = "77777777-7777-4777-8777-777777777777"
@@ -182,13 +164,6 @@ test("a line carries its attempt's own row id beside its message's tag only wher
   expect(notifiers.map(({ rows }) => rows)).toEqual(["attempt", "message", "message", "message"])
 })
 
-// A guarded line's own row id is its message's tag with the low 31 bits XORed with the attempt,
-// for every attempt Dispatch stores (a Postgres `int`, 1 to 2,147,483,647), and an attempt Dispatch
-// could not store is refused, never cut down to 31 bits. The vectors are worked out apart from the
-// code, which must write their row ids; the second message's low word starts with a set bit, which
-// the attempt never changes. The table is checked too: each of its row ids is never the tag
-// itself, keeps the tag's version and variant, and is equal to the tag and to every other attempt
-// of the message outside the low 31 bits, while another message's ids are not.
 test("a guarded line's row id is its message's tag with the low 31 bits XORed with the attempt, for attempts 1 to 2,147,483,647, and no other attempt is written", async () => {
   const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
   const notifier = createInboxNotifier(socketPath, socketPath)
@@ -209,9 +184,6 @@ test("a guarded line's row id is its message's tag with the low 31 bits XORed wi
     })
   }
   expect(lines.map(({ uuid }) => uuid)).toEqual(vectors.map(([, , uuid]) => uuid))
-  // Checks of the table itself, not of the code: its row ids hold what the encoding promises, and
-  // the line above holds the code's row ids to them.
-  /** A UUID outside its low 31 bits, where every row id of one message is equal. */
   const family = (uuid: string): string =>
     `${uuid.slice(0, 28)}${Number.parseInt(uuid.slice(28), 16) >>> 31}`
   for (const [messageId, , uuid] of vectors) {
@@ -232,9 +204,6 @@ test("a guarded line's row id is its message's tag with the low 31 bits XORed wi
   expect(lines).toHaveLength(vectors.length)
 })
 
-// A guarded bridge that holds a line back for an earlier release's row or line of its message
-// wrote nothing, and its answer proves no write: the notifier rejects with the bridge's code, not
-// with the refusal the relay answers by handing the line over again.
 for (const code of ["legacy_unknown", "superseded"] as const) {
   test(`a guarded bridge's ${code} answer rejects with its code, apart from a refusal`, async () => {
     const { socketPath } = await inbox(({ id }) => ({
@@ -270,9 +239,6 @@ test("a person's message names its Dispatch message on its line", async () => {
   ])
 })
 
-// A card that delivers a person's Send names its Dispatch message for the live view alone
-// (`trackPaneCards`): the bridge reads a line's `message` as a person's own turn, one a Stop may
-// withdraw, and the card is no such turn. Its line is the card's text and blocks, as before.
 test("a card naming the Dispatch message it delivers reaches the bridge as a card, with no message id", async () => {
   const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
   const cards = trackPaneCards(createInboxNotifier(socketPath, undefined), "ses_pane")
@@ -432,10 +398,6 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
   }
 })
 
-// A pane card reaches Claude Code as the two text blocks the card writer split it into
-// (`trackPaneCards`), and both the inbox's claim and the transcript reader join them again. The
-// join reads each prompt row of that shape, live and at each history read, so its time grows with
-// the row's length and no faster.
 test("a pane card's two blocks join at the writer's split within 1,000 ms for 1,000,000 characters, and no other shape is a card", () => {
   const text = (value: string) => ({ text: value, type: "text" })
   const head = "envoy:\n  from: Alice"
@@ -446,8 +408,6 @@ test("a pane card's two blocks join at the writer's split within 1,000 ms for 1,
 
   expect(joined).toBe(`${head}\n${tail}`)
   expect(took).toBeLessThan(1_000)
-  // A person's one block of the same words, a last block of two lines, a first block that opens
-  // no card, an empty last block and a picture are each no card.
   expect(paneCardText([text(`${head}\n${tail}`)])).toBeUndefined()
   expect(paneCardText([text(head), text(`${tail}\n  note: more`)])).toBeUndefined()
   expect(paneCardText([text("from: Alice"), text(tail)])).toBeUndefined()

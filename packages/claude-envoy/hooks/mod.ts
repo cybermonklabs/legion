@@ -1,46 +1,3 @@
-/**
- * The Claude Code mod this plugin loads through the `modules` key of `./hooks.json`: Claude Code
- * runs it from source, in an environment of its own, and it sees every hook of the session.
- *
- * It carries the session to this plugin's MCP server over the Unix socket both sides name the
- * same way (`./mod-protocol`): events one way, the server's requests the other. The server makes
- * the Agents page's live view out of those events (`../src/agent-stream-runner.ts`) and routes a
- * person's message back through those requests (`../src/user-turn-router.ts`); nothing of either
- * is here.
- *
- * Nor is what a message becomes once a request carries it in: a row of the turn running or the
- * prompt of a new turn, the one prompt at the rows no request read, and the write that happens
- * once however many copies of an Envoy event arrive. Those rules are `./mod-writer.ts`, which
- * this file gives the host, the event queue, the clock and the session id; what is left here is
- * the transport and the hooks.
- *
- * Five rules hold everywhere below:
- *
- *   - Hooks pass events through, except the short-lived composer guard, which can refuse a
- *     changed submission. An error from guarded recovery must not send the marker.
- *   - A mod that finds no server is silent: it connects over a bounded backoff and then stops for
- *     good, having changed nothing about the session. That is the release window, where a person
- *     has this mod beside the previously built server. It also has nowhere to complain to: the
- *     only surfaces a mod can write are the person's screen and the model's context, and this
- *     change adds to neither. The server says on its stderr what it could not do.
- *   - `$` is never passed, returned or read: Claude Code scans this module's source before it
- *     loads it and refuses one that spells `$` as anything but `$.noun.method(...)` at a call
- *     site (`claude plugin validate`). So the link below is handed a `ModHost`, one closure per
- *     call, built in the `session.start` hook where `$` is in scope. The writer is handed the
- *     part of it that writes (`./mod-writer`, `WriterHost`), for the same reason.
- *   - A hook whose event carries `agentId` passes it through and does nothing else: that event
- *     is a subagent's loop, not this session's turn (`ofSubagent`).
- *   - Every body the mod posts fits the most Claude Code's `$.http.fetch` sends
- *     (`MOD_POST_CHARS_MAX`), which refuses a longer one before it leaves the process. A step's
- *     snapshot carries each part of its text only as far as the live view shows it, and an
- *     event too long for a post crosses in pieces the server joins. A post that fails all the
- *     same, as one does on a socket a plugin restart closed, and the events the queue drops past
- *     its cap, are told to the server, which says on its stderr what was lost.
- *
- * It imports nothing but `./mod-protocol` and `./mod-writer`, which import nothing else at all:
- * a mod can import neither a `node:` builtin nor an npm package, and `$.http.fetch` is its only
- * way out.
- */
 import type {
   CommandInfo,
   CommandRunArgs,
@@ -107,41 +64,24 @@ import {
 } from "./mod-protocol"
 import { createMessageWriter, StoreReadRefused, type WriterHost } from "./mod-writer"
 
-/** Whether a row's door is one of the conversation's that this mod watches: the eight it
- *  registers for, which is every door but the ones the host hides from a mod a person installed
- *  and `queue`, which is no row of the conversation. */
 function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
   const watched: readonly string[] = MOD_APPEND_DOORS
   return watched.includes(door)
 }
 
-/** How long to wait before each further attempt at `GET /healthz`, in milliseconds: eleven probes
- *  over about 31 seconds, growing. The server binds its socket while the MCP server starts, which
- *  is after Claude Code has run this mod's `session.start`, so the first probes normally miss. */
 const CONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5_000, 5_000]
 
 const STEP_SNAPSHOT_MS = 100
 
-/** The shortest a poll pass may take when it answered nothing, so a server that answers at once
- *  without holding (a wrong one, or one that is refusing) cannot spin this loop. */
 const POLL_FLOOR_MS = 250
 
-/** How long to watch for the new session id after `session.end`, in tries and their gap: it is
- *  there within about 100 ms of the hook, and the process lives on only after a `/clear`. */
 const SESSION_ID_TRIES = 10
 const SESSION_ID_WAIT_MS = 30
 
-/** The most events held while no server is connected. The live view's own frames are a later
- *  task's and are rebuilt from the session, so the oldest of an overflow is the one to drop; the
- *  next events post reports the drop (`ModQueueDrop`). */
 const EVENT_QUEUE_MAX = 2048
 
-/** The text of an events body around its events: `{"events":[]}`. */
 const EVENTS_BODY_CHARS = JSON.stringify({ events: [] } satisfies ModEventsBody).length
 
-/** The most of an event's text one piece carries (`ModEventPiece`): what a post holds less the
- *  rest of the piece's body, halved, since the text crosses as a JSON string, in which a quote or
- *  a backslash takes two characters. */
 const PIECE_CHARS = Math.floor(
   (MOD_POST_CHARS_MAX -
     JSON.stringify({
@@ -151,29 +91,15 @@ const PIECE_CHARS = Math.floor(
     2,
 )
 
-/**
- * Everything the link does to the session, one closure per call on `$`: the transport's own
- * calls, and the writer's (`./mod-writer`, `WriterHost`).
- *
- * It exists because `$` may not leave the hook it was given to: the host reads this module's
- * source and refuses a `$` that is passed, bound, spread, returned or read. Each closure spells
- * its call in full at its own call site, which is what the host asks for, and what it then lists
- * as the module's calls and the variables it reads.
- */
 interface ModHost extends WriterHost {
   readonly fetch: (url: string, init: HttpInit) => Promise<HttpResponse>
   readonly sleep: (ms: number) => Promise<void>
   readonly sessionId: () => Promise<string>
   readonly version: () => Promise<SessionVersion>
   readonly model: () => Promise<string>
-  /** `XDG_RUNTIME_DIR`, the first base the socket path is looked for in. */
   readonly runtimeDirectory: () => Promise<string | undefined>
-  /** `CLAUDE_CONFIG_DIR`, Claude Code's own configuration directory, the second base. */
   readonly configDirectory: () => Promise<string | undefined>
-  /** `HOME`, whose `.claude` is the third base. */
   readonly homeDirectory: () => Promise<string | undefined>
-  /** `LEGION_CLAUDE_INBOX` (`MOD_INBOX_VARIABLE`), the inbox of the bridge run this Claude Code
-   *  belongs to, which each post names to the server. */
   readonly inboxPath: () => Promise<string | undefined>
   readonly readPrompt: () => Promise<PromptBox>
   readonly fillPrompt: (box: PromptBox) => Promise<PromptFilled>
@@ -184,17 +110,10 @@ interface ModHost extends WriterHost {
   readonly listConfig: () => Promise<ConfigRow[]>
 }
 
-/** What the hooks below drive: the session's half of the link. The server's half is `ModLink` in
- *  `../src/mod-link.ts`; the two meet on the socket alone. */
 interface SessionLink {
-  /** Name the socket and start both transport workers, once, at the first `session.start`. */
   readonly begin: (host: ModHost, interactive: boolean) => Promise<void>
-  /** Queue one event and start it on its way; never throws. */
   readonly send: (event: ModEvent) => void
-  /** A turn started: reported, and taken as the turn a message handed over now is a row of. */
   readonly turnStarted: (turnId: string) => void
-  /** A turn ended: reported, and every row of this mod's that no request of that turn read is
-   *  pointed at by one prompt (`unreadRowPrompt`). */
   readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<void>
   readonly composerPrompt: (
     input: PromptSubmitInput,
@@ -204,32 +123,22 @@ interface SessionLink {
     input: CommandRunInput,
     next: (input: CommandRunInput) => Promise<CommandRunResult>,
   ) => Promise<CommandRunResult>
-  /** A request of the turn is going out, counted at the top of the `turn.step` hook: a row
-   *  stored before this moment is in this request, and one stored after it is in none. */
   readonly stepRequested: () => void
-  /** One row of the conversation as the `session.append` hook handed it: stamped where this mod
-   *  wrote it and where it is a prompt that was submitted (`submitting`), and sent. */
   readonly row: (row: {
     readonly uuid: string
     readonly door: ModAppendDoor
     readonly origin: ModAppendOrigin
     readonly message: ModAppendMessage
   }) => void
-  /** Watch for the id a `/clear` moves the session to and send it when it arrives. */
   readonly followSessionId: () => Promise<void>
-  /** The effort the server last asked for, for the next `turn.step` that names one of its own;
-   *  null for none. */
   readonly effortNow: () => ModEffort | null
 }
 
-/** `error`'s text, bounded: it crosses as one JSON string into a result the server rejects with. */
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   return message.slice(0, 500)
 }
 
-/** Two reports of failed posts as one: their posts and what those carried added up, the longer
- *  post's size, and the later report's error. */
 function joinedRefusals(
   earlier: ModPostRefusal | undefined,
   later: ModPostRefusal | undefined,
@@ -244,14 +153,12 @@ function joinedRefusals(
   }
 }
 
-/** `events`, dropped from the queue, as their report: how many, and how many of each kind. */
 function dropOf(events: readonly ModEvent[]): ModQueueDrop {
   const kinds: Record<string, number> = {}
   for (const { kind } of events) kinds[kind] = (kinds[kind] ?? 0) + 1
   return { events: events.length, kinds, limit: EVENT_QUEUE_MAX }
 }
 
-/** Two reports of dropped events as one: their counts added up, kind by kind. */
 function joinedDrops(
   earlier: ModQueueDrop | undefined,
   later: ModQueueDrop | undefined,
@@ -262,9 +169,6 @@ function joinedDrops(
   return { events: earlier.events + later.events, kinds, limit: later.limit }
 }
 
-/** The requests one `POST /requests` answered with. The only writer of this socket is the server
- *  that bound it, so an item that is shaped like a request at all is the request it says it is;
- *  anything else, and a body that is not an answer at all, is nothing to do. */
 function readRequests(text: string): readonly ModRequest[] {
   let body: unknown
   try {
@@ -282,7 +186,6 @@ function readRequests(text: string): readonly ModRequest[] {
   })
 }
 
-/** A composer's answer as this mod makes it, with every refusal naming what it wrote. */
 type Admission =
   | Exclude<ComposerAdmissionResult, { readonly kind: "refused" }>
   | { readonly kind: "refused"; readonly reason: string; readonly wrote: ModWriteClass }
@@ -310,57 +213,33 @@ function stoppedCommand(error: unknown): boolean {
   return message === hostError || message === `HooksError: ${hostError}`
 }
 
-/** The link to the server, all of it closure state: one mod instance drives one session. */
 function createLink(): SessionLink {
-  /** This Claude Code process's mod, minted here: the link serves the first instance that names
-   *  itself and refuses every other, so two processes that booted on one session id (`claude
-   *  -c`, and `claude --resume <id>` in a second terminal) no longer share one server, one live
-   *  view and one person's Send (INFRA-1026 review). The time and the random part together are
-   *  as distinct as two processes of one session need: they rule out the one other instance this
-   *  socket can see. */
   const instance = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   let host: ModHost | undefined
   let socketPath: string | undefined
-  /** The inbox of the bridge run this Claude Code belongs to, where its environment names one. */
   let inbox: string | undefined
-  /** True while the last probe or post succeeded. */
   let connected = false
   let finished = false
   let started = false
   let isInteractive = false
   let composer: ArmedComposer | undefined
   let admittedCommand: ArmedComposer | undefined
-  /**
-   * The text of the prompt Claude Code is submitting for anyone but the composer, an SDK client's
-   * input among them (`prompt.submit`), until the next row by the prompt or command door: Claude
-   * Code writes the prompt's row next, by the command door where its text starts with one of its
-   * command tags, and calls `prompt.submit` for no row of its own, such as a `!` command's output
-   * (measured on 2.1.311). That row is stamped `submitted` (`row`), since its door and origin are
-   * those of such a row of Claude Code's.
-   */
   let submitting: string | undefined
   const personWrites = new Set<Promise<unknown>>()
-  /** The id the socket is named for, which a `/clear` does not move. */
   let currentSessionId: string | undefined
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
   let connecting: Promise<boolean> | undefined
-  /** The failed posts the server has not been told of yet. */
   let refusal: ModPostRefusal | undefined
-  /** The events the queue dropped that the server has not been told of yet. */
   let drop: ModQueueDrop | undefined
 
   const sleep = async (ms: number): Promise<void> => {
     try {
       await host?.sleep(ms)
-    } catch {
-      // A refused wait is the host's business; the caller's loop carries on.
-    }
+    } catch {}
   }
 
-  /** Joins a post whose fetch threw, which carried `carried` events or answers, to the report the
-   *  next events post takes to the server, and wakes the worker that makes that post. */
   const refused = (chars: number, carried: number, error: unknown): void => {
     refusal = joinedRefusals(refusal, {
       posts: 1,
@@ -372,11 +251,6 @@ function createLink(): SessionLink {
     wakeEvents?.()
   }
 
-  /** The response body of a request that succeeded, or undefined for any failure at all: a socket
-   *  that has gone, a refused request, a body that never arrived. A post that carried events or
-   *  answers (`carried`) and threw is reported (`refused`): what it carried is lost. A post the
-   *  server refuses because another mod holds the link ends this one for good: that server
-   *  belongs to the process that got there first, and there is no second socket to try. */
   const fetch = async (
     route: string,
     body: string | undefined,
@@ -426,7 +300,6 @@ function createLink(): SessionLink {
     return body.link === MOD_HEALTH_MARKER
   }
 
-  /** Both workers share one bounded reconnect. Neither waits for the other's HTTP request. */
   const connect = (): Promise<boolean> => {
     if (connecting !== undefined) return connecting
     const attempt = async (): Promise<boolean> => {
@@ -445,8 +318,6 @@ function createLink(): SessionLink {
       connecting = undefined
       if (!ready) {
         finished = true
-        // Nothing can read these after the reconnect budget is spent. A step snapshot
-        // carries its accumulated text, so do not retain the queue for the session's life.
         queued.length = 0
         wakeEvents?.()
       }
@@ -455,11 +326,6 @@ function createLink(): SessionLink {
     return connecting
   }
 
-  /** One event worker, started from session.start. Hooks only wake it: calling host.fetch
-   *  from a hook would inherit that turn's cancellation context, even through a saved closure.
-   *  Events go in the order they were queued, as many to a post as fit (`postFrom`). A failed
-   *  post loses its own events alone: the rest go back to the queue's head, and reconnect does
-   *  not wait for the request worker's outstanding poll. */
   const flush = async (): Promise<void> => {
     while (!finished) {
       if (!connected && !(await connect())) return
@@ -483,8 +349,6 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Takes the reports waiting for the next events post (`refusal`, `drop`): the members they add
-   *  to its body, and a function that puts them back to wait for a later post. */
   const takeReports = (): { readonly members: string; readonly putBack: () => void } => {
     const refusalTaken = refusal
     const dropTaken = drop
@@ -501,10 +365,6 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Posts the events of `texts` from `first` on that fit one post beside the waiting reports
-   *  (`takeReports`), or the event at `first` alone, in pieces, where it fits no post; answers the
-   *  index of the first event it did not post. The reports go back to wait for the next post where
-   *  this one carried none or failed. */
   const postFrom = async (texts: readonly string[], first: number): Promise<number> => {
     const reports = takeReports()
     const room = MOD_POST_CHARS_MAX - EVENTS_BODY_CHARS - reports.members.length
@@ -530,12 +390,9 @@ function createLink(): SessionLink {
     return end
   }
 
-  /** One event too long for a post, as one post for each of its pieces, which the server joins
-   *  (`ModEventPiece`). A piece that fails ends the event, and `fetch` reports one that threw. */
   const postPieces = async (text: string): Promise<void> => {
     for (let start = 0, index = 0; start < text.length; index += 1) {
       let end = Math.min(start + PIECE_CHARS, text.length)
-      // Each half of a surrogate pair alone would cross as a six-character escape.
       const code = text.charCodeAt(end - 1)
       if (end < text.length && code >= 0xd800 && code <= 0xdbff) end -= 1
       const piece = { index, last: end === text.length, text: text.slice(start, end) }
@@ -548,13 +405,11 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Drops the queue's oldest events past `EVENT_QUEUE_MAX`, for the next events post to report. */
   const trimQueue = (): void => {
     if (queued.length <= EVENT_QUEUE_MAX) return
     drop = joinedDrops(drop, dropOf(queued.splice(0, queued.length - EVENT_QUEUE_MAX)))
   }
 
-  /** Queue one event and wake the session-owned worker. Never makes a host call in a hook. */
   const send = (event: ModEvent): void => {
     if (finished) return
     queued.push(event)
@@ -562,11 +417,6 @@ function createLink(): SessionLink {
     wakeEvents?.()
   }
 
-  /** What a message becomes in this session, and what points the model at a row no request
-   *  read: the rules this link carries between the socket and the session, in a file of their
-   *  own (`./mod-writer`). A write is handed the request's own `engine` (`invoke`); the writer
-   *  reads `engine` below only for the prompt it submits at a turn's end, where no request is
-   *  in hand, and holds the turn's state itself. */
   const writer = createMessageWriter({
     engine: () => host,
     send,
@@ -582,8 +432,6 @@ function createLink(): SessionLink {
     const missing = {
       kind: "refused",
       reason: "Claude Code did not report the guarded composer submission",
-      // The hook hands the Send to the engine once it matches the composer (`composerPrompt`),
-      // whatever `sent` says: the deadline's own finish says not sent.
       wrote: sent || armed.matching ? "maybe" : "nothing",
     } as const
     if (!sent) {
@@ -641,8 +489,6 @@ function createLink(): SessionLink {
             wrote: "nothing",
           }
         }
-        // A lost admission reply leaves one slot, revoked at the original deadline.
-        // Only the caller's next request can run the admitted command.
         admittedCommand = armed
         return { kind: "command" }
       }
@@ -670,8 +516,6 @@ function createLink(): SessionLink {
     ) {
       return { deny: "Claude Code is not idle at its composer", wrote: "nothing" }
     }
-    // The composer holds this text until the Send is submitted, and the prompt hook refuses it
-    // whenever no guarded Send owns it, so it must be a marker of the exact shape.
     const text = recovery.kind === "prompt" ? recovery.marker : `${RECOVERY_MARKER_PREFIX}${token}`
     if (!isRecoveryMarker(text)) {
       return { deny: "the guarded Dispatch Send names no recovery marker", wrote: "nothing" }
@@ -707,9 +551,7 @@ function createLink(): SessionLink {
       armed.fill = engine.fillPrompt(armed.box)
       const filled = await armed.fill
       if (filled.isFilled && sameBox(filled, armed.box) && Date.now() < deadline) return {}
-    } catch {
-      // Inspect the composer before restoring: a fill can have taken effect before it threw.
-    }
+    } catch {}
     await finishComposer(engine, armed, false)
     return { deny: "Claude Code did not fill the exact composer input", wrote: "nothing" }
   }
@@ -819,8 +661,6 @@ function createLink(): SessionLink {
       case "composer.finish": {
         const armed = composer?.token === request.args.token ? composer : admittedCommand
         if (armed?.token !== request.args.token) {
-          // The mod gives a composer up at its deadline, and the hook can have handed its Send
-          // to the engine before then, so this finish cannot show the Send never went in.
           return { kind: "refused", reason: "the guarded composer input expired", wrote: "maybe" }
         }
         return await finishComposer(engine, armed, request.args.sent)
@@ -844,8 +684,6 @@ function createLink(): SessionLink {
           command: recovery.command,
           args: recovery.args,
         })
-        // Native rows follow the API return. This FIFO event precedes them even when the
-        // independent result post is delayed; an open panel owns no echo claim.
         send({ kind: "command-complete", token: armed.token })
         return output
       }
@@ -880,8 +718,6 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Posts the answer to one request. An answer too long for a post goes as the reason it cannot
-   *  be posted, which the server's caller rejects with, rather than wait out its bound. */
   const answer = async (request: ModRequest): Promise<void> => {
     let result: ModResult
     const engine = host
@@ -895,7 +731,6 @@ function createLink(): SessionLink {
           id: request.id,
           ok: false,
           error: errorText(error),
-          // A call that reached the session can throw after it wrote.
           wrote: "maybe",
           ...(error instanceof StoreReadRefused ? { storeRefusal: errorText(error.refusal) } : {}),
         }
@@ -904,7 +739,6 @@ function createLink(): SessionLink {
     let body = JSON.stringify({ results: [result] } satisfies ModResultsBody)
     if (body.length > MOD_POST_CHARS_MAX) {
       const error = `the answer is ${body.length} characters, more than the ${MOD_POST_CHARS_MAX} Claude Code posts`
-      // The answer it replaces can be a write's, a row the session now holds.
       body = JSON.stringify({
         results: [{ id: request.id, ok: false, error, wrote: "maybe" }],
       } satisfies ModResultsBody)
@@ -919,15 +753,10 @@ function createLink(): SessionLink {
       const pollStartedAt = Date.now()
       const text = await fetch(MOD_ROUTE_REQUESTS, "{}")
       if (text === undefined) {
-        // The server stopped, or refused: back to the bounded backoff rather than spinning.
         connected = false
         continue
       }
       const requests = readRequests(text)
-      // Each request runs on its own: `session.message` serialises what has to be serialised
-      // inside itself — the write for one Envoy event id, and the choice between a row and a
-      // prompt, which is made in one tick (`writeOnce`, `writeMessage`). A chain here would
-      // instead hold a call behind a `$.command.run` waiting on a dialog at the terminal.
       for (const request of requests) void answer(request).catch(() => undefined)
       if (requests.length === 0 && Date.now() - pollStartedAt < POLL_FLOOR_MS) {
         await sleep(POLL_FLOOR_MS)
@@ -938,12 +767,9 @@ function createLink(): SessionLink {
   const sendModel = async (engine: ModHost): Promise<void> => {
     try {
       send({ kind: "model", model: await engine.model() })
-    } catch {
-      // The model is one event, not a reason to fail a hook.
-    }
+    } catch {}
   }
 
-  /** Watch for the id a `/clear` moves the session to, which arrives shortly after the hook. */
   const followSessionId = async (): Promise<void> => {
     for (let attempt = 0; attempt < SESSION_ID_TRIES; attempt += 1) {
       await sleep(SESSION_ID_WAIT_MS)
@@ -962,9 +788,6 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Name the socket, refuse a Claude Code too old for the hooks and calls this mod is written
-   *  against, and start both workers. Never throws, and never waits on the connect: a session
-   *  does not start more slowly because a server is not up yet. */
   const begin = async (engine: ModHost, interactive: boolean): Promise<void> => {
     if (started) return
     started = true
@@ -976,8 +799,6 @@ function createLink(): SessionLink {
         finished = true
         return
       }
-      // The boot id: `$.session.id()` at the first `session.start` is the id Claude Code gave the
-      // MCP server as CLAUDE_CODE_SESSION_ID, and a later `/clear` does not move the socket.
       const sessionId = await engine.sessionId()
       currentSessionId = sessionId
       const resolved = resolveModSocketPath(sessionId, {
@@ -1005,10 +826,6 @@ function createLink(): SessionLink {
     send({ kind: "turn-start", turnId })
   }
 
-  /** The turn ended: the server is told, and the writer carries every row of this mod's that
-   *  no request of that turn read into one prompt of its own (`unreadRowPrompt`). The event
-   *  goes first, as it did when the two were one function: the prompt the writer submits is a
-   *  row of the conversation after this turn, never inside it. */
   const turnEnded = async (turnId: string, reason: ModTurnReason): Promise<void> => {
     const stop = await writer.turnEnded(turnId, reason)
     send({
@@ -1062,8 +879,6 @@ function createLink(): SessionLink {
     const submitted =
       prompt !== undefined &&
       arrived.message.content.some((part) => part.type === "text" && part["text"] === prompt)
-    // The prompt row of a message this mod submitted carries what the mod wrote it for, and the
-    // Dispatch message a card delivers where the card names one (`./mod-writer.ts`, `RowStamp`).
     const stamp = arrived.door === "prompt" ? writer.claimRow(arrived.message.content) : undefined
     send({
       kind: "append",
@@ -1088,8 +903,6 @@ function createLink(): SessionLink {
   }
 }
 
-/** The link's own accumulation of one `turn.step`: the parts as they stream, and which part each
- *  content block of the response is building. */
 interface StepParts {
   readonly parts: ModStepPart[]
   readonly blocks: Map<number, number>
@@ -1113,8 +926,6 @@ function appendText(
   }
 }
 
-/** Fold one streamed chunk into the step's parts. The engine's own items and the stop carry
- *  nothing the live view shows, so they only pass through. */
 function accumulate(step: StepParts, chunk: TurnStepChunk): void {
   if (chunk.kind === "text") appendText(step, chunk.index, "text", chunk.text)
   else if (chunk.kind === "thinking") appendText(step, chunk.index, "reasoning", chunk.text)
@@ -1130,49 +941,19 @@ function accumulate(step: StepParts, chunk: TurnStepChunk): void {
   }
 }
 
-/** One part of a step as its snapshot carries it: a text or reasoning part as far as the live view
- *  shows it (`modStepPartText`), which is all any reader of a snapshot takes, and a tool call
- *  whole, since its arguments are read as the JSON they make. */
 function snapshotPart(part: ModStepPart): ModStepPart {
   return part.type === "tool-call" ? part : { ...part, text: modStepPartText(part.text) }
 }
 
-/** This session's link, one per loaded module, so the hook the `session.append` registrations
- *  share can be declared here: the host resolves a named hook only against this file's own
- *  top-level functions. */
 const link = createLink()
 
-/**
- * Whether an event is a subagent's rather than this session's own main loop, which every hook
- * whose event can carry that key reads before it does anything else.
- *
- * A subagent runs a loop of its own: its own turn, its own requests, its own rows. None of it
- * is the session's turn - a foreground subagent's whole turn opens and closes *inside* the main
- * turn, between two of its steps, and a background subagent's turn can still be open after the
- * main turn completed - so counted as the main turn's it moves where the next message goes,
- * what counts as read, and what the live view draws, for a loop the person is not in.
- *
- * Claude Code says which loop an event is in by one key: measured on 2.1.310, a subagent's
- * `turn.start`, `turn.step`, `turn.complete`, `tool.call`, `tool.check`, `prompt.attachment`,
- * `session.receive` and `session.append` (on every door seen) carry `agentId` - `a` and 16 hex
- * digits - while the main loop's carry no such key at all, in the same run and the same log
- * (`/legion/scratch/tmp/infra-1026-turn`). So the rule is the key and not a turn this mod
- * watched start: when the plugin itself spawns a subagent, that loop's `turn.start` and
- * `turn.step` never reach the spawning plugin and only its `turn.complete` does, which a rule
- * keyed off "I saw this turn start" would take for the main turn's end.
- */
 function ofSubagent(e: { readonly agentId?: string }): boolean {
   return e.agentId !== undefined
 }
 
-/** One row of the conversation, by whichever door it came in. The door is read off the row
- *  rather than the registration, so the eight registrations share this one hook. A subagent's
- *  row is its loop's and reaches neither the live view nor this mod's watch of the turn. */
 const appended: SessionAppendHook = async (_, e, next) => {
   if (!ofSubagent(e) && isWatchedDoor(e.door)) {
     if (e.door === "prompt" && e.origin.kind === "composer") {
-      // Recovery cannot acknowledge the proposed row: a downstream hook could still
-      // refuse it or change its contents.
       const stored = await next(e)
       if (stored.deny === undefined) {
         link.row({ uuid: stored.uuid, door: e.door, origin: e.origin, message: stored.message })
@@ -1184,10 +965,6 @@ const appended: SessionAppendHook = async (_, e, next) => {
   return await next(e)
 }
 
-/** The hooks this mod registers, and nothing else. In particular no `classic.*` hook: on a
- *  machine with managed settings Claude Code's built-in guard writes a notice into what the model
- *  reads for every hook it skips, and this change adds nothing to what the agent reads. For the
- *  same reason `session.append` is registered for the doors of the conversation alone. */
 export function register(on: On): void {
   on("session.start", async ($, e, next) => {
     const result = await next(e)
@@ -1249,25 +1026,9 @@ export function register(on: On): void {
   on("command.run", async (_, e, next) => await link.composerCommand(e, next))
 
   on("turn.step", async function* (_, e, next) {
-    // The effort the request really carries. Claude Code names the effort of the model the
-    // request is for, and names none for a model that takes none: measured on 2.1.310, a request
-    // of `claude-opus-5-5` before any pick carried `output_config.effort: medium`, while with a
-    // pick of `low` in force a request of `claude-haiku-4-5` carried `thinking=None` and dropped
-    // the effort set here (the stack's model-request log, 2026-11-05). So the server's pick rides
-    // on an effort Claude Code named and never fills in an absent one, and the step reports what
-    // went out rather than what was set: a step that echoed a pick its own request did not carry
-    // held the live view's header on a level nothing was thinking at (INFRA-1026).
     const set = link.effortNow()
     const request: TurnStepInput =
       set === null || e.effort === undefined ? e : { ...e, effort: set }
-    // The pick is the session's, so it is on this request whichever loop made it: a subagent's
-    // step carries the session's own effort (measured on 2.1.310), and a pick left off it ran
-    // every Task subagent at the level Claude Code had saved while the header read the pick
-    // (INFRA-1026 review, round five). What is skipped for a subagent is this session's
-    // bookkeeping, which its loop is none of: its request raises no count here - a row stored
-    // after the main turn's last request looked read by a subagent's step and was never quoted -
-    // and the live view publishes nothing of it, which is where the spec puts a subagent's work
-    // ("their work shows as the parent's tool call").
     if (ofSubagent(e)) return yield* next(request)
     const step: StepParts = { parts: [], blocks: new Map() }
     let at: number | undefined
@@ -1285,9 +1046,6 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
-    // Before the request: the rows stored by now are the ones it carries, and a row stored
-    // after this moment is in no request of this step. Counted here rather than reported,
-    // because the one reader of that count is this mod (`SessionLink.stepRequested`).
     link.stepRequested()
     const stream = next(request)
     let snapshotAt = 0
@@ -1314,9 +1072,6 @@ export function register(on: On): void {
     return result
   })
 
-  // One registration per door, each door spelled where it is registered: the host reads the
-  // matchers off this source (`claude plugin validate` prints them), and a door it cannot read
-  // is a door it cannot attest this mod stays away from.
   on("session.append", { door: "prompt" }, appended)
   on("session.append", { door: "command" }, appended)
   on("session.append", { door: "response" }, appended)

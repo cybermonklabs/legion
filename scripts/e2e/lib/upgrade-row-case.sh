@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Per-case helpers of scripts/e2e/upgrade-row.sh, apart so lib/upgrade-row-case.test.ts can run
-# them. Sourced after lib/rig.sh, which brings proc_start (lib/process-tree.sh).
+# Per-case helpers of scripts/e2e/upgrade-row.sh. Sourced after lib/rig.sh, which brings proc_start
+# (lib/process-tree.sh).
 
 # pane_claude_of PROCESSES ISSUE prints the start record, from the monitor's PROCESSES, of ISSUE's
 # pane's Claude Code, or null: the newest Claude Code of ISSUE whose argv names its session, whose

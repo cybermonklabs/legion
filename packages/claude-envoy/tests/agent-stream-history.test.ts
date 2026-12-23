@@ -87,9 +87,6 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
       const turnId = `live-turn-${i}`
       const body = `live-answer-${i}`
       const step = { index: 0, kind: "step", model: "claude-sonnet-5", turnId } as const
-      // The mod stamps each row and step with its own clock, as the rows below are stamped: the
-      // prompt waits for the place the follower gives its row, and the step goes out at its
-      // first snapshot's time, which its first response row then takes.
       live.mod.push(
         { ...prompt(user, "same question"), at: now + 49 },
         { kind: "turn-start", turnId },
@@ -150,9 +147,6 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
       ]
       await appendFile(native, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
       parent = `${body}-text`
-      // The prompt goes out once the follower places its row, and the step's snapshots once the
-      // follower's read through the journal head ends (`readThrough`), which can be a read later:
-      // the turn is out when both are.
       await until("the follower to place the prompt's row and to release the step", () => {
         const messages = conversationFrames(live.frames(SESSION)).map(({ message }) => message)
         return (
@@ -167,7 +161,6 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
     expect(conversationFrames(streamed).some(({ message }) => message.streaming)).toBe(true)
     apply(streamed)
     expect(liveIds.every((id) => storedBeforeRestart.has(id))).toBe(true)
-    // Each of the six rows' identities keeps the place the follower gave it.
     await waitFor(async () => {
       const content = await readFile(index, "utf8").catch(() => "")
       if (!content.endsWith("\n")) return false
@@ -316,10 +309,6 @@ function assistantFrames(frames: readonly AgentStreamFrame[]) {
   return conversationFrames(frames).filter(({ message }) => message.role === "assistant")
 }
 
-// The live view streams an answer from the mod's `turn.step` events, and ties each of the step's
-// transcript rows to it by the row's own uuid, which `session.append` reports on the response
-// door. That tie holds for a row that names no `message.id`, so the row read back from the
-// transcript is the step's message, as it is for a row that names one.
 test.each([
   ["one row without message.id", [["the streamed id-less answer", undefined]]],
   [
@@ -357,8 +346,6 @@ test.each([
     let now = at + 1_000
     const options = { now: () => now, transcript: { configDir, sessionId: SESSION } }
     const turnId = "idless-turn"
-    // The step carries the mod's clock, as the pinned mod sends it: a step with none stands at the
-    // receiver's clock, which no read of the transcript gives (`ClaudePlacement`).
     const step = { at: now + 1, index: 0, kind: "step", model: "claude-sonnet-5", turnId } as const
     const parts = texts.map((text) => ({ text, type: "text" as const }))
     const responses = parts.map(
@@ -398,9 +385,6 @@ test.each([
         ),
       ]
       await appendFile(native, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
-      // A step on the mod's clock goes out once the follower has read through the journal head
-      // (`readThrough`), and its first row's place then moves it. That row's identity keeps the
-      // place (`ClaudeRowIdentity`'s `place`), at which a restart draws the step.
       await waitFor(async () => {
         const content = await readFile(index, "utf8").catch(() => "")
         return (
@@ -439,9 +423,6 @@ test.each([
   },
 )
 
-// Dispatch reads a Claude Code session's conversation only through these two control requests,
-// whose bodies `Replay` and `History` in packages/envoy/internal/dispatch/agentstream/agentstream.go
-// send; it reads no transcript file of its own.
 test("Dispatch's replay and history requests return answers without message.id from the transcript", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
@@ -494,12 +475,6 @@ test("Dispatch's replay and history requests return answers without message.id f
   }
 })
 
-// After a lost write, the Legion bridge writes the lost turn back at the next start, before Claude
-// Code starts, labelled as Legion's, with its own times, at the file's end; a gap row on the
-// repaired answer where the later Send names a parent no source keeps; and a last-prompt row
-// naming the later Send. The live view of that start draws the conversation Claude Code resumes,
-// in its order, and nothing for the gap row, whose label alone marks it, and the follower places
-// the next row after the later Send, as it would with no repair.
 test("a start after the Legion bridge's repair draws the resumed conversation in its order and nothing for its gap row, and places its next row after the later Send", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
@@ -571,7 +546,6 @@ test("a failed native restore replays the live ring and a later watch retries it
   const configDir = temp()
   const projects = join(configDir, "projects")
   const project = join(projects, "-workspace")
-  // ENOTDIR is a failed read, not the ENOENT of a fresh session.
   await writeFile(projects, "")
   const at = Date.parse("2026-01-01T00:00:00.000Z")
   const live = running(undefined, SESSION, {
@@ -859,8 +833,6 @@ test("a prompt recorded after restored turns that sort after its stamp keeps the
     })}\n`
   const lateText = "a prompt stamped before the turns this process restored"
   await mkdir(project, { recursive: true })
-  // More than a replay holds, in parts small enough that a page's copy cut to its budget leaves
-  // no room for another row: each read's cut falls beside it.
   const large = Array.from({ length: 12_000 }, () => ({ text: "x".repeat(40), type: "text" }))
   await writeFile(
     native,
@@ -878,7 +850,6 @@ test("a prompt recorded after restored turns that sort after its stamp keeps the
       async () => live.answered("_INBOX.restored-before") !== undefined,
       "the replay of the restored turns",
     )
-    // The host's clock stepped back: the next prompt is stamped before the turns just restored.
     now = at + 2_000
     live.mod.push(prompt("late", lateText))
     await settle()
@@ -894,8 +865,6 @@ test("a prompt recorded after restored turns that sort after its stamp keeps the
   }
 
   now = at + 6_000
-  // The first restore of the next process fails, so its pages read the late prompt from the
-  // transcript rather than from its ring.
   await rename(projects, staged)
   await writeFile(projects, "")
   const restarted = running(undefined, SESSION, options)
@@ -924,7 +893,6 @@ test("a prompt recorded after restored turns that sort after its stamp keeps the
     expect(placed(third.frames)).toEqual([{ at, id: "u:older" }])
     expect(third.earlier).toBeUndefined()
 
-    // The restore the next watch makes gives the prompt the same position, so the same cursor.
     await restarted.control(SESSION, watchRequest)
     await restarted.control(SESSION, replayRequest, "_INBOX.restored-after")
     await waitFor(

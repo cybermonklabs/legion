@@ -395,12 +395,6 @@ export class CodexOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** A native prompt without a Dispatch marker, used to check the isolated host's write census. */
-  async writeUnmarkedPrompt(text: string): Promise<void> {
-    void this.#live.native.queue(text)
-    await this.write()
-  }
-
   /** The events the transcript follower hands the live view for the rollout line `line`. */
   #lineEvents(line: string): CodexTranscriptEvent[] {
     return [

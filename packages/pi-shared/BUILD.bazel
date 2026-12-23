@@ -12,21 +12,17 @@ _SAME_TEST_SCRIPT = same_test_script(
 # What both lanes read, the same for both: the whole package (the test file a lane does not run
 # stays in its copy) and, outside it, what daemon-client.test.ts walks (the sources of the packages
 # that read the daemon's answers), what skills-partition.test.ts reads (it stages the skills
-# with scripts/pi-plugin-prepack.sh and reads the daemon's prompts), the lock
-# community-packages.test.ts reads, and the test files whose titles attempt-orders.test.ts finds
-# for the attempt table's witnesses.
+# with scripts/pi-plugin-prepack.sh and reads the daemon's prompts), and the lock
+# community-packages.test.ts reads.
 _LANE_DATA = glob(["**"]) + [
     "//:bun.lock",
     "//packages/claude-envoy:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared_community",
-    "//packages/claude-envoy:witnesses_pi_shared",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/daemon/internal/prompts:markdown",
     "//packages/daemon/internal/workflow:reads_pi_shared",
     "//packages/daemon/internal/workspace:reads_pi_shared",
     "//packages/envoy-client:test_support",
-    "//packages/envoy/internal/dispatch/api:witnesses_pi_shared",
-    "//packages/pi-envoy:witnesses_pi_shared",
     "//packages/pi-legion:reads_pi_shared",
     "//packages/pi-legion:reads_pi_shared_community",
     "//packages/test-fixtures:srcs",

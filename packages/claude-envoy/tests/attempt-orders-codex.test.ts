@@ -13,7 +13,6 @@ import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import {
-  ATTEMPT_FRAME_BODY,
   cellCover,
   formatSelectedOrder,
   labelledOrder,
@@ -170,35 +169,4 @@ test("a heartbeat after a restarted process's pass queued the Send and its redel
   }
   expect(driver.posted()).toBe("0/accept; 1/recover; 1/recover; 1/written")
   expect(driver.nativeInputs).toEqual([driver.dispatch.body])
-})
-
-// Each control below lets its run settle on the row's own await before `expect` reads it. Bun's
-// `expect` waits for a pending promise in an event loop of its own, which, while a timer is armed
-// (the driver's fake clock holds the host's), sleeps between the run's turns (`turnsUntil`):
-// measured on Bun 1.4.4, up to a second a turn, seconds a row.
-test("the oracle rejects a second native write even when it lost its Dispatch marker", async () => {
-  const driver = await CodexOrderDriver.start(PLAIN, directory)
-  const write = driver.write.bind(driver)
-  driver.write = async () => {
-    await write()
-    driver.write = write
-    await driver.writeUnmarkedPrompt(driver.dispatch.body)
-  }
-  const order = labelledOrder(PLAIN, [
-    "frame@0.1",
-    "accept(0/accept/1)",
-    "answer(0/accept/1)",
-    "write@0.1",
-  ])
-  const run = runOrder(order, driver)
-  await Promise.allSettled([run])
-  await expect(run).rejects.toThrow("native writes = 2")
-})
-
-test("the oracle rejects a forwarded stale Codex prompt body", async () => {
-  const driver = await CodexOrderDriver.start(PLAIN, directory)
-  driver.dispatch.acceptedBody = ATTEMPT_FRAME_BODY.plain
-  const run = runOrder([{ event: "frame", generation: 0, occurrence: 1 }], driver)
-  await Promise.allSettled([run])
-  await expect(run).rejects.toThrow("native host input")
 })

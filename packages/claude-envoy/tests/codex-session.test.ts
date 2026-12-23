@@ -110,8 +110,6 @@ import { FakeNatsServer } from "./fake-nats-server"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 
-// The accept step's records of open accepts and settled unaccepted paths are this process's, and
-// `bun test` runs every row in one process: each row starts as a fresh process does.
 afterEach(resetUserTurnAcceptsForTests)
 
 const directory = temporaryDirectory("codex-session")
@@ -205,10 +203,6 @@ describe("the Codex session record", () => {
   })
 
   test("Codex's shared app server is told apart from a codex process of its own", async () => {
-    // Each shell waits on a read of its stdin, a pipe nothing writes, so it neither execs anything
-    // in its own place, which would drop app-server from its arguments, nor ends before the test
-    // kills it. `-c` takes a value for codex as for sh, so the subcommand is app-server. Both start
-    // before either is waited for, so the `finally` kills each of them whichever wait fails.
     const sharedArgv = ["sh", "-c", "read line; :", "app-server"]
     const ownArgv = ["sh", "-c", "read line; :"]
     const shared = Bun.spawn(sharedArgv, { stdin: "pipe" })
@@ -244,7 +238,6 @@ describe("the Codex session record", () => {
       transcript,
       `${JSON.stringify({ type: "turn_context", payload: { cwd: home } })}\n`,
     )
-    // Nothing of this process holds the transcript open yet, so it names no session.
     expect(openTranscript(process.pid)).toBeUndefined()
     expect(await resumedSessionRecord(process.pid, { CODEX_HOME: home })).toBeUndefined()
     const held = openSync(transcript, "r")
@@ -257,7 +250,6 @@ describe("the Codex session record", () => {
         cwd: home,
         source: "resume",
       })
-      // A second transcript open at once names no single session, as a `/new` in flight does.
       const second = join(
         sessions,
         "rollout-2026-12-05T06-04-30-01a244a7-5dc5-7a83-8f66-5c9bb8087fd1.jsonl",
@@ -424,14 +416,6 @@ function listedAs(pid: number, argv: readonly string[]): boolean {
   return ps.exitCode === 0 && ps.stdout.toString().trim() === argv.join(" ")
 }
 
-/**
- * Waits until the machine lists `child` as running `argv`, the arguments it was started with. On
- * Linux, Bun.spawn returns from a vfork while the child is still inside its execve, and until that
- * exec has laid out the new arguments, /proc/<pid>/cmdline reads the test process's own arguments
- * or nothing at all: right after a spawn, on a loaded box, the read was empty in most of a
- * thousand tries. The child tells nobody when its exec is done, so the wait polls. The row's own
- * deadline is its only bound, and a child that ends first fails the row by name.
- */
 async function untilListedAs(child: Subprocess, argv: readonly string[]): Promise<void> {
   while (!listedAs(child.pid, argv)) {
     if (child.exitCode !== null || child.signalCode !== null) {
@@ -624,11 +608,6 @@ describe("the Codex live view", () => {
     }
   })
 
-  // Under a broker token the connection is admitted as one session at a time, and the server
-  // refuses and closes a subscribe to a subject the session it is admitted as may not take. These
-  // run the channel server's own `sessionAdmission`, which `admit`s each id when its move lands.
-  // The live view starts after the session does, which can be after a `/new` whose move has not
-  // landed: its first control subject waits for the admission as every later one does.
   test("a live view started for an id the connection is not admitted as yet takes its control subject once it is", async () => {
     const { connection, subscribed } = fakeConnection()
     const admission = sessionAdmission("s1-before-new")
@@ -706,8 +685,6 @@ describe("the Codex live view", () => {
     stream.stop()
   })
 
-  // A connection that closes for good while a `/new`'s move is still to land is replaced by one
-  // that may still not take the new id's subjects, so the stream takes them through the same gate.
   test("on a connection swapped in while a /new's move is pending, the new id's control subject waits for the admission", async () => {
     const first = fakeConnection()
     const admission = sessionAdmission("s11")
@@ -748,9 +725,6 @@ describe("the Codex live view", () => {
     stream.stop()
   })
 
-  // A control subscription can end while the connection stays up (the server refused it): the
-  // view takes the subject again a second later (`../src/control-subscription`), and takes nothing
-  // for an id it moved off, or once it stopped, while that retake waits.
   test("a control subscription that ends on a live connection is taken again a second later, and not after a /new or a stop", async () => {
     useRowGuard(15_000)
     const nats = new FakeNats()
@@ -788,11 +762,8 @@ describe("the Codex live view", () => {
   }, 15_000)
 })
 
-/** The Dispatch message every frame of these rows delivers. */
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 
-/** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a
- *  harness built with `repliesLand` throws, and whose message the line about it carries. */
 const REPLY_LANDED = new DispatchWriteLandedError(
   IDEMPOTENCY_KEY_COMMITTED,
   409,
@@ -822,11 +793,8 @@ describe("the Codex router of a person's messages", () => {
   async function harness(
     body: string,
     options: {
-      /** Every reply is one Dispatch made and gave no copy of its answer for: it is recorded,
-       *  then thrown (`REPLY_LANDED`). */
       readonly repliesLand?: boolean
       readonly sessionId?: () => string
-      /** What the accept throws instead of answering with `body`. */
       readonly acceptThrows?: Error
       readonly recordTakes?: boolean
       readonly beforeReply?: () => Promise<void>
@@ -842,7 +810,6 @@ describe("the Codex router of a person's messages", () => {
     const asked: string[] = []
     const expected: string[] = []
     const warnings: string[] = []
-    /** Settles at the first warning: the last thing a BTW or a `/` reply that failed does. */
     const warned = Promise.withResolvers<void>()
     const router = createCodexUserTurnRouter({
       nativeAdmission: { ready: () => true, held: () => false },
@@ -957,9 +924,6 @@ describe("the Codex router of a person's messages", () => {
     })
   }
 
-  // A reply Dispatch made and gave no copy of its answer for answered the attempt: an error reply
-  // after it would answer the person a second time with the error of a write that was made, and
-  // the line says it landed, never that it did not reach Dispatch.
   test("a BTW answer that landed with no answer back is followed by no error reply", async () => {
     const { replies, router, warned, warnings } = await harness("unused", { repliesLand: true })
     expect(await router.route(frame("btw", "which file?"))).toBe(true)
@@ -982,8 +946,6 @@ describe("the Codex router of a person's messages", () => {
     ])
   })
 
-  // A committed accept without its stored answer authorizes neither representation.
-  // Reject the current delivery for redelivery without losing the committed failure's identity.
   test("an accept that landed with no answer back defers without native work and retains its cause", async () => {
     const landed = new DispatchWriteLandedError(
       IDEMPOTENCY_KEY_COMMITTED,
@@ -1077,7 +1039,6 @@ describe("the environment a side question and codex queue run in", () => {
 
   test("reads a process's environment from /proc on Linux, non-ASCII values intact", async () => {
     if (process.platform !== "linux") return
-    // The shell reports that exec completed, then stays in its own read until cleanup closes stdin.
     const child = Bun.spawn(["sh", "-c", "echo ready; read line; :"], {
       env: { NAME: "José", PATH: "/bin" },
       stdin: "pipe",
@@ -1115,7 +1076,6 @@ describe("the environment a side question and codex queue run in", () => {
       })
       expect(codexProcessEnv(child.pid, {})["NAME"]).toBe("José")
     } finally {
-      // Attempt every cleanup even if one rejects, without replacing a startup or assertion failure.
       cleanup = await Promise.allSettled([
         Promise.resolve().then(() => child.stdin.end()),
         Promise.resolve().then(() => {
@@ -1174,8 +1134,6 @@ test("Codex queue and hook-taking do not confirm a native write; its native hook
         written.push(row)
       },
     })
-    // The row the rollout's reader draws for the hook's message, named from the inbox's record of
-    // the context, is no native write.
     stream.event({
       kind: "user",
       id: "inbox-wrapper:0",
@@ -1335,10 +1293,6 @@ test("a resumed Codex accepted-but-unwritten Send is handed over once even after
   expect(queued).toBe(1)
 })
 
-// A Send a stopped process accepted and never wrote comes back through recovery. When the plugin's
-// hook cannot take it, its refusal goes to Dispatch's reply route as a frame's would, and Dispatch
-// decodes the reply's attempt as a number: a string there is refused, the person never reads why,
-// and every heartbeat posts the refusal again.
 test("a resumed Codex Send its hook cannot take is refused on Dispatch with its attempt as a number", async () => {
   const token = fixtureSecret("dsp")
   const posted: unknown[] = []
@@ -1360,7 +1314,6 @@ test("a resumed Codex Send its hook cannot take is refused on Dispatch with its 
         }
         const body = (await request.json()) as { readonly attempt?: unknown }
         posted.push(body)
-        // Dispatch decodes the reply's attempt as an integer (`message_delivery.go`).
         if (typeof body.attempt !== "number") {
           return Response.json(
             { code: "INVALID_JSON", error: "attempt is not a number" },
@@ -1410,10 +1363,6 @@ test("a resumed Codex Send its hook cannot take is refused on Dispatch with its 
   }
 })
 
-// A Send a stopped process accepted and never wrote comes back twice to a resumed plugin whose
-// hook cannot take it: through the recovery pass and through the Send's redelivered frame. The
-// frame can reach the router while the pass's refusal is still on its way to Dispatch; the person
-// must read that refusal once, so the frame waits for the pass's and posts nothing of its own.
 test("a resumed Codex Send its recovery pass refuses while its redelivered frame arrives is refused once", async () => {
   const file = userTurnStateFile(directory, "recovered-refusal-once")
   const died = userTurnState(file, await readUserTurnState(file))
@@ -1444,7 +1393,6 @@ test("a resumed Codex Send its recovery pass refuses while its redelivered frame
       }) as unknown as DispatchClient,
     reply: async (_delivery, result) => {
       replies.push(result)
-      // The first refusal waits on its way; any other reply answers at once.
       if (replies.length > 1) return undefined
       posting.resolve()
       await posted.promise
@@ -1473,7 +1421,6 @@ test("a resumed Codex Send its recovery pass refuses while its redelivered frame
   const refusing = prepared?.handoff()
   await handing.promise
   try {
-    // A frame that did not wait would have saved its record and posted its own refusal by now.
     await nextTurn()
     await state.idle()
     await nextTurn()
@@ -1488,12 +1435,6 @@ test("a resumed Codex Send its recovery pass refuses while its redelivered frame
   expect(warnings).toEqual([])
 })
 
-// A heartbeat's recovery pass can run while a frame's accept of the same `/` Send is still on its
-// way: the frame wrote the attempt's reservation before the POST, and Dispatch, which committed the
-// accept first, would answer the pass's `/recover` with 200. The pass's step waits behind the
-// accept on the attempt's owner, then finds the frame's claim and asks Dispatch nothing, so the
-// person reads Codex's refusal of the command once, from the frame: the served proof's shared
-// app-server case saw two refusal posts for one attempt.
 test("a Codex / Send a recovery pass recovers while its frame's accept is open is refused once", async () => {
   const file = userTurnStateFile(directory, "slash-recovered-while-accept-open")
   const state = userTurnState(file, await readUserTurnState(file))
@@ -1554,7 +1495,6 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
   expect(replies).toEqual([])
   acceptCommitted.resolve()
   const prepared = await preparing
-  // The frame's refusal saves its queued record before posting, then saves the answered reply.
   await prepared?.handoff()
   await until(
     "the command refusal to be recorded answered",
@@ -1565,11 +1505,6 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
   expect(warnings).toEqual([])
 })
 
-// A `/` Send's frame answers it with Codex's refusal once the channel has started the command
-// (`startCommand`), and the refusal's post fails, so Dispatch stores no reply and the frame records
-// no take. The next recovery pass finds the attempt accepted with no reply stored and posts the
-// refusal, once, and records the take of the message under the session that accepted it; Dispatch
-// holds the attempt's outcome from then on, and no later pass asks Dispatch to recover the attempt.
 for (const [failure, error] of [
   ["a network error", new TypeError("fetch failed")],
   ["a 503", new DispatchServiceError("HANDLER_FAILED", 503, "the reply could not be stored")],
@@ -1581,14 +1516,11 @@ for (const [failure, error] of [
     const body = "/unknown-command"
     const refusal = codexCommandRefusal()
     const posted: DeliveryReplyArgs[] = []
-    // The session each post names as the one that accepted the Send: a reply carries its command
-    // outcome only as that session (`postDispatchReply`, `../src/envoy-channel-server`).
     const accepting: (string | undefined)[] = []
     const warnings: string[] = []
     const takes: TakenMessage[] = []
     let stored = 0
     let recoveries = 0
-    // Dispatch settles the attempt from the first reply it stores.
     const answer = () => ({
       body,
       delivery: "steer",
@@ -1637,8 +1569,6 @@ for (const [failure, error] of [
       () => undefined,
     )
     expect(prepared?.acceptedKind).toBe("command")
-    // The channel's command handoff (`createChannelDelivery`, `../src/envoy-channel-server`):
-    // it records the command queued, then started, and hands it to the router.
     await state.queueCommand(key)
     await state.startCommand(
       key,
@@ -1663,11 +1593,6 @@ for (const [failure, error] of [
   })
 }
 
-// A process saved the reservation of a `/` Send and died before its frame queued the command. The
-// restarted process's recovery pass recovers the attempt accepted with no reply stored, and answers
-// it with Codex's refusal under the session that accepted it, as the frame does. The take of the
-// message is recorded under that session once the refusal posted: not when the post fails without
-// landing, and once when a later pass posts it.
 test("a Codex / Send a dead process reserved and never queued is refused by the restarted recovery pass, which records its take once the refusal posts", async () => {
   const file = userTurnStateFile(directory, "slash-reserved-at-death")
   const key = `${MESSAGE}#1`
@@ -1732,10 +1657,6 @@ test("a Codex / Send a dead process reserved and never queued is refused by the 
   expect(warnings).toHaveLength(1)
 })
 
-// A `/` Send whose command the channel recorded `queued`, or `started`, when the process died comes
-// back to the restarted process through the recovery of command replies, which a saved command
-// receipt feeds with none of the line's text. Codex runs no such command, so that reply is the
-// one every other path posts, `refused` outcome included, and it is posted once.
 for (const status of ["started", "queued"] as const) {
   test(`a Codex / Send whose command was ${status} when its process died is refused once after the restart, as every Codex refusal is`, async () => {
     const file = userTurnStateFile(directory, `slash-${status}-at-death`)
@@ -1801,10 +1722,6 @@ for (const status of ["started", "queued"] as const) {
   })
 }
 
-// A Send a stopped process accepted and never wrote comes back to a resumed plugin whose hook
-// cannot take it, through its redelivered frame and through a recovery pass. The frame's refusal
-// is one action on the attempt's owner: a pass that comes while that refusal is on its way to
-// Dispatch waits for it, then finds the attempt's outcome held and posts nothing of its own.
 test("a resumed Codex Send its redelivered frame refuses while a recovery pass comes is refused once", async () => {
   const file = userTurnStateFile(directory, "frame-refusal-then-pass")
   const died = userTurnState(file, await readUserTurnState(file))
@@ -1882,11 +1799,6 @@ test("a resumed Codex Send its redelivered frame refuses while a recovery pass c
   expect(warnings).toEqual([])
 })
 
-// Two frames of one refused Send: the second comes while the first's refusal is on its way. Each
-// refusal is one action on the attempt's owner, so the second waits, finds the attempt's outcome
-// held, and posts nothing. The gate builds the session's Dispatch client, the one the server
-// builds, only to tell this session from one with no Dispatch, whose Send stays its card: neither
-// frame sends that client a request.
 test("a Codex Send whose second frame comes while the first frame's refusal is on its way is refused once", async () => {
   const file = userTurnStateFile(directory, "frame-refusal-twice")
   const state = userTurnState(file, await readUserTurnState(file))
@@ -1942,7 +1854,6 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
       () => undefined,
     )
     again = Promise.resolve(second?.handoff())
-    // A frame that did not wait would have saved its record and posted its own refusal by now.
     await nextTurn()
     await state.idle()
     await nextTurn()
@@ -1956,13 +1867,6 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
   expect(requests).toEqual([])
 })
 
-// Between a Send's accept and the end of its queue call the frame owns the attempt's handoff: its
-// claim, which the queue call runs under (`queueToCodex`). Here Codex writes the Send's row before
-// its queue call returns, and the row's write receipt fails, so the attempt stays reserved and
-// Codex no longer holds it unwritten (`hostHolds`): only the frame's claim keeps a second path off
-// it. A recovery pass that comes meanwhile finds the attempt the frame's and queues nothing; a frame
-// of the same Send that comes back meanwhile asks Dispatch nothing and queues nothing either. Codex
-// gets the Send once.
 for (const second of ["a recovery pass", "a redelivered frame"] as const) {
   test(`${second} while a Codex frame's queue call is in flight asks Dispatch nothing meanwhile and queues nothing`, async () => {
     const file = userTurnStateFile(directory, `queue-in-flight-${second}`)
@@ -2104,8 +2008,6 @@ test("a Codex frame starts its native queue call before releasing the attempt ow
     expect: (_text, _id, receipt) => {
       if (receipt.receipt !== "unwritten") throw new Error("the Send needs a write receipt")
       native = receipt.confirmWrite
-      // This action is next on the owner, after the frame's handoff decision. It must find both
-      // the actual host call and its live hold, not a decision whose host work has yet to start.
       observing = actOnAttempt(key, () => {
         observed = { started: queued.length, held: router.holdsAttempt(key) }
       })
@@ -2115,7 +2017,6 @@ test("a Codex frame starts its native queue call before releasing the attempt ow
       queuing.resolve()
       await write.promise
       if (native === undefined) throw new Error("the queue call has no native receipt")
-      // The native call cannot complete until its write is confirmed through the same owner.
       await native("native-row")
     },
     reply: async () => {
@@ -2167,12 +2068,6 @@ test("a Codex frame starts its native queue call before releasing the attempt ow
   expect(queued).toHaveLength(1)
 })
 
-// Dispatch keeps the write receipt apart from the reply or host error that settled an attempt: a
-// Send Codex already wrote, whose receipt never reached Dispatch, is posted as written when
-// Dispatch answers its attempt as settled, by a redelivered frame and by a recovery pass alike, so
-// the turn shows as written and is not sent again. The plugin's record of the write is one
-// evidence of it; the transcript's marked row is the other, and the only one a process that ended
-// before recording the write leaves.
 for (const entry of ["redelivered frame", "recovery pass"] as const) {
   for (const evidence of ["recorded write", "transcript row"] as const) {
     test(`a ${entry} of a Codex Send Dispatch answers as settled posts the native write once (${evidence})`, async () => {
@@ -2245,7 +2140,6 @@ for (const entry of ["redelivered frame", "recovery pass"] as const) {
       await settle()
       expect(requests).toEqual(["recover", "written"])
       expect(state.receiptAttempts()).toEqual([])
-      // Dispatch holds the write now: the next frame or pass asks it nothing.
       await settle()
       expect(requests).toEqual(["recover", "written"])
       expect(warnings).toEqual([])
@@ -2313,12 +2207,6 @@ test("Codex transcript replay indexes every native receipt before any expectatio
   }
 })
 
-// The router expects an accepted Send's row with its write receipt (`unwritten`), or, for a
-// legacy accept, with a tag alone (`legacy`). A row's tag is the inbox's record of the delivery,
-// which the rollout's reader puts on the row it names (`transcriptReader`), so a `legacy`
-// expectation keeps nothing: it neither replaces the receipt of its message, nor drops it by its
-// undo, which runs when the queue call fails, nor tags a row of its words. The marker a queued Send
-// is framed with is no part of its row's words.
 test("a legacy expectation of a Send neither replaces nor withdraws the router's write receipt, and tags no row", async () => {
   const nats = new FakeNats()
   const stream = startCodexAgentStream({ connection: nats, sessionId: "queued-tag" })
@@ -2334,8 +2222,6 @@ test("a legacy expectation of a Send neither replaces nor withdraws the router's
     },
   } as const
   try {
-    // The legacy expectation comes after the router's receipt: the marked row still confirms the
-    // write.
     stream.expect("stored words", MESSAGE, receipt)
     stream.expect(dispatchPrompt(MESSAGE, "stored words"), MESSAGE, { receipt: "legacy" })
     stream.event({
@@ -2347,7 +2233,6 @@ test("a legacy expectation of a Send neither replaces nor withdraws the router's
     })
     expect(written).toEqual(["marked-row"])
 
-    // The queue call failed and undid its expectation, then Codex wrote the Send all the same.
     stream.expect("retried words", retried, receipt)
     const failedQueue = stream.expect(dispatchPrompt(retried, "retried words"), retried, {
       receipt: "legacy",
@@ -2362,13 +2247,11 @@ test("a legacy expectation of a Send neither replaces nor withdraws the router's
     })
     expect(written).toEqual(["marked-row", "retried-row"])
 
-    // Two legacy expectations alone, one undone before its row.
     stream.expect("kept words", kept, { receipt: "legacy" })
     const withdraw = stream.expect("withdrawn words", withdrawn, { receipt: "legacy" })
     withdraw()
     stream.event({ kind: "user", id: "kept-row", at: 3, text: "kept words" })
     stream.event({ kind: "user", id: "withdrawn-row", at: 4, text: "withdrawn words" })
-    // An expectation alone has no write to confirm: neither row confirms anything.
     expect(written).toEqual(["marked-row", "retried-row"])
     nats.emit(subject, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
     nats.emit(
@@ -2470,7 +2353,7 @@ test("a positive receipt lost after frame settlement recovers on restart without
       () => undefined,
       () => undefined,
     )
-    await prepared?.handoff() // The queue accepted it, so the frame can already be settled.
+    await prepared?.handoff()
     stream.event({
       kind: "native-user",
       id: "native-receipt",
@@ -2481,8 +2364,6 @@ test("a positive receipt lost after frame settlement recovers on restart without
       async () => (await readUserTurnState(file)).rows.length === 1,
       "native identity persisted",
     )
-    // The receipt this row loses: the frame's confirmation of the native write, which the fake
-    // fails in the step that records it. The restart comes after that failure.
     await until("the frame's write receipt to fail", () => modes.includes("written"))
     await state.idle()
     expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
@@ -2500,10 +2381,6 @@ test("a positive receipt lost after frame settlement recovers on restart without
   }
 })
 
-// A Send this server queued is Codex's to write, and its row's receipt confirms it: a heartbeat
-// before Codex writes it asks Dispatch nothing. Once the row came, the Send is written, and a
-// heartbeat recovers it until its receipt posts: the next heartbeat in the same server posts a
-// receipt that failed, and once it posted no heartbeat asks anything more.
 test("a heartbeat asks Dispatch nothing of a Send this Codex server queued until Codex writes it, and recovers it once when the write's receipt fails", async () => {
   const file = userTurnStateFile(directory, "queued-then-receipt-failed")
   const body = "queued words"
@@ -2559,7 +2436,6 @@ test("a heartbeat asks Dispatch nothing of a Send this Codex server queued until
     expect(deliveries).toBe(1)
     await router.recover()
     expect(requests).toEqual(["accept"])
-    // Codex writes the Send: its marked row reaches the live view, and the receipt it posts fails.
     stream.event({
       kind: "native-user",
       id: "native-row",
@@ -2582,9 +2458,6 @@ test("a heartbeat asks Dispatch nothing of a Send this Codex server queued until
   }
 })
 
-// Codex took a Send this server queued into a turn and ended the turn without its row, as when its
-// admission hook stopped it: Codex holds the Send no more, so the next heartbeat recovers it and
-// queues it again, once. A turn that ends while the queue call runs is not the one that takes it.
 test("a Send this Codex server queued whose turn ended without its row is queued again by the next heartbeat, once", async () => {
   const file = userTurnStateFile(directory, "queued-turn-ended-without-row")
   const body = "queued words"
@@ -2649,9 +2522,6 @@ test("a Send this Codex server queued whose turn ended without its row is queued
   }
 })
 
-/** `state` with the real record of a row's message (`delivered`), whose returned save the test
- *  holds once it has ended: `recording` resolves at the record, and the held save ends once
- *  `saving` resolves. */
 function heldRowSave(state: UserTurnState) {
   const recording = Promise.withResolvers<void>()
   const saving = Promise.withResolvers<void>()
@@ -2666,10 +2536,6 @@ function heldRowSave(state: UserTurnState) {
   return { held, recording, saving }
 }
 
-// Codex's row of the Send reaches the live view, which records the row's message at once and then
-// saves that record. The write's receipt is queued on the attempt's owner at the row, so a
-// heartbeat that comes while the save is still on its way waits behind the receipt and asks
-// Dispatch nothing, and the receipt posts once when the save ends.
 test("a heartbeat while a Codex Send's native row is being saved waits behind its write receipt and asks Dispatch nothing", async () => {
   const file = userTurnStateFile(directory, "row-save-then-heartbeat")
   const key = `${MESSAGE}#1`
@@ -2731,7 +2597,6 @@ test("a heartbeat while a Codex Send's native row is being saved waits behind it
     expect(requests).toEqual(["accept"])
     saving.resolve()
     await until("the Send's write receipt", () => state.receiptConfirmed(key))
-    // The heartbeat's step, queued behind the receipt, has ended.
     await actOnAttempt(key, () => undefined)
     expect(requests).toEqual(["accept", "written"])
     await router.recover()
@@ -2743,11 +2608,6 @@ test("a heartbeat while a Codex Send's native row is being saved waits behind it
   }
 })
 
-// A Codex Send's take is the row Codex wrote of it, recorded as a row is on the other hosts: once
-// the record that the row shows the Send (`state.delivered`) is saved, and under the session that
-// accepted the Send, which a `/new` before the row arrives does not change. The record's save is
-// held here, so a take recorded before the save ends shows; and a take recorded under the live
-// session's id shows under that id.
 for (const moved of [false, true]) {
   test(`a Codex Send's marked row records its take under the session that accepted it only once the row is saved${moved ? ", after the live session moved" : ""}`, async () => {
     const file = userTurnStateFile(directory, `take-after-row-save-${moved}`)
@@ -2901,9 +2761,6 @@ for (const capability of ["missing", "disabled", "untrusted", "unknown"] as cons
   }
 }
 
-// A redelivered frame of a Send Codex already wrote, whose write receipt never reached Dispatch,
-// is no new turn. The admission gate must not tell the person it did not reach the agent when the
-// hook is no longer trusted: the frame's recovery posts the write it holds instead.
 for (const evidence of ["recorded write", "transcript row"] as const) {
   test(`a redelivered Codex frame of a written Send (${evidence}) is not refused for its unavailable hook, and its write is posted`, async () => {
     const file = userTurnStateFile(directory, `written-unavailable-${evidence}`)
@@ -2973,12 +2830,6 @@ for (const evidence of ["recorded write", "transcript row"] as const) {
   })
 }
 
-// Codex holds a Send its frame queued until it takes the Send into a turn, and the plugin's hook
-// can become unavailable meanwhile. A recovery pass, and a frame of another event of the attempt,
-// then neither refuse the Send nor queue it again: Codex writes it, and Dispatch receives its
-// write receipt once. Codex's hold is this server's own queue call, of which the pass asks
-// Dispatch nothing, or the hook's admission claim of a live Codex, which is all a router that
-// restarted can read of it: its pass recovers the Send and expects its row.
 for (const path of [
   "a recovery pass",
   "a frame of another event",
@@ -3043,7 +2894,6 @@ for (const path of [
       )
       await prepared?.handoff()
       expect(deliveries).toBe(1)
-      // The next readiness lookup answers that the hook cannot take a Send.
       ready = false
       if (path === "a recovery pass") await router.recover()
       else if (path === "a frame of another event") {
@@ -3054,8 +2904,6 @@ for (const path of [
         )
         await again?.handoff()
       } else {
-        // The plugin server restarts while Codex lives on, and Codex's hook has claimed the
-        // Send's admission: Codex is taking the Send into a turn.
         state = userTurnState(file, await readUserTurnState(file))
         stream = startCodexAgentStream({ connection: fakeConnection().connection, sessionId: "s1" })
         streams.push(stream)
@@ -3064,7 +2912,6 @@ for (const path of [
       }
       expect(replies).toEqual([])
       expect(deliveries).toBe(1)
-      // Codex writes the Send: its marked row reaches the live view.
       stream.event({
         kind: "native-user",
         id: "native-row",
@@ -3086,14 +2933,6 @@ for (const path of [
   })
 }
 
-// A Send whose queue call failed after Codex took it: the frame's handoff rejects, so the frame is
-// sent again, while Codex goes on to write the Send. The redelivered frame recovers the attempt,
-// and Dispatch answers it accepted and unwritten. The handoff waits for Codex's admission check,
-// which reads files and runs Codex, and meanwhile the Send's native row comes, which the live
-// view reports at once (`wasWritten`). The first frame's confirmation of that write is one action
-// on the attempt's owner, which the waiting handoff holds, so no receipt posts while the check
-// waits. Once it answers, the handoff reads the write and posts its receipt, the confirmation
-// that waited posts nothing more, and the handoff hands Codex nothing: the Send is queued once.
 test("a redelivered Codex frame whose handoff waits for the admission check while the Send's native write is recorded and confirmed queues nothing again", async () => {
   const file = userTurnStateFile(directory, "written-during-admission")
   const state = userTurnState(file, await readUserTurnState(file))
@@ -3190,9 +3029,6 @@ test("a redelivered Codex frame whose handoff waits for the admission check whil
   expect(requests).toEqual(["accept", "recover", "written"])
 })
 
-// The admission gate refuses a fresh Send before any accept. While its refusal is on its way, a
-// recovery pass, in this process or after a restart, must find nothing to recover: a reservation
-// would let it accept the Send as a turn while the person is told it did not reach the agent.
 test("a Codex Send refused for its hook holds no reservation, and a recovery during its refusal asks Dispatch nothing", async () => {
   const file = userTurnStateFile(directory, "refusal-unreserved")
   const state = userTurnState(file, await readUserTurnState(file))
@@ -3208,7 +3044,6 @@ test("a Codex Send refused for its hook holds no reservation, and a recovery dur
     nativeAdmission: { ready: () => false, held: () => false },
     dispatch: async () =>
       ({
-        // What Dispatch answers for an attempt no session accepted.
         recoverMessageDelivery: async () => {
           requests.push("recover")
           throw new DispatchServiceError(
@@ -3229,7 +3064,6 @@ test("a Codex Send refused for its hook holds no reservation, and a recovery dur
       }) as unknown as DispatchClient,
     reply: async (_target: DeliveryReplyTarget, result: { body?: string; error?: string }) => {
       replies.push(result)
-      // The frame's own refusal waits on its way; any other reply answers at once.
       if (replies.length > 1) return undefined
       posting.resolve()
       await posted.promise
@@ -3268,9 +3102,6 @@ test("a Codex Send refused for its hook holds no reservation, and a recovery dur
   expect(state.receiptAttempts()).toEqual([])
 })
 
-// A recovery pass that comes while the Send's own accept is open waits for it: it asks Dispatch
-// nothing meanwhile. Once the accept's answer is lost, its step reads the reservation, and only
-// Dispatch's own final refusal retires it, never a proxy's page.
 test("only Dispatch's own final refusal ends a Codex receipt recovery", async () => {
   const file = userTurnStateFile(directory, "recovery-refused")
   const state = userTurnState(file, await readUserTurnState(file))
@@ -3292,7 +3123,6 @@ test("only Dispatch's own final refusal ends a Codex receipt recovery", async ()
     state,
     dispatch: async () =>
       ({
-        // The Send's own accept, open until the row answers it, and then with no answer back.
         acceptMessageDelivery: async () => {
           accepts++
           accepting.resolve()
@@ -3350,7 +3180,6 @@ test("only Dispatch's own final refusal ends a Codex receipt recovery", async ()
 test("a Codex reservation whose accept never reached Dispatch is accepted and queued once, by recovery alone", async () => {
   const file = userTurnStateFile(directory, "never-accepted")
   const died = userTurnState(file, await readUserTurnState(file))
-  // What acceptUserTurn persists before its first POST; the process ends before that POST.
   await died.handle(`${MESSAGE}#1`)
   const state = userTurnState(file, await readUserTurnState(file))
   const requests: string[] = []
@@ -3368,7 +3197,6 @@ test("a Codex reservation whose accept never reached Dispatch is accepted and qu
     state,
     dispatch: async () =>
       ({
-        // Dispatch holds no acceptance of the attempt until this session's accept commits one.
         recoverMessageDelivery: async () => {
           requests.push("recover")
           if (acceptedHere) return stored
@@ -3400,10 +3228,8 @@ test("a Codex reservation whose accept never reached Dispatch is accepted and qu
   await router.recover()
   expect(requests).toEqual(["recover", "accept"])
   expect(queued.map(({ content }) => content)).toEqual(["stored words"])
-  // The next heartbeat asks Dispatch nothing more about the settled attempt.
   await router.recover()
   expect(requests).toEqual(["recover", "accept"])
-  // The listener's redelivered frame is the same turn, which the session already queued.
   const replay = await router.prepare(
     frame("steer", "frame"),
     () => undefined,
@@ -3648,7 +3474,6 @@ if (process.argv[2] === "app-server") {
     )
     expect(queued()).toHaveLength(1)
     const prompt = queued()[0]?.slice("--message=".length) ?? ""
-    // The native row is exactly the text the real notifier put through codex queue.
     appendFileSync(
       transcript,
       `${JSON.stringify({
@@ -3816,7 +3641,6 @@ for (const boundary of ["transcript", "capability", "credentials", "accept", "ha
         if (!open) throw new Error("relay closed")
       }
       const preparing = router.prepare(frame("steer", "frame"), check, check)
-      // Attach a rejection handler before releasing a boundary that must throw.
       const result = preparing.then(
         (value) => ({ value }),
         (error) => ({ error }),
@@ -4263,7 +4087,6 @@ describe("collection of shared Codex records", () => {
       const retained = await run.scan()
       if (retainedBy === "registrations") {
         for (const file of files) await rm(`${file}.${instance}.registration`)
-        // Positive evidence from an older scan may delay collection, never authorize it.
         await run.collect(retained)
         expect(files.every((file) => existsSync(file))).toBe(true)
       }
@@ -4406,7 +4229,6 @@ describe("collection of shared Codex records", () => {
     await markSharedCodexThreadEnded(run.file, "load-b")
     release.resolve()
     await delayedEnd
-    // Re-publication must not erase an end already published for this generation either.
     await writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
     const state = await run.scan()
     expect(state.live.size).toBe(0)
@@ -4432,7 +4254,6 @@ describe("collection of shared Codex records", () => {
       },
     )
     await entered.promise
-    // End never waits for the gate, even while registration holds it.
     await markSharedCodexThreadEnded(run.file, run.record.generation)
     const candidates = await run.scan()
     expect(candidates.endedRegistrations).toEqual([])
@@ -4516,7 +4337,6 @@ describe("collection of shared Codex records", () => {
     expect(successor.orphanMarkers).toHaveLength(1)
     await run.collect(successor)
     expect(await readdir(join(run.state, "codex-sessions", String(run.pid)))).toEqual([])
-    // A delayed end can leave another orphan; it still cannot recreate a record.
     await markSharedCodexThreadEnded(run.file, run.record.generation)
     await run.collect(await run.scan())
     expect(await readdir(join(run.state, "codex-sessions", String(run.pid)))).toEqual([])

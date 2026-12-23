@@ -31,9 +31,6 @@ export const MODEL_ROW = {
   value: "Default (recommended)",
 } as const
 
-/** Let the pump's iterator, the link's reader and the mod's answers run. Nothing under test
- *  waits on a timer here — every hand-off is a promise — so draining the microtask queue is the
- *  whole wait, and the suite never pays the clock for it. */
 export async function settle(): Promise<void> {
   for (let pass = 0; pass < 50; pass += 1) await Promise.resolve()
 }
@@ -131,18 +128,12 @@ export interface Running {
   readonly mod: LinkHarness
   readonly runner: AgentStreamRunner
   readonly warnings: string[]
-  /** Every event the stream handed on, which is what the session behind it reads. */
   readonly observed: ModEvent[]
-  /** Publish one control message and answer it on `reply`, then let the pump run. */
   readonly control: (session: string, body: unknown, reply?: string) => Promise<void>
-  /** The answer on `reply`, or undefined when nothing was sent. */
   readonly answered: (reply: string) => AgentStreamReplay | AgentStreamHistoryPage | undefined
   readonly frames: (session: string) => AgentStreamFrame[]
 }
 
-/** A stream of a fake link's events on a fake bus. `options.observe`, where given, takes each
- *  event after `observed` records it and before the stream records it, as the session behind a
- *  real stream does. */
 export function running(
   admitted?: (session: string) => Promise<void>,
   sessionId = SESSION,
@@ -229,13 +220,10 @@ export function prompt(uuid: string, text: string): Extract<ModEvent, { kind: "a
   }
 }
 
-/** Where a test's Claude Code transcript of `sessionId` goes under `configDir`, as the follower
- *  and the transcript reader find it. */
 export function transcriptPath(configDir: string, sessionId: string): string {
   return join(configDir, "projects", "-sample", `${sessionId}.jsonl`)
 }
 
-/** One line of Claude Code's transcript of `sessionId`: the row `row` under `uuid`, stamped `at`. */
 export function journalLine(
   sessionId: string,
   uuid: string,
@@ -251,20 +239,11 @@ export function journalLine(
   })}\n`
 }
 
-/** The replay `live` answers on `reply` for `route`. After a watch, the answer comes only once the
- *  restore the watch began has read the transcript (`answerControl`). */
 export async function replayOf(live: Running, reply: string, route = SESSION) {
   await live.control(route, replayRequest, reply)
   return await until(`the replay on ${reply}`, () => live.answered(reply))
 }
 
-/**
- * Watches `route` on a transcript that holds nothing yet, writes `lines` once the watch's restore
- * has read it, and waits for the frame of `id`, the last row they hold. A row the transcript holds
- * before a watch reaches a viewer by the replay that follows the watch: a frame carries it only
- * when the follower reads it before the restore does. A row written after the restore has its
- * frame from the follower alone, so once that frame is out the follower is live.
- */
 export async function watchThenWrite(
   live: Running,
   path: string,

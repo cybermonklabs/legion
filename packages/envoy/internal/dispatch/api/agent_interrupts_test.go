@@ -9,6 +9,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -209,7 +211,16 @@ func sendWithdrawalMessage(t *testing.T, handler http.Handler, issue, session st
 		t.Fatalf("seed targeted message: %d %s", response.Code, response.Body)
 	}
 	message := decodeBody[model.Message](t, response)
-	if len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != session {
+	// The relay sends the message behind the create's answer (dispatch://INFRA-7343), and a stop
+	// withdraws what its session took, so a seed whose answer is still pending waits for that send
+	// (settledMessageDelivery); a server with the relay from its start answers it sent.
+	if len(message.Deliveries) != 1 {
+		t.Fatalf("seed targeted message: want one attempt, got %+v", message.Deliveries)
+	}
+	if message.Deliveries[0].State == model.DeliveryStatePending {
+		message.Deliveries[0] = settledMessageDelivery(t, databaseServing(t, handler), message.ID, 1)
+	}
+	if message.Deliveries[0].SessionID != session {
 		t.Fatalf("seed targeted message: want one attempt to %s, got %+v", session, message.Deliveries)
 	}
 	return message
@@ -1084,7 +1095,7 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			control := stopControlSubscription(t, uri, seeds[interruptTestSession])
 			fake := clocktest.New(time.Now())
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t),
+				agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t), relay: true,
 			})
 			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 			// Keep attempt 1 unaccepted: a message can be accepted only once, and
@@ -1500,10 +1511,24 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		fake.Set(fake.Now().Add(37 * time.Millisecond))
 		return stream.Interrupt(ctx, reply, session, turn)
 	}}
-	var holdRegistry, registryDown atomic.Bool
+	var holdRegistry, registryDown, stopping atomic.Bool
 	registryStarted, releaseRegistry := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseRegistry) })
+	// The outbox's relay sends the two messages the stops withdraw, reading the session's registry
+	// entry before it sends, and each create answers the relay's outcome (dispatch://INFRA-7343).
+	// Until the stops begin, every call goes to a listener stand-in that delivers, so the relay's
+	// registry read moves no clock and each create answers its attempt sent to the session; from
+	// then on this stand-in answers the stop route's registry lookups alone.
+	delivering, err := url.Parse(withdrawalListenerURL(t))
+	if err != nil {
+		t.Fatalf("parse the delivering listener's URL: %v", err)
+	}
+	relayed := httputil.NewSingleHostReverseProxy(delivering)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !stopping.Load() {
+			relayed.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path != "/v1/registry/"+interruptTestSession {
 			http.NotFound(w, r)
 			return
@@ -1528,6 +1553,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: listener.URL})
 	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	rejected := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	stopping.Store(true)
 	fake.Set(databaseClock(t, database))
 	setStopped(t, stream, interruptTestSession, message.ID, "bad-message-id")
 	token := personalTokenHolding(t, database, model.ScopePerson)

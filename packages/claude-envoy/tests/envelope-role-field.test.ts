@@ -22,13 +22,6 @@ import {
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 
-// Every reader of an envelope a listener delivers in this package, given one that carries `role`:
-// the field the listener stores on a message Dispatch's API sent to a role's holder for a route to
-// that role, and echoes in the answer to that send. Each row reads one envelope with the field and
-// without it, and checks that the reader reads every other field as before. No reader here names
-// the field: each one parses with the shared renderer, the shared identity schema or the shared
-// transport (`@legion/envoy-client`), whose own rows are in its `transport.test.ts`.
-
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
@@ -47,8 +40,6 @@ const withRole = { ...withoutRole, role: ROLE }
 test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the inbox entry, the notification): a frame with the role field is written and listed as without it", async () => {
   const written = async (envelope: object) => {
     const notifier = new FakeNotifier()
-    // The session's answer to a delivery on Dispatch, recorded rather than posted: a frame
-    // written as a card is answered by nobody here.
     const replies: DeliveryReplyTarget[] = []
     const delivery = createChannelDelivery({
       identity: new SessionIdentity(SESSION, "/tmp"),
@@ -59,7 +50,6 @@ test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the
       },
       stderr: (line) => void process.stderr.write(line),
     })
-    // One take time for both frames, since each card names when its wait began.
     setSystemTime(new Date("2026-11-18T09:00:01.000Z"))
     try {
       expect(
@@ -101,9 +91,6 @@ test("deliveryIdentity (channel-topics.ts, DedupeIdentitySchema extended): a fra
   })
 })
 
-// A listener of this release writes `holder_epoch` on each role message it stores for a role's
-// holder on the holder's own agent subject. A frame with the epoch is written, listed and
-// identified as the same frame without it: no reader here names the field.
 const { holder_epoch: _epoch, ...withoutEpoch } = withRole
 const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 }
 
@@ -120,7 +107,6 @@ test("createChannelDelivery and deliveryIdentity: a role frame with the holder e
       },
       stderr: (line) => void process.stderr.write(line),
     })
-    // One take time for both frames, since each card names when its wait began.
     setSystemTime(new Date("2026-11-18T09:00:01.000Z"))
     try {
       expect(
@@ -178,7 +164,6 @@ test("the channel session's relay (channel-topics.ts deliveryIdentity, consumer-
   }
 })
 
-/** The session the tools act for, following nothing but its own subject. */
 const toolSession: ChannelSession = {
   delivery: { enqueue: async () => true, inbox: () => [] },
   topics: () => [AGENT],

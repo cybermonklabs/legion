@@ -52,7 +52,7 @@ var storeWriteCallSites = map[string]string{
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
-	"going/eval/write.go#writeDocumentVersion":      "going/eval#TestTheSeedsStoreWritesTakeTheStoreLockOrder",
+	"going/eval/write.go#writeDocumentVersion":      "going/eval#TestTheSeededStoreHoldsTheSeed",
 	"docs/block_index.go#indexStoredVersion":        "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The comment path, which the comment route and the comment an issue write leaves share: the
 	// comment's node before the comments row that names it (queueCommentRow, through
@@ -60,17 +60,16 @@ var storeWriteCallSites = map[string]string{
 	// and who wrote it (queueCommentCreated, through QueueCaused and QueueAuthored).
 	"api/comment_create.go#queueCommentCreated": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_create.go#queueCommentRow":     "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	// A delivery's reply and the settle of a delivery attempt, which records the session the
-	// attempt reached, and the one record both replies share of what their answer makes of the
-	// attempt they answer: an attempt the answer flips to sent is one the listener took, and
-	// its session is owed a node (queueAnsweredDelivery, which the reply's driver runs last). A
-	// late native write receipt that moves an attempt Dispatch expired to sent records its session
+	// A delivery's reply and the relay's settle of a delivery attempt, which records the session
+	// the attempt reached, and the one record both replies share of what their answer makes of the
+	// attempt they answer: an attempt the answer flips to sent is one the listener took, and its
+	// session is owed a node (queueAnsweredDelivery, which the reply's driver runs last). A late
+	// native write receipt that moves an attempt Dispatch expired to sent records its session
 	// under the receipt it appends in the same batch (writtenDelivery).
-	"api/comment_delivery.go#completeCommentDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/comment_delivery.go#queueAnsweredDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/comment_delivery.go#answerCommentDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_delivery.go#completeMessageDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_write_receipts.go#writtenDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_delivery.go#queueAnsweredDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_delivery.go#answerCommentDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/relay_intent.go#settleRelayIntent":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/message_write_receipts.go#writtenDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// The nodes and tuples of the reasoning kinds a request writes - a lens, its findings, a
 	// risk and a constraint - with the author's node where the credential proves one: the issue's
 	// owner lock, with the owner lock of each check's document where a risk names a prevented_by
@@ -224,7 +223,7 @@ var storeWriteCallSites = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
-	"going/eval/write.go#writeComment":                    "going/eval#TestTheSeedsStoreWritesTakeTheStoreLockOrder",
+	"going/eval/write.go#writeComment":                    "going/eval#TestTheSeededStoreHoldsTheSeed",
 	// The backfill command's five batches: the blocks, the block references and the comments
 	// written before the store existed, the role and page nodes of the roles the census holds to
 	// one (addressedRoles), and the session nodes of the sessions it holds to one

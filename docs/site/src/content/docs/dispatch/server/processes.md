@@ -100,7 +100,8 @@ What the two processes share, and what each keeps to itself:
   The owner's topic family comes first beside that, because a session that follows the topic and is also sent the owner's events on its own subject takes both in stream order:
   no later event of the owner goes to any session's subject while an earlier one's topic send has neither reached the topic family nor been refused for good.
   So while an owner's topic family cannot be published, that owner's sends to session subjects wait too, until the retry that publishes the topic send, and a session that gets nothing from the owner may be waiting on the topic family rather than on its own subject.
-  A failed send to a session's own subject holds back only that subject, and a mention's copies (the API's mention send and a fallback row) are outside this order.
+  A failed send to a session's own subject holds back only that subject.
+  A mention intent follows the same order, and the session's other copy waits for its outcome.
 
 - A batch does not block the next.
   The holder runs up to four side by side, each reading only owners no other batch holds in flight, so an event waiting out the five-second wait for the stream's acknowledgement of a role forward holds back its own owner's later events and nothing else;
@@ -137,27 +138,39 @@ What the two processes share, and what each keeps to itself:
   A process with no GitHub App key runs the watch alone under a hold of its own, `dispatch-ci-record-watch`, taken on the delivery intake's reservation of the lease pool, so it adds no connection and never keeps a process with the key from the durable's hold.
 
 - A delivery a process left behind is sent by another.
-  A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
-  An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the [maintenance loop](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go), once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
-  An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
-  A Define side question left unsent with no attempt is also the sweep's: it sends once under the definition's key within its wait.
+  No request of this build sends a delivery itself:
+  every delivery writer commits its attempt row `pending` and claimed beside one `delivery_intents` row, in its own transaction — the four that post something with the post and its event, the two Retries with the attempt they claim and no event — and the outbox's relay sends that intent after the commit (`api/relay_intent.go`, migration `20261222210717_delivery_intents`).
+  A broadcast's copies leave from the relay too, not from work behind the request.
+  So an attempt a process left pending — killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike — is relayed by whichever process takes the publisher hold next, within six seconds of the killed process's last renewal, under its own attempt number and idempotency key, so the session is handed it once.
+  No mention, direct message, broadcast copy or Retry is sent while no process holds the publisher hold: the relay and its claim renewal run only beside a held hold, a standby takes the hold only while its NATS client reads connected (`outbox/lease.go`, `standby`), and a holder gives it up 3 seconds after its NATS client loses its connection (`natsLossGrace`), although the relay itself sends over the listener's HTTP API.
+  So while every Dispatch process's NATS client is disconnected, a message's create and a Retry answer `pending`, nothing is lost, and the intents are sent once a process reconnects and takes the hold, inside the relay's 24-hour bound (`model.IntentMaxRetryAge`).
+  An attempt that a build from before the delivery intents left with no intent of its own is adopted by that relay's intent pass once its claim lapses, which writes the intent it owes under the attempt's claim and sends it with the attempt's own idempotency key (`adoptOldBuildAttempts`, `internal/dispatch/outbox`), not by the delivery sweep.
+  The delivery sweep (`api/delivery_sweep.go`, `settleOwedDeliveries`, a pass of the [maintenance loop](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go), once a minute) sends no delivery attempt:
+  it settles `failed` the owed attempts whose mention is gone and those whose document is gone, and settles superseded the pending attempts that no sender holds and that a later attempt of their mention has already delivered the comment in the place of.
+  An attempt it reads is one created between a claim lease and `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours) ago, past which a resend is no longer recognised as a repeat;
+  an older one is left for a person's Retry.
+  A Define's side question that a process left unsent, which has no attempt and no intent, is the one thing the sweep still sends: it is sent once under the definition's key within its 60-second wait.
   The first delivery-sweep pass after that wait clears a question still owed with no answer ([Rewrite and Define](/legion/dispatch/server/rewrite-and-define/)).
   When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing.
-  Dispatch releases the claim and leaves the attempt pending (`awaitRoleHolder`, `awaitMentionRoleHolder`).
-  The delivery sweep retries the original attempt.
-  Later copies on the role's kept lane can reach the new holder first.
-  Separate retries can also arrive out of order.
-  If the listener still refuses after an hour from the attempt's creation, Dispatch records it as `failed` with the listener's reason.
+  The relay leaves the attempt pending and tries its intent again on the outbox's back-off while that attempt is less than an hour old (`roleHolderWait`, `intentShouldRetry`), and records it `failed` with the listener's reason past that hour.
+  Later copies on the role's kept lane can reach the new holder first, and separate retries can also arrive out of order.
 
 - A send waits out a listener take-over.
-  While the active Envoy listener pod is replaced, its successor refuses connections, answers 502, 503 or 504, or does not hold the session yet;
-  a send that meets one of those (or a receipt timeout, a 503 coded `maybe_stored`, whose publish the stream never acknowledged, or any other outage status: a 408 from a proxy in front of the listener, a 429, a 5xx but the listener's own 500, which it answers for a record it cannot decode) can be retried under the attempt it holds and the same idempotency key, renewing its claim before each try; `takeoverRetry` in [`envoy_resolve.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/envoy_resolve.go) governs the configured retry-window budget (`listenerTakeoverWindow`).
-  That window controls retry eligibility, not total request or settlement latency; a mention of a session that is really gone reads `failed: no live session` when the retry loop reaches settlement.
+  While the active Envoy listener pod is replaced, its successor refuses connections, answers 502, 503 or 504, or does not hold the session yet.
+  A send the listener answered "no live session" for is tried again by the relay, under the attempt it holds and the same idempotency key and renewing its claim before each try, while the next try still starts within 12 seconds of the relay's first try of that intent, and only then settles `failed` (`api/relay_intent.go`, `intentShouldRetry`, `listenerTakeoverWindow`).
+  A transport failure — the listener unreachable (a connection refused, reset or timed out, a 408, a 429, a 5xx but the listener's own 500), a receipt timeout, a 503 coded `maybe_stored`, whose publish the stream never acknowledged, or an account token Dispatch could not present — is tried again the same way, but for 24 hours from the intent's own commit (`model.IntentMaxRetryAge`), inside the stream's 72-hour duplicate window.
+  Every other failure — no listener configured, a 403 the mode was refused with, a session that does not advertise it, a 409 for a stopped session, a 400 — settles at once.
+  An intent still pending 24 hours after its commit settles `failed` with no further send, whether or not the relay tried it before; later deliveries to the same addressee then go on (`loadDuePassIntents`, `settlePastBoundIntent`).
+  It records its last failure verbatim; without one, a tried intent reports that it may already have been delivered, and an untried one reports that it was not sent.
+  The request waits none of that out:
+  a message's create and a Retry wait at most a second on the server's clock for the relay to settle the attempt they opened, and answer it `pending` when it has not settled by then (`awaitRelayOutcome`, R5 of dispatch://INFRA-7343), while a comment's create and a broadcast's create wait for nothing and answer their attempts pending.
+  A mention of a session that is really gone therefore reads `failed: no live session` about twelve seconds after the write, whenever its reader next reads it.
   A targeted message to such a session is queued instead at that moment:
-  when neither the listener's registry nor its known-session store holds the session, Dispatch publishes the message on the session's own subject, `notifications.agent.<session>`, under the dedupe key the listener's send would have used, and records the attempt `queued` (`api/message_queue_publish.go`).
+  when neither the listener's registry nor its known-session store holds the session, the relay publishes the message on the session's own subject, `notifications.agent.<session>`, under the dedupe key the listener's send would have used, and records the attempt `queued` (`api/message_queue_publish.go`).
   The listener finds no record of the session, waits once for its agent wait (`ENVOY_UNPLACEABLE_RETRY_WINDOW`) and then reports the agent wake, or, for a stopped Legion agent whose project answers, hands the copy to the agent's daemon in place of the wake (the `queueForUnknownSession` comment), and the session reads the copy when it registers again under its id within the stream's 72 hours.
   When they settle, a process with no NATS (`DISPATCH_NATS_DISABLED=1` without test hooks), a failed publish, a role target, a send whose request set `connected_only`, and a model or thinking switch, which is sent `connected_only` whatever its request says, settle `failed`.
-  An attempt left unsettled (for example, when a process is killed during the wait) is resumed by the delivery sweep; see [`messages.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/messages.go) and [`envoy_resolve.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/envoy_resolve.go) for send and settlement continuation.
+  A process killed with a relay in flight leaves its intent to the next holder of the publisher hold, which takes it over once the claim that process left lapses.
+  If an earlier sender still holds the attempt, the relay schedules its next pass for that claim's lapse and sends nothing while the claim is live.
   A receipt timeout is a call the listener did not answer within 5 seconds of its start (`envoy.CallWindow`).
   A test process can end its listener calls at another moment with `DISPATCH_TEST_ENVOY_CALL_DEADLINE`, an RFC 3339 moment or `none` for no end, for a test that holds a call at its stand-in listener until a fact it waits on; a deployment never sets it.
 
@@ -501,6 +514,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The reply reason of a session's error reply (`reason`, `api/message_delivery.go`, `messageReplyInput`) rests on the same kind of order: its loss changes only what the attempt shows.
   A build that ignores it settles the attempt failed; its accept and recover answers still read the attempt answered, so nothing is handed over again, and a later receipt still moves it.
   So Dispatch deploys before the worker image that carries claude-envoy, the member's one writer (`docs/rollbacks/sections/rolling-out-and-rolling-back-the-release-that-keeps-an-undecided-send-held.md`).
+  Block IDs (`block_id`, `task_block_id`, `attester_block_id`) rest on it too and gate the check (`docs/rollbacks/20261222161400_attestation_block_identity.md`): an older Dispatch keeps verdicts under the slug; a newer one fills only plan-task IDs and hides verdicts whose IDs differ from the plan's.
   The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
@@ -851,7 +865,10 @@ The build before them compares stream and consumer settings with no generation, 
 So each protection binds from the release after the one that introduces it, and that release would ideally change no request member, stream or consumer setting, or loop interval.
 The release that introduced generations changed no stream setting from the release before it: the stream's subjects in that earlier release already carried a team's own topic `notifications.team.>` and its exception lane `notifications.envoy.exceptions.notifications.team.>` (both since `legion-envoy-v30.8.0`) and the listener's own lanes `notifications.envoy.kept.>` and `notifications.envoy.resume.>`, at the same `MaxAge`, `Duplicates` and `Discard`, so the two builds of that roll compiled one set of settings between them.
 What that release added is the stamp: generations 1 to 4 came with it, and generation 4 is the pinned row of the settings it shipped, generation 3's subjects with the team topic and its exception lane added.
-Generation 5, the generation of this build (`streamConfigGeneration` in `internal/bus/stream.go`), adds the listener's takeover lane `notifications.envoy.takeover.>` to generation 4's subjects at the same `MaxAge` and `Duplicates` (`streamGenerations` in `internal/bus/stream_config_test.go`).
+Generation 5 adds the listener's takeover lane `notifications.envoy.takeover.>` to generation 4's subjects at the same `MaxAge` and `Duplicates` (`streamGenerations` in `internal/bus/stream_config_test.go`).
+Generation 6 keeps generation 5's subjects, `MaxAge` and `Duplicates`, and adds the opt-in switch to interest retention with its retention durable `keep-to-max-age-g6`, whose GitHub kinds its pinned row lists (`retentionFilters` in `internal/bus/retention_durable.go`).
+Generation 7 keeps generation 6's subjects, `MaxAge` and `Duplicates`, and adds cipher's Event Streams, the GitHub kind `stream` (`GithubEventStreamsKind` in `internal/contracts/normalize.go`), to the GitHub kinds its retention durable `keep-to-max-age-g7` keeps.
+Generation 8, the generation of this build (`streamConfigGeneration` in `internal/bus/stream.go`), adds each program's GitHub API use `notifications.envoy.github_rate.>` to generation 7's subjects at the same `MaxAge` and `Duplicates`; ClickHouse's durable reads it, no listener consumer's filter takes it (`readerOwnStreamLanes`), and the retention durable `keep-to-max-age-g8` keeps it, so a start retires `keep-to-max-age-g7`.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 A build before the stamp keeps a deployed subject that overlaps none of its own (`reconcileSubjects`), so it leaves those subjects in place whatever the stamp says.
 The document elements of version 3 are already out: the three typed blocks `requirement`, `plan_task` and `check` ship from `legion-envoy-v29.1.0`, the first release carrying the commit that added them.

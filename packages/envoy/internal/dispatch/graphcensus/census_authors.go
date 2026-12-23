@@ -336,7 +336,7 @@ func storedOwners(authors string) string {
 //
 // A delivery attempt is read twice: as its row and as the taken comment.delivery or
 // message.delivery receipt its settle appends when it records the session
-// (api's completeCommentDelivery and completeMessageDelivery). The outbox also records the
+// (api's settleRelayIntent). The outbox also records the
 // session a comment mention reached (outbox.mentionReached). The receipt keeps the reached
 // state and session id whatever becomes of the attempt or its post, including a later failure,
 // so that session still owes its node. A fallback copy's row carries no foreign key to its
@@ -402,8 +402,8 @@ func recordedSessions(authors string) string {
 // addressed (R19), each once, with the first event that named it, null for a role only a row
 // names. The rows are a comment mention's target, a message's target and an issue's route as they
 // stand now. The events are the route every issue event recorded the issue under, the target
-// every message event recorded, the target of each mention a new comment's event named, and each
-// role an answer's text named (an ask.answered event's named_targets), which no row holds. A
+// every message event recorded, the target of each mention a comment's create or edit event named,
+// and each role an answer's text named (an ask.answered event's named_targets), which no row holds. A
 // node is history and never goes, so an issue routed to one role and then re-routed to another
 // still owes the first its node and its page: issues.route names only the second, and the
 // issue's own events name both.
@@ -416,7 +416,7 @@ func recordedSessions(authors string) string {
 // the two sides agree once the outbox has read the log; a role named by an event the outbox has
 // not read yet is a row with no node until it does.
 //
-// It reads every event of seven types, which no index narrows, so a census reads it once and binds
+// It reads every event of eight types, which no index narrows, so a census reads it once and binds
 // the names into every statement that reads the role and page rows (projection.names).
 const addressedRoles = `
 	select name, min(event) as event from (
@@ -435,7 +435,7 @@ const addressedRoles = `
 			select e.payload->>'target' where e.type in ('message.created', 'message.answered')
 			union all
 			select mention->>'target'
-			from jsonb_array_elements(case when e.type = 'comment.created'
+			from jsonb_array_elements(case when e.type in ('comment.created', 'comment.edited')
 			                                and jsonb_typeof(e.payload->'mentions') = 'array'
 			                               then e.payload->'mentions' end) mention
 			union all
@@ -445,7 +445,7 @@ const addressedRoles = `
 			                                    then e.payload->'named_targets' end) named (target)
 		) addressed (target)
 		where e.type in ('issue.created', 'issue.updated', 'issue.closed',
-		                 'message.created', 'message.answered', 'comment.created', 'ask.answered')
+		                 'message.created', 'message.answered', 'comment.created', 'comment.edited', 'ask.answered')
 		  and addressed.target like 'role:%'
 	) roles
 	where name <> ''

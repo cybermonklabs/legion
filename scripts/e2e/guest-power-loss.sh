@@ -44,9 +44,6 @@ if [[ ,$cases, == *,launcher-restore,* ]]; then
   dsn_form='^(postgres(ql)?://[^@/]*@)([^:/?@]+)(:([0-9]+))?(/.*)?$'
   [[ ${LEGION_TEST_PG_DSN:-} =~ $dsn_form ]] ||
     refuse 'launcher-restore needs LEGION_TEST_PG_DSN as postgres://<user>:<password>@<host>[:<port>]/<database>'
-  # The parts dsn_form matched, read by expansion rather than from BASH_REMATCH, which
-  # lib/start-settings.test.ts's scan of every start cannot read: what precedes the first @, the
-  # host, the port, and the path from the first / after the host.
   dsn_rest=${LEGION_TEST_PG_DSN#*@}
   dsn_host=${dsn_rest%%[:/]*}
   dsn_tail=${dsn_rest#"$dsn_host"}

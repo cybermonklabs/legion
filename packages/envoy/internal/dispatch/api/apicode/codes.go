@@ -427,8 +427,10 @@ var (
 	// IssueCreateScopeRequired refuses an issue create, in either API version, while
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
 	// issue-create, or that holds issue-create without person and names a project other than the
-	// create's, whatever actor the body names (refuseIssueCreateWithoutScope); its challenge
-	// names issue-create.
+	// create's, whatever actor the body names, and the opening of a project's outage issue that
+	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS does not grant (refuseIssueCreateWithoutScope); its
+	// challenge names issue-create. Nothing is written, so the request key is released
+	// (storedAnswer).
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)

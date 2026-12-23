@@ -391,8 +391,6 @@ export class FakeDispatch {
   readonly attempt: number;
   readonly body: string;
   readonly posts: DispatchPost[] = [];
-  /** Negative control: corrupt wire text without changing Dispatch's stored accepted body. */
-  acceptedBody: string | undefined;
   /** A request from a dead runtime is a driver/process-isolation failure. */
   failure: Error | undefined;
   #generation = 0;
@@ -728,7 +726,7 @@ export class FakeDispatch {
       status: 200,
       body: {
         ...this.#attemptJson(record),
-        body: this.acceptedBody ?? this.body,
+        body: this.body,
         ...(record.withdrawn || record.reply !== undefined || record.error !== null
           ? { answered: true }
           : {}),

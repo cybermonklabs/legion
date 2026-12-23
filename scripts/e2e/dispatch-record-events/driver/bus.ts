@@ -1,7 +1,3 @@
-// The run's NATS. The recorder (the `record` phase) writes every message under
-// notifications.dispatch.> to bus.jsonl, one line per message: its subject and the Dispatch event
-// its envelope carries. The checks read that file, and streamCounts reads what the
-// ENVOY_NOTIFICATIONS stream holds, which the event store's writer reads.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 import { connect, type NatsConnection, StringCodec } from "nats";

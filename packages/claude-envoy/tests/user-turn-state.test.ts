@@ -1,8 +1,3 @@
-/**
- * The record of what a session did with the messages Dispatch sent it (`../src/user-turn-state`):
- * the attempts it handled, which must outlive the process, and the row each delivered message
- * turned out to be.
- */
 import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -36,19 +31,11 @@ import {
 
 const commandState = temporaryDirectories("claude-envoy-command-state")
 
-/** The state of a session whose Legion bridge takes receipts (`receiptTurnState`), which keeps
- *  each reservation's receipt and no records: the session whose bookkeeping the tests that call it
- *  read (tag rows, a bridge's answers under a message's tag, Stop marks on receipt states). */
 const receiptState = (
   ...[file, restored, now, nativeRows, syncRow]: Parameters<typeof userTurnState>
 ): ReceiptTurnState =>
   userTurnState(file, restored, now, nativeRows, syncRow, { receiptBridge: true })
 
-/** The row id a guarded Legion bridge writes the Send of attempt 1 of each message these tests
- *  name under, and a card of that attempt (`inboxAttemptUUID`): the message's tag
- *  (`inboxUserUUID`) with its low 31 bits XORed with the attempt. Fixed here, apart from the code
- *  that makes it, so the tests also run against a release that tagged rows by message alone, and
- *  fail there by their assertions. */
 const FIRST_ATTEMPT_ROW = {
   "written-message": "42096398-d73f-55df-bf44-becc7e1cc379",
   "another-message": "39fcda3c-ab22-523b-b4eb-b33ea4b2e290",
@@ -80,11 +67,6 @@ test("a handled attempt is on disk before the write resolves, and a new reader f
   }
 })
 
-// A release before write receipts records each attempt handled and saves no reservation, so a
-// frame of one may be of a Send it accepted and never handed over (`handledBeforeReceipts`). An
-// attempt the plugin handles is no such one unless it records it so (`recordBeforeReceipts`): not
-// while it holds the reservation, not once it retired it or refused the attempt before any accept,
-// and not after a restart, also where no release before write receipts handled anything.
 for (const [start, earlier] of [
   ["a file a release before write receipts wrote", ["earlier#1"]],
   ["no file", []],
@@ -124,12 +106,6 @@ test("an attempt the bounded handled history drops is handled before receipts no
   expect((await readUserTurnState(file)).handled_before_receipts).toEqual(older)
 })
 
-// Dispatch can answer the plugin's own accept or recovery of an attempt with an acceptance a
-// release before write receipts made, as it answers a new pod's first accept of a Send the old
-// pod's release accepted. The plugin records that attempt handled before receipts, and the record
-// holds across a restart, also for an attempt whose handled mark the bounded history had dropped,
-// so a frame of it is decided as one of an attempt that release handled. A record whose write
-// fails is not taken.
 test("an attempt recorded handled before receipts is one across restarts, and one whose record fails to write is not", async () => {
   const file = userTurnStateFile(commandState(), "recorded-before-receipts")
   const state = userTurnState(file, await readUserTurnState(file))
@@ -176,8 +152,6 @@ test("both callers see the failure to persist the same delivered row", async () 
   ])
 })
 
-/** Messages of the rows below, each a person's Send, and the rows Claude Code wrote of inputs under
- *  ids of its own. */
 const DELIVERED = {
   attempt: "5a8e2f1c-7d34-4b9a-a6e0-3c1f9b2d4e81",
   tag: "9d2c6a4e-1b7f-4e35-8c09-6f3a2e1d5b74",
@@ -187,13 +161,6 @@ const DELIVERED = {
 const REHANDED_ROW = "b4f81c2e-6a3d-4e97-a0c5-2d9e7f1b3a68"
 const SAME_WORDS_ROW = "e3a7d1b5-9c2f-4b60-8d4e-6f0a2c8e1b95"
 
-// A turn file a release with write receipts wrote holds the rows it tied to their message by
-// identity, with no mark where the row's own id shows it: the row id the bridge wrote a line of
-// the message under, an attempt's own or the message's tag, and the row id it handed an
-// attempt's line over again under (`row_uuids`). Each shows its message delivered. A row a release
-// before write receipts linked to its Send by the row's words, under Claude Code's own id, ties
-// it to nothing, and shows only that whether the message was delivered cannot be told, though it
-// still names the message the live view draws; a message with no row shows nothing.
 test("a restored row shows its message delivered where its id ties it to the message, and not where only words linked it", async () => {
   const file = userTurnStateFile(commandState(), "restored-delivered-rows")
   await mkdir(dirname(file), { recursive: true })
@@ -223,10 +190,6 @@ test("a restored row shows its message delivered where its id ties it to the mes
   expect(state.messageOf(SAME_WORDS_ROW)).toBe(DELIVERED.words)
 })
 
-// A row under Claude Code's own id that its writer tied to its message by identity is marked so
-// in the file, and shows the message delivered after a restart; a later record of the row by its
-// words keeps the mark, and a later record by identity marks a row first linked by words. A row
-// whose id ties it to the message needs no mark, and a row linked by words alone gets none.
 test("a row its writer tied to its message by identity is marked in the file and shows the message delivered after a restart", async () => {
   const file = userTurnStateFile(commandState(), "marked-delivered-rows")
   const state = userTurnState(file, await readUserTurnState(file))
@@ -253,11 +216,6 @@ test("a row its writer tied to its message by identity is marked in the file and
   expect(restarted.deliveredRowLink(DELIVERED.words)).toBe("words")
 })
 
-// A row the turn state holds for one attempt of a message, under that attempt's own id or by its
-// writer's word, is that attempt's alone. Named again as a row of a retry of the message, the row
-// moves neither record: the retry stays reserved, also after a restart, so its frame never takes
-// the Send on a row of an attempt a Stop may have withdrawn, and the first attempt keeps its row.
-// Control: `takeRow` taking a row that another attempt's id or record names.
 test("a row the turn state holds for one attempt of a message moves no record of a retry that names it", async () => {
   const file = userTurnStateFile(commandState(), "another-attempts-row")
   const state = userTurnState(file, await readUserTurnState(file))
@@ -377,8 +335,6 @@ test("a restarted started command retries its missing reply without running the 
   const resumed = userTurnState(file, await readUserTurnState(file))
   expect(resumed.unansweredCommands()).toEqual([[key, "interrupted"]])
   expect(await resumed.settleCommand(key, async () => false)).toBe(false)
-  // A plugin of the release before answers a returned frame of a started command with nothing, and
-  // one of a queued command that it was not sent, which may be false here.
   expect((await readUserTurnState(file)).commands).toEqual([[key, "started"]])
   const again = userTurnState(file, await readUserTurnState(file))
   expect(again.unansweredCommands()).toEqual([[key, "interrupted"]])
@@ -424,17 +380,8 @@ test("modern reservations outlive frame settlement until their positive receipt 
   expect(confirmed.messageOf("native-row")).toBe("message")
 })
 
-/** How many later attempts a row of the bounded history handles and confirms through the turn
- *  state itself; the last of them takes the history past `HANDLED_ATTEMPTS_MAX`. The attempts
- *  before them come from the saved file (`saveHistoryBeforeBound`): every save of the turn file
- *  fsyncs, so a row that saved twice per attempt up to the bound would spend its time there. */
 const LIVE_LATER = 2
 
-/** Saves at `file` what a session saves once it reserved `oldest` and then handled and confirmed
- *  the attempts `later-0#1` on, all but the last `LIVE_LATER` of `HANDLED_ATTEMPTS_MAX`: each
- *  attempt handled, its receipt, and its record. A handle of `oldest` after the restore keeps it
- *  oldest, since the history keeps the place of an attempt it already holds, and a session whose
- *  bridge takes receipts reads the receipts alone. */
 async function saveHistoryBeforeBound(file: string, oldest: string): Promise<void> {
   const later = Array.from(
     { length: HANDLED_ATTEMPTS_MAX - LIVE_LATER },
@@ -458,8 +405,6 @@ async function saveHistoryBeforeBound(file: string, oldest: string): Promise<voi
   await writeFile(file, `${JSON.stringify(history)}\n`)
 }
 
-/** Handles and confirms through `state` the last `LIVE_LATER` later attempts of the history
- *  `saveHistoryBeforeBound` saved. */
 async function handleLastLater(state: UserTurnState): Promise<void> {
   for (let index = HANDLED_ATTEMPTS_MAX - LIVE_LATER; index < HANDLED_ATTEMPTS_MAX; index++) {
     await state.handle(`later-${index}#1`)
@@ -475,19 +420,13 @@ test("later Sends never drop a reservation whose positive receipt is still missi
   await handleLastLater(state)
   const resumed = userTurnState(file, await readUserTurnState(file))
   expect(resumed.receiptAttempts()).toEqual(["unconfirmed#1"])
-  // Each settled reservation leaves with its confirmation, so the file stays bounded.
   expect((await readUserTurnState(file)).receipt_states?.length).toBeLessThanOrEqual(
     HANDLED_ATTEMPTS_MAX,
   )
-  // A reservation a legacy host downgrades leaves too, and never returns as unresolved work.
   await resumed.retireReservation("unconfirmed#1")
   expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
 })
 
-// A reservation's late reason and owed handoff are its own. A reservation of the key made again,
-// as a settled line of its Send makes one (`../src/user-turn-router`), states neither: once the
-// bounded history has forgotten a key whose reservation was confirmed, which forgets both with it,
-// and once its reservation was retired, which forgets both at the retirement (`retireReservation`).
 for (const [ended, how] of [
   ["confirmed", "the bounded history forgot its confirmed reservation"],
   ["retired", "its reservation was retired, whose retirement forgets both"],
@@ -511,7 +450,6 @@ for (const [ended, how] of [
   })
 }
 
-/** A row sync whose fsync fails, so the row it covers may have been dropped. */
 const failedSync: NativeRowSync = {
   sync: async () => "failed",
   held: async () => false,
@@ -519,13 +457,6 @@ const failedSync: NativeRowSync = {
   close: async () => undefined,
 }
 
-// Whether an attempt's Send may already be in Claude Code's conversation is a fact about the
-// attempt, not about one reservation of it: its own row in the transcript shows it written, and a
-// failed fsync, the bridge's take with no sync, evidence under its message's tag alone, a guarded
-// bridge's hold of its line or a Stop's mark leave it unknown. A key reserved again after the
-// bounded history forgot it keeps that fact, so the router hands its Send to Claude Code no more
-// (`nativeWritten`, `nativeUnknown` in `../src/user-turn-router`), as the cannot-tell reply an
-// unknown one got says: it was not sent again.
 const ATTEMPT_FACTS: readonly (readonly [
   string,
   "written" | "unknown",
@@ -610,11 +541,6 @@ for (const [fact, write, mark] of ATTEMPT_FACTS) {
   })
 }
 
-// A retired reservation, such as a legacy accept's, must stay retired when Dispatch's answer
-// later confirms its attempt: a recoverable attempt sends its next frame to the recovery route,
-// which a server without write receipts does not have. Only a refusal records a confirmation
-// for an attempt that holds no reservation, and that one keeps its attempt consumed after a
-// restart without becoming recovery work.
 test("confirming a retired reservation leaves it unrecoverable, while a refusal's confirmation keeps its attempt consumed", async () => {
   const file = userTurnStateFile(commandState(), "confirmation-without-reservation")
   const state = userTurnState(file, await readUserTurnState(file))
@@ -739,11 +665,6 @@ test("a native observer records evidence before its owned receipt without confir
   expect(state.nativeWritten("legacy#1")).toBe(false)
 })
 
-// A reservation handled on a Legion bridge that takes receipts records its native write as any
-// other, and its receipt waits for the bridge's durable take: across a restart the file tells a
-// write whose take is pending, a refusal of its line among them, from one whose take came. A file
-// that names no such reservation, as one written beside a bridge that takes no receipts, posts its
-// written reservation's receipt at once.
 test("a native write handled awaiting the bridge's take is recorded and posts its receipt only once the take is, across a restart too", async () => {
   const file = userTurnStateFile(commandState(), "native-take")
   const state = receiptState(file, await readUserTurnState(file))
@@ -823,7 +744,6 @@ test("an observer record that cannot persist posts no receipt and a later owned 
   expect(receiptState(file, await readUserTurnState(file)).receiptConfirmed(key)).toBe(true)
 })
 
-/** A session file holding one reserved attempt, `key`, as a frame of it left it. */
 const reservedAttempt = (key: string) => ({
   handled: [key],
   commands: [],
@@ -831,9 +751,6 @@ const reservedAttempt = (key: string) => ({
   receipt_states: [[key, "reserved"]] as [string, "reserved"][],
 })
 
-/** A turn file holding two restored plain reservations, one of a message the bridge wrote and
- *  one of a message it did not, beside a reserved command and a reserved withdrawal, which
- *  native evidence never settles. */
 const restoredWithCommandAndWithdrawal = {
   handled: ["written-message#1", "absent-message#1", "command#1", "withdrawn#1"],
   commands: [["command#1", "queued"]] as [string, "queued"][],
@@ -847,10 +764,6 @@ const restoredWithCommandAndWithdrawal = {
   withdrawn: [["withdrawn#1", ""]] as [string, string][],
 }
 
-// The restore's read of the transcript failed, which proves neither way: only the restored plain
-// reservations wait, unknown. A read made again that fails changes nothing. The next that succeeds
-// is shared by the reads that overlap it, counts the written message's reservation written and the
-// other one unwritten, and leaves no read owed.
 test("a failed restore read leaves only restored plain reservations unknown until a later read succeeds, and overlapping reads share it", async () => {
   const file = userTurnStateFile(commandState(), "unread-native")
   let reads = 0
@@ -884,7 +797,6 @@ test("a failed restore read leaves only restored plain reservations unknown unti
     expect(state.nativeUnknown("absent-message#1")).toBe(false)
     expect(state.nativeWritten("absent-message#1")).toBe(false)
     expect(state.readNativeWrites()).toBeUndefined()
-    // The row's evidence stays in memory; the next file write keeps the saved reservation.
     await state.handle("other#1")
     expect((await readUserTurnState(file)).receipt_states).toContainEqual([
       "written-message#1",
@@ -896,13 +808,6 @@ test("a failed restore read leaves only restored plain reservations unknown unti
   }
 })
 
-// A restored reservation's own row is its write, so a read of the transcript and a live append
-// count it alike, whether a Stop withdrew it or not: the state reads the Send written, the test
-// its write receipt posts on, and its drain names the take once. Shown in both kinds of session,
-// on a reservation whose restore read failed, so that both a later read and a live append can find
-// its row after the Stop. Controls: the drain's withdrawal filter restored beside a bridge that
-// takes receipts (`receipt-drain-drops-withdrawn-take`), and a live row of a withdrawn reservation
-// that counts nothing (`live-row-skips-withdrawn`).
 test.each([
   ["a receipt state", "by a later read", "receipt", "read"],
   ["a receipt state", "live", "receipt", "live"],
@@ -942,12 +847,6 @@ test.each([
   },
 )
 
-// A row under a message's tag alone is no Send's own row: beside a bridge that takes receipts it
-// marks a restored reservation of the message unknown, which a later Stop leaves alone. A
-// reservation a Stop withdrew is never marked unknown (`mayMarkUnknown`), so a tag row leaves it
-// known, read or live: no frame of it waits on Dispatch's thread, and no Stop reads it as left
-// unknown by a tag. Control: a read that marks a withdrawn reservation unknown by a tag row
-// (`read-tag-row-marks-withdrawn`).
 test.each([
   ["by a later read", "read"],
   ["live", "live"],
@@ -982,9 +881,6 @@ test.each([
   },
 )
 
-// A user row Claude Code appends under a restored reservation's own row id counts that
-// reservation written at once, also one whose write the failed restore read left unknown, and
-// leaves a withdrawn attempt and an unrelated row alone.
 test("a live user row under a restored reservation's own row id counts it written at once, and leaves a withdrawal alone", () => {
   const state = userTurnState(
     userTurnStateFile(commandState(), "live-native"),
@@ -1006,11 +902,6 @@ test("a live user row under a restored reservation's own row id counts it writte
   expect(state.nativeWritten("withdrawn#1")).toBe(false)
 })
 
-// A row an earlier release wrote names the message alone, so it can be another attempt's, a
-// retry's card included: read at the restore or appended live, it counts no attempt written and
-// leaves each reserved attempt of the message unknown, which no later read settles. Only
-// Dispatch's word that the message holds this one attempt makes it this attempt's write, and the
-// attempt's own row settles it at once.
 test("a row under a message's tag alone counts no restored attempt written and leaves each unknown until Dispatch's thread or its own row settles it", async () => {
   const restored = {
     handled: ["held#1", "held#2", "live#1", "own#1"],
@@ -1047,15 +938,10 @@ test("a row under a message's tag alone counts no restored attempt written and l
   expect(state.nativeWritten("held#1")).toBe(true)
   expect(state.nativeUnknown("held#1")).toBe(false)
   expect(state.legacyUnknown("held#2")).toBe(true)
-  // The evidence stays in memory: the file still holds each reservation as it was.
   await state.handle("other#1")
   expect((await readUserTurnState(file)).receipt_states).toContainEqual(["held#1", "reserved"])
 })
 
-// An attempt above `ATTEMPT_MAX`, which a forged frame can name and Dispatch never stores, has no
-// row id of its own (`inboxAttemptUUID` refuses it). A file holding its reservation still
-// restores: the reservation is no native candidate, so it waits on no read of the transcript and
-// stays reserved for recovery, while a candidate beside it is settled by the read.
 test("a restored reservation of an attempt past what a row id holds restores as no native candidate and stays reserved for recovery", async () => {
   const unnamed = "past-row-ids#2147483648"
   const file = userTurnStateFile(commandState(), "attempt-past-row-ids")
@@ -1088,10 +974,6 @@ test("a restored reservation of an attempt past what a row id holds restores as 
   expect(state.receiptAttempts()).toContain(unnamed)
 })
 
-// A guarded bridge's hold of an attempt's line proves no write, written or still waiting: the
-// attempt is unknown, and Dispatch's word that the message holds that one attempt does not make it
-// written. A row of the message's tag that Claude Code then appends is message-scoped evidence,
-// which that word settles; so is a bridge's answer taken to a line under the tag alone.
 test("a guarded bridge's hold leaves an attempt unknown that no thread settles until a row of its message's tag appears, and a taken answer under the tag is message-scoped evidence", async () => {
   const state = receiptState(userTurnStateFile(commandState(), "legacy-conflict"), {
     handled: [],
@@ -1120,13 +1002,10 @@ test("a guarded bridge's hold leaves an attempt unknown that no thread settles u
   expect(state.nativeWritten("answered#1")).toBe(true)
 })
 
-/** The restore's read of Claude Code's transcript, which failed: a later read finds `rows`. */
 const unreadTranscript = (rows: readonly string[] = []) => ({
   read: async (): Promise<ReadonlySet<string>> => new Set(rows),
 })
 
-// The Stop cannot tell which attempt owned the bridge's line. Save that uncertainty until the
-// attempt settles, so a restart cannot treat a transcript miss as permission to hand it over.
 test("a Stop saves its unknown mark until confirmation or retirement", async () => {
   const file = userTurnStateFile(commandState(), "stop-left-unknown")
   const keys = ["own#1", "another-message#1"]
@@ -1153,7 +1032,6 @@ test("a Stop saves its unknown mark until confirmation or retirement", async () 
   expect((await readUserTurnState(file)).unknown_writes).toBeUndefined()
 })
 
-/** Reads a saved unknown mark through the schema, as a restart does. */
 async function restoreStopLeftUnknown(file: string, keys: readonly string[]) {
   await mkdir(dirname(file), { recursive: true })
   await writeFile(
@@ -1169,9 +1047,6 @@ async function restoreStopLeftUnknown(file: string, keys: readonly string[]) {
   return await readUserTurnState(file)
 }
 
-// Restore the mark before applying transcript rows. An attempt's own row still proves its write and
-// drops the mark, but a transcript miss cannot clear the Stop's uncertainty, on restore or on a
-// later read.
 for (const restoreRead of ["succeeds", "fails"] as const) {
   test(`a saved Stop unknown mark survives a restore whose read ${restoreRead}`, async () => {
     const file = userTurnStateFile(commandState(), "stop-left-unknown-restore")
@@ -1200,18 +1075,11 @@ for (const restoreRead of ["succeeds", "fails"] as const) {
     expect(state.nativeUnknown(own)).toBe(false)
     expect(state.leftUnknownByStop(unseen)).toBe(true)
     expect(state.leftUnknownByStop(own)).toBe(false)
-    // The own row's evidence stays in memory, as every restored row's does, and the next restart's
-    // read finds the row again; the mark goes with it, so the file keeps the unseen one's alone.
     await state.handle("other#1")
     expect((await readUserTurnState(file)).unknown_writes).toEqual([unseen])
   })
 }
 
-// A Stop left an attempt unknown and saved the mark. The attempt's own row, from a later read of
-// the transcript or appended live, counts it written and drops the mark, so the next save leaves
-// the mark out. A restart whose read then fails waits for a later read, as for any restored Send,
-// rather than holding the mark that would make recovery answer a Send Claude Code wrote with the
-// error that its write cannot be told.
 for (const found of ["a later read", "a live row"] as const) {
   test(`a Stop's saved unknown mark goes with the attempt's own row from ${found}, so a restart whose read fails holds no mark`, async () => {
     const live = found === "a live row"
@@ -1242,11 +1110,6 @@ for (const found of ["a later read", "a live row"] as const) {
   })
 }
 
-// A Stop's mark says only that the line the bridge withdrew may be another attempt's: it is no
-// evidence that Claude Code wrote this one. Dispatch's thread holding this one attempt makes a row
-// or answer under the message's tag its write, so with none seen the thread proves nothing, and the
-// attempt stays unknown for recovery's error. A row under the tag that Claude Code appends, or a
-// bridge's answer under it, is such evidence, which the thread then settles.
 test("a Stop's unknown mark alone is no write that Dispatch's thread proves, and a row or answer under the message's tag beside it is", async () => {
   const file = userTurnStateFile(commandState(), "stop-left-unknown-thread")
   const keys = ["own#1", "another-message#1"]
@@ -1281,7 +1144,6 @@ test("a Stop's unknown mark alone is no write that Dispatch's thread proves, and
   expect((await readUserTurnState(file)).unknown_writes).toBeUndefined()
 })
 
-// Unknown marks cannot override a withdrawal or positive write evidence.
 test("a Stop leaves withdrawn and written attempts unmarked", async () => {
   const file = userTurnStateFile(commandState(), "stop-left-unknown-settled")
   const state = receiptState(
@@ -1334,7 +1196,6 @@ test("a failed receipt-state write remains recoverable and retries persistence",
   expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
 })
 
-/** Blocks state saves during the check, then restores the file, even when the check fails. */
 async function withBlockedStateFile(
   file: string,
   check: (backup: string) => Promise<void>,
@@ -1350,8 +1211,6 @@ async function withBlockedStateFile(
   }
 }
 
-/** A turn state where records are kept, restored from `restored` on `file` and timed by `now`,
- *  with the lines its `warn` says, which tell that a save of a Stop's records failed. */
 function warnedState(file: string, restored: UserTurnStateFile, now?: () => number) {
   const warnings: string[] = []
   const state = userTurnState(file, restored, now, undefined, undefined, {
@@ -1384,8 +1243,6 @@ for (const lifecycle of ["reserved", "written", "confirmed"] as const) {
   })
 }
 
-// A retirement whose save fails puts its reservation back with the late reason its first accept
-// stated and its owed handoff, so the accept a retry makes states that reason, also after a restart.
 test("a retirement whose save fails keeps its reservation's late-accept reason and owed handoff, in memory and in the next save", async () => {
   const file = userTurnStateFile(commandState(), "failed-retirement-late-accept")
   const key = "message#1"
@@ -1401,8 +1258,6 @@ test("a retirement whose save fails keeps its reservation's late-accept reason a
   expect([restarted.lateAccept(key), restarted.handoffOwed(key)]).toEqual(["before_receipts", true])
 })
 
-// It puts back the reservation's wait for the Legion bridge's take too, so the native write of the
-// reservation that stands again posts no receipt before that take.
 test("a retirement whose save fails keeps its reservation's wait for the bridge's take, so its native write posts no receipt before the take", async () => {
   const file = userTurnStateFile(commandState(), "failed-retirement-take-pending")
   const key = "message#1"
@@ -1418,10 +1273,6 @@ test("a retirement whose save fails keeps its reservation's wait for the bridge'
   expect([state.takePending(key), receipts, state.nativeWritten(key)]).toEqual([true, 0, true])
 })
 
-// A started command whose confirmation cannot be written stays started, with its reservation
-// held, in memory and in the file: a later start does not run it again, a later write saves no
-// answered reply and no confirmed reservation, and a restart still owes the reply. The
-// confirmation made again once the file can be written is on disk as any other.
 test("a failed command confirmation keeps the started command and its reservation until the confirmation persists", async () => {
   const file = userTurnStateFile(commandState(), "failed-command-confirmation")
   const key = "command#1"
@@ -1456,8 +1307,6 @@ test("a failed command confirmation keeps the started command and its reservatio
   expect(repaired.receiptAttempts()).toEqual(["later#1"])
 })
 
-// The earlier withdrawals are settled: Dispatch holds each attempt's outcome, so the bound drops
-// the oldest of them. A withdrawal still owed its refusal is never one the bound drops.
 test("a Stop's withdrawal outlives a restart, keeps the newest attempts, and a file without it holds none", async () => {
   const file = userTurnStateFile(commandState(), "withdrawn")
   const earlier = Array.from({ length: HANDLED_ATTEMPTS_MAX }, (_, index): [string, string] => [
@@ -1478,15 +1327,10 @@ test("a Stop's withdrawal outlives a restart, keeps the newest attempts, and a f
   expect(resumed.withdrawal("stopped#1")).toBe("withdrawn by a stop of turn t1")
   expect(resumed.withdrawal("earlier-1#1")).toBe("")
   expect(resumed.withdrawal("earlier-0#1")).toBeUndefined()
-  // A file an earlier build wrote names no withdrawal, and reads as none.
   await writeFile(file, `${JSON.stringify({ handled: ["stopped#1"], commands: [], rows: [] })}\n`)
   expect(userTurnState(file, await readUserTurnState(file)).withdrawal("stopped#1")).toBeUndefined()
 })
 
-// A withdrawal stays while its attempt's reservation is held, however many withdrawals come after
-// it: a frame of that attempt can still come back, also after a restart, and must answer the
-// withdrawal again. Once the attempt is settled, its withdrawal is history the bound drops,
-// oldest first, as it drops the later withdrawals, whose attempts are settled from the start.
 test("a withdrawal whose reservation is still held outlives a thousand later withdrawals, also after a restart", async () => {
   const file = userTurnStateFile(commandState(), "withdrawn-held")
   const later = Array.from({ length: HANDLED_ATTEMPTS_MAX - 1 }, (_, index): [string, string] => [
@@ -1503,7 +1347,6 @@ test("a withdrawal whose reservation is still held outlives a thousand later wit
     ],
     withdrawn: [["held#1", ""], ...later],
   })
-  // The thousandth later withdrawal takes the record past its bound.
   await state.withdraw("newest#1", "withdrawn by a stop of turn t9")
   const saved = await readUserTurnState(file)
   expect(saved.withdrawn).toHaveLength(HANDLED_ATTEMPTS_MAX)
@@ -1512,7 +1355,6 @@ test("a withdrawal whose reservation is still held outlives a thousand later wit
   expect(resumed.withdrawal("later-0#1")).toBeUndefined()
   expect(resumed.withdrawal("later-1#1")).toBe("")
   expect(resumed.withdrawal("newest#1")).toBe("withdrawn by a stop of turn t9")
-  // Settled, the held attempt's withdrawal is the oldest history, and the next withdrawal drops it.
   await resumed.confirmReceipt("held#1")
   await resumed.withdraw("after-settling#1", "")
   const settled = userTurnState(file, await readUserTurnState(file))
@@ -1520,11 +1362,6 @@ test("a withdrawal whose reservation is still held outlives a thousand later wit
   expect(settled.withdrawal("after-settling#1")).toBe("")
 })
 
-// The withdrawals a Stop makes before the session's file is written share that one save. A save
-// that fails keeps each of them in memory, where every frame reads them, so no Send a Stop
-// withdrew is written meanwhile, and goes again on the write queue until one lands; only then does
-// each resolve. Controls: a failed save that takes the withdrawals back (`save-takes-back`); a save
-// that does not go again (`save-once`).
 test("the withdrawals made before a save share it, and a save that fails keeps each of them and goes again until one lands", async () => {
   const directory = commandState()
   const blocker = join(directory, "turns")
@@ -1546,10 +1383,6 @@ test("the withdrawals made before a save share it, and a save that fails keeps e
   expect(warnings).toHaveLength(1)
 })
 
-// A withdrawal no answer of its Stop names, read back from the file, which holds the times beside
-// the pairs and none for it, is owed its answer at once. Made again while the file cannot be
-// written, it stays as it was, reason and time, while its save goes again; so it is still owed at
-// once, not a Stop's answer window later, also once that save lands and after a restart.
 test("a withdrawal read back from the file and made again with a save that fails is still owed its answer at once, also once the save lands", async () => {
   const directory = commandState()
   const blocker = join(directory, "turns")
@@ -1572,9 +1405,6 @@ test("a withdrawal read back from the file and made again with a save that fails
   expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(true)
 })
 
-// A withdrawal is saved with when it was recorded, beside its pair, so a session that restarts
-// inside the window of the Stop's answer that may name it still waits that window out: the answer
-// may yet reach Dispatch.
 test("a withdrawal's time outlives a restart beside its pair, so a restarted session waits out its Stop answer's window", async () => {
   let clock = 1_000_000
   const key = "timed#1"
@@ -1661,21 +1491,12 @@ test("a confirmed row's unanswered withdrawal outlives the withdrawal bound unti
   expect(userTurnState(file, await readUserTurnState(file)).withdrawal(key)).toBeUndefined()
 })
 
-/** Has every save of the turn file `file` fail until the answer is called: a directory takes the
- *  file's path, and no save renames a file over it. The file is not put back, so the save that
- *  lands then is all the file holds. */
 async function refuseSaves(file: string): Promise<() => Promise<void>> {
   await rm(file, { force: true })
   await mkdir(file)
   return () => rm(file, { recursive: true })
 }
 
-// A Stop's withdrawal of a reserved attempt is on disk. The withdrawal is made again, and the
-// attempt's native write is recorded before that save runs; then the save fails, and the write's
-// own save with it. The withdrawal stays as it was while its save goes again, and the duty the
-// write gave it stands: the Stop's answer is still owed apart from the receipt. The write itself
-// is not recorded while the file does not hold it, and the next settle records it again. Once the
-// file can be written, the saves keep the duty across a restart.
 test("a replayed withdrawal whose save fails keeps the duty a native write recorded meanwhile gave it", async () => {
   const key = "replayed#1"
   const file = userTurnStateFile(commandState(), "withdrawn-replay-written")
@@ -1703,11 +1524,6 @@ test("a replayed withdrawal whose save fails keeps the duty a native write recor
   expect(resumed.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
 })
 
-// A Stop's withdrawal is on disk, timed and named. It is made again with another reason, and
-// before that save runs the Stop's answer leaves it unnamed. The save fails, and the unnamed
-// mark's save with it: the withdrawal keeps its first reason, as one made again does, and the
-// unnamed mark stands, so the answer is still owed at once while the save goes again. The save
-// that lands once the file can be written keeps both across a restart.
 test("a replayed withdrawal whose save fails keeps its first reason and an unnamed mark made meanwhile, and the save that lands keeps both", async () => {
   const key = "replayed-unnamed#1"
   const file = userTurnStateFile(commandState(), "withdrawn-replay-unnamed")
@@ -1728,10 +1544,6 @@ test("a replayed withdrawal whose save fails keeps its first reason and an unnam
   expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
 })
 
-// A withdrawal whose receipt is confirmed is made again, and before that save runs a later outcome
-// takes the receipt out of the bounded history, and the settled withdrawal with it. Both saves
-// fail. The withdrawal stays retired while the replay's save goes again, and the save that lands
-// leaves it out of the file.
 test("a replayed withdrawal whose save fails stays retired where settled history dropped it meanwhile", async () => {
   const key = "replayed-settled#1"
   const file = userTurnStateFile(commandState(), "withdrawn-replay-retired")
@@ -1760,11 +1572,6 @@ test("a replayed withdrawal whose save fails stays retired where settled history
   expect(userTurnState(file, await readUserTurnState(file)).withdrawal(key)).toBeUndefined()
 })
 
-// A Stop withdrew a reserved attempt long ago: the bounded handled history has since dropped the
-// attempt's mark, though its reservation stays. Retiring that reservation gives the attempt its
-// handled mark back, as only a handled attempt holds one: the withdrawal still guards its frames
-// and reads as settled, owed nothing, also after a restart. A retirement whose save fails keeps
-// the reservation and the withdrawal as they were, beside the true handled mark.
 test("retiring the reservation of a withdrawn attempt whose handled mark aged out keeps its withdrawal settled, also after a failed save and a restart", async () => {
   const key = "aged#1"
   const file = userTurnStateFile(commandState(), "withdrawn-retired-aged")
@@ -1800,11 +1607,6 @@ test("retiring the reservation of a withdrawn attempt whose handled mark aged ou
   expect(resumed.stopAnswerDue(key)).toBeUndefined()
 })
 
-// A recovery settles the native write of a reserved attempt a Stop withdrew, with no record of
-// the write before it (`settleNativeWrite` with no `recorded`). That write gives the withdrawal
-// its duty apart from the receipt, saved with the confirmed receipt: a restart still owes the
-// Stop's answer, a later confirmation of the receipt does not answer it, and the confirmed
-// refusal does, leaving the receipt as it is.
 test("a native write settled with no record before it gives a reserved attempt's withdrawal its duty, which only the confirmed refusal clears", async () => {
   const key = "settled-direct#1"
   const file = userTurnStateFile(commandState(), "withdrawn-settled-direct")
@@ -1831,10 +1633,6 @@ test("a native write settled with no record before it gives a reserved attempt's
   expect(userTurnState(file, answered, () => recordedAt).stopAnswerDue(key)).toBeUndefined()
 })
 
-// A Stop withdrew the frame of an attempt before its prepare, so the session neither reserved nor
-// handled it, and the refusal it owes is not yet confirmed. However many settled withdrawals come
-// after it, the bound never drops it, also across a restart; once its refusal is confirmed it is
-// settled history the bound drops.
 test("a withdrawal owed its refusal before any prepare outlives a thousand settled withdrawals, also after a restart, until its refusal is confirmed", async () => {
   const key = "unprepared#1"
   const file = userTurnStateFile(commandState(), "withdrawn-unprepared")
@@ -1864,11 +1662,6 @@ test("a withdrawal owed its refusal before any prepare outlives a thousand settl
   expect(userTurnState(file, await readUserTurnState(file)).withdrawal(key)).toBeUndefined()
 })
 
-// A withdrawal whose Stop duty is cleared, by its confirmed refusal or by the session handling the
-// attempt with no reservation, stays while the bounded history holds the receipt or handled mark
-// that shows it cleared. When the history drops that record, the withdrawal goes with it: left
-// alone, a withdrawal with neither would read as one of an attempt never prepared, owed its
-// refusal again.
 for (const [cleared, slug] of [
   ["its refusal confirmed", "refusal"],
   ["its attempt handled with no reservation", "handled"],
@@ -1876,7 +1669,6 @@ for (const [cleared, slug] of [
   test(`a withdrawal whose Stop duty was cleared, ${cleared}, stays cleared through a thousand later outcomes and a restart`, async () => {
     const key = "cleared#1"
     const file = userTurnStateFile(commandState(), `withdrawn-cleared-${slug}`)
-    /** Records one outcome of `attempt`, as the duty of `key` was cleared. */
     const settle = (on: ReturnType<typeof userTurnState>, attempt: string): Promise<void> =>
       slug === "refusal" ? on.confirmRefusal(attempt) : on.handleWithoutReservation(attempt)
     const state = userTurnState(file, {
@@ -1889,9 +1681,6 @@ for (const [cleared, slug] of [
     expect(state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
     await settle(state, key)
     expect(state.stopAnswerDue(key)).toBeUndefined()
-    // The 999 later outcomes before the boundary, as the file holds them once saved: a confirmed
-    // record and receipt of each, or each handled with no reservation, after the record of the
-    // cleared duty.
     const later = Array.from({ length: HANDLED_ATTEMPTS_MAX - 1 }, (_, i) => `later-${i}#1`)
     const onDisk = await readUserTurnState(file)
     const filled = userTurnState(
@@ -1912,7 +1701,6 @@ for (const [cleared, slug] of [
     )
     expect(filled.withdrawal(key)).toBe("")
     expect(filled.stopAnswerDue(key)).toBeUndefined()
-    // This outcome takes the record that shows the duty cleared out of the bounded history.
     await settle(filled, `later-${HANDLED_ATTEMPTS_MAX - 1}#1`)
     expect(filled.withdrawal(key)).toBeUndefined()
     expect(filled.stopAnswerDue(key)).toBeUndefined()
@@ -1925,11 +1713,6 @@ for (const [cleared, slug] of [
   })
 }
 
-// A withdrawal still owed the Stop's answer apart from its write receipt stays when the bounded
-// history drops that receipt. Once that answer is confirmed, the refusal is confirmed as any
-// other, so the answered withdrawal never reads as one of an attempt never prepared, also after a
-// restart. The file holds 999 later confirmed receipts after the row's, and one more confirmed
-// refusal takes the row's receipt out of the bounded history.
 test("an after-write duty outlives its dropped receipt, and once answered stays answered across a restart", async () => {
   const key = "written-row#1"
   const file = userTurnStateFile(commandState(), "withdrawn-after-write-dropped")
@@ -1957,11 +1740,6 @@ test("an after-write duty outlives its dropped receipt, and once answered stays 
   expect(userTurnState(file, saved).stopAnswerDue(key)).toBeUndefined()
 })
 
-// A withdrawal made again, such as the bridge's withdrawal of an attempt a Stop already withdrew,
-// keeps the reason and the time it was first given, also after a restart read it back: the first
-// save wins, so re-recording the attempt records no second withdrawal and never extends the window
-// of the Stop answer that may name it. One recorded before the restart keeps that time, and one
-// saved with no time stays owed at once.
 const FIRST_RECORDED = 1_000_000
 const RESTORED = FIRST_RECORDED + 30_000
 for (const [saved, recordedAt] of [
@@ -1972,7 +1750,6 @@ for (const [saved, recordedAt] of [
     let clock = RESTORED
     const key = "again-timed#1"
     const file = userTurnStateFile(commandState(), `withdrawn-again-${recordedAt ?? "untimed"}`)
-    // The times the file holds: the first record's, or none.
     const times: [string, number][] = recordedAt === undefined ? [] : [[key, recordedAt]]
     const restored = userTurnState(
       file,
@@ -2003,8 +1780,6 @@ for (const [saved, recordedAt] of [
   })
 }
 
-// A release before write receipts parses only the handled, command and delivered-row lists, and
-// reads a file holding the plugin's mark of the attempts it handled as it reads its own.
 test("a file marking the attempts handled before receipts stays readable to a release before write receipts", async () => {
   const file = userTurnStateFile(commandState(), "handled-before-receipts-older-reader")
   const state = userTurnState(file, { handled: ["earlier#1"], commands: [], rows: [] })
@@ -2018,8 +1793,6 @@ test("a file marking the attempts handled before receipts stays readable to a re
   })
 })
 
-// A withdrawal no answer of its Stop names is owed its answer at once, and the file then gives it
-// no time, so a restart reads it owed at once too, never a Stop's answer window later.
 test("a withdrawal no answer of its Stop names is saved with no time, so a restart reads it owed at once", async () => {
   const key = "unnamed#1"
   const file = userTurnStateFile(commandState(), "withdrawn-unnamed")
@@ -2036,9 +1809,6 @@ test("a withdrawal no answer of its Stop names is saved with no time, so a resta
   })
 })
 
-// The write that drops an unnamed withdrawal's time fails. This process still owes the answer at
-// once. The file keeps the time, so a restart reads the answer owed once the Stop answer's window
-// has passed from it: later than at once, but bounded, and never not at all.
 test("where the write that drops an unnamed withdrawal's time fails, a restart reads its answer owed once its window has passed", async () => {
   let clock = 1_000_000
   const key = "unnamed-unwritten#1"
@@ -2059,9 +1829,6 @@ test("where the write that drops an unnamed withdrawal's time fails, a restart r
   expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(true)
 })
 
-// A Stop withdrew a frame before its accept, so the attempt held no reservation; the accept then
-// reserved it. The withdrawal moves into the record the reservation makes, so the attempt holds
-// one withdrawal, which the file names once and a restart reads back once.
 test("a withdrawal recorded before the attempt's reservation moves into the record its handle makes, and the file holds it once", async () => {
   const key = "withdrawn-first#1"
   const file = userTurnStateFile(commandState(), "withdrawn-before-reserved")
@@ -2093,15 +1860,6 @@ test("a withdrawal recorded before the attempt's reservation moves into the reco
   expect(resumed.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
 })
 
-// The server knows at its start whether the session's Legion bridge takes receipts. A file written
-// beside a bridge that takes none holds records, and beside them what a session whose bridge takes
-// receipts reads of them: each reservation's receipt state, and an unknown mark for a Send that may
-// have reached Claude Code with nothing that bridge reads to tell it. Restored beside such a
-// bridge, the state keeps receipts and no records, and saves receipt states and no records.
-// Restored beside a bridge that takes none again, the file holds no record, so each reservation
-// that may have been handed over meanwhile is owed the cannot-tell answer (`missing`) and handed
-// over no more. The written Send's receipt posts once throughout, and the withdrawn Send stays
-// refused.
 test("a turn file written beside a bridge that takes no receipts and restored beside one that takes them holds receipt states and no records, and restored beside one that takes none again owes each reservation the cannot-tell answer", async () => {
   const file = userTurnStateFile(commandState(), "bridge-kind-round-trip")
   const written = "written-message#1"
@@ -2169,15 +1927,6 @@ test("a turn file written beside a bridge that takes no receipts and restored be
   expect(receipts).toEqual([written])
 })
 
-/** What a session whose Legion bridge takes receipts does with the attempt `key` of a turn file
- *  it restored, read from the state's own answers as its router reads them once it has left the
- *  row syncs to the bridge (`leaveRowSyncToBridge`): a withdrawal refuses the frame, its Stop's
- *  answer owed or answered; a confirmed receipt answers it; a write counted takes it; an unknown
- *  write is answered cannot-tell by a pass with nothing handed over; an owed give-up posts its
- *  reply, naming its drop, with nothing handed over; and any other reservation is handed over. A
- *  write counted whose receipt waits for the bridge's take is taken only where the transcript
- *  holds its row under the attempt's own id (`ownRowRead`): the bridge takes the line handed to it
- *  again (`handSeenAgain`) on such a row alone, and owes it for good otherwise. */
 const receiptAnswer = (state: ReceiptTurnState, key: string, ownRowRead: boolean): string => {
   state.leaveRowSyncToBridge()
   const take = state.takePending(key) && !ownRowRead ? "the bridge's take, owed for good" : "take"
@@ -2193,10 +1942,6 @@ const receiptAnswer = (state: ReceiptTurnState, key: string, ownRowRead: boolean
   return state.receiptAttempts().includes(key) ? "hand-over" : "nothing"
 }
 
-/** The same words for what a record session's restore of that file does with `key`, in a pane
- *  whose released bridge names lines by their message, the upgrade path (`decide`). Its refusal's
- *  reply says what the give-up reply of `prompt_check` says, that the session refused the Send
- *  before it ran, so the projection saves an owed refusal as that give-up. */
 const recordAnswer = (state: RecordTurnState, key: string): string => {
   const decision = decide({
     ...state.attemptFacts(key),
@@ -2221,23 +1966,6 @@ const PROJECTED_OWN_ROW = inboxAttemptUUID({
   attempt: 1,
 })
 
-// A record session saves, beside its records, what a session whose bridge takes receipts reads of
-// them, so a pane that restarts beside such a bridge, the upgrade, answers each Send as its record
-// does. Each record below goes through the record session's own save and the receipt session's
-// own restore, and the restore must do what the record would: hand over only what the record hands
-// over, take only what it takes, answer cannot-tell what it cannot tell, post a reply that the
-// Send did not run, naming the same drop, where the record owes a refusal or a give-up, and owe or
-// answer a Stop's withdrawal as the record does. A record before its answer is also saved while a
-// sync of its write still reads for the row, which the save writes as the record was before the
-// write. The take of each record saved with its receipt `written` is confirmed beside it, and no
-// other's: this plugin's own sync made that row durable, and the bridge holds no row under the
-// attempt's own id of a Send its released bridge wrote, so a take it was asked for would be owed
-// for good. The record answers as in a pane on a released bridge, where a Send handed over before
-// the restart cannot be told (361); a pane on a bridge that writes under the attempt's own id
-// saves the same (decision B). Controls: the save of this release before the projection read each
-// record's saved receipt (`projection-by-lifecycle`); a save that confirms no take beside a record
-// projected written (`written-take-unconfirmed`).
-/** A saved record of the attempt `PROJECTED`, as `attempts` holds it. */
 type SavedAttempt = Readonly<Record<string, unknown>> & { readonly row?: string }
 const PROJECTIONS: readonly (readonly [string, SavedAttempt, "syncing"?])[] = [
   ["reserved", { state: "reserved" }],
@@ -2310,7 +2038,6 @@ const PROJECTIONS: readonly (readonly [string, SavedAttempt, "syncing"?])[] = [
   ],
   ["given-up posted", { state: "given-up", posted: true, drop: "hook" }],
 ]
-// Each case has three members, so bun hands the test no `done` callback in place of a third.
 test.each(
   PROJECTIONS.map(([name, record, during]) => [name, record, during ?? "at rest"] as const),
 )(
@@ -2327,7 +2054,6 @@ test.each(
         attempts: [{ key: PROJECTED, ...record }],
       }),
     )
-    // The transcript holds the attempt's own row where the record rests on it, and no row else.
     const transcript = new Set<string>(
       "row" in record && record.row === PROJECTED_OWN_ROW ? [PROJECTED_OWN_ROW] : [],
     )
@@ -2360,8 +2086,6 @@ test.each(
   },
 )
 
-/** Main's schema of the turn file, copied from 8e79a101's src/user-turn-state.ts:59-71: what a
- *  downgrade to main reads of this release's file. */
 const MainDeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
 const MainCommandReceiptSchema = z.enum(["queued", "started", "answered"])
 const MainUserTurnStateSchema = z.object({
@@ -2370,14 +2094,6 @@ const MainUserTurnStateSchema = z.object({
   rows: z.array(MainDeliveredRowSchema).default([]),
 })
 
-// A downgrade to main reads this release's turn file through main's schema, which drops every key
-// it does not know. Main refuses a frame of an attempt its file holds handled (main's
-// accept-user-turn.ts:145), so a Send this release handed over, which Claude Code may have, is
-// never handed over again by main, whatever its record says at the save main reads: handed with
-// no answer yet, the riskiest, taken as a prompt, resting on a row of its words, or written. Main
-// reads the Send's row, where there is one, as its message. Controls: a save that leaves a
-// handed-over attempt out of `handled` (`handed-not-handled`), and one that leaves out every attempt
-// with a record (`recorded-not-handled`).
 const DOWNGRADE_SAVES: readonly (readonly [
   AttemptState,
   (state: RecordTurnState, key: string) => Promise<unknown>,
@@ -2416,11 +2132,6 @@ test.each(DOWNGRADE_SAVES)(
   },
 )
 
-// A handed record keeps the digest of its Send's words where its hand-over gives one, so a restart
-// can count that Send among the Sends of those words in flight (`../src/user-turn-router`): the
-// save carries it beside the wait start, the restore reads it back, and a downgrade to main, whose
-// schema keeps no records, still reads the Send handled. The record's next state, as a prompt the
-// mod took, drops it. Control: a handed record saved with no digest (`handed-drops-digest`).
 test("a handed record keeps the digest of its Send's words across a restart, a downgrade to main reads its Send handled, and the record's next state drops the digest", async () => {
   const file = userTurnStateFile(commandState(), "handed-words")
   const key = "handed-words#1"
@@ -2445,12 +2156,6 @@ test("a handed record keeps the digest of its Send's words across a restart, a d
   expect((await savedRecordOf(file, key))?.words_digest).toBeUndefined()
 })
 
-// A turn file an unreleased commit of this release wrote can hold what this one no longer makes: a
-// record resting on a row named by the message alone, a cannot-tell answer of a cause since
-// removed, and a key no reader has. Its start does not break: the row reads as words, as main's
-// rows do, the cause as a missing row, and the unknown key is ignored; saved with no `rv`, each
-// record reads as an earlier release's. Control: a schema that refuses the unreleased naming and
-// cause (`unreleased-fields-refused`).
 test("a turn file of an unreleased commit restores, its row named by the message read as words and its removed cause as a missing row", async () => {
   const file = userTurnStateFile(commandState(), "unreleased-file")
   await mkdir(dirname(file), { recursive: true })
@@ -2496,11 +2201,6 @@ test("a turn file of an unreleased commit restores, its row named by the message
   expect(state.deliveredRowLink("tagged")).toBe("words")
 })
 
-// A restored reservation that a Stop left unknown gets that mark's cannot-tell reply, and its own
-// row lands only once the reply posted: the posted mark, a cannot-tell answer, rests on that row as
-// a posted cannot-tell of cause `missing` does, and a sync that finds the row durable supersedes it
-// with a written record. Control: a posted mark that its own row leaves on no row
-// (`posted-mark-unrested`).
 test("a Stop's posted unknown mark of a restored reservation rests on its own row when that row lands later, and the row's sync moves it to written", async () => {
   const file = userTurnStateFile(commandState(), "posted-mark")
   await mkdir(dirname(file), { recursive: true })
@@ -2528,19 +2228,10 @@ test("a Stop's posted unknown mark of a restored reservation rests on its own ro
   expect(state.record(PROJECTED)).toMatchObject({ state: "written", row: PROJECTED_OWN_ROW })
 })
 
-/** The record of `key` as the turn file at `file` holds it now. */
 async function savedRecordOf(file: string, key: string) {
   return (await readUserTurnState(file)).attempts?.find((attempt) => attempt.key === key)
 }
 
-// This release saves each record with `rv` 1: its handed save, as every save of it, is durable
-// before the write it permits, so a reserved record so marked has had no write its record does not
-// show. An earlier release saves none, and its handed save may not have been durable, so a reserved
-// record it saved may have had a write its record does not show. The restore reads the mark record
-// by record, and later saves keep each as it was read: this release's own steps on a record an
-// earlier release saved leave it unmarked.
-// Controls: a save that drops the mark (`P2-save-drops-rv`), and a restore that reads every record
-// marked (`P2-restore-marks-all`).
 test("a file holding records with and without rv restores each by its own mark, and later saves keep each mark", async () => {
   const file = userTurnStateFile(commandState(), "record-marks")
   const keys = ["unmarked-reserved#1", "marked-reserved#1", "unmarked-handed#1", "marked-handed#1"]
@@ -2588,9 +2279,6 @@ test("a file holding records with and without rv restores each by its own mark, 
   ])
 })
 
-// Every save of a record this release makes carries the mark, in the same save as the record and
-// whatever state it saves, so no state of it reads as an earlier release's after a restart.
-// Control: `P2-save-drops-rv`.
 const MARKED_SAVES: readonly (readonly [
   string,
   readonly (readonly [AttemptState, (state: RecordTurnState, key: string) => Promise<unknown>])[],
@@ -2643,9 +2331,6 @@ test.each(MARKED_SAVES)(
   },
 )
 
-// A refusal that wrote nothing puts the record back to reserved. It keeps the person's wait start
-// and that the write was refused, also across a restart. Controls: an unhand that drops the wait
-// start (`P2-unhand-drops-since`), and one that leaves the write open (`P2-unhand-keeps-open`).
 test("a record a refusal unhands keeps its wait start and its refused write, also after a restart", async () => {
   const file = userTurnStateFile(commandState(), "unhanded-since")
   const key = "unhanded#1"
@@ -2661,10 +2346,6 @@ test("a record a refusal unhands keeps its wait start and its refused write, als
   expect(userTurnState(file, saved).record(key)).toMatchObject(unhanded)
 })
 
-// A write a restart cut short may have written, as one that ended unanswered may: the restore reads
-// the write saved open as unknown. Neither a later refusal nor a later hand-over takes that back,
-// since the cut write may still have run. Control: a restore that keeps the write open
-// (`P2-restart-keeps-open`).
 test("a write a restart cut reads unknown, and a later refusal and hand-over keep it unknown", async () => {
   const file = userTurnStateFile(commandState(), "cut-write")
   const key = "cut#1"
@@ -2679,10 +2360,6 @@ test("a write a restart cut reads unknown, and a later refusal and hand-over kee
   expect((await savedRecordOf(file, key))?.wrote).toBe("unknown")
 })
 
-// A write the mod answered with a failure after which it may have written stays so through a later
-// refusal and hand-over, also after a restart, as a write a restart cut short does: no later write
-// takes back the earlier one, which may still have run. Control: a hand-over that saves the write
-// open over a failed one (`P2f-handover-opens-failed`).
 test("a failed write stays failed through a later refusal and hand-over, also after a restart", async () => {
   const file = userTurnStateFile(commandState(), "failed-write")
   const key = "failed#1"
@@ -2706,11 +2383,6 @@ test("a failed write stays failed through a later refusal and hand-over, also af
   expect(restarted.record(key)).toMatchObject({ state: "handed", wrote: "failed" })
 })
 
-// A write that ended with no answer of its host may have written: its record stays handed and saves
-// the write unknown, also across a restart, and a later refusal and hand-over keep it unknown. The
-// hand-over after that refusal keeps the person's first wait start, so the Send's bound does not
-// move with each offer. Controls: a turn file that keeps no write history (`wrote-unsaved`), and a
-// hand-over that saves each offer's own wait start (`bound-moves-with-offer`).
 test("a write that ended unanswered saves the write unknown across a restart, and a later refusal and hand-over keep it and the first wait start", async () => {
   const file = userTurnStateFile(commandState(), "unanswered-write")
   const key = "unanswered#1"
@@ -2734,10 +2406,6 @@ test("a write that ended unanswered saves the write unknown across a restart, an
   })
 })
 
-// A write the mod answered with a failure after which it may have written stays failed where a
-// later write of the same record then ends unanswered: the mod kept no write-once record of the
-// failed write, so a later frame of its event id must not read it as covered. Control: an
-// unanswered write saved over a failed one (`unanswered-over-failed`).
 test("a write that ends unanswered after one the mod failed leaves the write failed", async () => {
   const file = userTurnStateFile(commandState(), "failed-then-unanswered")
   const key = "failed-unanswered#1"
@@ -2749,9 +2417,6 @@ test("a write that ends unanswered after one the mod failed leaves the write fai
   expect(await savedRecordOf(file, key)).toMatchObject({ state: "handed", wrote: "failed" })
 })
 
-// A Send its host answered taken keeps that take, with the report its taken status carries and
-// whether that status posted, in its record, also after a restart and on a row of its words it then
-// takes. Control: a save that drops the take (`take-not-saved`).
 test("a host's take stays with the Send's record across a restart and onto a row of its words", async () => {
   const file = userTurnStateFile(commandState(), "host-take")
   const key = "taken#1"
@@ -2775,9 +2440,6 @@ test("a host's take stays with the Send's record across a restart and onto a row
   })
 })
 
-// A write that ends unanswered while a Stop covers it may have written: the mark the cover becomes
-// saves the write unknown beside the person's wait start. Control: a cover's end that leaves the
-// write open (`P2-cover-keeps-open`).
 test("a write that ends unanswered under a Stop's cover leaves a mark whose write is unknown, beside its wait start", async () => {
   const file = userTurnStateFile(commandState(), "covered-unanswered")
   const key = "covered#1"
@@ -2795,11 +2457,6 @@ test("a write that ends unanswered under a Stop's cover leaves a mark whose writ
   })
 })
 
-// A record keeps the person's wait start and its write history while it may still become a
-// cannot-tell answer a host may still hold, or is one still owed: taken as a prompt, resting on a
-// row of its words, owed its cannot-tell answer. Once that answer posts, or once the Send rests on
-// its own row, which shows it ran, the record keeps neither. Control: a record taken as a prompt
-// that drops both (`P2-prompt-taken-drops-since`).
 test("a record keeps its wait start and write history until its answer posts or its own row decides it", async () => {
   const file = userTurnStateFile(commandState(), "kept-since")
   const [prompt, own] = ["prompt#1", "own#1"]
@@ -2832,10 +2489,6 @@ test("a record keeps its wait start and write history until its answer posts or 
   expect(state.record(own)).toEqual({ state: "row-by-identity", row: "row-own", named: "attempt" })
 })
 
-// A later build saves `failed` for a write the mod answered with a failure after which it may have
-// written. This release restores it as it is, and reads a history it does not know as `failed` too,
-// so such a file still restores. Control: a schema that refuses a history it does not know
-// (`P2-unknown-history-refused`).
 test("a saved write history of failed restores as it is, and one this release does not know reads as failed", async () => {
   const file = userTurnStateFile(commandState(), "failed-history")
   const keys = ["failed#1", "later#1"]
@@ -2857,11 +2510,6 @@ test("a saved write history of failed restores as it is, and one this release do
   expect(keys.map((key) => state.record(key)?.wrote)).toEqual(["failed", "failed"])
 })
 
-// Beside a bridge that takes receipts the turn state keeps no record, so it keeps the person's wait
-// start of each reservation this process hands over beside its receipt, saved, and a restarted
-// process reads it while the reservation stays reserved; the file keeps none for one confirmed
-// since. Controls: a save that leaves the wait start out (`P2-receipts-since-unsaved`), and one
-// that keeps it for a confirmed reservation (`P2f-receipts-saves-confirmed-since`).
 test("beside a bridge that takes receipts, a reservation this process hands over keeps its wait start across a restart while it stays reserved", async () => {
   const file = userTurnStateFile(commandState(), "receipts-handed-since")
   const [held, confirmed] = ["held#1", "confirmed#1"]
@@ -2881,9 +2529,6 @@ test("beside a bridge that takes receipts, a reservation this process hands over
   ])
 })
 
-// The wait start is saved before the line goes out, so a hand-over whose save fails rejects and
-// keeps none: no line goes out of it. Control: a failed save that keeps the wait start in memory
-// (`P2f-receipts-failed-save-kept`).
 test("beside a bridge that takes receipts, a hand-over whose save fails rejects and keeps no wait start", async () => {
   const file = userTurnStateFile(commandState(), "receipts-handed-since-unsaved")
   const key = "unsaved#1"

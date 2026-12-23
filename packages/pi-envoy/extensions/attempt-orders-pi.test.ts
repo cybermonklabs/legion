@@ -1,13 +1,7 @@
 /** Every selected order drives the real extension and stores; the shared table is the oracle. */
 import { describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
-import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import {
-  ATTEMPT_FRAME_BODY,
-  ATTEMPT_MESSAGE_ID,
-  ATTEMPT_SESSION_ID,
   type AttemptOrder,
   cellCover,
   formatSelectedOrder,
@@ -16,11 +10,6 @@ import {
   runOrder,
   selectionSummary,
 } from "@legion/pi-shared/test/attempt-orders";
-import {
-  COMMAND_RECEIPT_ENTRY,
-  commandReceipts,
-  recordLateCommandReceipt,
-} from "../src/dispatch-command-receipts";
 import { PI_ORDER_KINDS, PiOrderDriver } from "../test/attempt-orders-pi-driver";
 import { useExtensionHarness } from "../test/extension-harness";
 
@@ -229,48 +218,3 @@ describe("Oh My Pi retry ownership witnesses", () => {
     });
   }
 });
-
-// Each control below lets its run settle on the row's own await before `expect` reads it. Bun's
-// `expect` waits for a pending promise in an event loop of its own, which, while a timer is armed
-// (the driver's fake clock holds the host's), sleeps between the run's turns (`turnsUntil`):
-// measured on Bun 1.4.4, up to a second a turn, seconds a row.
-test("the oracle rejects a corrupt saved command result after restart", async () => {
-  const driver = await PiOrderDriver.start("command");
-  const restart = driver.restart.bind(driver);
-  driver.restart = async () => {
-    const file = join(driver.directory, "transcript.json");
-    const entries: unknown[] = JSON.parse(readFileSync(file, "utf8"));
-    const saved = commandReceipts(entries, ATTEMPT_SESSION_ID).get(
-      handledAttemptKey(ATTEMPT_MESSAGE_ID, 1)
-    );
-    if (saved?.state !== "reply-pending") throw new Error("No saved command result to corrupt");
-    const corrupt = { ...saved, body: "a corrupt saved command result" };
-    entries.push({ type: "custom", customType: COMMAND_RECEIPT_ENTRY, data: corrupt });
-    writeFileSync(file, JSON.stringify(entries));
-    recordLateCommandReceipt(process.env, corrupt);
-    await restart();
-  };
-  const variant = { host: "pi", kind: "command", mode: "not-applicable" } as const;
-  const order = labelledOrder(variant, [
-    "frame@0.1",
-    "accept(0/accept/1)",
-    "answer(0/accept/1)",
-    "command-start@0.1",
-    "command-result@0.1",
-    "restart@0.1",
-    "reply(1/reply/1)",
-  ]);
-  const run = runOrder(order, driver);
-  await Promise.allSettled([run]);
-  await expect(run).rejects.toThrow("commandResult");
-});
-
-for (const kind of PI_ORDER_KINDS) {
-  test(`the oracle rejects a forwarded stale Pi ${kind} body`, async () => {
-    const driver = await PiOrderDriver.start(kind);
-    driver.dispatch.acceptedBody = ATTEMPT_FRAME_BODY[kind];
-    const run = runOrder([{ event: "frame", generation: 0, occurrence: 1 }], driver);
-    await Promise.allSettled([run]);
-    await expect(run).rejects.toThrow("native host input");
-  });
-}

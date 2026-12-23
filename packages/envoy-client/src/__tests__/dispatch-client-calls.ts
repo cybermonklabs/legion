@@ -1,15 +1,5 @@
-// packages/envoy-client/src/__tests__/dispatch-client-calls.ts
-//
-// One call of each DispatchClient method, for the tests that drive every method of the class
-// through a fetch of their own: dispatch-client-census.test.ts, which reads the key of each write,
-// dispatch-api-routes.test.ts, which holds each write's route to a row of `WRITE_ROUTES`, and
-// dispatch-proxy.test.ts, which sends each request but a GET through the proxy's socket. A method
-// added to the class and left out of `CALLS` fails the census's check of `clientMethodNames`, and
-// `tsc` reads `CALLS` as a record of every public method.
-
 import { DispatchClient } from "../dispatch-http";
 
-/** The names of DispatchClient's methods: every function member but the injected fetch. */
 export type ClientMethod = Exclude<
   {
     [K in keyof DispatchClient]: DispatchClient[K] extends (...args: never[]) => unknown
@@ -23,12 +13,8 @@ const actor = { kind: "session" as const, id: "session-1" };
 const file = { name: "notes.md", file: new Blob(["# Notes"], { type: "text/markdown" }), actor };
 const inline = { name: "notes.md", content: "# Notes", actor };
 
-/** The cut a read of a route that answers `as_of` sends (`AsOfRead`): each such method is called
- *  with it, so its read at a cut goes through the same request function. */
 const AT = { asOf: "2026-11-10T12:00:00Z" };
 
-/** One call of each method, with arguments of the shapes it takes; what it answers is not read,
- *  except by the census, which reads each write's answer and not a read's. */
 export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
   issue: (client) => client.issue({ project: "DSP", title: "A title", actor }),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
@@ -78,17 +64,10 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   credentialPending: (client) => client.credentialPending(),
   createProject: (client) => client.createProject({ key: "DSP", name: "Dispatch" } as never),
   listProjects: (client) => client.listProjects(),
-  turnOnProvenSessions: (client) => client.turnOnProvenSessions("DSP", { actor }),
-  turnOffProvenSessions: (client) => client.turnOffProvenSessions("DSP"),
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),
   syncArchitectureSources: (client) => client.syncArchitectureSources("DSP"),
   syncArchitectureSource: (client) => client.syncArchitectureSource("DSP", "acme/infra"),
-  putArchitectureSource: (client) =>
-    client.putArchitectureSource("DSP", "acme/infra", "main", actor),
-  deleteArchitectureSource: (client) => client.deleteArchitectureSource("DSP", "acme/infra", actor),
   listSpecSources: (client) => client.listSpecSources("DSP"),
-  putSpecSource: (client) => client.putSpecSource("DSP", "acme/app", "main", actor),
-  deleteSpecSource: (client) => client.deleteSpecSource("DSP", "acme/app"),
   resolveAsk: (client) => client.resolveAsk("ask-1", { answer: "This one.", actor } as never),
   answerAsk: (client) =>
     client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
@@ -236,9 +215,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
 };
 
-/** The name of each method of DispatchClient: each own property of its prototype that is a
- *  function. `token` is an accessor (the secret the client presents, which a broker credential
- *  renews), not a call. */
 export function clientMethodNames(): string[] {
   return Object.getOwnPropertyNames(DispatchClient.prototype).filter((name) => {
     const property = Object.getOwnPropertyDescriptor(DispatchClient.prototype, name);

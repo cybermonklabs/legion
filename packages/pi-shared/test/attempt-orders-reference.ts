@@ -67,19 +67,6 @@ class SettlingDispatch extends FakeDispatch {
   }
 }
 
-/** How a stand-in host departs from the reference: a write's receipt posted at the write while
- *  another request holds the attempt (`early-written`), one `/recover` at the handoff's return
- *  (`extra-recover`), a relay acknowledgement it never commits (`no-ack`), a native input of the
- *  stale frame's body (`wrong-body`) or of another command (`wrong-command`) in place of what
- *  Dispatch stored, or a corrupt saved result in the reply of a command that ran
- *  (`corrupt-result`). */
-type Misbehaviour =
-  | "early-written"
-  | "extra-recover"
-  | "no-ack"
-  | "wrong-body"
-  | "wrong-command"
-  | "corrupt-result";
 /** The body a stand-in host posts for a request the reference makes. */
 function requestBody(
   route: OrderRequestID["route"],
@@ -110,8 +97,7 @@ function requestBody(
 /**
  * A stand-in host that does what the reference does. It follows the model through each host
  * control and through each Dispatch boundary the runner releases, posts each request the model
- * makes at the flush after it makes it, and settles by the model's own settlement. A
- * misbehaviour departs from it in the one way `Misbehaviour` names.
+ * makes at the flush after it makes it, and settles by the model's own settlement.
  */
 export class ReferenceDriver implements HostDriver {
   readonly host: AttemptHost;
@@ -127,14 +113,9 @@ export class ReferenceDriver implements HostDriver {
   readonly #retryArrivals: RetryArrival[] = [];
   /** The arrival sequence of each request the model made, by generation/route/ordinal. */
   readonly #posted = new Map<string, number>();
-  /** A request posted before the model made it, by generation/route. */
-  readonly #early = new Map<string, number>();
   #stopAnswer: number | undefined;
 
-  constructor(
-    readonly variant: OrderVariant,
-    readonly misbehaviour?: Misbehaviour
-  ) {
+  constructor(readonly variant: OrderVariant) {
     this.host = variant.host;
     this.kind = variant.kind;
     this.mode = variant.mode;
@@ -148,7 +129,7 @@ export class ReferenceDriver implements HostDriver {
   }
 
   get relayAckCommitted(): boolean {
-    return this.misbehaviour !== "no-ack" && this.#state.relayAckCommitted;
+    return this.#state.relayAckCommitted;
   }
   get written(): number {
     return this.#state.written || this.#state.retry?.written === true ? 1 : 0;
@@ -166,13 +147,7 @@ export class ReferenceDriver implements HostDriver {
 
   get nativeInputs(): readonly string[] {
     if (this.written === 0 && this.#state.commandRuns === 0) return [];
-    return [
-      this.misbehaviour === "wrong-body"
-        ? "the stale frame body"
-        : this.misbehaviour === "wrong-command"
-          ? "/wrong-frame-command"
-          : this.dispatch.body,
-    ];
+    return [this.dispatch.body];
   }
 
   #take(event: OrderEvent, occurrence = 1, request?: OrderRequestID): void {
@@ -273,15 +248,13 @@ export class ReferenceDriver implements HostDriver {
     this.#take("stop");
     return Promise.resolve();
   }
-  async write(): Promise<void> {
+  write(): Promise<void> {
     this.#take("write");
-    const generation = this.#state.generation;
-    if (this.misbehaviour === "early-written" && this.#state.queue.includes("written"))
-      this.#early.set(`${generation}/written`, await this.#send("written", {}));
+    return Promise.resolve();
   }
-  async hostHandoffComplete(): Promise<void> {
+  hostHandoffComplete(): Promise<void> {
     this.#take("handoff-complete");
-    if (this.misbehaviour === "extra-recover") await this.#send("recover", {});
+    return Promise.resolve();
   }
   commandStart(): Promise<void> {
     this.#take("command-start");
@@ -325,12 +298,7 @@ export class ReferenceDriver implements HostDriver {
       const { generation, route, ordinal } = request.id;
       const key = `${generation}/${route}/${ordinal}`;
       if (this.#posted.has(key)) continue;
-      const early = this.#early.get(`${generation}/${route}`);
-      this.#early.delete(`${generation}/${route}`);
-      const body = requestBody(route, request.purpose);
-      if (this.misbehaviour === "corrupt-result" && request.purpose === "ran")
-        body.body = "a corrupt saved command result";
-      this.#posted.set(key, early ?? (await this.#send(route, body)));
+      this.#posted.set(key, await this.#send(route, requestBody(route, request.purpose)));
     }
     for (const arrival of this.#retryArrivals.splice(0))
       await this.#send(

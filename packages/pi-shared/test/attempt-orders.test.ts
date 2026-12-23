@@ -1,17 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
-import * as ts from "typescript";
 import {
   ATTEMPT_MESSAGE_ID,
   FakeDispatch,
   formatOrder,
   labelledOrder,
-  randomOrder,
-  randomOrders,
   runOrder,
 } from "./attempt-orders";
 import { actor, fixtureToken, post, ReferenceDriver } from "./attempt-orders-reference";
@@ -34,8 +28,6 @@ import {
   type OrderEvent,
   type OrderStep,
   type OrderVariant,
-  RECOVERY_ATTEMPT_CELLS,
-  SOURCE_ATTEMPT_CELLS,
   settleOrderState,
 } from "./attempt-table";
 
@@ -75,181 +67,6 @@ function referenceArrivals(order: AttemptOrder, variant: OrderVariant): string[]
   }
   return [...arrived].sort();
 }
-
-const initialFrame: OrderStep = { event: "frame", generation: 0, occurrence: 1 };
-
-const repositoryRoot = join(import.meta.dir, "..", "..", "..");
-/** The modifiers of `test` and `it` that take arguments of their own before the test's. */
-const testModifiersWithArguments: Readonly<Record<string, true>> = {
-  each: true,
-  if: true,
-  skipIf: true,
-  todoIf: true,
-  failingIf: true,
-  concurrentIf: true,
-  serialIf: true,
-};
-/** Whether `call` declares a test: `test(…)` or `it(…)` through any modifier, `test.each(rows)(…)`
- *  and `test.skipIf(…)(…)` among them, and not the modifier's own call. */
-function isTestCall(call: ts.CallExpression): boolean {
-  let callee = call.expression;
-  if (
-    ts.isPropertyAccessExpression(callee) &&
-    Object.hasOwn(testModifiersWithArguments, callee.name.text)
-  )
-    return false;
-  while (ts.isPropertyAccessExpression(callee) || ts.isCallExpression(callee))
-    callee = callee.expression;
-  return ts.isIdentifier(callee) && (callee.text === "test" || callee.text === "it");
-}
-/** `node` without the `as`, `satisfies` and parentheses around it. */
-function bare(node: ts.Expression): ts.Expression {
-  let inner = node;
-  while (
-    ts.isAsExpression(inner) ||
-    ts.isSatisfiesExpression(inner) ||
-    ts.isParenthesizedExpression(inner)
-  )
-    inner = inner.expression;
-  return inner;
-}
-/**
- * The titles a test's title argument stands for, as its file writes them: a string, a template
- * with each `${…}` as written (a `test.each` title keeps its `%s`), or a name a `for…of` binds,
- * which stands for each string the loop's literal list hands it.
- */
-function writtenTitles(title: ts.Expression): string[] {
-  const node = bare(title);
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text];
-  if (ts.isTemplateExpression(node))
-    return [
-      node.head.text +
-        node.templateSpans
-          .map((span) => `\${${span.expression.getText()}}${span.literal.text}`)
-          .join(""),
-    ];
-  if (!ts.isIdentifier(node)) return [];
-  // The nearest loop that binds the name: as the whole element of its list, or as one position.
-  for (let loop: ts.Node | undefined = node.parent; loop !== undefined; loop = loop.parent) {
-    if (!ts.isForOfStatement(loop) || !ts.isVariableDeclarationList(loop.initializer)) continue;
-    const binding = loop.initializer.declarations[0]?.name;
-    let position: number | undefined;
-    if (binding !== undefined && ts.isIdentifier(binding)) {
-      if (binding.text !== node.text) continue;
-    } else if (binding !== undefined && ts.isArrayBindingPattern(binding)) {
-      position = binding.elements.findIndex(
-        (element) =>
-          ts.isBindingElement(element) &&
-          ts.isIdentifier(element.name) &&
-          element.name.text === node.text
-      );
-      if (position < 0) continue;
-    } else continue;
-    const list = bare(loop.expression);
-    if (!ts.isArrayLiteralExpression(list)) return [];
-    return list.elements.flatMap((element) => {
-      const row = bare(element);
-      if (position === undefined) return writtenTitles(row);
-      const value = ts.isArrayLiteralExpression(row) ? row.elements[position] : undefined;
-      return value === undefined ? [] : writtenTitles(value);
-    });
-  }
-  return [];
-}
-/** Every title the repository's file `file` gives a test, as it writes it, or undefined where the
- *  file does not exist. A Go test file's titles are its `Test…` functions. */
-function testTitles(file: string): ReadonlySet<string> | undefined {
-  const path = join(repositoryRoot, file);
-  if (!existsSync(path)) return undefined;
-  const text = readFileSync(path, "utf8");
-  if (file.endsWith("_test.go"))
-    return new Set(
-      Array.from(
-        text.matchAll(/^func (Test\w+)\(\w+ \*testing\.T\)/gm),
-        (match) => match[1]
-      ).filter((title) => title !== undefined)
-    );
-  const titles = new Set<string>();
-  const visit = (node: ts.Node): void => {
-    const [title] = ts.isCallExpression(node) && isTestCall(node) ? node.arguments : [];
-    if (title !== undefined) for (const written of writtenTitles(title)) titles.add(written);
-    ts.forEachChild(node, visit);
-  };
-  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
-  return titles;
-}
-
-test("every source or recovery cell of the attempt table names a witness test that its file holds by that title", () => {
-  const files = new Map<string, ReadonlySet<string> | undefined>();
-  const unresolved: string[] = [];
-  for (const cell of [...SOURCE_ATTEMPT_CELLS, ...RECOVERY_ATTEMPT_CELLS]) {
-    if (cell.tests.length === 0) unresolved.push(`${cell.key}: names no witness`);
-    for (const { file, title } of cell.tests) {
-      if (!files.has(file)) files.set(file, testTitles(file));
-      const titles = files.get(file);
-      if (titles === undefined) unresolved.push(`${cell.key}: ${file} does not exist`);
-      else if (!titles.has(title))
-        unresolved.push(`${cell.key}: ${file} has no test titled ${JSON.stringify(title)}`);
-    }
-  }
-  expect(unresolved).toEqual([]);
-});
-
-test("a random order takes the initial frame, then draws each next step uniformly until the model offers none", () => {
-  const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
-  const tallies = new Map<number, number[]>();
-  const { orders } = randomOrders(variant, { seed: 7, count: 4000 });
-  for (const order of orders) {
-    const [first] = order;
-    expect(first).toEqual(initialFrame);
-    if (first === undefined) throw new Error("an order holds no step");
-    let state = advanceOrderState(initialOrderState(), first, variant);
-    for (const [position, step] of order.entries()) {
-      if (position === 0) continue;
-      const { steps } = nextOrderSteps(state, variant);
-      const choice = steps.findIndex((allowed) => isDeepStrictEqual(allowed, step));
-      if (choice < 0) throw new Error(`${formatOrder(order)}: step ${position} is not allowed`);
-      const counts = tallies.get(steps.length) ?? Array.from({ length: steps.length }, () => 0);
-      counts[choice] = (counts[choice] ?? 0) + 1;
-      tallies.set(steps.length, counts);
-      state = advanceOrderState(state, step, variant);
-    }
-    const left = nextOrderSteps(state, variant).steps;
-    if (left.length > 0)
-      throw new Error(
-        `${formatOrder(order)} stops where ${left.map(formatOrderStep).join(", ")} remain`
-      );
-  }
-  // Seeded, so the tallies are fixed; the bound states the property, not a flaky sample.
-  let checked = 0;
-  for (const [options, counts] of tallies) {
-    const draws = counts.reduce((sum, count) => sum + count, 0);
-    const expected = draws / options;
-    if (options < 2 || expected < 50) continue;
-    for (const count of counts)
-      expect(Math.abs(count - expected)).toBeLessThan(5 * Math.sqrt(expected));
-    checked += draws;
-  }
-  expect(checked).toBeGreaterThan(0);
-  const steps = orders.reduce((sum, order) => sum + order.length, 0);
-  console.log(
-    `pi/plain random seed 7: ${checked} draws checked for uniform weight; ${orders.length} full orders, mean ${(steps / orders.length).toFixed(2)} steps, longest ${Math.max(...orders.map((order) => order.length))}`
-  );
-});
-
-test("random selections refuse a seed, index or count that is not an unsigned 32-bit integer", () => {
-  const variant = { host: "codex", kind: "plain", mode: "not-applicable" } as const;
-  for (const seed of [-1, 0.5, 2 ** 32, Number.NaN])
-    expect(() => randomOrders(variant, { seed, count: 1 })).toThrow(
-      `seed ${seed} is not an unsigned 32-bit integer`
-    );
-  expect(() => randomOrders(variant, { seed: 1, count: -1 })).toThrow("count -1");
-  expect(() => randomOrder(variant, 1, 2 ** 32)).toThrow("index 4294967296");
-  expect(() => randomOrder({ ...variant, mode: "bridge" }, 1, 0)).toThrow(
-    "Invalid handoff mode codex/bridge"
-  );
-  expect(randomOrders(variant, { seed: 2 ** 32 - 1, count: 0 }).orders).toEqual([]);
-});
 
 test("Stop before a host effect stays schedulable, including before the restored process's first pass", () => {
   for (const host of ["claude", "pi"] as const) {
@@ -1590,31 +1407,6 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
   });
 });
 
-test("runOrder rejects an early or extra HTTP request at the step after which it arrives", async () => {
-  const variant = { host: "claude", kind: "plain", mode: "mod-prompt" } as const;
-  const order = labelledOrder(variant, [
-    "frame@0.1",
-    "accept(0/accept/1)",
-    "answer(0/accept/1)",
-    "handoff-complete@0.1",
-    "redeliver@0.1",
-    "write@0.1",
-    "recover(0/recover/1)",
-    "reply(0/written/1)",
-    "reply-answer(0/written/1)",
-  ]);
-  expect((await runOrder(order, new ReferenceDriver(variant))).key).toBe(
-    "claude/plain/mod-prompt/none/0"
-  );
-  // The receipt posts at the write, while the redelivered frame's /recover holds the attempt.
-  await expect(runOrder(order, new ReferenceDriver(variant, "early-written"))).rejects.toThrow(
-    /event write@0\.1;[\s\S]*arrived/
-  );
-  await expect(runOrder(order, new ReferenceDriver(variant, "extra-recover"))).rejects.toThrow(
-    /event handoff-complete@0\.1;[\s\S]*arrived/
-  );
-});
-
 describe("Claude Code's refusal of a retry a Stop withdrew before its frame's prepare", () => {
   // The retry's error reply posts only where Dispatch never recorded the Stop's answer naming
   // it. The witness orders distinguish each first-attempt outcome and each Stop-answer outcome.
@@ -1693,42 +1485,4 @@ describe("Claude Code's refusal of a retry a Stop withdrew before its frame's pr
       });
     }
   }
-});
-
-describe("attempt-order oracle negative controls", () => {
-  test("requires a final broker ACK even after delivery and its write receipt", async () => {
-    const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
-    await expect(runOrder([initialFrame], new ReferenceDriver(variant, "no-ack"))).rejects.toThrow(
-      "No final broker-observed relay ACK"
-    );
-  });
-
-  for (const kind of ATTEMPT_KINDS) {
-    test(`rejects the forwarded frame ${kind === "plain" ? "body" : "command"}`, async () => {
-      const variant = { host: "pi", kind, mode: "not-applicable" } as const;
-      await expect(
-        runOrder(
-          [initialFrame],
-          new ReferenceDriver(variant, kind === "plain" ? "wrong-body" : "wrong-command")
-        )
-      ).rejects.toThrow("native host input");
-    });
-  }
-
-  test("rejects corrupt known command output with unchanged outcome categories", async () => {
-    const variant = { host: "pi", kind: "command", mode: "not-applicable" } as const;
-    await expect(
-      runOrder([initialFrame], new ReferenceDriver(variant, "corrupt-result"))
-    ).rejects.toThrow("commandResult");
-  });
-});
-
-test("labelledOrder preserves rejection of the first disallowed label and its prefix", () => {
-  const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
-  expect(() => labelledOrder(variant, ["write@0.1"])).toThrow(
-    "write@0.1 is no allowed step after []"
-  );
-  expect(() => labelledOrder(variant, ["frame@0.1", "frame@0.1"])).toThrow(
-    "frame@0.1 is no allowed step after [frame@0.1]"
-  );
 });

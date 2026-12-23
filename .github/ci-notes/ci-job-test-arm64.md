@@ -26,18 +26,6 @@ The arm64 legs restore go-daemon, then go-envoy-test (where `host-go` is true), 
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
-## The build graph for the tests that read it
-
-A test that reads the build graph names `GRAPH_TEST_ENV` of `bazel/staged_graph.bzl` in its `env_inherit`, and its own leg makes the graph.
-After Bazel is set up, "Read whether this leg runs a test that reads the build graph" reads the leg's entry in `selection.json` and writes its `graph` output as `true` where `env_inherit` holds `CI_SIZE_GRAPH`, else `false`.
-"Write the build graph for this leg's tests that read it" runs only under `if: steps.graph-tests.outputs.graph == 'true'`.
-It runs `.github/scripts/ci-graph.sh /tmp/ci-graph.jsonl` and appends what `ci-graph.sh --env /tmp/ci-graph.jsonl` prints to `$GITHUB_ENV`: `CI_SIZE_GRAPH`, `CI_SIZE_TREE_DIGEST` and `CI_SIZE_INPUT_DIGEST`, which the script's header describes.
-Every other leg makes no graph, and no job uploads or downloads one.
-The path is the same literal on a host runner and in test-browser's container, since each such test inherits it, so it is in the test's key.
-The test's harness calls `staged_graph()` of `bazel/staged_graph.py` first: it refuses an unset graph or digest, a digest other than what `ci-graph.sh --env` gives in the test's checkout, and a graph whose tree record names another tree, so a cached result stands only for the tree, the modes and the graph it read.
-The query asks for no target's dependencies, so Bazel fetches only the rule repositories that BUILD files load.
-A failed graph fails the step before the leg's tests, and the merge bot reads that as a setup failure (`stagingSetupSteps` in `packages/envoy/internal/dispatch/mergebot/staging_recovery.go`), as it reads a failed "Set up Bazel".
-
 ## Restore ordering
 
 An extracting cache restore runs before every step that can write a path it restores, including a test or script that starts host Go.
@@ -202,7 +190,7 @@ The required `ATTEMPT_ORDERS_MODEL_HOST` selects `claude`, `codex` or `pi`; a mi
 Each host's `//packages/pi-shared:bun_test_models_<host>` target sets it and runs pi-shared's one `test:models` script.
 The model targets check every variant's bounded paths, disjoint outcomes, transition and cell covers, seeded orders and selected-order legality.
 One more row per host checks that its cell covers witness every `/order` cell that lists it.
-The source and recovery cells' witness-title check and the other light rows stay in `packages/pi-shared/test/attempt-orders.test.ts`, in pi-shared's `test:main` lane.
+The other light rows stay in `packages/pi-shared/test/attempt-orders.test.ts`, in pi-shared's `test:main` lane.
 `test:models` sets a 480000 ms row guard and loads the row-deadline preload; the guard ends a hung row when the script runs on its own.
 In CI each model target's 300 s bound starts before Bun does, so it ends a hung row first.
 
