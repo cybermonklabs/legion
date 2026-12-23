@@ -1,71 +1,333 @@
 package texttrees
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A statement of ReadKeys ends at its own bound (readKeysBound), before its client's deadline and
-// within the 5 s a transaction of Dispatch keeps: while another transaction holds text_trees ACCESS
-// EXCLUSIVE, the read waits for the table, and PostgreSQL ends it at its statement_timeout with
-// 57014. It runs on a connection that has read the tree before, so its statement is prepared there
-// and waits as it binds, and on one that has never read, so it waits as PostgreSQL parses it, in
-// the round trip pgx sends before the one that runs it; the caller gives up at 7 s, past both, so
-// a read with no bound in force at its wait answers its caller's end instead.
-func TestAReadOfStoredTreesEndsAtItsBound(t *testing.T) {
-	ctx := context.Background()
-	database := storetest.Open(t)
-	const text = "A text whose tree the bound test reads."
-	if err := New(database.Pool).Store(ctx, pmdoc.DisplayBody, text); err != nil {
+// wireWatch is what a store's one connection did on the wire: its round trips, one at the first
+// read after a write, as the transaction watch counts a span's (store's wireConn), and the errors
+// PostgreSQL answered its statements with, each an ErrorResponse message pgx's protocol trace
+// (pgproto3.Frontend.Trace) writes as one line.
+type wireWatch struct {
+	trips  atomic.Int64
+	errors atomic.Int64
+}
+
+func (w *wireWatch) Write(line []byte) (int, error) {
+	if bytes.HasPrefix(line, []byte("B\tErrorResponse\t")) {
+		w.errors.Add(1)
+	}
+	return len(line), nil
+}
+
+// wireTrips is a connection's net.Conn under any TLS, counting its round trips into watch.
+type wireTrips struct {
+	net.Conn
+	watch *wireWatch
+	wrote atomic.Bool
+}
+
+func (c *wireTrips) Write(b []byte) (int, error) {
+	c.wrote.Store(true)
+	return c.Conn.Write(b)
+}
+
+func (c *wireTrips) Read(b []byte) (int, error) {
+	if c.wrote.Swap(false) {
+		c.watch.trips.Add(1)
+	}
+	return c.Conn.Read(b)
+}
+
+// tripCountedStore is a store on database's database of one connection, which watch watches
+// (wireWatch). Its pool never pings the connection before it hands it out, which pgxpool does by
+// default to one idle past a second, so a count is the read's own.
+func tripCountedStore(t *testing.T, database *store.Store) (*store.Store, *wireWatch) {
+	t.Helper()
+	watch := &wireWatch{}
+	counted := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return &wireTrips{Conn: conn, watch: watch}, nil
+		}
+		build := config.ConnConfig.BuildFrontend
+		config.ConnConfig.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
+			frontend := build(r, w)
+			frontend.Trace(watch, pgproto3.TracerOptions{SuppressTimestamps: true})
+			return frontend
+		}
+	})
+	return counted, watch
+}
+
+// tripsOf is how many round trips watch counted while read ran.
+func tripsOf(watch *wireWatch, read func()) int64 {
+	before := watch.trips.Load()
+	read()
+	return watch.trips.Load() - before
+}
+
+// markOf is the mark of the one connection of single (sliceNamesKey).
+func markOf(t *testing.T, single *store.Store) any {
+	t.Helper()
+	conn, err := single.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("take the single connection: %v", err)
+	}
+	defer conn.Release()
+	return conn.Conn().PgConn().CustomData()[sliceNamesKey]
+}
+
+// storedTreeKey stores the tree of text in the body mode on database and answers its key.
+func storedTreeKey(t *testing.T, database *store.Store, text string) Key {
+	t.Helper()
+	if err := New(database.Pool).Store(context.Background(), pmdoc.DisplayBody, text); err != nil {
 		t.Fatalf("store the tree: %v", err)
 	}
-	prepared := New(storetest.SingleConnection(t, database).Pool)
-	unprepared := New(storetest.SingleConnection(t, database).Pool)
-	key := Key{Sum: pmdoc.TextSum(text), Mode: pmdoc.DisplayBody}
-	if stored, err := prepared.ReadKeys(ctx, []Key{key}); err != nil || len(stored) != 1 {
-		t.Fatalf("the read before the table is held = %d trees, %v; want the one stored", len(stored), err)
-	}
+	return Key{Sum: pmdoc.TextSum(text), Mode: pmdoc.DisplayBody}
+}
+
+// holdTextTrees takes text_trees ACCESS EXCLUSIVE in a transaction of database's, which the test's
+// end rolls back where the test has not.
+func holdTextTrees(t *testing.T, database *store.Store) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = holder.Rollback(ctx) }()
+	t.Cleanup(func() { _ = holder.Rollback(ctx) })
 	if _, err := holder.Exec(ctx, `lock table text_trees in access exclusive mode`); err != nil {
 		t.Fatalf("hold text_trees: %v", err)
 	}
-	for _, connection := range []struct {
-		name   string
-		reader Table
-	}{
-		{"on a connection that prepared it", prepared},
-		{"on a connection that never read it", unprepared},
-	} {
-		caller, cancel := context.WithTimeout(ctx, 7*time.Second)
-		started := time.Now()
-		_, err = connection.reader.ReadKeys(caller, []Key{key})
-		elapsed := time.Since(started)
-		cancel()
-		if store.ReadSQLState(err).Code() != "57014" || elapsed >= readKeysDeadline {
-			t.Fatalf("the read %s beside the held table answered after %s with %v; want PostgreSQL to end it at its %s bound with 57014, before the client's %s deadline",
-				connection.name, elapsed, err, readKeysBound, readKeysDeadline)
-		}
-		t.Logf("the read %s ended after %s with %v", connection.name, elapsed, err)
+	return holder
+}
+
+// readBesideTheHeldTable reads key on reader while text_trees is held, under a caller that gives up
+// at 7 s, past the client's deadline (readKeysDeadline), so a read with no bound in force at its
+// wait answers the caller's end; it fails the test unless PostgreSQL ended the read at its bound
+// with 57014, before that deadline. It answers the read's round trips.
+func readBesideTheHeldTable(t *testing.T, reader Table, trips *wireWatch, key Key, connection string) int64 {
+	t.Helper()
+	caller, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+	defer cancel()
+	var err error
+	started := time.Now()
+	sent := tripsOf(trips, func() { _, err = reader.ReadKeys(caller, []Key{key}) })
+	elapsed := time.Since(started)
+	if store.ReadSQLState(err).Code() != "57014" || elapsed >= readKeysDeadline {
+		t.Fatalf("the read %s beside the held table answered after %s with %v; want PostgreSQL to end it at its %s bound with 57014, before the client's %s deadline",
+			connection, elapsed, err, readKeysBound, readKeysDeadline)
+	}
+	t.Logf("the read %s beside the held table ended after %s, in %d round trips, with %v", connection, elapsed, sent, err)
+	return sent
+}
+
+// readInOneTrip reads key on reader and fails the test unless the read answered its tree in one
+// round trip.
+func readInOneTrip(t *testing.T, reader Table, trips *wireWatch, key Key, connection string) {
+	t.Helper()
+	var stored map[Key]json.RawMessage
+	var err error
+	if sent := tripsOf(trips, func() { stored, err = reader.ReadKeys(context.Background(), []Key{key}) }); err != nil || len(stored) != 1 || sent != 1 {
+		t.Fatalf("the read %s = %d trees, %v, in %d round trips; want the one stored, in one round trip", connection, len(stored), err, sent)
 	}
 }
 
-// readKeysStatements records the arguments of each statement of ReadKeys a traced pool sends,
-// alone at the present or in a batch at a cut.
+// A read of stored trees on a connection that has read them before is one round trip: its bound
+// and its statement, which the connection's first read prepared there, sent by name in one batch.
+// While another transaction holds text_trees ACCESS EXCLUSIVE, the statement waits for the table
+// as it binds, after the bound has run, and PostgreSQL ends it at the bound with 57014, in that
+// one round trip.
+func TestAReadOnAConnectionThatReadBeforeIsOneRoundTripAndEndsAtItsBound(t *testing.T) {
+	database := storetest.Open(t)
+	key := storedTreeKey(t, database, "A text whose tree the steady read test reads.")
+	counted, trips := tripCountedStore(t, database)
+	reader := New(counted.Pool)
+	if stored, err := reader.ReadKeys(context.Background(), []Key{key}); err != nil || len(stored) != 1 {
+		t.Fatalf("the connection's first read = %d trees, %v; want the one stored", len(stored), err)
+	}
+	readInOneTrip(t, reader, trips, key, "on the connection that read before")
+	holdTextTrees(t, database)
+	if sent := readBesideTheHeldTable(t, reader, trips, key, "on the connection that read before"); sent != 1 {
+		t.Fatalf("the read on the connection that read before ended at its bound in %d round trips, want one", sent)
+	}
+}
+
+// A read of stored trees on a connection that has never read them sends no batch: the connection
+// is not marked, so the read prepares its statements there, in a read-only transaction whose BEGIN
+// carries its bound, and PostgreSQL parses the statement under the bound. While another
+// transaction holds text_trees ACCESS EXCLUSIVE, the parse waits for the table, and PostgreSQL ends
+// it at the bound with 57014. Once the table is free, a read prepares them and answers, and the
+// connection keeps them, so the read after it is one round trip.
+func TestAReadOnAConnectionThatNeverReadEndsAtItsBoundAndThenReadsInOneRoundTrip(t *testing.T) {
+	database := storetest.Open(t)
+	key := storedTreeKey(t, database, "A text whose tree the first-read test reads.")
+	counted, trips := tripCountedStore(t, database)
+	reader := New(counted.Pool)
+	holder := holdTextTrees(t, database)
+	readBesideTheHeldTable(t, reader, trips, key, "on a connection that never read")
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatalf("let text_trees go: %v", err)
+	}
+	var stored map[Key]json.RawMessage
+	var err error
+	sent := tripsOf(trips, func() { stored, err = reader.ReadKeys(context.Background(), []Key{key}) })
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("the read once the table is free = %d trees, %v; want the one stored", len(stored), err)
+	}
+	t.Logf("the read once the table is free, on the connection that had prepared nothing, answered in %d round trips", sent)
+	readInOneTrip(t, reader, trips, key, "after the connection's first read that answered")
+}
+
+// A read of stored trees on a connection that has never read them draws no error from PostgreSQL:
+// the connection is not marked, so the read sends no batch that names a statement the connection
+// has not prepared, and prepares the statements in its transaction instead. It marks the connection,
+// and the read after it is one round trip.
+func TestAReadOnAConnectionThatNeverReadDrawsNoErrorAndThenReadsInOneRoundTrip(t *testing.T) {
+	database := storetest.Open(t)
+	key := storedTreeKey(t, database, "A text whose tree the first-read error test reads.")
+	counted, watch := tripCountedStore(t, database)
+	reader := New(counted.Pool)
+	if stored, err := reader.ReadKeys(context.Background(), []Key{key}); err != nil || len(stored) != 1 {
+		t.Fatalf("the connection's first read = %d trees, %v; want the one stored", len(stored), err)
+	}
+	if drawn := watch.errors.Load(); drawn != 0 {
+		t.Fatalf("the connection's first read drew %d errors from PostgreSQL, want none", drawn)
+	}
+	if mark := markOf(t, counted); mark != sliceNamesPrepared {
+		t.Fatalf("the connection's first read left its mark %v, want %v", mark, sliceNamesPrepared)
+	}
+	readInOneTrip(t, reader, watch, key, "after the connection's first read")
+}
+
+// A read on a connection marked prepared whose names have gone since still answers: PostgreSQL
+// answers the batch that a name does not exist (26000) where a deallocate behind pgx's back
+// dropped it, and pgx sends the name as a statement's text, which PostgreSQL cannot parse (42601),
+// where pgx's own list was emptied with the server's. The batch marks its connection stale and the
+// read runs once in the transaction that prepares the names, which deallocates them first, so pgx
+// prepares them again rather than answer from its list, and marks the connection prepared again:
+// the read after it is one round trip.
+func TestAReadWhoseStatementsWereDeallocatedReadsThroughTheTransactionThatPreparesThem(t *testing.T) {
+	for _, gone := range []struct {
+		name       string
+		deallocate func(context.Context, *pgx.Conn) error
+	}{
+		{"behind pgx's back", func(ctx context.Context, conn *pgx.Conn) error {
+			_, err := conn.Exec(ctx, "deallocate "+readKeysStatement)
+			return err
+		}},
+		{"with pgx's own list", func(ctx context.Context, conn *pgx.Conn) error { return conn.DeallocateAll(ctx) }},
+	} {
+		t.Run(gone.name, func(t *testing.T) {
+			ctx := context.Background()
+			database := storetest.Open(t)
+			key := storedTreeKey(t, database, "A text whose tree the deallocate test reads.")
+			counted, watch := tripCountedStore(t, database)
+			reader := New(counted.Pool)
+			if stored, err := reader.ReadKeys(ctx, []Key{key}); err != nil || len(stored) != 1 {
+				t.Fatalf("the connection's first read = %d trees, %v; want the one stored", len(stored), err)
+			}
+			conn, err := counted.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("take the single connection: %v", err)
+			}
+			if mark := conn.Conn().PgConn().CustomData()[sliceNamesKey]; mark != sliceNamesPrepared {
+				conn.Release()
+				t.Fatalf("the connection's first read left its mark %v, want %v", mark, sliceNamesPrepared)
+			}
+			err = gone.deallocate(ctx, conn.Conn())
+			conn.Release()
+			if err != nil {
+				t.Fatalf("deallocate the read's statement %s: %v", gone.name, err)
+			}
+			before := watch.errors.Load()
+			stored, err := reader.ReadKeys(ctx, []Key{key})
+			if err != nil || len(stored) != 1 {
+				t.Fatalf("the read after its statement was deallocated %s = %d trees, %v; want the one stored", gone.name, len(stored), err)
+			}
+			if drawn := watch.errors.Load() - before; drawn != 1 {
+				t.Fatalf("the read after its statement was deallocated %s drew %d errors from PostgreSQL, want the batch's one", gone.name, drawn)
+			}
+			if mark := markOf(t, counted); mark != sliceNamesPrepared {
+				t.Fatalf("the read after its statement was deallocated %s left its connection's mark %v, want %v", gone.name, mark, sliceNamesPrepared)
+			}
+			readInOneTrip(t, reader, watch, key, "after the read that prepared the names again")
+		})
+	}
+}
+
+// A read of stored trees whose batch a failover cuts reads again, in the transaction that prepares
+// its statements, on the connection the pool opens in place of the cut one. The batch here waits
+// for a held text_trees as its statement binds, its backend is terminated, as a failover ends each
+// one (57P01), and the table is let go: the read answers the tree.
+func TestAReadWhoseBatchAFailoverCutsReadsAgainOnANewConnection(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	key := storedTreeKey(t, database, "A text whose tree the failover test reads.")
+	single := storetest.SingleConnection(t, database)
+	reader := New(single.Pool)
+	if stored, err := reader.ReadKeys(ctx, []Key{key}); err != nil || len(stored) != 1 {
+		t.Fatalf("the connection's first read = %d trees, %v; want the one stored", len(stored), err)
+	}
+	conn, err := single.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the single connection: %v", err)
+	}
+	pid := conn.Conn().PgConn().PID()
+	conn.Release()
+	holder := holdTextTrees(t, database)
+	type answer struct {
+		stored map[Key]json.RawMessage
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		stored, err := reader.ReadKeys(ctx, []Key{key})
+		answered <- answer{stored, err}
+	}()
+	if early, before := storetest.WaitForQueuedBehind(t, holder, pid, answered); before {
+		t.Fatalf("the read answered %d trees, %v, before it queued behind the held table", len(early.stored), early.err)
+	}
+	var terminated bool
+	if err := database.Pool.QueryRow(ctx, `select pg_terminate_backend($1)`, int32(pid)).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("terminate the read's backend %d: %t, %v", pid, terminated, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let text_trees go: %v", err)
+	}
+	if got := testwait.Receive(t, "the read's answer", answered); got.err != nil || len(got.stored) != 1 {
+		t.Fatalf("the read whose batch the failover cut answered %d trees, %v; want it read again and the one stored", len(got.stored), got.err)
+	}
+}
+
+// readKeysStatements records the arguments of each statement of ReadKeys a traced pool sends at the
+// present, by its name, in the batch or in the transaction that prepares it.
 type readKeysStatements struct {
 	mu   sync.Mutex
 	args [][]any
@@ -87,7 +349,7 @@ func (s *readKeysStatements) TraceBatchQuery(_ context.Context, _ *pgx.Conn, dat
 }
 
 func (s *readKeysStatements) record(sql string, args []any) {
-	if sql != ReadStatement {
+	if sql != readKeysStatement {
 		return
 	}
 	s.mu.Lock()
