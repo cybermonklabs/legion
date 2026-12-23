@@ -96,7 +96,7 @@ func (line requestLine) text(tb testing.TB) string {
 		"caller", line.caller,
 		"host", "dispatch.example",
 		"address", "203.0.113.7",
-		"peer", "10.52.0.9",
+		"peer", "192.0.2.9",
 		"user_agent", `dispatch-cli/1.4.2 (edit "cost" rows)`,
 		"status", line.status,
 		"elapsed_ms", line.elapsed.Milliseconds(),

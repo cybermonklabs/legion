@@ -136,7 +136,7 @@ var plannedTests = []plannedTest{
 	{"TestTheBlocksMentionsEqualTheWholeScan", pmdocPkg, parity, "", nil},
 	{"TestTheBlocksSinceEqualsDocumentSince", pmdocPkg, parity, "", nil},
 	{"TestThePrimitivesAllocateInProportion", pmdocPkg, newBehaviour, "TestThePrimitivesAllocateInProportion/the-streamed-token-on-a-1-MiB-document", nil},
-	// Each subtest named here is one of R1's decline cases - a first front-matter node the parser
+	// Each subtest named here is a splice decline case - a first front-matter node the parser
 	// does not read whole as closed front matter, or two labels the parser reads as one - which
 	// the base's room splice takes and the head's declines.
 	{"TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender", pmdocPkg, newBehaviour, "TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender", []string{

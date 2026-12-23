@@ -117,7 +117,7 @@ func renderingProblem(service *Service, write *liveWrite) string {
 // content. Such a tree is compared block by block - a written
 // or filled block against the fresh read's block at the same index, whole and by its encoding,
 // and a stand-in by the index it stands for and the ProseMirror positions it takes against the
-// fresh block standing there. A tree holding no stand-in is compared whole, as it always was.
+// fresh block standing there. A tree holding no stand-in is compared whole.
 func writeTreeProblem(held, fresh *pmdoc.Node) string {
 	if !holdsUnreadBlock(held) {
 		if !held.EqualWithBlockIDs(fresh) {

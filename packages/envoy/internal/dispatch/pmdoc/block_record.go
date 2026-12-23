@@ -18,7 +18,7 @@ import (
 // share from here, so its work is in proportion to its change.
 //
 // No render and no splice of a layout that holds none of them measures them: a room loads and
-// takes keystrokes as it did before the records existed, and the first read that needs them
+// takes keystrokes without them, and the first read that needs them
 // measures them once (Layout.MeasureBlocks), which every copy of the layout then shares. A splice
 // of a layout holding them carries them into the layout it answers and measures the blocks it
 // rendered; a splice of one holding none answers one holding none. The footnote labels the

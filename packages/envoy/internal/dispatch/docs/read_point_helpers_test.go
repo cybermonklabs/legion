@@ -69,7 +69,6 @@ func readPointWarmService(t *testing.T, markdown string) (*Service, string) {
 	return service, artifactID
 }
 
-// readPointLoadRoom loads the document's room and answers it.
 func readPointLoadRoom(t *testing.T, service *Service, artifactID string) *crdt.Doc {
 	t.Helper()
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {

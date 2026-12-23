@@ -758,7 +758,6 @@ func (n versionNodes) fits(position int) bool {
 	return blockIDFits(n.refKey, n.blocks[position].ID)
 }
 
-// id is the block id at position.
 func (n versionNodes) id(position int) string {
 	return n.blocks[position].ID
 }

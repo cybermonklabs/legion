@@ -1,6 +1,6 @@
 // Package agentedits reads the lines of Dispatch's access log that the agent edit measurement
-// counts (`c-edit-cost`). `envoy-dispatch agent-edit-share` reads a day's lines of the serving pods on
-// stdin, one line per entry, and this package is what it reads each of them with.
+// counts. `envoy-dispatch agent-edit-share` reads a day's lines of the serving pods on stdin, one
+// line per entry, and this package is what it reads each of them with.
 //
 // A line is Go's slog text form, the form the pods write: `key=value` fields separated by
 // spaces, a value bare where it needs no quoting and quoted as strconv.Quote writes it where it

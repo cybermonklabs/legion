@@ -119,7 +119,6 @@ type liveWritePaths struct {
 	fragmentChildren uint64
 }
 
-// minus is the counts this reading holds beyond earlier.
 func (p liveWritePaths) minus(earlier liveWritePaths) liveWritePaths {
 	return liveWritePaths{
 		parked:          p.parked - earlier.parked,
@@ -133,7 +132,6 @@ func (p liveWritePaths) minus(earlier liveWritePaths) liveWritePaths {
 	}
 }
 
-// liveWritePathCounts is the service's stored-state path counters as they stand.
 func liveWritePathCounts(service *Service) liveWritePaths {
 	return liveWritePaths{
 		parked:          service.liveWrites.storedStateParked.Load(),

@@ -525,17 +525,6 @@ func canonicalAskWording(wording model.AskEditPrevious) *pmdoc.AskWording {
 	return pmdoc.NewAskWording(wording.Question, options, wording.Multiple, wording.Urgency)
 }
 
-// AskWordingDigestForTest reads the production wording metadata used by copied-ask matching.
-// Reflection lets job.sh copy the parity tests into checkouts without this method.
-func (s *Service) AskWordingDigestForTest(wording []byte) []byte {
-	var decoded model.AskEditPrevious
-	if err := json.Unmarshal(wording, &decoded); err != nil {
-		return nil
-	}
-	wordingFacts := canonicalAskWording(decoded)
-	return wordingFacts.Digest[:]
-}
-
 const copiedAskHistoryTypes = `('ask.opened', 'ask.edited', 'ask.answered', 'ask.resolved')`
 
 const copiedAskHistoryQuery = `

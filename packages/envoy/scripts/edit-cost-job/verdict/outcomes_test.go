@@ -68,7 +68,6 @@ func withoutRun(ran map[ranIn]bool, less ranIn) map[ranIn]bool {
 	return left
 }
 
-// withRun is ran with one run more.
 func withRun(ran map[ranIn]bool, more ranIn) map[ranIn]bool {
 	ran[more] = true
 	return ran

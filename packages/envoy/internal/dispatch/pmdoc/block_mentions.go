@@ -39,7 +39,6 @@ type blockFence struct {
 	width int32
 }
 
-// open reports whether a fence is open.
 func (f blockFence) open() bool {
 	return f.char != 0
 }

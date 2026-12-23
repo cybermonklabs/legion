@@ -74,8 +74,8 @@ func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
 		if read.Slots < 2 || read.Deliveries <= 0 || read.Releases <= 0 {
 			t.Fatal("production profile needs positive estimates for slots, pending deliveries and issue releases")
 		}
-		// A profile read before queued starts were fenced on the plan holds no plan counts, and
-		// its plans would be sized on empty plan relations, so it is refused rather than read.
+		// A profile with no plan counts would size its plans on empty plan relations, so it is
+		// refused rather than read.
 		if read.PlanTasks <= 0 || read.PlanSteps < read.PlanTasks || read.StepStarts <= 0 {
 			t.Fatal("production profile needs positive counts of plan tasks, plan steps (at least one a task) and step starts")
 		}

@@ -91,7 +91,7 @@ func wholeDocumentWrite(ctx context.Context, s *Service, artifactID, markID stri
 		was, _ := txn.MapGet(marks, markID)
 		marks.Set(txn, markID, plain)
 		now, _ := txn.MapGet(marks, markID)
-		// Keep the old writer's margin measurement independent of ProjectMark: the generic
+		// Keep wholeDocumentWrite's margin measurement independent of ProjectMark: the generic
 		// speculation observes no map change on behalf of its caller.
 		margin := &marginWatch{was: map[string]any{markID: was}, now: map[string]any{markID: now}}
 		if marginText(now) > marginText(was) {

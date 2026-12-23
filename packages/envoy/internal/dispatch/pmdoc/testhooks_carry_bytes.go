@@ -6,13 +6,13 @@ import (
 )
 
 // AddedBytesForTest is the block count of l and the bytes of each value it holds of its blocks
-// beside main's ends and flags, by part. "carry inputs" (the carry units, their nodes, variants,
-// escapes and structural records) and "ask wording digests" (the wording records of the asks they
-// hold) are each counted once: the census its render recorded, and the units MeasureBlocks
-// measured beside it where it measured them. The other parts are the measured records
-// (MeasureBlocks), the footnote labels and marked blocks the render recorded, the span charges,
-// the transaction reader's refusals and the totals a splice keeps; each part is named even where
-// it holds nothing. A nil layout holds none.
+// beside the layout's block ends and flags, by part. "carry inputs" (the carry units, their
+// nodes, variants, escapes and structural records) and "ask wording digests" (the wording records
+// of the asks they hold) are each counted once: the census its render recorded, and the units
+// MeasureBlocks measured beside it where it measured them. The other parts are the measured
+// records (MeasureBlocks), the footnote labels and marked blocks the render recorded, the span
+// charges, the transaction reader's refusals and the totals a splice keeps; each part is named
+// even where it holds nothing. A nil layout holds none.
 func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 	parts := map[string]int{}
 	if l == nil {

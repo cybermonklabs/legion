@@ -3,8 +3,8 @@ package docs
 // The agent edit replay runs applicable edits over pmdoc's corpus and named edge-case fixtures,
 // warm and cold, writing stored results and caller answers as one JSON line per edit
 // to $AGENT_EDIT_REPLAY_OUT. The Job runs it in both trees and compares the two files
-// (scripts/edit-cost-job/verdict, replay-compare); this is a parity test, a pass in both trees,
-// and it holds no allocation, recorder or splice-decision assertion.
+// (scripts/edit-cost-job/verdict, replay-compare); it holds no allocation, recorder or
+// splice-decision assertion.
 //
 // The line's columns are the ones the verdict reads (scripts/edit-cost-job/verdict/replay.go's
 // replayRow), and replayRow here is that type:

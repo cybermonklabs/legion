@@ -251,7 +251,7 @@ func (b *sparseBatch) fillRange(doc *pmdoc.Node, r pmdoc.Range) error {
 // the last in pre-order, as the caller's own rule is.
 //
 // It answers pmdoc.ErrTargetNotFound where no block of either document carries the id, which is
-// the refusal every lookup by id has always given, so the caller dresses it as it dresses the
+// the refusal every lookup by id gives, so the caller dresses it as it dresses the
 // refusal of the pmdoc call it was about to make. A pmdoc call answering pmdoc.ErrStandIn is this
 // layer's fault - a block it was told to read and did not - and is never read as a miss.
 func (b *sparseBatch) fillBlock(doc *pmdoc.Node, blockID string, last bool) error {
@@ -531,7 +531,6 @@ func (w wholeLocator) FindListItem(quote string, occurrence *int) (pmdoc.Range, 
 	return w.quotes.FindListItem(quote, occurrence)
 }
 
-// Heading is FindHeading over the whole tree.
 func (w wholeLocator) Heading(title string, occurrence *int) (pmdoc.Range, error) {
 	return w.valid.FindHeading(title, occurrence)
 }
@@ -563,7 +562,6 @@ type sparseLocator struct {
 	doc     *pmdoc.Node
 }
 
-// locator is the locator over the document doc stands for.
 func (b *sparseBatch) locator(doc *pmdoc.Node) sparseLocator {
 	return sparseLocator{finder: b.finder(doc), counted: new(int), batch: b, doc: doc}
 }

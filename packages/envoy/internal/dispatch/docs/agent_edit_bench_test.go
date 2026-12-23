@@ -148,7 +148,7 @@ func BenchmarkAgentEdit(b *testing.B) {
 			// (pmdoc.VerbatimTextCause), right after the edited paragraph or in the first section,
 			// far from it: a splice that must decide a kept marked block again reads that block
 			// (layout_splice.go's splicer.decide), so the edit's cost depends on where such a block
-			// stands, and both cases are rows (R10402d).
+			// stands, and both cases are rows.
 			beside := newAgentEditFixture(b, markedProseMarkdown(b, size.bytes, true))
 			apart := newAgentEditFixture(b, markedProseMarkdown(b, size.bytes, false))
 			b.Run("warm-marked-beside", func(b *testing.B) { beside.runEdit(b, agentEditRow{room: warmRoom}) })

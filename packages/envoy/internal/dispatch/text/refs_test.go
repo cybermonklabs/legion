@@ -499,8 +499,8 @@ func TestFormatBlockRefWritesTheCanonicalReference(t *testing.T) {
 	}
 }
 
-// Reading one canonical block reference directly is the previous whole-text extraction rule,
-// including the index bounds and the requirement that the formatter writes the value exactly.
+// Reading one canonical block reference directly matches whole-text extraction, including the
+// index bounds and the requirement that the formatter writes the value exactly.
 func TestCanonicalBlockRefMatchesTextExtraction(t *testing.T) {
 	t.Parallel()
 	check := func(value string) {

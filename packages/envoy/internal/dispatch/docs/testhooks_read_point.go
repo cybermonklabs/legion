@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"encoding/json"
 	"strconv"
 
@@ -22,6 +23,14 @@ func (s *Service) SetAfterFirstSpeculationForTest(run func()) {
 		return
 	}
 	s.commitHooks.afterFirstSpeculation.Store(&run)
+}
+
+// SetAfterSpeculativeMutationForTest makes every live operation of this service from now on call
+// run once its speculative mutation has made its change and before anything else reads what the
+// speculation left, which is where a test raises a panic the operation must answer
+// (TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged). A nil function takes the hook off.
+func (s *Service) SetAfterSpeculativeMutationForTest(run func()) {
+	s.afterSpeculativeMutation.Store(&run)
 }
 
 // ReadPointClockForTest is the clock the open write of artifactID judges by - the read point's
@@ -49,6 +58,22 @@ func (s *Service) ReadPointClockForTest(artifactID string) []byte {
 	return []byte(`{"client":` + strconv.FormatUint(uint64(client), 10) +
 		`,"clock":` + strconv.FormatUint(write.spec.forkVector[client], 10) +
 		`,"sum":` + strconv.FormatUint(write.spec.clocks, 10) + `}`)
+}
+
+// WriteStateForTest is a document of its own holding the state the calling transaction's write
+// to artifactID has left: the document its operations ran on with its updates applied
+// (writeStateDocument). It is nil outside a write and where the write's document is gone. The
+// Lost-text tests use it to judge the write without retaining a mutable room document.
+func (s *Service) WriteStateForTest(ctx context.Context, artifactID string) *crdt.Doc {
+	write := joinedLiveWrite(ctx, artifactID)
+	if write == nil {
+		return nil
+	}
+	state, err := s.writeStateDocument(write)
+	if err != nil {
+		return nil
+	}
+	return state
 }
 
 // LiveWriteReleasesForTest is how many live operations this service released, by the cause each

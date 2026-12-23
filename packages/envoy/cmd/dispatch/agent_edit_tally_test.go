@@ -82,7 +82,6 @@ func TestTheAgentEditTallyCountsEachPathAndCause(t *testing.T) {
 
 	lines := written.Lines(`msg="dispatch: agent edit"`)
 	code, out := runAgentEditShare(t, nil, lines, "--tally")
-	// Check the command status before reading its tally output.
 	if code != 0 {
 		failAsExpectedAtBase(t, editCostCheck, "TestTheAgentEditTallyCountsEachPathAndCause/the tally's exit status",
 			"the tally over %d lines exited %d, want 0:\n%s\n%s", strings.Count(lines, "\n"), code, lines, out)

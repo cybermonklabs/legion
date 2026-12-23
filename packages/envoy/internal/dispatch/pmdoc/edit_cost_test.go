@@ -101,17 +101,14 @@ func parsedTree(t testing.TB, markdown string) *Node {
 	return tree
 }
 
-// document is a doc node of blocks.
 func document(blocks ...*Node) *Node {
 	return &Node{Type: "doc", Children: blocks}
 }
 
-// textOf is a text node.
 func textOf(text string, marks ...Mark) *Node {
 	return &Node{Type: "text", Text: text, Marks: marks}
 }
 
-// paragraphOf is a paragraph of inline nodes.
 func paragraphOf(inline ...*Node) *Node {
 	return &Node{Type: "paragraph", Children: inline}
 }
@@ -124,7 +121,6 @@ func readingRefusalFixture(markdown string) *Node {
 	return paragraphOf(textOf("A paragraph whose html writes the fixture."), narrowedHTML("\n\n"+markdown))
 }
 
-// headingOf is a heading of level holding text.
 func headingOf(level int, text string) *Node {
 	return &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(float64(level))}}, Children: []*Node{textOf(text)}}
 }
@@ -135,7 +131,6 @@ func frontmatterOf(text string) *Node {
 	return &Node{Type: "frontmatter", Children: []*Node{textOf(text)}}
 }
 
-// codeBlockOf is a code block of language holding text.
 func codeBlockOf(language any, text string) *Node {
 	block := &Node{Type: "code_block", Attrs: decodeNodeAttrs("code_block", map[string]any{"language": language}, false, false)}
 	if text != "" {

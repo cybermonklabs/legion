@@ -28,7 +28,7 @@ func (r recordedDocument) PendingQuestionBlocks(artifactID string) ([]pmdoc.Ques
 // The question map of a queued version reads the question blocks the write's measured layout
 // recorded and parses no block of the markdown, and it answers exactly the map the markdown's own
 // parse answers, with no ask written inside a fenced code block. Where the layout is not measured
-// it answers false, and the reader parses the markdown as before.
+// it answers false, and the reader parses the markdown.
 func TestAQueuedVersionsQuestionMapFromItsMeasuredLayoutEqualsTheMarkdowns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

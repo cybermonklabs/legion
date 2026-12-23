@@ -36,8 +36,7 @@ import (
 )
 
 // An agent edit's index writes what the whole index writes: each row seeds two documents alike,
-// edits both, and compares every row and tuple the index left. This is a parity test: a pass in
-// both trees.
+// edits both, and compares every row and tuple the index left.
 func TestAnEditsIndexWritesWhatTheWholeIndexWrites(t *testing.T) {
 	t.Parallel()
 	for _, row := range editIndexRows() {
@@ -405,7 +404,6 @@ func editIndexAt(rows []string, at int) string {
 	return rows[at]
 }
 
-// editIndexRead reads one document's index as a snapshot.
 func editIndexRead(t *testing.T, database *store.Store, artifactID string) editIndexSnapshot {
 	t.Helper()
 	ctx := context.Background()
@@ -538,7 +536,6 @@ func editIndexRows() []editIndexRow {
 		"Bravo paragraph cites dispatch://CORE-2 and stands beside it.\n"
 	rows := []editIndexRow{
 		{
-			// An untouched block holding a reference whose byte range shifted.
 			name:     "a reference in an untouched block whose byte range shifted",
 			markdown: mentions,
 			ops:      editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds rather more of"),
@@ -572,13 +569,11 @@ func editIndexRows() []editIndexRow {
 			ops:      editIndexReplace("two items", "two changed items"),
 		},
 		{
-			// An edit of a paragraph beside an untouched list.
 			name:     "a paragraph edited beside an untouched list",
 			markdown: "A paragraph the edit rewrites.\n\n- one item\n- two items citing dispatch://CORE-2\n",
 			ops:      editIndexReplace("the edit rewrites", "the edit has rewritten"),
 		},
 		{
-			// A task item checked.
 			name:     "a task item checked",
 			markdown: "- [ ] write the plan\n- [ ] review it\n\nA paragraph stands beside the tasks.\n",
 			ops:      editIndexReplace("- [ ] write the plan", "- [x] write the plan"),
@@ -624,7 +619,6 @@ func editIndexRows() []editIndexRow {
 			},
 		},
 		{
-			// A deleted nested block.
 			name:     "a nested block deleted",
 			markdown: ":::callout{#note kind=\"note\" title=\"\"}\nThe first paragraph of the callout.\n\nThe second, which the edit deletes.\n:::\n\nA paragraph citing dispatch://CORE-2.\n",
 			ops: func(t *testing.T, f *editIndexFixture, artifactID string) []model.EditOp {
@@ -725,7 +719,6 @@ func editIndexRows() []editIndexRow {
 			},
 		},
 		{
-			// A version another process wrote before this one.
 			name:     "a version another process wrote before the edit",
 			markdown: mentions,
 			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
@@ -792,8 +785,7 @@ func editIndexRows() []editIndexRow {
 		},
 		{
 			// The same document owing its index, with the write's bound admitting it:
-			// the edit's own request indexes its version whole, as a version write of an owed
-			// document did before this build's per-block index, since the stored rows of such a
+			// the edit's own request indexes its version whole, since the stored rows of such a
 			// document are a version's no pass has filled the index for. Its copy's rows are
 			// its own request's, and they are the whole pass's.
 			name:     "an edit of a document owing its index within the write's bound",

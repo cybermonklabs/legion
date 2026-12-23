@@ -56,7 +56,6 @@ const (
 	versionOpensFrontMatter
 )
 
-// errVersionBlocks refuses encoded version blocks that do not decode.
 var errVersionBlocks = errors.New("pmdoc: the version's blocks do not decode")
 
 // VersionBlocks is what a version whose stored text is markdown keeps of l, the layout of that

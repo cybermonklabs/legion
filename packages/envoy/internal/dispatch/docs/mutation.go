@@ -281,8 +281,8 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	write.batchLayout = nil
 	defer func() { write.batchLayout, write.totals = nil, nil }()
 	// A failed read of the totals is answered after the batch, so the batch's own refusal or failed
-	// read comes first, as it did before versions stored totals; the batch then runs as one whose
-	// version stored none, and nothing of it commits either way.
+	// read comes first; the batch then runs as one whose version stored none, and nothing of it
+	// commits either way.
 	var totalsErr error
 	if batch != nil {
 		totalsErr = loadHeldTotals(ctx, artifactID, write)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -97,6 +98,17 @@ func (c *rereadCache) addedBytesForTest() int {
 		}
 	}
 	return bytes
+}
+
+// AskWordingDigestForTest reads the production wording metadata used by copied-ask matching.
+// Reflection lets job.sh copy the parity tests into checkouts without this method.
+func (s *Service) AskWordingDigestForTest(wording []byte) []byte {
+	var decoded model.AskEditPrevious
+	if err := json.Unmarshal(wording, &decoded); err != nil {
+		return nil
+	}
+	wordingFacts := canonicalAskWording(decoded)
+	return wordingFacts.Digest[:]
 }
 
 func encodeLayoutForTest(value any) []byte {

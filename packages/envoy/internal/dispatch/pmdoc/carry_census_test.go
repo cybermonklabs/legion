@@ -129,7 +129,6 @@ func TestASpliceSharesTheCensusWhileNoBlockIndexMoves(t *testing.T) {
 	}
 }
 
-// answeredAll is every id of nodes, answered.
 func answeredAll(nodes map[string]*Node) map[string]bool {
 	answered := make(map[string]bool, len(nodes))
 	for id := range nodes {

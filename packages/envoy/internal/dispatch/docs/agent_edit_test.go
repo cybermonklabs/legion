@@ -133,7 +133,7 @@ const editCostFrontMatter = "---\ntitle: a spec\n---\n\n"
 
 // A guarded edit - one of a document whose touched blocks other blocks can read differently -
 // answers what this tree's own operations answer on the same document, and stores their bytes
-// (editCostGuardedRows, every splice decline). This is a parity test, a pass in both trees.
+// (editCostGuardedRows, every splice decline).
 // Work assertions on these fixtures belong to TestAgentEditsTouchOnlyTheirBlocks; this test
 // checks the stored bytes, read-back and refusals independently of recorder availability.
 //
@@ -224,9 +224,9 @@ func editCostRefusalClass(err error) string {
 // markdown or as the tree a row seeds whose table's spans the document must hold unpadded, and the
 // operations sent to it. splices says the splice takes the row's edit - the row's document holds
 // text the renderer writes as it stands that reads back at its place, which the narrowed
-// verbatim-text rule splices beside, or the row's change is none of R1's declines though it stands
-// beside one - and cause names the whole-render cause the recorder must report, "" when any cause
-// will do.
+// verbatim-text rule splices beside, or the row's change is none of the splice's declines
+// (layout_splice.go) though it stands beside one - and cause names the whole-render cause the
+// recorder must report, "" when any cause will do.
 type editCostGuardedRow struct {
 	name     string
 	markdown string
@@ -500,8 +500,9 @@ func editCostGuardedRows() []editCostGuardedRow {
 	//   - a footnote label added: the edit adds a call to a label the document already defines,
 	//     so the labels the document defines are the ones it defined;
 	//   - a blank empty code block: the empty code block stands at the top level, where it is
-	//     written with its fences as any code block is; R1's case is the one written with a line
-	//     between its fences, in a typed block in a list item (render.go's wroteBlankEmptyCode);
+	//     written with its fences as any code block is; the declined case is the one written
+	//     with a line between its fences, in a typed block in a list item (render.go's
+	//     wroteBlankEmptyCode);
 	//   - an insert of a paragraph before front matter and a delete of the first paragraph that
 	//     leaves front-matter text first: the edit inserts or deletes after the front-matter
 	//     block, which stays the document's first;
@@ -669,8 +670,8 @@ func editCostParagraphs(t *testing.T, markdown string) []*pmdoc.Node {
 
 // An edit refused after it changed the document, one whose change panics, and one whose
 // transaction rolls back after its write phase each leave the live room, a connected browser and
-// the store exactly as they were, and the operation after each sees the document those hold
-// (parity test: a pass in both trees). A speculation hook raises the panic where available;
+// the store exactly as they were, and the operation after each sees the document those hold.
+// A speculation hook raises the panic where available;
 // the comparison checkout instead uses a text observer on its private write document.
 func TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged(t *testing.T) {
 	t.Parallel()
@@ -902,7 +903,7 @@ func editCostNestedQuote(depth int) *pmdoc.Node {
 
 // The growth weigh answers what pmdoc.MeasureDocument answers of the markdown before the edit and
 // the markdown after it, computed independently with weigh, for every edit a row
-// sends through ApplyOps (parity test: a pass in both trees). The rows cover each arm of that
+// sends through ApplyOps. The rows cover each arm of that
 // rule: a counted document that grows, an uncounted one that lengthens, a document already past
 // the limit, an edit that crosses it, and the measure's own answers where it counts nothing.
 func TestTheGrowthWeighAnswersFromTheLayout(t *testing.T) {
@@ -1196,8 +1197,7 @@ const editCostCalloutID = "11111111-1111-4111-8111-111111111111"
 // words, the callout rewritten under its own id is written, and a batch that deletes the callout
 // before it inserts one under that id is written, since operation 1 is judged on the tree
 // operation 0 left. Warm and cold, with the held
-// callout standing among untouched blocks far from the edit. This is a parity test: a pass in
-// both trees.
+// callout standing among untouched blocks far from the edit.
 func TestARepeatedBlockIDIsJudgedOverTheWholeDocument(t *testing.T) {
 	t.Parallel()
 	const callout = ":::callout{#" + editCostCalloutID + " kind=\"note\" title=\"T\"}\nHeld.\n:::\n"
@@ -1506,9 +1506,9 @@ func TestAnOrdinaryEditDoesNotReadAMatchedAskCopy(t *testing.T) {
 
 // A paragraph edit of a document holding ask blocks that carry stored attributes writes the
 // bytes this tree's own whole render of the edited tree writes, with the ask blocks' attributes
-// as that render leaves them - on a fleet of one build, and while another build serves. This is
-// a parity test comparing the stored bytes to a whole render. TestAgentEditsTouchOnlyTheirBlocks
-// separately checks that only the paragraph and required ask blocks were read and rendered.
+// as that render leaves them - on a fleet of one build, and while another build serves.
+// TestAgentEditsTouchOnlyTheirBlocks separately checks that only the paragraph and required ask
+// blocks were read and rendered.
 func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1637,12 +1637,9 @@ func TestAnApprovalCarriesOverAnUntouchedMarkedCheck(t *testing.T) {
 	const approvedParagraph = "Intro paragraph stands as the approval found it."
 	const browserParagraph = "Intro paragraph stands as the browser left it."
 	for _, row := range []struct {
-		name string
-		// browser is what the browser leaves: the paragraph it wrote and the check's marks and
-		// words.
+		name         string
 		marks, words string
-		// restored is the document the agent's edit leaves.
-		carries bool
+		carries      bool
 	}{
 		{
 			name:    "a check the browser marked, the paragraph restored",
@@ -1765,7 +1762,7 @@ type editCostContentRow struct {
 }
 
 // editCostContentRows is one row for each text content type ygo holds, built by hand and checked
-// against the inventory the cut's ygo names (TestEveryTextContentTypeHasAFlagRow).
+// against the inventory of the ygo version this build pins (TestEveryTextContentTypeHasAFlagRow).
 func editCostContentRows() []editCostContentRow {
 	return []editCostContentRow{
 		{
@@ -2342,7 +2339,7 @@ func editCostHoldsCause(work blockWork, cause string) bool {
 // first one before it, a replace at one occurrence where every paragraph holds the phrase, a
 // match spanning two blocks refused, a two-operation write with a browser's commit to an
 // unselected paragraph between its operations, and a batch of two replaces at occurrence 0 on
-// two paragraphs that each hold the text. This is a parity test: a pass in both trees.
+// two paragraphs that each hold the text.
 //
 // TestAgentEditsTouchOnlyTheirBlocks checks that only the chosen block was read.
 // TestARepeatedPhraseAllocatesNothingPerUnselectedMatch measures unselected-match allocations;

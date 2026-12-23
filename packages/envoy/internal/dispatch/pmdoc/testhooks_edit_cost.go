@@ -114,7 +114,6 @@ func (editCostPrimitives) BlockBounds(doc *crdt.Doc, fragment *crdt.YXmlFragment
 	return bounds, err
 }
 
-// FindQuote locates a quote.
 func (editCostPrimitives) FindQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error) {
 	var found Range
 	var err error

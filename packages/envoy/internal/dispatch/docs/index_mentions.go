@@ -11,8 +11,7 @@ import (
 
 // The mentions one version's index resolves. The whole pass
 // reads the document's text for them (refs.Reader.Mentions), which builds the code ranges and the
-// paragraph breaks of every block whether or not one holds a reference: 33 bytes a block on this
-// pod, 325 KB for a document of 10,000 blocks.
+// paragraph breaks of every block whether or not one holds a reference.
 //
 // A version whose index derived its blocks against the stored rows (refs.DeriveBlockIndex) reads
 // instead the blocks that index names (refs.BlockIndex.ScannedBlocks): the blocks the version

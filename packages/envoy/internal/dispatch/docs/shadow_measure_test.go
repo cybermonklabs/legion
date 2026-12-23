@@ -15,8 +15,7 @@ import (
 )
 
 // Commits made in a live write's window are stored with the class measured against the write's
-// stored prefix. These parity rows compare classes and credit, independently of whether the
-// implementation retains a document or reconstructs it for each measure.
+// stored prefix. These rows compare classes and credit.
 //
 // Each row reads the classes as TestStoredOrderEditBetweenCommitAndPublishIntoADeletedParagraph
 // and TestStoredOrderRemeasuredClassMovesCreditAndSettlement read them: the stored history's own
@@ -37,7 +36,7 @@ func TestAWindowCommitIsMeasuredOnTheStoredPrefix(t *testing.T) {
 		{"a repair between the two window commits", aRepairBetweenTwoWindowCommits},
 		{"a flush that rolls back and is retried", aFlushThatRollsBackAndIsRetried},
 		{"a cold room loading during the window", aColdRoomLoadingInTheWindow},
-		{"the agent deleting two paragraphs while the browser deletes the other two, types into a deleted one and adds two", theReviewersSequence},
+		{"the agent deleting two paragraphs while the browser deletes the other two, types into a deleted one and adds two", aDeleteTypeAndInsertSequence},
 		{"a browser paragraph the write stored, edited in the window", aStoredBrowserParagraphEditedInTheWindow},
 		{"a flush held past the write with a compaction forced before it", aFlushAfterAForcedCompaction},
 		{"the production tail rule run in the window", theTailRuleInTheWindow},
@@ -169,11 +168,11 @@ func aColdRoomLoadingInTheWindow(t *testing.T) {
 	requireCredited(t, service, artifactID, storedOrderBob, false)
 }
 
-// theReviewersSequence starts with paragraphs A to D: the agent deletes A and B; in the window
-// the browser deletes C and D, types into a deleted paragraph, then inserts E and F.
+// aDeleteTypeAndInsertSequence starts with paragraphs A to D: the agent deletes A and B; in the
+// window the browser deletes C and D, types into a deleted paragraph, then inserts E and F.
 // assertStoredOrder checks every class. The browser's second update rewrites blocks the first
 // skipped, so it changes the stored text too.
-func theReviewersSequence(t *testing.T) {
+func aDeleteTypeAndInsertSequence(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "A.\n\nB.\n\nC.\n\nD.\n")
@@ -338,7 +337,7 @@ func aBackfillRowAboveTheWritesRows(t *testing.T) {
 // aTransactionThatOutlastsTheTail holds the agent's write open past compactTail and then commits
 // it, with a prompt publish and the production tail rule run between the commit and that publish.
 // Commit-time stamping keeps its rows younger than the tail. The window's class and credit
-// must match the write's state whether a measure uses retained state or rebuilds the prefix.
+// must match the write's state.
 //
 // compactTail is two minutes and no seam shortens it, so this row waits that time for real: it
 // runs for a little over two minutes.
@@ -722,12 +721,10 @@ var (
 	errNoAbandon       = errRow("test: the operation this row abandons was not refused")
 )
 
-// errRow is a row's own error.
 type errRow string
 
 func (e errRow) Error() string { return string(e) }
 
-// isRolledBackFlush reports whether err is the rollback the flush row asked for.
 func isRolledBackFlush(err error) bool {
 	return err != nil && err.Error() == string(errRolledBackFlush)
 }

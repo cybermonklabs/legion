@@ -151,7 +151,7 @@ func wholeDocumentStandIn(doc *Node, reader string) error {
 }
 
 // missingBlock is the refusal of a block id no node of doc carries: ErrTargetNotFound, as every
-// lookup by id has always given it, or ErrStandIn where doc holds a block no edit read, since the
+// lookup by id gives it, or ErrStandIn where doc holds a block no edit read, since the
 // id may well be in one of those and answering "not found" would lose the caller's block. An
 // operation names its block by an id a locator over the live document (LiveFinder.BlockIndex)
 // already found, so the block it names is one the edit read.

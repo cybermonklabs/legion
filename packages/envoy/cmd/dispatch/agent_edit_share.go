@@ -282,8 +282,7 @@ func (r *agentEditRequest) reason() agentEditReason {
 
 // agentEditMeasurement is a run's reading of the lines and the states behind them.
 type agentEditMeasurement struct {
-	window agentEditWindow
-	// The lines read, by kind.
+	window                              agentEditWindow
 	linesRead, requestLines, otherLines int
 	// The request lines, by whether they are edit lines, and the edit lines by the window.
 	editLines, otherRequestLines int
@@ -1019,7 +1018,7 @@ func (r *agentEditRequest) settleNarrowed(markdownStands bool) {
 	unflagged := r.narrowed.states.exact - r.narrowed.states.exactFlagged
 	// A markdown state whose re-rendered parse changes a block the writer rule does not mark
 	// is flagged for the high share alone, whatever the run's table says of the markdown that
-	// reads back (the `c-edit-cost` constraint).
+	// reads back.
 	unknown := r.narrowed.states.unread + r.narrowed.states.markdownUnmarked
 	stood := r.narrowed.states.markdown - r.narrowed.states.markdownFlagged - r.narrowed.states.markdownUnmarked
 	if markdownStands {
@@ -1426,7 +1425,7 @@ func (m *agentEditMeasurement) reportNarrowed(out *strings.Builder, agentEdits i
 		m.narrowed.current[agentEditNoStateRead], m.narrowed.current[agentEditStateRefused],
 		m.narrowed.currentFoldedEdits, agentEditShareOf(m.narrowed.currentFoldedEdits, agentEdits))
 	if foldedHigh > agentEditFoldedBound {
-		fmt.Fprintf(out, "%s: folded labels above the bound high=%.2f: the counts go to the architect before R1's narrowed words go up\n",
+		fmt.Fprintf(out, "%s: folded labels above the bound high=%.2f\n",
 			agentEditShareLabel, foldedHigh)
 	}
 }
@@ -1615,7 +1614,7 @@ type agentEditNarrowedRun struct {
 	// document's cursor once, and the ones the narrowed flag holds; markdownStates and
 	// markdownFlagged the same of the states read only as a version's stored markdown;
 	// markdownUnmarked those of them whose re-rendered parse changes a block the writer rule
-	// does not mark, which are flagged for the high share alone (the `c-edit-cost` constraint); and
+	// does not mark, which are flagged for the high share alone; and
 	// unreadStates the states no reading classed.
 	exactStates, exactFlagged       int
 	markdownStates, markdownFlagged int
@@ -1629,7 +1628,7 @@ type agentEditNarrowedRun struct {
 	// htmlBlockStarts counts flagged states by the kind of HTML block their inline html values
 	// open across a blank line, under the kind's own index. Each state counts once
 	// (agentEditHTMLBlockStart), so the counts of kinds 1, 2, 3 and 5 sum to the states
-	// `c-edit-cost` names and kind 4 stands beside that sum.
+	// the narrowed rule flags and kind 4 stands beside that sum.
 	htmlBlockStarts [agentEditHTMLStartKindCount]int
 	// agentEditTable is the 2x2 of a state's exact narrowed class against the class of the
 	// stored version markdown at the same cursor, over every state of each request the fold
@@ -1637,7 +1636,7 @@ type agentEditNarrowedRun struct {
 	agentEditTable
 	// current is the class of each edited document's current stored tree at the narrowed
 	// flag, one count per document, and currentEdits the window's agent edits counted by the
-	// class of their own document's tree, which the share by those trees uses (`c-edit-cost`).
+	// class of their own document's tree, which the share by those trees uses.
 	current, currentEdits [agentEditClasses]int
 	// currentFolded and currentUnfolded are those documents' current stored trees whose
 	// blocks' own parses do, and do not, spell two labels the parser reads as one, which is
@@ -1713,7 +1712,6 @@ func (n agentEditNarrowedRun) documents() int {
 	return agentEditClassTotal(n.current)
 }
 
-// agentEditClassTotal is how many a count by class holds in all.
 func agentEditClassTotal(counts [agentEditClasses]int) int {
 	total := 0
 	for _, count := range counts {

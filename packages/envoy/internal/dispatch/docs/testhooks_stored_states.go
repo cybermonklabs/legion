@@ -10,7 +10,6 @@ import (
 // current-history fold read by agent-edit-share's diagnostic. stored_states_test.go discovers
 // them by reflection so copied tests compile in checkouts without those API symbols.
 
-// storedStateForTest is one state as the hooks of this file answer it.
 type storedStateForTest struct {
 	Cursor       int64  `json:"cursor"`
 	Markdown     string `json:"markdown"`

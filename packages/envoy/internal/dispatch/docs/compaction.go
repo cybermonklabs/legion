@@ -34,7 +34,7 @@ func (r compactRule) foldPointSQL() (string, any) {
 	// waited on the document's lock behind a live write stamped at its commit
 	// (Ledger.stampAppendedRows). Folding into such an old row would fold the young rows below it
 	// away, which the rule promises not to touch. A document with no young row is capped by
-	// nothing and folds into its newest eligible row, as it always has.
+	// nothing and folds into its newest eligible row.
 	return `with young as (
 			select min(version) as lowest from doc_updates
 			where artifact_id = $1 and created_at >= now() - make_interval(secs => $2)

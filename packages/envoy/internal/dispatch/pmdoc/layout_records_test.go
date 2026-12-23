@@ -214,8 +214,8 @@ func oneBlock(t testing.TB, markdown string) *Node {
 // to the whole parse on the blocks whose bytes read as no node: a document of empty paragraphs
 // only, whose whole parse reads one empty paragraph and gives it to the first block, and a
 // paragraph holding only a line feed, which the render writes as one and the whole parse reads
-// as nothing beside other blocks (fuzz inputs 26064aa2ca56b9f5 and cfc34b24743f44cf). Each block
-// is read on the layout's own path, never the whole parse's.
+// as nothing beside other blocks. Each block is read on the layout's own path, never the whole
+// parse's.
 func TestParseBlocksReadsBlocksThatHoldNoBlockAsTheWholeParse(t *testing.T) {
 	t.Parallel()
 	headed, err := Parse("# A heading\n\nA paragraph.\n")

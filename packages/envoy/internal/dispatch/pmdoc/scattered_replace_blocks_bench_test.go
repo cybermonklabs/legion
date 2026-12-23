@@ -32,7 +32,6 @@ func scatteredRuns(runs int) []BlockRun {
 	return changes
 }
 
-// replaceScatteredBlocks writes a scattered replacement of runs runs with UpdateDocumentBlocks.
 func replaceScatteredBlocks(runs int) scatteredWrite {
 	changes := scatteredRuns(runs)
 	return func(doc *crdt.Doc, fragment *crdt.YXmlFragment, want ValidDocument) error {

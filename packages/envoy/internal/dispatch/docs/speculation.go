@@ -746,14 +746,6 @@ func treeInTransaction(txn *crdt.Transaction) (pmdoc.ValidDocument, error) {
 	return valid, documentSchemaError(err)
 }
 
-// SetAfterSpeculativeMutationForTest makes every live operation of this service from now on call
-// run once its speculative mutation has made its change and before anything else reads what the
-// speculation left, which is where a test raises a panic the operation must answer
-// (TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged). A nil function takes the hook off.
-func (s *Service) SetAfterSpeculativeMutationForTest(run func()) {
-	s.afterSpeculativeMutation.Store(&run)
-}
-
 // sharedAnyUpdates reports whether any other process answered the share query with updates its
 // room holds and the store does not (roomQueryShare): the one case the loss check judges a
 // state beyond what the room and the write hold.
@@ -816,22 +808,6 @@ func authoredClient(ctx context.Context, artifactID string) crdt.ClientID {
 		return write.clientID
 	}
 	return 0
-}
-
-// WriteStateForTest is a document of its own holding the state the calling transaction's write
-// to artifactID has left: the document its operations ran on with its updates applied
-// (writeStateDocument). It is nil outside a write and where the write's document is gone. The
-// Lost-text tests use it to judge the write without retaining a mutable room document.
-func (s *Service) WriteStateForTest(ctx context.Context, artifactID string) *crdt.Doc {
-	write := joinedLiveWrite(ctx, artifactID)
-	if write == nil {
-		return nil
-	}
-	state, err := s.writeStateDocument(write)
-	if err != nil {
-		return nil
-	}
-	return state
 }
 
 // readOperationTree is the whole tree of the document an operation's speculation holds, counted

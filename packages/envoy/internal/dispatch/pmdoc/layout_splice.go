@@ -199,7 +199,7 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 // at its place, the narrowed rule of VerbatimTextCause) renders whole, with the cause "verbatim
 // text", and one whose blocks' parses define two labels that fold to one key (folded) renders
 // whole with the cause of a footnote label added or removed. A room's commit calls Splice, which
-// records the flag and splices beside a flagged block as it always has.
+// records the flag and splices beside a flagged block.
 func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int) {
 	return l.spliceRendering(markdown, offsets, runs, read, true)
 }

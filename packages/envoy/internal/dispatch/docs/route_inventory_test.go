@@ -483,7 +483,6 @@ func inventoryPosition(fset *token.FileSet, pos token.Pos) string {
 	return filepath.Base(filepath.Dir(at.Filename)) + "/" + filepath.Base(at.Filename) + ":" + fmt.Sprint(at.Line)
 }
 
-// inventorySortedKeys is the keys of held, sorted.
 func inventorySortedKeys[V any](held map[string]V) []string {
 	keys := make([]string, 0, len(held))
 	for key := range held {

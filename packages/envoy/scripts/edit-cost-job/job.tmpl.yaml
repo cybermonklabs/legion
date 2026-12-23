@@ -56,7 +56,7 @@ spec:
       terminationGracePeriodSeconds: 25
       nodeSelector:
         # No gVisor, since the measurement is of the server's own allocation; on demand, since the
-        # run cannot resume and lasts hours, and a Spot reclaim ended the first baseline run.
+        # run cannot resume and lasts hours.
         cloud.google.com/compute-class: build-nosandbox
       volumes:
         - name: shm

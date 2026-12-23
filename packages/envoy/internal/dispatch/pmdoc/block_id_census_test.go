@@ -106,7 +106,6 @@ func buildCensusRows(t *testing.T) []censusRow {
 	return rows
 }
 
-// withID is node carrying the block id id.
 func withID(node *Node, id string) *Node {
 	node.SetID(id)
 	return node
@@ -467,7 +466,6 @@ func pickBlocks(blocks int) []int {
 	return picked
 }
 
-// countStoredIDs is how many stored block ids tree carries.
 func countStoredIDs(tree *Node) int {
 	return len(blockIDsOf(tree))
 }

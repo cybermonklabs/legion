@@ -51,8 +51,9 @@ func freshTotals(t *testing.T, doc *Node) (editCostRendering, DocumentTotals, bo
 // and a room's splice of a browser's commit, which measures each from its bytes and the flags its
 // render recorded (keptTotalsFromBytes). The facts a block takes from its neighbours - the
 // footnote labels, the list marker a list continues with, the first block - are the splice's to
-// keep or to decline for: a splice that declines answers one of R1's listed causes, and the run
-// goes on from a fresh measure, as the version a whole render writes does.
+// keep or to decline for: a splice that declines answers one of AgentSplice's decline causes
+// (layout_splice.go), and the run goes on from a fresh measure, as the version a whole render
+// writes does.
 func TestTotalsKeptByDeltaEqualAFreshMeasure(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(7430, 2603))

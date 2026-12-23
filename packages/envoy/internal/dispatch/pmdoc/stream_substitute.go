@@ -24,7 +24,6 @@ type elementView struct {
 	node *Node
 }
 
-// name is the element's node name.
 func (v elementView) name() string {
 	if v.live != nil {
 		return v.live.NodeName
@@ -386,7 +385,6 @@ func (w *blockWalk) closeText(pos, end int) error {
 	return nil
 }
 
-// stopped leaves the live walk stopped where a hook stopped this one.
 func (w *blockWalk) stopped() {
 	if w.stop {
 		w.live.stop = true

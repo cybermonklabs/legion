@@ -359,7 +359,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		"agent-edit-share: folded labels documents low=0 high=6",
 		"agent-edit-share: folded labels undecided markdown_changed=5 no_state=0 refused=1",
 		"agent-edit-share: folded labels current trees documents=17 folded=0 unfolded=15 no_state=0 refused=2 folded_edits=0 share=0.00",
-		"agent-edit-share: folded labels above the bound high=0.35: the counts go to the architect before R1's narrowed words go up",
+		"agent-edit-share: folded labels above the bound high=0.35",
 	} {
 		requireOutputLine(t, out, want)
 	}

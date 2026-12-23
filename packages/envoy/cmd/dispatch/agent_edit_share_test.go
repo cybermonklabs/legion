@@ -59,7 +59,7 @@ import (
 //	agent-edit-share: folded labels documents low=<n> high=<n>
 //	agent-edit-share: folded labels undecided markdown_changed=<n> no_state=<n> refused=<n>
 //	agent-edit-share: folded labels current trees documents=<n> folded=<n> unfolded=<n> no_state=<n> refused=<n> folded_edits=<n> share=<n>
-//	agent-edit-share: folded labels above the bound high=<n>: … (only where that share passes 1%)
+//	agent-edit-share: folded labels above the bound high=<n> (only where that share passes 1%)
 //
 // The `narrowed` lines classify edits by contained-verbatim read-back and supply the verdict.
 // The writer-rule lines remain diagnostic. A block holding
@@ -443,7 +443,7 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 	// mid-line <span> insert is clean at both states. Four requests are not flagged and
 	// eighteen are uncertain, six because their states differ.
 	//
-	// The two new span-control states make 31 exact states. Twenty are flagged, including
+	// The two span-control states make 31 exact states. Twenty are flagged, including
 	// both code-language states and the deletion's before state. Three states are read only
 	// as markdown, one flagged and unstamped, and one is refused. The exact-class table
 	// holds two flagged states whose markdown is flagged, twelve in the dangerous cell and
@@ -475,7 +475,7 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 		"agent-edit-share: folded labels documents low=0 high=9",
 		"agent-edit-share: folded labels undecided markdown_changed=3 no_state=5 refused=1",
 		"agent-edit-share: folded labels current trees documents=18 folded=0 unfolded=17 no_state=1 refused=0 folded_edits=0 share=0.00",
-		"agent-edit-share: folded labels above the bound high=0.31: the counts go to the architect before R1's narrowed words go up",
+		"agent-edit-share: folded labels above the bound high=0.31",
 	} {
 		requireOutputLine(t, out, want)
 	}

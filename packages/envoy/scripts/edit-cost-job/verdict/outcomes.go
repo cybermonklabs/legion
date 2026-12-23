@@ -32,7 +32,6 @@ type runRecord struct {
 	Exit  int    `json:"exit"`
 }
 
-// trees is the list Trees holds.
 func (r runRecord) trees() []string { return strings.Split(r.Trees, ",") }
 
 // twoTree answers whether the command runs in the base as well as the head.

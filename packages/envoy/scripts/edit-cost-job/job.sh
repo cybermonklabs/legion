@@ -218,10 +218,10 @@ fetch() {
   say "fetched $sha into $dir"
 }
 
-# copySkipped are the head's added test files that are NOT copied onto the base tree. Each is the
-# unit test of production code a production commit of this pull request added, and names that
-# code's own symbols, so a base tree holding it would not compile - and a base that does not
-# compile is no evidence. Head-only selectors run these files only in acceptance at the head.
+# copySkipped are the head's added test files that are NOT copied onto the base tree. Each is a
+# unit test of production code the head adds, and names that code's own symbols, so a base tree
+# holding it would not compile - and a base that does not compile is no evidence. Head-only
+# selectors run these files only in acceptance at the head.
 readonly -a copySkipped=(
   # BlockIDCensus and its stamp, which the base's parse does not hold.
   packages/envoy/internal/dispatch/pmdoc/block_id_census_test.go
@@ -587,8 +587,7 @@ GO
 # iterations, in text form, which benchstat reads too. Each pass of the test binary takes one
 # sample of every point, so a slow spell of the node falls across all points rather than on the
 # points that ran during it. The head runs both writers and the control writer that walks the
-# fragment once for each changed block; the child base has the first writer alone. Historical docs
-# overlays belong to dedicated remote control runs, not this runner.
+# fragment once for each changed block; the child base has the first writer alone.
 #
 # The samples run with the collector off (GOGC=off), and only these: the benchmark collects before
 # each write, so under GOGC=20 a 64-run write fits inside its headroom and pays no collection while

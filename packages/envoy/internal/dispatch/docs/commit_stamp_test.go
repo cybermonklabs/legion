@@ -29,7 +29,6 @@ import (
 //     sample and fails this test.
 func TestALiveWritesRowsAreStampedAtTheCommit(t *testing.T) {
 	t.Parallel()
-	// Check the bare transaction path before the tracked commit path.
 	stampedRowsAreAtTheCommit(t, "bare path", false)
 	stampedRowsAreAtTheCommit(t, "tracked path", true)
 }

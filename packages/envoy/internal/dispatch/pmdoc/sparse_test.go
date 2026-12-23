@@ -677,7 +677,7 @@ func TestTheWholeDocumentReadersRefuseASparseDocument(t *testing.T) {
 	if _, err := BlockPathOf(sparse, "no-such-block"); !errors.Is(err, ErrStandIn) {
 		t.Errorf("the path of a block no document holds answers %v; want ErrStandIn", err)
 	}
-	// The whole tree, which holds every block, answers the miss it always answered.
+	// The whole tree, which holds every block, answers ErrTargetNotFound.
 	wholeValid, err := ValidateDocument(whole, "test")
 	if err != nil {
 		t.Fatalf("the whole tree is no document: %v", err)

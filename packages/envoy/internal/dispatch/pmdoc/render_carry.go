@@ -633,8 +633,8 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 				c.head.checkbox = len(c.head.line)
 			}
 			indent := prefix + strings.Repeat(" ", len(marker))
-			// Renderer 10 writes no marker alone on its line: an empty first paragraph is written
-			// as nothing, with the next block on the marker's line (renderer.list).
+			// An empty first paragraph is written as nothing, with the next block on the marker's
+			// line (renderer.list).
 			from := 0
 			if opensWithUnwrittenParagraph(item) {
 				from = 1

@@ -200,7 +200,6 @@ func (s *sharedBlockRecords[T]) take(old int) []T {
 	return takeBlock(s.old, &s.at, s.block, old)
 }
 
-// finish drops next's room where the splice filed no entry in it.
 func (s *sharedBlockRecords[T]) finish() {
 	if len(*s.next) == 0 {
 		*s.next = nil
@@ -228,7 +227,6 @@ func (s *splicer) takeTouched() touchedBlock {
 	return block
 }
 
-// separate writes the separator before the next new block, where a block stands before it.
 func (s *splicer) separate() {
 	if len(s.next.ends) > 0 {
 		s.r.b.WriteString("\n\n")

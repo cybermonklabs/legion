@@ -37,7 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestALaterOperationSeesTheEarlierOnes is a parity test, a pass in both trees: a write's second
+// TestALaterOperationSeesTheEarlierOnes: a write's second
 // operation is made on what its first left, whether it edits the text the first wrote or another
 // paragraph, and the version the write names holds both. The version is held to the test's own
 // replay of the read point's state with the write's two updates, so neither the markdown nor the
@@ -126,7 +126,7 @@ func TestALaterOperationSeesTheEarlierOnes(t *testing.T) {
 	}
 }
 
-// TestALaterOperationOverABlockChangedSinceTheReadIsReleased is a new-behaviour test: a browser's
+// TestALaterOperationOverABlockChangedSinceTheReadIsReleased: a browser's
 // commit of a block one of a write's two operations touched lands between them, and the second
 // operation, a replace inside paragraph B, is released with errForkReleased, which errors.Is
 // ErrServiceUnavailable - the 503 a route serves - with nothing of the write committed. Its rows
@@ -197,7 +197,7 @@ func TestALaterOperationOverABlockChangedSinceTheReadIsReleased(t *testing.T) {
 	}
 }
 
-// TestALaterStructuralOperationAfterAStructuralCommitIsReleased is a new-behaviour test: a
+// TestALaterStructuralOperationAfterAStructuralCommitIsReleased: a
 // browser inserts a paragraph between a write's two operations, and the second operation, which
 // inserts a block of its own and so changes the fragment's own children too, is released with
 // errForkReleased and nothing committed. It touches no block the browser changed, so only the
@@ -235,8 +235,8 @@ func TestALaterStructuralOperationAfterAStructuralCommitIsReleased(t *testing.T)
 	}
 }
 
-// TestABrowserEditOfAnotherBlockBetweenTwoOperationsLandsBesideThem is a parity test, a pass in
-// both trees: a browser's commit of a block neither operation touches lands between them, the
+// TestABrowserEditOfAnotherBlockBetweenTwoOperationsLandsBesideThem: a browser's commit of a
+// block neither operation touches lands between them, the
 // write commits, and the version it names is the read point's state with the write's own updates
 // alone - the test's own replay of both - while the live room holds both writers' edits.
 func TestABrowserEditOfAnotherBlockBetweenTwoOperationsLandsBesideThem(t *testing.T) {
@@ -358,14 +358,14 @@ func TestABrowserEditOfAFootnoteDefinitionBetweenTwoOperationsLandsBesideThem(t 
 	}
 }
 
-// TestABrowserEditParkedBeforeTheWriteStaysOutOfItsVersion is a parity test, a pass in both
-// trees: a browser's edit parked in the room before a warm write's first operation - waiting on
+// TestABrowserEditParkedBeforeTheWriteStaysOutOfItsVersion: a browser's edit parked in the room
+// before a warm write's first operation - waiting on
 // an item that operation's update carries - is in neither the write's later operation, nor a
 // joined token read between the two, nor the version the write commits, and it lands in the room
 // once the write's publish releases it.
 //
 // Each row runs both with and without a disjoint browser commit between operations.
-// The commit sends later operations to the write's stored state, but this parity test asserts
+// The commit sends later operations to the write's stored state, but the test asserts
 // only their answers, not which path produced them.
 func TestABrowserEditParkedBeforeTheWriteStaysOutOfItsVersion(t *testing.T) {
 	t.Parallel()
@@ -475,7 +475,7 @@ func TestABrowserEditParkedBeforeTheWriteStaysOutOfItsVersion(t *testing.T) {
 	}
 }
 
-// TestALaterOperationOnTheWritesStoredStateSeesItsOwnText is a parity test, a pass in both trees:
+// TestALaterOperationOnTheWritesStoredStateSeesItsOwnText:
 // a write's first operation inserts a sentence into paragraph A, a browser commits an edit of
 // paragraph B, and the second operation runs on the write's stored state, finds the first
 // operation's sentence and edits it. The version is the read point's
@@ -604,7 +604,7 @@ func TestAFirstOperationThatChangesNothingKeepsTheRoomsUnstoredText(t *testing.T
 	}
 }
 
-// TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened is a new-behaviour test: a browser
+// TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened: a browser
 // opens the document's room between a cold write's two operations and edits it. Where it edited
 // the block the second operation targets, where it edited the block the write's first operation
 // touched, which the guard weighs too, and where both it and the operation change the fragment's
@@ -623,7 +623,6 @@ func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) 
 		// opened: a commit of a phrase one paragraph alone holds
 		// (readPointCommitOfOneParagraph), or a paragraph appended, which replaces no phrase.
 		browse func(t *testing.T, service *Service, artifactID string) func(*pmdoc.Node) *pmdoc.Node
-		// second is the write's second operation.
 		second []model.EditOp
 		// released says the second operation meets a guard.
 		released bool
@@ -792,7 +791,7 @@ func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) 
 	})
 }
 
-// TestTheReadPointTakesItsStateVectorWithItsPosition is a parity test, a pass in both trees: a
+// TestTheReadPointTakesItsStateVectorWithItsPosition: a
 // commit that lands just before a write's first operation is in the write's read point, the
 // write authors under a client the state it read does not hold - the commit is that very client's,
 // so its author must rotate before writing (speculateOperation, buildFork).
@@ -961,8 +960,8 @@ func readPointClockSum(vector crdt.StateVector) uint64 {
 	return sum
 }
 
-// TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion is a parity test, a pass in both
-// trees: a browser update of another block arrives between a write's two operations in a commit
+// TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion: a browser update of another
+// block arrives between a write's two operations in a commit
 // that only parks - its own dependency held back - and in one that changes the margin and parks
 // at once. The write's second operation, a joined token read between the two, and the version the
 // write commits hold none of the parked change, each against the test's replay of the read point
@@ -1095,7 +1094,7 @@ func readPointTypeInto(t *testing.T, document *crdt.Doc, service *Service, artif
 	document.Transact(func(txn *crdt.Transaction) { run.Insert(txn, 0, text, nil) })
 }
 
-// TestSuccessiveFormattedOperationsStoreTheBasesText is a parity test, a pass in both trees: one
+// TestSuccessiveFormattedOperationsStoreTheBasesText: one
 // warm write of two formatting operations, the second over the text the first formatted, on the
 // shape docs/render_formatting_test.go names - a plain run between two marked ones - with a
 // joined token read after the first. The stored markdown, the version's token and the read's
@@ -1152,7 +1151,7 @@ func TestSuccessiveFormattedOperationsStoreTheBasesText(t *testing.T) {
 	}
 }
 
-// TestAConditionalTableEditReadsOnlyItsTable is a parity test, a pass in both trees: a
+// TestAConditionalTableEditReadsOnlyItsTable: a
 // conditional delete_row and a conditional delete_column of a table beside an untouched
 // paragraph answer, warm and cold, what this tree's own operations make of the document they met,
 // a deleted row holding an open comment's anchor is refused, and a browser that
@@ -1339,8 +1338,7 @@ func TestAWarmTableEditsPublishTakesTheRenderingItsReadPointVouchesFor(t *testin
 			if err := joinedWrite(service, func(ctx context.Context) error {
 				if browserBetween {
 					// The paragraph is no table: the prevalidation of this conditional edit reads
-					// the room and refuses the edit, before the write has read the document, in
-					// both trees.
+					// the room and refuses the edit, before the write has read the document.
 					_, err := service.ApplyOps(ctx, artifactID,
 						[]model.EditOp{{Op: "delete_row", Block: paragraphID, Index: []byte("1")}}, readPointAgent,
 						&model.EditPrecondition{Document: readPointStoredToken(t, service, artifactID)})
@@ -1454,7 +1452,7 @@ func readPointRequireActiveAnchorRefusal(t *testing.T, what string, err error) {
 	}
 }
 
-// TestAMixedConditionalBatchGivesTheBasesFirstError is a parity test, a pass in both trees: one
+// TestAMixedConditionalBatchGivesTheBasesFirstError: one
 // conditional batch of a replace in a paragraph and a delete_row of a row of a table that an open
 // comment's anchor holds answers the first refusal of the two, by the operation it belongs to -
 // operation 0 where the replace's phrase is missing, and operation 1 for the anchor where it is
@@ -1518,7 +1516,7 @@ func TestAMixedConditionalBatchGivesTheBasesFirstError(t *testing.T) {
 	}
 }
 
-// TestTableDeletesCheckTheirAnchorsAsTheBaseDoes is a parity test, a pass in both trees: two
+// TestTableDeletesCheckTheirAnchorsAsTheBaseDoes: two
 // successive conditional deletes of row 1 of one table in one write check their anchors on the
 // write's own state - the first row's resolved anchor lets it go, and the second delete, which
 // checks what was row 2, is refused for that row's open anchor - an unconditional delete of a row
@@ -1625,7 +1623,7 @@ func TestTableDeletesCheckTheirAnchorsAsTheBaseDoes(t *testing.T) {
 	}
 }
 
-// TestAReplacedRoomIsNotTheReadPoint is a new-behaviour test: a warm write's room is closed and
+// TestAReplacedRoomIsNotTheReadPoint: a warm write's room is closed and
 // reloaded between its two operations, healthy, and the replacement room's commits bring it to
 // the commit position the read point stood at. A commit of that room to the second operation's
 // target releases the operation with errForkReleased and nothing committed, as does one to the
@@ -1758,7 +1756,7 @@ func readPointFillToPosition(t *testing.T, service *Service, artifactID string, 
 	}
 }
 
-// TestAFailedRoomRefusesTheWritesNextOperation is a parity test, a pass in both trees: a room
+// TestAFailedRoomRefusesTheWritesNextOperation: a room
 // that fails between a write's two operations, whose recovery waits on the document's advisory
 // lock the write holds, refuses the write's next operation at its append with the service's
 // unavailable refusal, and nothing of the write commits. A second operation whose document-token
@@ -1824,7 +1822,7 @@ func TestAFailedRoomRefusesTheWritesNextOperation(t *testing.T) {
 	}
 }
 
-// TestARefusalBeforeTheMutationAbandonsNothing is a parity test, a pass in both trees: a write
+// TestARefusalBeforeTheMutationAbandonsNothing: a write
 // records an edit, an unconditional delete of a row an open anchor holds is refused before the
 // mutation and abandons nothing, a browser commits a disjoint edit, and the write's next edit of
 // an unaffected block commits on the read point it started from.
@@ -1876,7 +1874,7 @@ func TestARefusalBeforeTheMutationAbandonsNothing(t *testing.T) {
 	}
 }
 
-// TestAFreshReadFollowsAnAbandonBeforeAnyAppend is a parity test, a pass in both trees: a write's
+// TestAFreshReadFollowsAnAbandonBeforeAnyAppend: a write's
 // first operation changes its state and is refused before it records an update - a mark the
 // growth weigh refuses once it has moved it - a browser commits, and the write's next operation
 // succeeds on a fresh read point that holds the browser's commit, warm and cold. Beside it,
@@ -1991,7 +1989,7 @@ func TestAFreshReadFollowsAnAbandonBeforeAnyAppend(t *testing.T) {
 		readPointAbandonRotatedClientRow)
 }
 
-// TestAMarginOperationAfterABrowserCommitLands is a parity test, a pass in both trees: a write
+// TestAMarginOperationAfterABrowserCommitLands: a write
 // makes a text operation, a browser commits an edit of another block, and the write's margin
 // operation - a comment's record, which touches no block and changes no fragment - commits.
 func TestAMarginOperationAfterABrowserCommitLands(t *testing.T) {

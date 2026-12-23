@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Install the contained-verbatim boundary reader for the share test.
 func init() {
 	agentEditShareNarrowedStates = agentEditShareNarrowedStatesAt
 }
