@@ -741,7 +741,7 @@ set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 450000 in
 private theorem parentWireLaunch (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad n := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals try omega
+  all_goals try (exfalso; omega)
   all_goals solve_parent_wire
   all_goals first | exact ⟨6, by decide, rfl⟩ | (rintro entry typed rfl; exact typed)
 
@@ -749,7 +749,7 @@ set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 450000 in
 private theorem parentWireDecision (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad (n + 8) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals try omega
+  all_goals try (exfalso; omega)
   all_goals solve_parent_wire
   all_goals rintro entry typed rfl; exact typed
 
@@ -757,7 +757,7 @@ set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 450000 in
 private theorem parentWireStop (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad (n + 16) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals try omega
+  all_goals try (exfalso; omega)
   all_goals cases bad <;> solve_parent_wire
   all_goals rintro entry typed rfl; exact typed
 
@@ -765,7 +765,7 @@ set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 450000 in
 private theorem parentWireSettle (bad : Bool) (n : Nat) (early : n < 7) : ParentPoint bad (n + 24) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | n
-  all_goals try omega
+  all_goals try (exfalso; omega)
   all_goals solve_parent_wire
   all_goals rintro entry typed rfl; exact typed
 
@@ -900,9 +900,16 @@ theorem parentMatchedPrefix (merge : OpaqueMerge.State) :
     obtain ⟨partA, eventA, tagA⟩ := good.2 n (by omega)
     obtain ⟨partB, eventB, tagB⟩ := bad.2 n (by omega)
     have same : parentAllEvent false n = parentAllEvent true n := by
-      simp only [parentAllEvent, parentServiceEvent, parentControlEvent, show n < 31 by omega,
-        show n < 19 by omega, bound, ite_true]
-      split <;> rfl
+      have first (bad : Bool) : parentAllEvent bad n = parentServiceEvent bad n := ite_eq_left (by omega)
+      have second (bad : Bool) : parentServiceEvent bad n = parentControlEvent bad n := ite_eq_left (by omega)
+      have third (bad : Bool) : parentControlEvent bad n =
+          (if n < 8 then architectTapeEvent n else parentForkEvent (n - 8)) := by
+        unfold parentControlEvent
+        split
+        · rfl
+        · exact ite_eq_left bound
+      exact (first false).trans ((second false).trans ((third false).trans
+        ((third true).symm.trans ((second true).symm.trans (first true).symm))))
     exact ⟨partA.trans partB.symm, eventA.trans (same.trans eventB.symm), tagA.trans tagB.symm⟩
 
 theorem parentBoots (merge : OpaqueMerge.State) (bad : Bool) : Boots (parentRun merge bad) := by
