@@ -12,12 +12,9 @@ import (
 )
 
 type agentStreamHistoryQuery struct {
-	// Before is a required, opaque cursor of at most 256 UTF-8 bytes. Use probe to check support.
 	Before string `query:"before" required:"true"`
 }
 
-// agentStreamHistoryResponse declares the HTTP response shape and the unsupported probe answer.
-// A valid session reply is written unchanged; individual frames are opaque to the relay.
 type agentStreamHistoryResponse struct {
 	Version   int    `json:"v"`
 	Kind      string `json:"kind" enum:"history"`
@@ -75,8 +72,6 @@ func writeInvalidHistoryCursor(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("before must be a nonempty cursor of at most %d UTF-8 bytes", contracts.AgentStreamHistoryCursorBytes))
 }
 
-// optsInToUnsupportedProbe accepts exactly one "true" value. Only a support probe uses it;
-// real page reads keep their existing responses.
 func optsInToUnsupportedProbe(r *http.Request) bool {
 	values := r.Header.Values(contracts.DispatchAgentHistoryProbeHeader)
 	return len(values) == 1 && values[0] == "true"

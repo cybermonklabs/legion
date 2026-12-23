@@ -20,8 +20,6 @@ var _ = declareRoute(routeDecl{
 	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	ApproveOnly: true,
 	Shape: routeShape{
-		// POST /v1/person-signins/{id}/revoke (cipher.Client.RevokeSignIn), which says how
-		// many access tokens ended with the sign-in.
 		Status: http.StatusOK, Response: wire.PersonSignInRevokedResponse{},
 	},
 })

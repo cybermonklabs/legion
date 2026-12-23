@@ -153,8 +153,6 @@ func TestAgentDecisionRefusesInvalidGrantAndLease(t *testing.T) {
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("provider received %d calls; only the valid call may reach it", got)
 	}
-	// The provider can answer while a different process takes the lease. This update sends
-	// no wake, so only the post-provider check can prevent the answer from crossing the socket.
 	if _, err := db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() + interval '20 seconds' where id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
@@ -714,7 +712,6 @@ func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 				state, unfinished, cleared, ends)
 		}
 		requireAgentCode(t, err, agentwire.CodeCallFailed)
-		// The same worker can claim the same run immediately, without expiring a lease.
 		recovered, err := claim(instance)
 		if err != nil || recovered == nil || recovered.ID != run || len(recovered.History) != 1 {
 			t.Fatalf("claim after the source recovered = %+v %v; want the same run and history", recovered, err)
@@ -858,7 +855,6 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	}
 	t.Run("unchanged", wantCount)
 
-	// A heartbeat on the second session changes the roster order as well as last_seen.
 	newSecond := strings.Replace(second, `"last_seen":99`, `"last_seen":101`, 1)
 	roster.Store("[" + first + "," + newSecond + "]")
 	expireStoredRoster(t, served)
@@ -916,8 +912,6 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	})
 
 	t.Run("heartbeat-at-cap", func(t *testing.T) {
-		// With 49 other visible sessions, only one of these two sessions can fit.
-		// The public list should change order, but the command bar's selection should not.
 		rows := []string{first, second}
 		for i := range 49 {
 			rows = append(rows, fmt.Sprintf(`{"session_id":"ses-filler-%02d","last_seen":200}`, i))
@@ -974,7 +968,6 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	})
 
 	t.Run("projected-old-roster-is-note-only", func(t *testing.T) {
-		// The first two roster steps are now older than the full-history window.
 		for number := 3; number < 3+agentwire.WholeTurns; number++ {
 			if _, err := client.Step(ctx, agentwire.StepRequest{Run: run, LeaseToken: token, Step: number,
 				Kind: agentwire.StepModel, Body: json.RawMessage(`{}`)}); err != nil {

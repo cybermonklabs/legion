@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// groupsTimeline is the part of the timeline's answer the session-group tests read.
 type groupsTimeline struct {
 	PRs []struct {
 		ID          string  `json:"id"`
@@ -34,9 +33,6 @@ type groupsTimeline struct {
 
 const groupsWindow = "from=2024-03-01T00:00:00Z&to=2024-03-02T00:00:00Z"
 
-// seedGroupsTimeline writes the delivery settings and, inside groupsWindow, one population pull
-// request per entry of firstSessions (#1 first, a "" entry naming no session; rework marks a
-// rework pull request), and records the given session titles.
 func seedGroupsTimeline(t *testing.T, database *store.Store, firstSessions []string, rework map[int]bool, titles map[string]string) {
 	t.Helper()
 	ctx := t.Context()

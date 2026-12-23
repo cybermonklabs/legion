@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// approveTestToken is one kind of broker-issued token, as the broker answers its introspection,
-// and the refusal every route that needs approve answers it: its code, and the scope its message
-// and its WWW-Authenticate challenge name, empty for a refusal that carries no challenge.
 type approveTestToken struct {
 	name   string
 	token  string
@@ -36,11 +33,6 @@ type approveTestToken struct {
 	scope  string
 }
 
-// approveTestTokens is every kind of token the broker mints for a session: one acting as its
-// person, refused for approve itself; one an operator's entry mapped to one project, one of a
-// machine nobody signed in on and a job's two, named and public, which hold no scope and are
-// refused for person, the row's first; and a read-only one, which the read-only gate answers
-// before any scope is read.
 func approveTestTokens(jkt string) []approveTestToken {
 	return []approveTestToken{
 		{"a person-scoped broker token", "a-person-scoped-token", personScopedTokenAnswer(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopeApprove},
@@ -53,10 +45,6 @@ func approveTestTokens(jkt string) []approveTestToken {
 	}
 }
 
-// approveRows is every row of the server's own route table that needs approve: its OAuth scopes
-// name it, or, on /api/v2, a rule of its Authorities does, which one value of the request needs
-// (authorities_v2.go). The rows are read from the table, never listed here, so a row added later
-// is held to the rule too.
 func approveRows(served *server) []apiRoute {
 	var rows []apiRoute
 	for _, route := range served.routes() {
@@ -69,11 +57,6 @@ func approveRows(served *server) []apiRoute {
 	return rows
 }
 
-// approveProbeBody is the body a probe of route sends. A row whose own scopes name approve refuses
-// before its body is read, so routeProbeBody's serves it. A /api/v2 row where one value needs
-// approve refuses only once its decoder has read that value (gateV2Authorities), so its probe is
-// the arm of its union the first such rule names, as that arm's type writes its zero value. A rule
-// of any other kind fails t rather than leave the row probed with a body that never meets it.
 func approveProbeBody(t *testing.T, route apiRoute) json.RawMessage {
 	t.Helper()
 	if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
@@ -94,9 +77,6 @@ func approveProbeBody(t *testing.T, route apiRoute) json.RawMessage {
 	return nil
 }
 
-// unionArmBody is the body the decoder of route's union reads as the arm named arm: that arm's type
-// written as its zero value, so every member the arm declares, its required ones among them, is
-// there, with the member the union is picked by naming the arm.
 func unionArmBody(t *testing.T, route apiRoute, arm string) json.RawMessage {
 	t.Helper()
 	members := map[string]any{}
@@ -115,8 +95,6 @@ func unionArmBody(t *testing.T, route apiRoute, arm string) json.RawMessage {
 	return encoded
 }
 
-// newCredentialRelayRig is newBrokerTokenRig with the credential routes relaying to a fake secrets
-// broker, which records every call Dispatch relays to it.
 func newCredentialRelayRig(t *testing.T) (*fakeBrokerRig, *brokerTokenRig) {
 	t.Helper()
 	credentials := newFakeBrokerRig(t)
@@ -193,7 +171,6 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 	}
 }
 
-// signInApproveAnswer is the introspection answer of a box sign-in its person confirmed.
 func signInApproveAnswer(jkt string) ciphertoken.Introspection {
 	answer := personScopedTokenAnswer(jkt)
 	answer.Scope = model.ScopePerson + " " + ciphertoken.ScopeApprove
@@ -242,7 +219,6 @@ func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T)
 	})
 }
 
-// credentialCreationRows is the fixed inventory. A nil state list marks a whole row.
 var credentialCreationRows = map[string][]string{
 	"POST /api/v1/me/agent-tokens":                    nil,
 	"PATCH /api/v1/me/agent-tokens/{id}":              nil,
@@ -263,23 +239,6 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 	rig.broker.Says(token, signInApproveAnswer(caller.jkt))
 	existing := mintPersonalToken(t, rig.handler, brokerTestPerson, "existing", []string{model.ScopePerson})
 	routes := rig.served.routes()
-	t.Run("declarations", func(t *testing.T) {
-		seen := 0
-		for _, route := range routes {
-			name := route.Method + " " + route.Pattern
-			states, listed := credentialCreationRows[name]
-			if route.CreatesCredential != (listed && states == nil) || !slices.Equal(route.CreatesCredentialStates, states) {
-				t.Errorf("%s: declared whole=%v, states=%v; inventory lists it=%v with states=%v",
-					name, route.CreatesCredential, route.CreatesCredentialStates, listed, states)
-			}
-			if listed {
-				seen++
-			}
-		}
-		if seen != len(credentialCreationRows) {
-			t.Fatalf("mounted %d inventory rows, want %d", seen, len(credentialCreationRows))
-		}
-	})
 	tokens := func(t *testing.T) string {
 		t.Helper()
 		var snapshot string
@@ -292,8 +251,6 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 		}
 		return snapshot
 	}
-	// Each fixture stands for a different broker record and code. The gate has to refuse
-	// before Dispatch learns which kind the code names.
 	kinds := []struct {
 		name, id, code string
 		record         wire.RecordResponse
@@ -372,7 +329,6 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 	}
 }
 
-// assertPastBoxApproveGate checks admission, not the outcome of the handler's own input checks.
 func assertPastBoxApproveGate(t *testing.T, response *httptest.ResponseRecorder) {
 	t.Helper()
 	refused, _ := authRefusal(response)

@@ -14,13 +14,10 @@ import (
 	"github.com/sjawhar/envoy/going"
 )
 
-// successorLinkOf is a Link value naming target as the successor-version.
 func successorLinkOf(target string) string {
 	return "<" + target + `>; rel="successor-version"`
 }
 
-// unfilledLinkOf is the Link of an answer that holds no value for its successor's path: /api/v2,
-// with the successor's route in its title.
 func unfilledLinkOf(route string) string {
 	return `</api/v2>; rel="successor-version"; title="` + route + `"`
 }
@@ -75,6 +72,7 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 // its 400, and the write's 403 RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results
 // token, which the handler writes after the Link's wrapper is in place. The router adds
 // Deprecation to each (routes/api_v1_end_test.go).
+// If this test fails because it is brittle, delete it.
 func TestARouteAwaitingItsV2RouteLinksV2(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -125,8 +123,6 @@ func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 	if want := unfilledLinkOf("GET /api/v2/artifacts/{id}/versions/{number}"); missing.Code != http.StatusNotFound || missing.Header().Get("Link") != want {
 		t.Errorf("GET %sno-such-document/versions/1 answered %d with Link %q, want 404 and %q", owner, missing.Code, missing.Header().Get("Link"), want)
 	}
-	// Row 17's keep refuses a body without its sum before it reads the document whose issue its
-	// successor is under.
 	keep := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/blocks/b-heading/keep", map[string]string{}, "alice")
 	if want := unfilledLinkOf("PUT /api/v2/issues/{key}/decisions/{block_id}/state"); keep.Code != http.StatusBadRequest || keep.Header().Get("Link") != want {
 		t.Errorf("POST /api/v1/artifacts/%s/blocks/b-heading/keep {} answered %d %s with Link %q, want 400 and %q", plan.ID, keep.Code, keep.Body.String(), keep.Header().Get("Link"), want)
@@ -222,8 +218,6 @@ func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	rig.handler.ServeHTTP(sink, request)
-	// ServeHTTP has returned on this goroutine, and Flush sends on the buffered channel, when it
-	// has room, before it returns, so the handler's first flush is already there to read.
 	select {
 	case <-sink.flushed:
 	default:

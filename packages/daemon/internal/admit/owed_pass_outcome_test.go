@@ -1,12 +1,5 @@
 package admit
 
-// The owed pass's rest after a pass whose commit's outcome the store could not say
-// (pg.ErrCommitOutcomeUnknown), measured on a real PostgreSQL: through a proxy that cuts a
-// fact's commit (testdb.CommitFaults), and through a commit a deferred trigger holds in progress on
-// the server. Such a pass's hooks, admission's report of it among them, wait for the store's answer
-// while the fact turn is handed on, so the owed pass applied next takes the fact lock as the bound
-// of that pass's end and runs no pass, where it would otherwise run inside that pass's rest.
-
 import (
 	"context"
 	"errors"
@@ -33,20 +26,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// outcomeFactMatch is the SQL every fact's transaction sends (treelock.Take's exclusive barrier,
-// legion_take_exclusive), which each fault is armed on.
 const outcomeFactMatch = "legion_take_exclusive"
 
-// outcomeRoot is the recorded root whose renames owe the passes of these tests.
 const outcomeRoot = "LEGION-101"
 
-// second is the clock's reading n seconds after fixedNow.
 func second(n int) time.Time { return fixedNow.Add(time.Duration(n) * time.Second) }
 
-// sharedTurn is the direct pool under the faulted pool's fact gate (store.Pool.FactGate): a fact
-// applied on it waits for the gate of a fact applied through the proxy, as two facts of the
-// daemon's one pool wait for each other, and reaches the database past the proxy, so it commits
-// while the proxy refuses every connection and the first fact's hooks still wait for the store.
 type sharedTurn struct {
 	*store.Pool
 	turns *store.Pool
@@ -56,12 +41,6 @@ func (p sharedTurn) FactGate(ctx context.Context, exclusive bool) (func(), error
 	return p.turns.FactGate(ctx, exclusive)
 }
 
-// outcomeRig is one cloned database carrying every migration, reached as intake's factFaultRig
-// reaches its own: direct, on which the facts that must commit apply, and faulted, the daemon's
-// guarded pool (store.Pool) through a proxy whose armed fault cuts one transaction's commit; shared
-// is the direct pool under faulted's fact turn. The admission, of one slot, runs on a fake clock
-// the test moves, logs as JSON into logs and tells its owed-pass timer, and outcomeRoot waits in
-// its line.
 type outcomeRig struct {
 	direct    *pgxpool.Pool
 	faulted   *store.Pool
@@ -105,21 +84,16 @@ func openOutcomePool(t *testing.T, dsn string) *pgxpool.Pool {
 	return pool
 }
 
-// owe applies on pool an event of outcomeRoot at seq that renames it, a fact that owes a pass.
 func (r *outcomeRig) owe(t *testing.T, pool store.TxPool, seq int64) {
 	t.Helper()
 	applyUnsettled(t, pool, "dispatch", fmt.Sprintf("rename-%d", seq), intake.DispatchIssue{Key: outcomeRoot, ResolvedRepo: "acme/widgets",
 		Seq: seq, Type: "issue.updated", Status: "todo", Title: fmt.Sprintf("renamed %d", seq), Rank: "A", HandedOver: handed}, engineStub{}, r.admission)
 }
 
-// tick applies the controller tick, a listed fact that runs its own pass, on the faulted pool, as
-// these tests apply it.
 func (r *outcomeRig) tick(id string, handlers ...intake.Handler) <-chan error {
 	return applying(r.faulted, "controller", id, intake.ControllerTick{}, append(handlers, engineStub{}, r.admission)...)
 }
 
-// applying applies fact on pool on a goroutine of its own, so the test can meet its fault or its
-// lock meanwhile, and answers ApplyFact's error on the channel it returns.
 func applying(pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) <-chan error {
 	done := make(chan error, 1)
 	go func() {
@@ -129,7 +103,6 @@ func applying(pool store.TxPool, source, id string, fact intake.Fact, handlers .
 	return done
 }
 
-// wantPasses fails the test unless the timer was told of exactly want, in order.
 func (r *outcomeRig) wantPasses(t *testing.T, when string, want ...PassReport) {
 	t.Helper()
 	if _, got := r.timer.told(); !slices.Equal(got, want) {
@@ -137,7 +110,6 @@ func (r *outcomeRig) wantPasses(t *testing.T, when string, want ...PassReport) {
 	}
 }
 
-// waitPasses waits until the timer has been told of n passes.
 func (r *outcomeRig) waitPasses(t *testing.T, what string, n int) {
 	t.Helper()
 	testwait.Until(t, what, func() ([]PassReport, bool) {
@@ -146,7 +118,6 @@ func (r *outcomeRig) waitPasses(t *testing.T, what string, n int) {
 	})
 }
 
-// passLines is admission's pass lines, in order, each as "<fact> paid=<count>".
 func (r *outcomeRig) passLines(t *testing.T) []string {
 	t.Helper()
 	var lines []string
@@ -156,7 +127,6 @@ func (r *outcomeRig) passLines(t *testing.T) []string {
 	return lines
 }
 
-// wantLines fails the test unless admission wrote exactly want as its pass lines (passLines).
 func (r *outcomeRig) wantLines(t *testing.T, when string, want ...string) {
 	t.Helper()
 	if got := r.passLines(t); !slices.Equal(got, want) {
@@ -164,9 +134,6 @@ func (r *outcomeRig) wantLines(t *testing.T, when string, want ...string) {
 	}
 }
 
-// waitLines waits until admission has written n pass lines: a pass's line is written by a commit
-// hook that runs after the hook that tells the timer, on the watcher's goroutine for a commit whose
-// outcome was unknown.
 func (r *outcomeRig) waitLines(t *testing.T, what string, n int) {
 	t.Helper()
 	testwait.Until(t, what, func() ([]string, bool) {
@@ -175,7 +142,6 @@ func (r *outcomeRig) waitLines(t *testing.T, what string, n int) {
 	})
 }
 
-// wantCounts fails the test unless admission holds the owed count owed and the count paid paid.
 func (r *outcomeRig) wantCounts(t *testing.T, when string, owed, paid uint64) {
 	t.Helper()
 	if gotOwed, gotPaid := owedCounts(r.admission); gotOwed != owed || gotPaid != paid {
@@ -360,10 +326,6 @@ func TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass(t *testing.T) {
 	r.wantCounts(t, "after the owed pass paid", 1, 1)
 }
 
-// commitGate holds on the server the commit of each transaction that writes commit_gate: a deferred
-// constraint trigger takes, at COMMIT, an advisory lock the gate's own connection holds, so such a
-// commit stays in progress, holding the fact lock, until the test opens the gate, and aborts there
-// once the test has written commit_gate_abort.
 type commitGate struct {
 	direct *pgxpool.Pool
 	holder *pgxpool.Conn
@@ -371,7 +333,6 @@ type commitGate struct {
 	opened sync.Once
 }
 
-// commitGateKey is the advisory lock the gate holds, in the clone's own database.
 const commitGateKey = 86730
 
 func newCommitGate(t *testing.T, direct *pgxpool.Pool) *commitGate {
@@ -410,8 +371,6 @@ $$`, commitGateKey),
 	return g
 }
 
-// gateWrite is a fact's handler that writes commit_gate, so the fact's commit waits at the gate
-// (commitGate), and stores in pid the backend that runs the fact's transaction.
 type gateWrite struct{ pid *atomic.Int32 }
 
 func (w gateWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
@@ -423,7 +382,6 @@ func (w gateWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.
 	return intake.Result{}, nil
 }
 
-// waitBlockedBy waits until the backend pid waits on a lock blocker holds (pg_blocking_pids).
 func (g *commitGate) waitBlockedBy(t *testing.T, what string, pid func() int32, blocker int32) {
 	t.Helper()
 	testwait.Eventually(t, what, func() bool {
@@ -436,7 +394,6 @@ func (g *commitGate) waitBlockedBy(t *testing.T, what string, pid func() int32, 
 	})
 }
 
-// waitBehind waits until some backend waits on a lock the backend blocker holds.
 func (g *commitGate) waitBehind(t *testing.T, what string, blocker int32) {
 	t.Helper()
 	testwait.Eventually(t, what, func() bool {
@@ -449,7 +406,6 @@ func (g *commitGate) waitBehind(t *testing.T, what string, blocker int32) {
 	})
 }
 
-// abort makes the commit the gate holds abort once the gate opens.
 func (g *commitGate) abort(t *testing.T) {
 	t.Helper()
 	if _, err := g.direct.Exec(context.Background(), "insert into commit_gate_abort values (1)"); err != nil {
@@ -457,7 +413,6 @@ func (g *commitGate) abort(t *testing.T) {
 	}
 }
 
-// open lets the commit the gate holds go on.
 func (g *commitGate) open(t *testing.T) {
 	t.Helper()
 	g.opened.Do(func() {
@@ -467,7 +422,6 @@ func (g *commitGate) open(t *testing.T) {
 	})
 }
 
-// rows is how many rows of commit_gate have committed.
 func (g *commitGate) rows(t *testing.T) int {
 	t.Helper()
 	var n int
@@ -579,7 +533,6 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 
 			r.clock.Set(second(1))
 			fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
-			// The fact joins a transaction the runner opened, as every production join does.
 			err := store.TransactScoped(context.Background(), r.faulted, "the outer transaction", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := record.NewStore().MarkProcessed(ctx, tx, "test", "the-outer-transaction"); err != nil {
 					return err

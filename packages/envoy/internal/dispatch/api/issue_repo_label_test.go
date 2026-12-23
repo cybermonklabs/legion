@@ -30,8 +30,6 @@ func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 		others = append(others, fmt.Sprintf("label-%02d", index))
 	}
 	tooLong := strings.Repeat("x", 41)
-	// longestRepoFilter is a repo: filter of 146 characters: an owner of 39 and a name of 101,
-	// one past GitHub's 100.
 	longestRepoFilter := repoLabelPrefix + strings.Repeat("o", 39) + "/" + strings.Repeat("r", 101)
 
 	for _, version := range []string{"v1", "v2"} {
@@ -43,8 +41,6 @@ func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 			}, "alice"); response.Code != http.StatusCreated {
 				t.Fatalf("create the default project: status=%d body=%s", response.Code, response.Body.String())
 			}
-			// The issue as an earlier import through the default project left it: the
-			// caller's 20 labels, then its own repo: label, and the link to the GitHub issue.
 			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": "DEFAULT", "title": "An issue an earlier import made", "force": true,
 			}, "alice")
@@ -72,7 +68,6 @@ func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 				return dispatchRequest(t, handler, http.MethodGet, list+"?label="+label, nil, "alice")
 			}
 
-			// (1) The repo: label sent back unchanged, with another label in place of one of the 20.
 			replaced := append(append([]string{}, others[1:]...), "typed", own)
 			accepted := patch(replaced)
 			if accepted.Code != http.StatusOK {
@@ -83,14 +78,12 @@ func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 				t.Fatalf("the accepted replacement left labels %q, want %q", labels, replaced)
 			}
 
-			// (2) The same replacement with a new label of 41 characters as well.
 			refused := patch(append(append([]string{}, replaced...), tooLong))
 			if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "LABELS_INPUT" {
 				t.Fatalf("PATCH %s that also sends a new label of 41 characters: status=%d body=%s, want 400 LABELS_INPUT",
 					list+"/"+key, refused.Code, refused.Body.String())
 			}
 
-			// (3) The issue list answers the issue for ?label= its repo: label.
 			found := listed(own)
 			if found.Code != http.StatusOK {
 				t.Fatalf("GET %s?label=%s: status=%d body=%s, want 200", list, own, found.Code, found.Body.String())
@@ -105,8 +98,6 @@ func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 				t.Fatalf("GET %s?label=%s answered %s, want %s alone", list, own, found.Body.String(), key)
 			}
 
-			// (4) A repo: filter of 146 characters, and (5) a filter of 41 characters that does not
-			// start with repo:, are each 400.
 			for _, filter := range []struct {
 				what, value string
 				length      int

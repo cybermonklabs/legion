@@ -25,8 +25,6 @@ func TestALensReadOnAKindNoLensStandsOnAnswersWhatANodeNobodyHoldsAnswers(t *tes
 	t.Parallel()
 	rig := newReasoningRig(t)
 	ctx := context.Background()
-	// Alice's lens writes her person node (writeReasoningNodes, graphstore.AuthorFacts), which the
-	// agents' write then finds there.
 	rig.invoke(rig.spec, "trade-off", "alice", nil)
 	const session, role = "ses_lens_read_kinds_01", "lens-read-kinds"
 	page := graphstore.RolePageID(role)

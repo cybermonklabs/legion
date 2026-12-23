@@ -15,17 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// issueRef is the issue createInteractionIssue answers with.
 type issueRef = struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
 
-// settledQuestionFixture is an issue whose spec holds one settled question block, `#q1`, which
-// is what a `#q1` written anywhere in that issue's scope names (refs.QuestionMap). It answers
-// the handler, the store, the issue and the id of the ask settlement made for the block. The
-// block is written through the document service rather than seeded, so a settlement running
-// beside the test cannot replace the version that declares it.
 func settledQuestionFixture(t *testing.T, title string) (http.Handler, *store.Store, issueRef, string) {
 	t.Helper()
 	handler, database := blockAskHandler(t)
@@ -34,8 +28,6 @@ func settledQuestionFixture(t *testing.T, title string) (http.Handler, *store.St
 	return handler, database, issue, blockAskID(t, handler, issue.Key, "q1")
 }
 
-// addAskBlock writes one ask block at the end of the document and waits for settlement to index
-// it, which is what gives the block its ask.
 func addAskBlock(t *testing.T, handler http.Handler, artifactID, blockID, question string) {
 	t.Helper()
 	written := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
@@ -48,7 +40,6 @@ func addAskBlock(t *testing.T, handler http.Handler, artifactID, blockID, questi
 	awaitIndexedAskBlock(t, handler, artifactID, blockID, question)
 }
 
-// questionEdges is how many edges one source stores to the settled question's ask.
 func questionEdges(t *testing.T, database *store.Store, fromKind, fromID, askID string) int {
 	t.Helper()
 	var edges int

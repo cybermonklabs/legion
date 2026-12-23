@@ -129,13 +129,9 @@ func TestANewDeployAnswersAnUnknownAudience(t *testing.T) {
 
 func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 	t.Parallel()
-	// Every row is refused before the route reads GitHub (results_deploys.go checks the repo, the
-	// program, the commit and deployed_at first), so the server holds no App.
 	fake := clocktest.New(time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC))
 	handler, database, _ := newTestServer(t, testServerOptions{clock: fake})
 	for _, test := range []struct {
-		// name is the subtest's name where the field and its value make a poor one, as a time
-		// value does.
 		name  string
 		field string
 		value any
@@ -147,9 +143,6 @@ func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 		{name: "image_digest of upper-case hexadecimal", field: "image_digest", value: "sha256:" + strings.Repeat("AB", 32)},
 		{field: "image_digest", value: "sha512:abc"}, {field: "config_fingerprint", value: ""},
 		{name: "config_fingerprint of 129 characters", field: "config_fingerprint", value: strings.Repeat("f", 129)},
-		// The route judges deployed_at against its own clock plus five minutes
-		// (results_deploys.go); this value is a microsecond past that on the fake the server runs
-		// on.
 		{name: "deployed_at more than five minutes in the future", field: "deployed_at", value: fake.Now().Add(5*time.Minute + time.Microsecond)},
 	} {
 		name := test.name

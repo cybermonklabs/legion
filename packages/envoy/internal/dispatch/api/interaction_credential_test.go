@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -21,14 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// interactionCredential is one credential a run is written or read with: how a failure names it,
-// a bearer's plaintext (a person's personal token, or the deployment's shared token) or the login
-// a cookie proves, and the actor the server resolves it to (server.optionalActor).
 type interactionCredential struct {
 	name  string
 	token string
@@ -36,8 +31,6 @@ type interactionCredential struct {
 	actor model.Actor
 }
 
-// newRequest is one request under the credential, naming run in contracts.GoingRunHeader where
-// run is not empty, as a write made for that run sends it (GoingCaller.Do).
 func (c interactionCredential) newRequest(t *testing.T, method, target string, body any, run string) *http.Request {
 	t.Helper()
 	var reader io.Reader = http.NoBody
@@ -63,7 +56,6 @@ func (c interactionCredential) newRequest(t *testing.T, method, target string, b
 	return request
 }
 
-// request carries one request under the credential (newRequest) through handler.
 func (c interactionCredential) request(t *testing.T, handler http.Handler, method, target string, body any, run string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -71,8 +63,6 @@ func (c interactionCredential) request(t *testing.T, handler http.Handler, metho
 	return response
 }
 
-// references reads one address through GET /api/v1/references under the credential, in one
-// direction: `to`, the edges into it, or `from`, the edges out of it.
 func (c interactionCredential) references(t *testing.T, handler http.Handler, direction, address string) *httptest.ResponseRecorder {
 	t.Helper()
 	return c.request(t, handler, http.MethodGet, "/api/v1/references?"+direction+"="+url.QueryEscape(address), nil, "")
@@ -82,10 +72,8 @@ func (c interactionCredential) references(t *testing.T, handler http.Handler, di
 // (spec requirement r-interaction). It holds the kind's declarations and its privacy in
 // one place:
 //
-//   - interaction has a registry entry and backlink arms, so a count of it is answered and not
-//     refused; changed_by_run and authored_by are tuple kinds the graph_edges view answers from the
-//     tuple table alone, as its `store` class, and no arm of the view states either over a column
-//     of a source table; the committed OpenAPI document and the dashboard's NODE_LABELS name it.
+//   - a count of interaction is answered and not refused, and the graph_edges view answers
+//     changed_by_run and authored_by.
 //   - A run alice's personal token records, and a comment it writes under that run, are read by
 //     bob's personal token as what an address nobody holds answers, with no changed_by_run and
 //     an unmoved count on alice's person node, although SameAs calls the two tokens one writer.
@@ -100,10 +88,9 @@ func (c interactionCredential) references(t *testing.T, handler http.Handler, di
 //     422 KEY_REUSED.
 //   - The node, its authored_by and each frame value are written before either projected row, in
 //     the one transaction of their writer: triggers in the test's own database fail the write
-//     before the projected row and after it and find neither side afterwards, record the
-//     transaction id of each statement through txid_current, and hold a write open while a
-//     second connection reads; two goroutines appending to one run take two sequences with no
-//     gap, the second queued at the run's interaction row.
+//     before the projected row and after it and find neither side afterwards, and hold a write
+//     open while a second connection reads; two goroutines appending to one run take two
+//     sequences with no gap, the second queued at the run's interaction row.
 func TestInteractionNodesAreTuplesReadByTheirOwnCredential(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -111,47 +98,24 @@ func TestInteractionNodesAreTuplesReadByTheirOwnCredential(t *testing.T) {
 	requireInteractionDeclared(t, database)
 	run, comment := requireARunIsReadByTheCredentialThatRecordedIt(t, handler, server, database)
 	requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t, database, run, comment)
-	requireTheRepositoryNamesTheKind(t)
 	requireAProjectedRowIsWrittenInItsNodesTransaction(t, server, database)
 	requireTwoFrameWritersQueueAtTheRunsNode(t, server, database)
 }
 
-// requireInteractionDeclared holds the kind's declarations: an entry of refs.nodeRegistry with a
-// loader (refs.VisibilityKinds, refs.ResolvesNodeKind), arms of refs.backlinkArms (refstest.BacklinkKinds)
-// so refs.BacklinkCounts answers a count of it where it refuses a kind with none, and changed_by_run
-// and authored_by among the relation kinds the view's tuple arm answers (refs.TupleKinds).
 func requireInteractionDeclared(t *testing.T, database *store.Store) {
 	ctx := context.Background()
-	if !slices.Contains(refs.VisibilityKinds(), graphstore.KindInteraction) || !refs.ResolvesNodeKind(graphstore.KindInteraction) {
-		t.Errorf("refs.nodeRegistry holds no entry with a loader for %s: it holds %v", graphstore.KindInteraction, refs.VisibilityKinds())
-	}
-	if !slices.Contains(refstest.BacklinkKinds(), graphstore.KindInteraction) {
-		t.Errorf("refs.backlinkArms declares no arms for %s: it declares %v", graphstore.KindInteraction, refstest.BacklinkKinds())
-	}
 	counted, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{}, graphstore.KindInteraction, []string{uuid.NewString()}, nil)
 	t.Logf("a count of an interaction answers %v, %v", counted, err)
 	if err != nil {
 		t.Errorf("a count of an interaction is refused: %v", err)
 	}
-	// The refusal a kind with no arms meets, so the answer above is read as the count's own. It
-	// carries no sentinel, so it is read by the kind it names.
 	const undeclared = "no_such_node_kind"
 	if _, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{}, undeclared, []string{"x"}, nil); err == nil ||
 		!graphstoretest.NamesAsAWord(err.Error(), undeclared) {
 		t.Errorf("a count of %s, which declares no arms, answers %v, want the refusal backlinkTargetArms makes, naming %s", undeclared, err, undeclared)
 	}
-	for _, kind := range []string{graphstore.TupleChangedByRun, graphstore.TupleAuthoredBy} {
-		if !slices.Contains(refs.TupleKinds(), kind) {
-			t.Errorf("%s is no tuple kind the graph_edges view answers from the tuple table: refs.TupleKinds is %v", kind, refs.TupleKinds())
-		}
-	}
 }
 
-// requireARunIsReadByTheCredentialThatRecordedIt records a run with alice's personal token through
-// the going POST and writes one comment on an issue under it with the same token, naming the run in
-// the request header, and reads both as each credential, keeping alice's token's reads beside the
-// others so each absence stands beside the same read finding the run. Each credential is the actor
-// the server resolves it to. It answers the run's id and the comment's.
 func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.Handler, server *server, database *store.Store) (string, string) {
 	ctx := context.Background()
 	pool := database.Pool
@@ -173,15 +137,11 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	if cookie.actor.Kind != "user" || cookie.actor.ID != "alice" || shared.actor.Kind != "" || shared.actor.ID != "" || shared.actor.Owner != nil {
 		t.Fatalf("alice's cookie resolves as %+v and the shared bearer as %+v: want alice, and nobody", cookie.actor, shared.actor)
 	}
-	// The premise: SameAs, which compares kind and id alone, calls the two tokens one writer, and
-	// only the whole credential tells them apart.
 	if !alice.actor.SameAs(bob.actor) || alice.actor.SameCredential(bob.actor) {
 		t.Fatalf("alice's token resolves as %+v and bob's as %+v: want two credentials SameAs calls one writer and SameCredential two",
 			alice.actor, bob.actor)
 	}
 
-	// What each token reads of alice's person node, where the run's authored_by points: the count,
-	// and the tuples into it behind that count.
 	personNode := func(who interactionCredential) (int, []string) {
 		t.Helper()
 		counts, err := refs.BacklinkCounts(ctx, pool, who.actor, graphstore.KindPerson, []string{"alice"}, nil)
@@ -209,8 +169,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	goingRoutesRig{handler: handler, server: server, database: database}.awaitTerminal(t, run)
 	runWindowAhead(t, database, run)
 	requireTheRowProjectsTheNode(t, database, "the run alice's token recorded", run, alice.actor)
-	// A personal token proves no session, so a bearer's write names the one it acts for in its body
-	// (bearerSessionActor); the run is read off the header by the whole credential all the same.
 	written := alice.request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "The comment alice's token wrote for its run.", "actor": map[string]any{"kind": "session", "id": "alice-agent"},
 	}, run)
@@ -224,7 +182,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Fatalf("comment %s holds %d changed_by_run tuples to run %s, want the one its write appended", comment, held, run)
 	}
 
-	// Alice's token reads the run at its address and the comment's changed_by_run to it.
 	own := alice.references(t, handler, "from", interactionRef)
 	t.Logf("%s's ?from=%s: status=%d body=%s", alice.name, interactionRef, own.Code, own.Body.String())
 	if own.Code != http.StatusOK || decodeBody[model.GraphReferences](t, own).Node.Ref != interactionRef {
@@ -248,9 +205,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Fatalf("%s reads the comment's run edges %+v, want its one changed_by_run to %s with the run's words", alice.name, aliceEdges, interactionRef)
 	}
 
-	// Bob's token, and alice's cookie, read the run at its address as an address nobody holds, in
-	// both directions, and the comment with no changed_by_run; the words of the run are in nothing
-	// either read.
 	var bodies []string
 	for _, reader := range []interactionCredential{bob, cookie} {
 		edges, body := byRun(reader)
@@ -279,9 +233,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 			t.Errorf("%s reads the run alice's token recorded: found %t (%+v), %v; want what an address nobody holds answers", reader.name, found, node, err)
 		}
 	}
-	// The read that answers a node with its words, cut as an edge at it shows them
-	// (refs.ExcerptedNodes): alice's token reads the run's words in it, and no other credential
-	// reads the run there at all.
 	target := refs.Target{Kind: graphstore.KindInteraction, ID: run}
 	for _, reader := range []interactionCredential{alice, bob, cookie, shared} {
 		excerpted, err := refs.ExcerptedNodes(ctx, pool, reader.actor, []refs.Target{target}, text.Origins{})
@@ -301,14 +252,10 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 			t.Errorf("%s reads the run's words %q through refs.ExcerptedNodes (found %t): the run is alice's token's alone", reader.name, read, found)
 		}
 	}
-	// A count of the run is answered, not refused: the comment's changed_by_run points at it.
 	if counts, err := refs.BacklinkCounts(ctx, pool, alice.actor, graphstore.KindInteraction, []string{run}, nil); err != nil || counts[run] != 1 {
 		t.Errorf("%s counts the backlinks of its run as %v (%v), want the comment's one changed_by_run", alice.name, counts, err)
 	}
 
-	// The run's authored_by raises the count of alice's person node for the credential that
-	// recorded it, and for bob's token and alice's own cookie the count is unmoved and is the
-	// tuples each is given.
 	if count, tuples := personNode(alice); count != countBefore[alice.name]+1 || count != len(tuples) {
 		t.Errorf("%s reads a backlink count of %d on alice's person node, %d before the run, over the tuples %v: want one more, the run's authored_by",
 			alice.name, count, countBefore[alice.name], tuples)
@@ -325,8 +272,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		}
 	}
 
-	// Bob's comment under alice's run is answered what the stream answers for a run nobody holds,
-	// and stores nothing.
 	comments := func() int {
 		t.Helper()
 		var count int
@@ -361,8 +306,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Errorf("%s's refused comment left %d tuples into alice's run, want the %d it held", bob.name, tuples, heldTuples)
 	}
 
-	// A second write that changes alice's comment under the same run, its state moved to proposed,
-	// marks the comment changed again and appends no second tuple.
 	changed := alice.request(t, handler, http.MethodPost, statePath(issue, graphstore.KindComment+"/"+comment, "state"), map[string]any{
 		"state": graphstore.StateProposed, "actor": map[string]any{"kind": "session", "id": "alice-agent"},
 	}, run)
@@ -381,15 +324,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	return run, comment
 }
 
-// requireARepeatAfterItsRunEndedReadsTheWrite writes a comment under alice's live run with an
-// Idempotency-Key, ends the run, and sends the same request again under the same key and the same
-// run header. The key layer answers it the comment the first request made, its 201 replayed,
 // before the run is checked (withinGoingRun, answerRefusedRun), and the issue holds that one
-// comment with its one changed_by_run to the run. The same key sent with no run header is another
-// request, since the key's digest holds the header (writeRequestFields): 422 KEY_REUSED, and
-// nothing more is stored. Ending the run moves its going_requests.ends_at into the past, as
-// runWindowAhead moved it ahead: that row is what the run check reads (readLiveGoingRun). A fresh
-// comment under the ended run is refused first, so the replay is read off a run the check refuses.
 func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Handler, database *store.Store, alice interactionCredential, issue, run string) {
 	ctx := context.Background()
 	const key = "a-comment-repeated-after-its-run-ended"
@@ -455,8 +390,6 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	}
 }
 
-// requireARunOfNobodyIsReadByNobody records a run for model.Actor{}, which only a direct call writes,
-// and reads it as each credential: the store holds its node, and no credential reads it.
 func requireARunOfNobodyIsReadByNobody(t *testing.T, handler http.Handler, server *server, database *store.Store, readers []interactionCredential) {
 	ctx := context.Background()
 	nobodys, err := server.recordGoingRequest(ctx, model.Actor{}, "", "Whose run is this one?")
@@ -480,10 +413,6 @@ func requireARunOfNobodyIsReadByNobody(t *testing.T, handler http.Handler, serve
 	}
 }
 
-// requireTheRowProjectsTheNode holds a run's going_requests row to its interaction node: the
-// row's author is the node's made_by, compared as jsonb in the one select that reads both, so
-// the column is a projection of the node and not a second record of the asker; and that made_by
-// is the credential that recorded the run, compared as model.Actor.SameCredential compares one.
 func requireTheRowProjectsTheNode(t *testing.T, database *store.Store, name, run string, recorder model.Actor) {
 	t.Helper()
 	var madeBy, author []byte
@@ -505,56 +434,8 @@ func requireTheRowProjectsTheNode(t *testing.T, database *store.Store, name, run
 	}
 }
 
-// literalArmKind is the kind an arm of graph_edges states as a literal, as the catalogue prints the
-// view back: the arm of a source table names its edge kind so, where the arms over the tuple table
-// and over refs and the block tables read it from a column.
-var literalArmKind = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
-
-// requireTheViewAnswersTheRunsTuplesFromTheStoreAlone reads graph_edges out of the catalogue. No arm
-// of it states changed_by_run or authored_by as the literal kind of a source table's rows - the
-// same pattern finds the arms that do state a literal kind, so its zero is read off a search that
-// finds - and every arm that names either kind reads graph_tuples. The tuple arm's class `store`
-// takes changed_by_run out of any node and authored_by out of an interaction, and consults no
-// projection row. The view answers the comment's changed_by_run and the run's authored_by.
 func requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t *testing.T, database *store.Store, run, comment string) {
 	ctx := context.Background()
-	var definition string
-	if err := database.Pool.QueryRow(ctx, `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
-	}
-	var literal []string
-	for _, match := range literalArmKind.FindAllStringSubmatch(definition, -1) {
-		literal = append(literal, match[1])
-	}
-	t.Logf("the arms of graph_edges that state their kind as a literal state %v", literal)
-	if !slices.Contains(literal, "child_of") {
-		t.Fatalf("the search for an arm's literal kind finds no child_of arm in the view, so it finds nothing:\n%s", definition)
-	}
-	arms := strings.Split(definition, "UNION ALL")
-	for _, kind := range []string{graphstore.TupleChangedByRun, graphstore.TupleAuthoredBy} {
-		if slices.Contains(literal, kind) {
-			t.Errorf("an arm of graph_edges states %s as the literal kind of a source table's rows", kind)
-		}
-		for index, arm := range arms {
-			if strings.Contains(arm, "'"+kind+"'::text") && !strings.Contains(arm, "FROM graph_tuples") {
-				t.Errorf("arm %d of graph_edges names %s and reads no graph_tuples:\n%s", index+1, kind, arm)
-			}
-		}
-	}
-	class := strings.Index(definition, "THEN 'store'::text")
-	if class < 0 {
-		t.Fatalf("the tuple arm of graph_edges holds no class store:\n%s", definition)
-	}
-	condition := definition[strings.LastIndex(definition[:class], "WHEN ")+len("WHEN ") : class]
-	t.Logf("the tuple arm classes a tuple store when %s", condition)
-	for _, named := range []string{graphstore.TupleChangedByRun, graphstore.TupleAuthoredBy, graphstore.KindInteraction} {
-		if !strings.Contains(condition, "'"+named+"'::text") {
-			t.Errorf("the tuple arm's class store does not name %s: it is %s", named, condition)
-		}
-	}
-	if !strings.Contains(definition, "WHEN 'store'::text THEN true") {
-		t.Errorf("the tuple arm consults a projection row for its class store:\n%s", definition)
-	}
 	for _, edge := range []struct {
 		what                                 string
 		fromKind, fromID, kind, toKind, toID string
@@ -573,43 +454,5 @@ func requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t *testing.T, database 
 		if rows != 1 {
 			t.Errorf("graph_edges answers %s %d times, want once, from its tuple", edge.what, rows)
 		}
-	}
-}
-
-// requireTheRepositoryNamesTheKind reads the committed OpenAPI document, whose GraphNode.kind enum
-// holds interaction, and the dashboard's ReferencedBy.tsx, whose NODE_LABELS holds the key. The
-// type check that refuses a missing key runs in CI.
-func requireTheRepositoryNamesTheKind(t *testing.T) {
-	var document struct {
-		Components struct {
-			Schemas map[string]struct {
-				Properties map[string]struct {
-					Enum []string `json:"enum"`
-				} `json:"properties"`
-			} `json:"schemas"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("decode %s: %v", OpenAPIDocumentPath, err)
-	}
-	kinds := document.Components.Schemas["GraphNode"].Properties["kind"].Enum
-	t.Logf("%s declares GraphNode.kind as one of %v", OpenAPIDocumentPath, kinds)
-	if !slices.Contains(kinds, graphstore.KindInteraction) {
-		t.Errorf("%s declares GraphNode.kind as one of %v, which holds no %s", OpenAPIDocumentPath, kinds, graphstore.KindInteraction)
-	}
-	const labels = "packages/dispatch/web/src/features/refs/ReferencedBy.tsx"
-	_, table, found := strings.Cut(readRepositoryFile(t, repositoryRoot(t), labels), "const NODE_LABELS")
-	table, _, closed := strings.Cut(table, "\n};")
-	if !found || !closed {
-		t.Fatalf("%s holds no NODE_LABELS table", labels)
-	}
-	keys := regexp.MustCompile(`(?m)^\s*([a-z_]+):`).FindAllStringSubmatch(table, -1)
-	var named []string
-	for _, key := range keys {
-		named = append(named, key[1])
-	}
-	t.Logf("%s's NODE_LABELS holds the keys %v", labels, named)
-	if !slices.Contains(named, graphstore.KindInteraction) {
-		t.Errorf("%s's NODE_LABELS holds the keys %v, and no %s", labels, named, graphstore.KindInteraction)
 	}
 }

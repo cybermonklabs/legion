@@ -22,8 +22,6 @@ var _ = declareRoute(routeDecl{
 	ApproveState:      "denied",
 	CreatesCredential: true,
 	Shape: routeShape{
-		// POST /v1/credential-requests/{record}/deny (cipher.Client.Deny), which answers
-		// the terminal state rather than a credential.
 		Status: http.StatusOK, Response: wire.StateResponse{}, Request: credentialDecisionInput{}, OptionalRequest: true,
 	},
 })
