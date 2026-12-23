@@ -22,7 +22,8 @@ theorem persistentUnreadWorkGetsReceipt (r : Runner Original) (n id : Nat) (key 
     ∃ k ≥ n, (r.state k).native.duties.reads (.work id, attempt) = some key ∧
       ∃ clock, (r.state k).native.firstDeliveryAt (.work id, attempt) = some clock := by
   classical
-  by_contra missing
+  apply Classical.byContradiction
+  intro missing
   obtain ⟨_, _, _, _, _, _, _, _, _, service, _⟩ := daemon
   have always : ∀ j ≥ n, ∃ k ≥ j, DutyDeliveryEnabled r k (.work id) attempt := by
     intro j lower
@@ -50,7 +51,7 @@ private theorem clockMonotone (r : Runner Original) (n : Nat) :
     by_cases before : n ≤ m
     · exact Nat.le_trans (ih before) (FairContinuation.composedClockMonotone (r.valid m))
     · have eq : n = m + 1 := by omega
-      rw [eq]
+      rw [eq] <;> exact Nat.le_refl _
 
 /-- Once both clocks exist, replacement service waits for the later clock
 and selects the exact old attempt, not some other architect's handler. -/
@@ -69,7 +70,8 @@ theorem persistentDeliveredDutySelectsReplacement (r : Runner Original) (n id : 
       (r.state k).native.workers.retained (id, d.deadline) = none) :
     ∃ k ≥ n, r.owner k = .daemon ∧ r.event k = .replaceSilent id attempt := by
   classical
-  by_contra missing
+  apply Classical.byContradiction
+  intro missing
   have notTaken : ∀ j ≥ n, r.event j ≠ .replaceSilent id attempt := by
     intro j later selected
     have edge := r.nativeStepAt j _ selected (by intro _ impossible; cases impossible)

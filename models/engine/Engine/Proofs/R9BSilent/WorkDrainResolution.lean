@@ -113,7 +113,8 @@ theorem recurringOpenWorkCarryRecorded (r : Runner Original) (n issue epoch id :
         RuleRunner.NativeUrgency.permits (r.policy k) (r.state k) e) :
     ∃ k ≥ n, (r.state k).native.dutyDrain.proposals (issue, epoch, .work id) = some ⟨debt, .carry⟩ := by
   classical
-  by_contra missing
+  apply Classical.byContradiction
+  intro missing
   obtain ⟨k, lower, owner, chosen, label, _⟩ := service.2.2 issue epoch (.work id) n (recurs missing)
   obtain ⟨unproposed, frozen, snapshot, pending, live, sameDebt⟩ :=
     persists k lower (fun j later _ wrote => missing ⟨j, later, wrote⟩)

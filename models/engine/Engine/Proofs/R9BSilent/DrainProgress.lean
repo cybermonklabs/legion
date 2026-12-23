@@ -6,12 +6,24 @@ namespace Engine.V7.Contracts.Proofs.R9BSilent
 open Engine.V6 TimedFleet
 open OpaqueModeDrain (Mode)
 
+private theorem finishTargetFromMove {d d' : NativeDrain.State} {f f' : TimedFleet.State}
+    {p issue epoch picked old target}
+    (phase : (d.ledger f issue).phase = .draining old target)
+    (move : NativeDrain.Step d f p (.finishSwitch issue epoch picked) d' f') :
+    picked = target := by
+  cases move
+  exact (OpaqueModeDrain.Phase.draining.inj (phase.symm.trans (by assumption))).2.symm
+
 private theorem finishTarget {s t : RuleRunner.State} {p issue epoch picked old target}
     (phase : (s.native.drain.ledger s.fleet issue).phase = .draining old target)
     (actual : RuleRunner.Step Original s p (.drain (.finishSwitch issue epoch picked)) t) :
+    picked = target :=
+  finishTargetFromMove phase actual.drainEffect
+
+private theorem opaqueFinishTarget {s t : OpaqueModeDrain.State} {p epoch picked old target}
+    (phase : s.phase = .draining old target)
+    (move : OpaqueModeDrain.Step Original.mode s p (.finishSwitch epoch picked) t) :
     picked = target := by
-  have move := actual.drainEffect
-  clear actual
   cases move
   exact (OpaqueModeDrain.Phase.draining.inj (phase.symm.trans (by assumption))).2.symm
 
@@ -20,10 +32,9 @@ private theorem attachedFinishTarget {s t : RuleRunner.State} {p issue epoch pic
     (tracked : s.modeIssue = some issue) (configured : s.native.limits = some limits)
     (actual : RuleRunner.Step Original s p (.mode (.finishSwitch epoch picked)) t) : picked = target := by
   have before := actual.attachedControlAgreesAtPhaseEdge configured tracked rfl
-  have opaquePhase := before.1.trans phase
+  have opaquePhase := before.1.symm.trans phase
   cases actual
-  cases ‹OpaqueModeDrain.Step _ _ _ _ _›
-  exact (OpaqueModeDrain.Phase.draining.inj (opaquePhase.symm.trans (by assumption))).2.symm
+  exact opaqueFinishTarget opaquePhase (by assumption)
 
 /-- Recurring real compare-and-set offers service the same active drain.
 The selected route can abort or finish; a finish must use the target of
@@ -43,7 +54,8 @@ theorem coveredDrainSelectsActualConclusion (r : Runner Original) (boot : Boots 
         RuleRunner.NativeUrgency.permits Original (r.state k) e) :
     ∃ k ≥ n, ∃ abort, CutoverConclusion r k issue epoch old target abort := by
   classical
-  by_contra missing
+  apply Classical.byContradiction
+  intro missing
   have phase := persists missing
   have eligible : ∀ j ≥ n, ∃ k ≥ j, ∃ e t,
       ((∃ picked, e = .drain (.finishSwitch issue epoch picked)) ∨ e = .drain (.abortSwitch issue epoch) ∨
