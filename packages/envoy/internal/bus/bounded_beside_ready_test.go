@@ -11,17 +11,8 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// readyRuns is how many times each row below runs boundedBeside. In a run where the answer and
-// the other case are both ready, a select chooses between them at random, so boundedBeside without
-// its read of a ready answer (ready) fails at least a quarter of the runs, and 200 runs leave it
-// no real chance to pass.
 const readyRuns = 200
 
-// endsAtFirstWait is a ctx that has not ended when boundedBeside first reads it (Err), and that
-// ends at the first pass of boundedBeside's select: its Done, which the select calls each time it
-// is entered, waits until every other goroutine of the test's bubble is durably blocked or has
-// exited (synctest.Wait), so the call's answer is in its channel, and then returns a closed
-// channel. The answer and the end of ctx are then both ready as the select chooses.
 type endsAtFirstWait struct {
 	context.Context
 	ended atomic.Bool
@@ -43,10 +34,6 @@ func (c *endsAtFirstWait) Err() error {
 	return nil
 }
 
-// A call whose answer is ready when its ctx ends is answered, as Bounded answers it: answered
-// true, with the call's own value and error, and never ctx's error. The ctx ends at the select's
-// first pass, once the call has sent its answer (endsAtFirstWait), and the watch follows no
-// connection, so ctx's end and the answer are the cases left to choose between.
 func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -61,19 +48,6 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
 	})
 }
 
-// A call whose answer is the error its ctx ended with and nothing else is not answered: answered
-// false, with ctx's bare error, whichever of the answer and ctx's end the select takes. Such a call
-// was handed ctx and ended because ctx did, as the store's claim read from the role bucket stream's
-// leader does (store.Registry's roleClaimToWrite, KeyValue.ReadFromLeader): cmd/listener's
-// TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget holds its refusal to `read role
-// role-store-read's claim: context deadline exceeded` at the route's deadline, and in some runs
-// it read `read role role-store-read's claim: read key role-store-read of KV bucket envoy_roles
-// from its stream's leader: context deadline exceeded`. The ctx ends at the select's first pass,
-// once the call has sent its answer (endsAtFirstWait), and context.Canceled is the error its Err
-// then gives. The controls: an answer that carries something of its own beside ctx's error - a
-// failure of the call's own, ErrReconnecting as reconnectWaitEnded words it, or a type a caller
-// reads with errors.As (typedEnd) - is answered with that error and keeps its class, and so is a
-// call's own error.
 func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 	t.Parallel()
 	leaderRead := fmt.Errorf("read key role-store-read of KV bucket envoy_roles from its stream's leader: %w", context.Canceled)
@@ -114,18 +88,11 @@ func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 	}
 }
 
-// typedEnd is an error of a type of its own that wraps ctx's error alone, as an error a caller
-// reads with errors.As can.
 type typedEnd struct{ err error }
 
 func (e typedEnd) Error() string { return "typed: " + e.err.Error() }
 func (e typedEnd) Unwrap() error { return e.err }
 
-// neverEnds is a ctx that never ends and whose Done waits, at each call, until every other
-// goroutine of the test's bubble is durably blocked or has exited (synctest.Wait): by then the
-// call has sent its answer, and the watch's goroutine (connWatch.bound) has read the loss and
-// ended its context. It implements AfterFunc, so context.WithCancelCause starts no goroutine of
-// its own on it to wait for the end of a ctx that never ends.
 type neverEnds struct {
 	context.Context
 	never chan struct{}
@@ -138,11 +105,6 @@ func (c *neverEnds) Done() <-chan struct{} {
 
 func (c *neverEnds) AfterFunc(func()) func() bool { return func() bool { return true } }
 
-// A call whose answer is ready when the loss of its connection is seen is answered: answered
-// true, with the call's own value and error, and never ErrRequestLostWithConnection. The watch
-// follows a connection its client no longer holds (a zero Client holds none, so lostRequest
-// reads the request lost) and whose event channel has already closed, and the ctx never ends
-// and waits at each pass until both the answer and the loss are ready (neverEnds).
 func TestBoundedBesideAnswersAnAnswerReadyWhenItsConnectionIsLost(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
