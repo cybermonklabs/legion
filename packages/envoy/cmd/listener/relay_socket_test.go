@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -1072,12 +1073,13 @@ func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 // (Bun's WebSocket fires close only then) reopens at once, a 4401's "at once" included. Two closes
 // the listener begins, each on its own socket: a 4403 the check writes (the token revoked) and a
 // 1003 the reader writes (a binary frame). The client answers the close as gorilla/websocket does,
-// and the row times the end of the connection from the close frame. Control: the reader leaving
-// the connection to end's grace once end has run (read's conn.Close removed); each case's
-// connection ends a whole grace after the close, and the row fails naming how long.
-//
-//nolint:paralleltest // it requires the connection to end within 250 ms (relaySocketCloseGrace/4) of the client's answer to the close.
+// and the row reads the end of the connection after the close frame. The grace is raised past the
+// run (withCloseGrace), so before the test's give-up only the drop at the client's answer can end
+// the connection, and no clock decides the row. Control: the reader leaving the connection to
+// end's grace once end has run (read's conn.Close removed); each case's connection outlasts the
+// run, and the row fails at its give-up naming the wait.
 func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		close func(rig *relaySocketRig, client *relaySocketClient, token string)
@@ -1092,7 +1094,7 @@ func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newRelaySocketRig(t)
+			rig := newRelaySocketRig(t, withCloseGrace(testwait.PastTheRun))
 			client, token := rig.open(t, "ses_edge_close_answered")
 			row.close(rig, client, token)
 			if code, text := client.closeCode(testwait.UntilGiveUp(t)); code != row.code || text != row.text {
@@ -1100,16 +1102,17 @@ func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T
 			}
 			closed := time.Now()
 			raw := client.conn.NetConn()
-			if err := raw.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			giveUp, _ := testwait.GiveUpAt(t)
+			if err := raw.SetReadDeadline(giveUp); err != nil {
 				t.Fatalf("set the read deadline: %v", err)
 			}
 			_, err := raw.Read(make([]byte, 1))
 			ended := time.Since(closed)
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("the connection after the answered close was still open %s later: gave up at the test's give-up waiting for the listener's end of it (EOF)", ended.Round(time.Millisecond))
+			}
 			if !errors.Is(err, io.EOF) {
 				t.Fatalf("the connection after the answered close read %v, want the listener's end of it (EOF)", err)
-			}
-			if ended > relaySocketCloseGrace/4 {
-				t.Fatalf("the connection ended %s after the answered close, want it dropped at the client's answer, well inside the %s grace", ended.Round(time.Millisecond), relaySocketCloseGrace)
 			}
 			t.Logf("the connection ended %s after the answered close", ended.Round(time.Millisecond))
 		})
