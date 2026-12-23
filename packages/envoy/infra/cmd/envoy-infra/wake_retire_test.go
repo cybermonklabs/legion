@@ -293,8 +293,14 @@ func TestWakeRetireOnJetStream(t *testing.T) {
 
 		genThree := strings.NewReplacer(`"record_generation":2`, `"record_generation":3`, `"generation":1`, `"generation":2`).Replace(validRecord)
 		output, err = invoke(t, project, genThree, archive, receipt)
-		require.NoError(t, err, "%s", output)
-		assertOnlyLiteralDelete(t)
+		if err == nil {
+			t.Fatal("a valid generation-3 retirement was not refused")
+		}
+		require.Contains(t, output, "only one supersession")
+		assertDeleteCount(t, 0)
+		assertIdentity(t, archive)
+		_, err = os.Stat(receipt)
+		require.ErrorIs(t, err, os.ErrNotExist)
 		assertOthers(t)
 	})
 }

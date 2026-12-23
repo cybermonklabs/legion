@@ -1035,7 +1035,7 @@ func populatedIntake(s *seeding) {
 	var swept []record.IntakeFailure
 	s.in("the sweep's give-up of the review event", func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		swept, err = s.records.SweepPassedFailures(ctx, tx, "LEGION", []int64{listed[0].ID}, at(22, 7, 50, 0), at(22, 7, 55, 0))
+		swept, err = s.records.SweepPassedFailures(ctx, tx, "LEGION", []int64{listed[0].ID}, passed.StreamSeq, record.WakeFailureKey{}, at(22, 7, 50, 0), at(22, 7, 55, 0))
 		return err
 	})
 	if len(swept) != 1 {

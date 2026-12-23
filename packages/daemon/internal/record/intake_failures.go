@@ -552,6 +552,20 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 	if len(failures) == 0 {
 		return nil
 	}
+	// The replacement's give-up covers the same stored wake. Keep any earlier give-up as
+	// history, but remove its open failure so it cannot raise a second notice.
+	for i := range failures {
+		failure := &failures[i]
+		if failure.WakeStreamID == "" || failure.WakeRecordGeneration <= 1 {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `delete from intake_failures
+			where project = $1 and consumer = $2 and wake_stream_id = $3 and stream_seq = $4 and stored_at = $5
+				and wake_record_generation < $6 and given_up_at is null`,
+			project, failure.Consumer, failure.WakeStreamID, int64(failure.StreamSeq), failure.StoredAt, failure.WakeRecordGeneration); err != nil {
+			return fmt.Errorf("clear superseded open failures of wake record %d: %w", failure.ID, err)
+		}
+	}
 	session, err := s.ControllerSession(ctx, tx, project)
 	if err != nil || session == "" {
 		return err
@@ -650,12 +664,25 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 	return tag.RowsAffected() > 0, nil
 }
 
-// ListPassedFailures is project's open failures of consumer at or below throughSeq, in stream
-// order. The sweep compares only the active wake generation's failures to its ack floor.
+// A wake on another verified stream cannot reach the active reader, regardless of its sequence.
+// On the same stream the floor applies; an active-generation row already accounts for that
+// exact stored message. The write repeats this predicate after the second list.
+const sweepableIntakeFailure = `(
+		(failed.wake_stream_id = $4 and failed.wake_record_generation = $5 and failed.stream_seq <= $3)
+		or ($5 > 0 and failed.wake_stream_id <> '' and failed.wake_stream_id <> $4)
+		or ($5 > 0 and failed.wake_stream_id = $4 and failed.wake_record_generation < $5
+			and failed.stream_seq <= $3 and not exists (
+				select 1 from intake_failures as active
+				where active.project = failed.project and active.consumer = failed.consumer
+					and active.wake_stream_id = $4 and active.wake_record_generation = $5
+					and active.stream_seq = failed.stream_seq and active.stored_at = failed.stored_at
+			))
+	)`
+
+// ListPassedFailures returns open failures the consumer's active reader cannot deliver again.
 func (s *Postgres) ListPassedFailures(ctx context.Context, tx pgx.Tx, project, consumer string, throughSeq uint64, wake WakeFailureKey) ([]OpenFailure, error) {
-	rows, err := tx.Query(ctx, `select id, stream_seq from intake_failures
-		where project = $1 and consumer = $2 and wake_stream_id = $4 and wake_record_generation = $5
-			and stream_seq <= $3 and given_up_at is null
+	rows, err := tx.Query(ctx, `select id, stream_seq from intake_failures as failed
+		where project = $1 and consumer = $2 and given_up_at is null and `+sweepableIntakeFailure+`
 		order by stream_seq, stored_at, id`, project, consumer, throughSeqArg(throughSeq), wake.StreamID, wake.Generation)
 	if err != nil {
 		return nil, fmt.Errorf("list the open failures of %s through %d: %w", consumer, throughSeq, err)
@@ -694,14 +721,16 @@ func scanOpenFailure(row pgx.CollectableRow) (OpenFailure, error) {
 // ConsumerMovedPastError, and each is counted in a notice as a give-up is. A failure written since
 // is one a delivery reached, which the next pass lists again or finds gone. It answers the records
 // it gave up, in stream order.
-func (s *Postgres) SweepPassedFailures(ctx context.Context, tx pgx.Tx, project string, ids []int64, listedAt, now time.Time) ([]IntakeFailure, error) {
+func (s *Postgres) SweepPassedFailures(ctx context.Context, tx pgx.Tx, project string, ids []int64, throughSeq uint64, wake WakeFailureKey, listedAt, now time.Time) ([]IntakeFailure, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `update intake_failures
-		set given_up_at = $3, give_up_reason = $4, last_error = $5, updated_at = $3
-		where project = $1 and id = any($2) and given_up_at is null and updated_at < $6
-		returning `+intakeGiveUpColumns, project, ids, now, string(GiveUpConsumerMovedPast), ConsumerMovedPastError, listedAt)
+	rows, err := tx.Query(ctx, `update intake_failures as failed
+		set given_up_at = $6, give_up_reason = $7, last_error = $8, updated_at = $6
+		where project = $1 and id = any($2) and given_up_at is null and updated_at < $9
+			and `+sweepableIntakeFailure+`
+		returning `+intakeGiveUpColumns, project, ids, throughSeqArg(throughSeq), wake.StreamID, wake.Generation,
+		now, string(GiveUpConsumerMovedPast), ConsumerMovedPastError, listedAt)
 	if err != nil {
 		return nil, fmt.Errorf("give up %s's open failures its consumers moved past: %w", project, err)
 	}

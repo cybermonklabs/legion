@@ -31,10 +31,15 @@ literal subject, none under `dispatch-ci`'s filters.
 
 ## Retiring a fixed project wake consumer after a stream rollback
 
-Use `envoy-infra wake-retire` only when a restore keeps the `envoy_stream_id` of
-`ENVOY_NOTIFICATIONS` but lowers its last sequence below the committed wake boundary.
-The command deletes only `legion-go-<KEY>-wake-project`, using an existing NATS
-admin credential. The shared `legion-go-<KEY>-wake` consumer is unchanged.
+This is a disposable-broker test procedure, not a target-hub runbook. Do not enable live rollback
+recovery with this single-name path. Target hubs require a proved operator or owner grant, exclusion
+of all competing writers, and a measured interval before a name can be used again. Wait for the
+paired-durable procedure and its proof on the target hub.
+
+In the fixture, use `envoy-infra wake-retire` for the first restore that retains the `envoy_stream_id`
+of `ENVOY_NOTIFICATIONS` but lowers its tail below the committed wake boundary. Only activation
+generation 1 can be replaced, by generation 2. The fixture operator can delete exactly
+`legion-go-<KEY>-wake-project`; the shared `legion-go-<KEY>-wake` consumer is unchanged.
 
 1. Follow the deployment's rollback procedure to capture the lower tail and archive the old
    consumer's raw JetStream `ConsumerInfo` JSON. Verify that the project's deployment uses

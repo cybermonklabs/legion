@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -82,6 +84,11 @@ func TestPostRestoreWakeFailureCanBeReplayedInTheNewGeneration(t *testing.T) {
 		t.Fatalf("the two generations did not record separate failures of the same broker message: first=%+v second=%+v", first, second)
 	}
 	assertAcknowledgedThrough(t, stream, wakeTestProject, wake)
+	for _, row := range intakeRecords(t, pool) {
+		if row.ID == first.ID && !row.GivenUp() {
+			t.Fatal("the replacement's give-up left an open failure from the prior generation")
+		}
+	}
 	publish(t, js, "notifications.rollback-fixture", []byte("{}"))
 	if err := stream.DeleteMsg(ctx, wake.Sequence); err != nil {
 		t.Fatal(err)
@@ -98,9 +105,120 @@ func TestPostRestoreWakeFailureCanBeReplayedInTheNewGeneration(t *testing.T) {
 	if err != nil || applied != "wake-published-after-restore" || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayApplied {
 		t.Fatalf("the generation-2 give-up did not replay: %+v, %v; applied %q", answer, err, applied)
 	}
-	for _, row := range intakeRecords(t, pool) {
-		if row.ID == first.ID && !row.GivenUp() {
-			t.Fatal("replaying the wake left an open failure from the prior generation")
+}
+
+func TestWakeSweepReportsObsoleteFailuresButNotDuplicates(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, wakeTestConfig())
+	pool := migratedPool(t)
+	registerCaptureController(t, pool)
+	clock := newSweepClock()
+	spec := consumerSpec(&lockedBuffer{})
+	spec.Clock = clock
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	for range 4 {
+		publish(t, js, "notifications.rollback-fixture", []byte("{}"))
+	}
+	past := publishWakeTestFact(t, js, wakeTestPrivate, "lost-before-restore")
+	aged := publishWakeTestFact(t, js, wakeTestPrivate, "expired-after-restore")
+	covered := publishWakeTestFact(t, js, wakeTestPrivate, "already-tracked-by-generation-two")
+	passed := publishWakeTestFact(t, js, wakeTestPrivate, "handled-after-restore")
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := wakeTestRecord(4)
+	writeWakeTrustRecord(t, spec.WakeTrustFile, prior)
+	if _, err := wakeTrustFor(ctx, testpg.ForProject(pool), spec.Project, spec.WakeTrustFile, info, true, true); err != nil {
+		t.Fatal(err)
+	}
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeRollbackRecord(prior, 1))
+
+	seed := func(seq uint64, when time.Time, streamID string, generation int64) record.IntakeFailure {
+		t.Helper()
+		var failure record.IntakeFailure
+		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			var err error
+			failure, err = record.NewStore().NoteFailure(ctx, tx, record.IntakeMessage{
+				Project: spec.Project, Consumer: wakeTestProject, Subject: wakeTestPrivate, StreamSeq: seq,
+				StoredAt: when, WakeStreamID: streamID, WakeRecordGeneration: generation, Payload: []byte("{}"),
+			}, 1, "a wake failed", clock.Now())
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
+		return failure
+	}
+	storedTime := func(seq uint64) time.Time {
+		t.Helper()
+		got, err := stream.GetMsg(ctx, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Time
+	}
+	lost := []record.IntakeFailure{
+		seed(past.Sequence, storedTime(past.Sequence).Add(-time.Hour), wakeTestStreamID, 1),
+		seed(aged.Sequence, storedTime(aged.Sequence), wakeTestStreamID, 1),
+		seed(passed.Sequence+100, clock.Now(), "superseded-stream-id", 1),
+	}
+	stored := storedTime(covered.Sequence)
+	oldCovered := seed(covered.Sequence, stored, wakeTestStreamID, 1)
+	active := seed(covered.Sequence, stored, wakeTestStreamID, 2)
+	for _, seq := range []uint64{past.Sequence, aged.Sequence} {
+		if err := stream.DeleteMsg(ctx, seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readers := openIntake(t, js, pool, spec)
+	p := readers.projectWake.Load()
+	if p == nil || p.trust.RecordGeneration != 2 {
+		t.Fatal("fixture did not open the generation-2 reader")
+	}
+	for _, seq := range []uint64{covered.Sequence, passed.Sequence} {
+		message, err := p.consumer.Next(jetstream.FetchMaxWait(testwait.Remaining(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta, err := message.Metadata()
+		if err != nil || meta.Sequence.Stream != seq {
+			t.Fatalf("broker delivered %+v, %v; want sequence %d", meta, err, seq)
+		}
+		if err := message.DoubleAck(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAcknowledgedThrough(t, stream, wakeTestProject, passed)
+	sweep := readers.failureSweep()
+	sweep.project = p
+	sweep.names = []string{wakeTestProject}
+	clock.step()
+	sweep.pass(ctx)
+	if notices, count := giveUpNotices(t, pool); notices != 0 || count != 0 {
+		t.Fatalf("first pass sent %d notices for %d failures", notices, count)
+	}
+	clock.step()
+	seed(covered.Sequence, stored, wakeTestStreamID, 2)
+	clock.step()
+	sweep.pass(ctx)
+	rows := make(map[int64]record.IntakeFailure)
+	for _, row := range intakeRecords(t, pool) {
+		rows[row.ID] = row
+	}
+	for _, want := range lost {
+		if got := rows[want.ID]; got.GiveUpReason != record.GiveUpConsumerMovedPast || got.NoticeID == 0 {
+			t.Fatalf("the wake sweep hid obsolete failure %d: %+v", want.ID, got)
+		}
+	}
+	for _, want := range []record.IntakeFailure{oldCovered, active} {
+		if got := rows[want.ID]; got.ID != want.ID || got.GivenUp() {
+			t.Fatalf("the wake sweep gave up the still-tracked wake early: %+v", got)
+		}
+	}
+	if notices, count := giveUpNotices(t, pool); notices != 1 || count != len(lost) {
+		t.Fatalf("got %d notices for %d failures, want 1 notice for %d", notices, count, len(lost))
 	}
 }

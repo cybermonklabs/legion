@@ -92,6 +92,9 @@ func retireProjectWake(ctx context.Context, opts wakeRetireOptions) (result erro
 	if record.Supersedes == nil {
 		return errors.New("--record does not supersede a wake boundary after rollback")
 	}
+	if record.RecordGeneration != 2 {
+		return errors.New("--record may authorize only one supersession, from generation 1 to generation 2")
+	}
 	filter, err := listenerwire.ProjectWakeSubject(record.Project, record.Private)
 	if err != nil {
 		return errors.New("--record has an invalid project wake subject")
@@ -120,9 +123,8 @@ func retireProjectWake(ctx context.Context, opts wakeRetireOptions) (result erro
 		config.DeliverSubject != "" || config.AckPolicy != jetstream.AckExplicitPolicy {
 		return errors.New("--before does not show the old start of a project wake consumer")
 	}
-	previous := record.Supersedes.Generation
-	marker, hasMarker := config.Metadata[listenerwire.WakeRecordGenerationMetadata]
-	if (previous == 1 && hasMarker) || (previous > 1 && marker != strconv.FormatInt(previous, 10)) {
+	// Generation 1 was created before the daemon sets this metadata.
+	if _, hasMarker := config.Metadata[listenerwire.WakeRecordGenerationMetadata]; hasMarker {
 		return errors.New("--before does not match the superseded wake generation")
 	}
 

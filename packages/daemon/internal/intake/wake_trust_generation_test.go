@@ -235,10 +235,42 @@ func TestWakeTrustRejectsBadGenerationTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := wakeRollbackRecord(prior, 3)
+	mismatched := wakeRollbackRecord(prior, 3)
+	mismatched.Supersedes.BoundarySeq++
+	writeWakeTrustRecord(t, path, mismatched)
+	if got, err := wakeTrustFor(ctx, p, prior.Project, path, info, true, true); err != nil ||
+		got.rejectedMount == nil || got.record.Sequence != prior.Sequence || got.record.RecordGeneration != 1 {
+		t.Fatalf("a mismatched first rollback replaced the original record: %+v, %v", got, err)
+	}
 	writeWakeTrustRecord(t, path, current)
 	if got, err := wakeTrustFor(ctx, p, prior.Project, path, info, true, true); err != nil || got.rejectedMount != nil {
 		t.Fatalf("commit current generation: %+v, %v", got, err)
 	}
+
+	t.Run("a second restore leaves the accepted boundary in place", func(t *testing.T) {
+		third := wakeRollbackRecord(current, 2)
+		writeWakeTrustRecord(t, path, third)
+		got, err := wakeTrustFor(ctx, p, prior.Project, path, info, true, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var generation, boundary int64
+		if err := pool.QueryRow(ctx, `select record_generation, boundary from wake_trust where project = $1 and stream_id = $2`,
+			prior.Project, prior.StreamID).Scan(&generation, &boundary); err != nil {
+			t.Fatal(err)
+		}
+		if generation != 2 || boundary != 3 {
+			t.Fatalf("a second restore advanced the active record to generation %d at boundary %d; want generation 2 at boundary 3", generation, boundary)
+		}
+		if got.rejectedMount == nil || !sameWakeTrustRecord(got.record, current) {
+			t.Fatalf("the loader did not refuse the second restore and keep the active record: %+v", got)
+		}
+		var histories int
+		if err := pool.QueryRow(ctx, `select count(*) from wake_trust_history where project = $1 and stream_id = $2`,
+			prior.Project, prior.StreamID).Scan(&histories); err != nil || histories != 1 {
+			t.Fatalf("a second restore changed the history: %d rows, %v; want 1", histories, err)
+		}
+	})
 
 	for _, row := range []struct {
 		name   string
@@ -248,11 +280,6 @@ func TestWakeTrustRejectsBadGenerationTransitions(t *testing.T) {
 		{"lower generation", func() listenerwire.WakeTrustRecord { return prior }},
 		{"skipped generation", func() listenerwire.WakeTrustRecord {
 			return wakeRollbackRecord(wakeRollbackRecord(current, 2), 1)
-		}},
-		{"wrong previous boundary", func() listenerwire.WakeTrustRecord {
-			bad := wakeRollbackRecord(current, 2)
-			bad.Supersedes.BoundarySeq++
-			return bad
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

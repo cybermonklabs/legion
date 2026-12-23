@@ -49,6 +49,8 @@ func checkWakeTrustSupersession(committed, next listenerwire.WakeTrustRecord) er
 		return errors.New("wake trust record differs from the committed record")
 	case next.RecordGeneration-committed.RecordGeneration != 1:
 		return errors.New("wake trust record generation skips the next generation")
+	case committed.RecordGeneration != 1:
+		return errors.New("wake trust supports only one supersession, from generation 1 to generation 2")
 	case next.Supersedes == nil || next.Supersedes.Generation != committed.RecordGeneration || next.Supersedes.BoundarySeq != committed.Sequence:
 		return errors.New("wake trust supersedes does not match the committed record")
 	case next.Supersedes.ObservedLastSeq >= committed.Sequence || next.Supersedes.ObservedLastSeq != next.Sequence:
