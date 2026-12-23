@@ -96,8 +96,6 @@ def _go_module_proxy_impl(ctx):
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
 
-        # Sums mode reads only the sums, so a src's path does not matter: @registry_inputs writes
-        # the go.sum files a move map's fold can read in its own repository.
         root = src.owner.workspace_root
         if root and ctx.attr.mode != "sums":
             fail("go_module_proxy %s: %s is not a file in the main repository" % (ctx.label, src.owner))

@@ -246,8 +246,6 @@ func fixtureProjector(t *testing.T) string {
 		exe = ".exe"
 	}
 	bin := filepath.Join(t.TempDir(), "registryinputs"+exe)
-	// Built now, before a test sets a Go environment of its own, which may hold none of this
-	// module's dependencies.
 	cmd := exec.CommandContext(t.Context(), filepath.Join(runtime.GOROOT(), "bin", "go"+exe), "build", "-o", bin, "../internal/registryinputs")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build the projector: %v\n%s", err, out)
@@ -267,8 +265,6 @@ func projectFixture(t *testing.T, projector, dir, mode, base, head string) (chec
 	return compareProjected(t, out, mode)
 }
 
-// projectInputs runs the projector on the repository at dir for the range and returns the
-// directory it wrote the comparison into.
 func projectInputs(t *testing.T, projector, dir, mode, base, head string) (string, error) {
 	t.Helper()
 	out := t.TempDir()
@@ -287,8 +283,6 @@ func projectInputs(t *testing.T, projector, dir, mode, base, head string) (strin
 	return out, nil
 }
 
-// compareProjected checks the comparison the projector wrote to out, reading Git objects only
-// from its tree pack.
 func compareProjected(t *testing.T, out, mode string) (check.Report, error) {
 	t.Helper()
 	data := readDeclared(t, filepath.Join(out, "comparison.json"))
