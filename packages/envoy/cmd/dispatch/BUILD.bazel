@@ -1204,10 +1204,13 @@ dispatch_build_test(
     services = ["postgres"],
     shard_count = 5,
     tag = "twobuild",
+    # One isolated shard used 95.1 CPU seconds over 21.7 wall seconds, 4.38 cores
+    # (build run 20261223T022042Z-7fa6010d78e9-b953). Round to five cores.
+    # The largest shard held 3,755,069 kB proportional memory (build run
+    # 20261223T015352Z-9fdb9de9518f-458d). Reserve ten percent more, rounded up.
     tags = [
+        "cpu:5",
         "release-comparison",
-        # Peak 3,755,069 kB proportional memory across a serial run's five test actions,
-        # plus 10% rounded up (build run 20261223T015352Z-9fdb9de9518f-458d).
         "resources:memory:4300",
         "x86_64",
     ],
