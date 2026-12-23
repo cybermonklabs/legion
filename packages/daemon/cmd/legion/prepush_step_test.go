@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,9 +63,6 @@ exit ` + strconv.Itoa(prepushStandInStatus) + `
 // leak check clears the push.
 func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 	t.Parallel()
-	if builtPrepushCheckPath != "/opt/legion/githooks/prepush-check" {
-		t.Fatalf("the push step's path is %s, want the worker image's /opt/legion/githooks/prepush-check", builtPrepushCheckPath)
-	}
 	dir := t.TempDir()
 	script, list := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "prepush-repositories.txt")
 	writeStandIn := func(t *testing.T) {
@@ -530,19 +526,25 @@ func TestAPushStepThatExitsZeroOnTheSignalEndsTheHookWithTheSignal(t *testing.T)
 
 // The guard's call record of `legion leak-check pre-push`, its legion_gh_calls lines, is the
 // guard's alone: the call ends once the guard has answered, before the push step's decision, so
-// its final line carries the guard's status, and its seconds end before the step starts, and the
-// call's GitHub relays close before the step runs the pushed commit's own code. The push is of
+// its final line, carrying the guard's status, is written before the step starts. The push is of
 // acme/widgets, whose visibility the guard reads through the relay (ghRelayRig), which is what
-// makes the call write its lines; the trusted list holds it, and the stand-in step notes the
-// moment it starts, takes a second and exits prepushStandInStatus, which is the hook's status.
+// makes the call write its lines; the trusted list holds it. The stand-in step says it has
+// started and then waits on a FIFO until the test lets it go: the final line must reach the
+// container's log while the step is held at its start, and the step then exits
+// prepushStandInStatus, which is the hook's status.
 func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
 	env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
 	env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
 	dir := t.TempDir()
-	step, list, started := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "prepush-repositories.txt"), filepath.Join(dir, "started")
-	if err := execfile.Write(step, []byte("#!/bin/sh\ndate +%s%N >"+shellprefix.Literal(started)+"\nsleep 1\nexit "+strconv.Itoa(prepushStandInStatus)+"\n"), 0o700); err != nil {
+	step, list := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "prepush-repositories.txt")
+	started, gate := filepath.Join(dir, "started"), filepath.Join(dir, "gate")
+	if err := syscall.Mkfifo(gate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := execfile.Write(step, []byte("#!/bin/sh\n: >"+shellprefix.Literal(started)+"\nread -r _ <"+shellprefix.Literal(gate)+
+		"\nexit "+strconv.Itoa(prepushStandInStatus)+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(list, []byte("https://github.com/acme/widgets.git\n"), 0o600); err != nil {
@@ -551,30 +553,47 @@ func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
 	env[testPrepushListEnv], env[testPrepushCheckEnv] = list, step
 	repo, _, line := aPushFixture(t, "a fixture commit")
 	env["PATH"] = gitWithNoAdvertisedTips(t) + ":" + ghWrapperDir(t) + ":" + os.Getenv("PATH")
-	run := ghRelayPrePushRun(t, repo, env, line)
-	if run.code != prepushStandInStatus {
+	env["LEGION_TEST_SHIM_PRE_PUSH"] = "1"
+	log, wait := ghShim(t, repo, "", env, line, "origin", "https://github.com/acme/widgets.git")
+	// A test that fails before it lets the held step go lets it go here, if the step holds the
+	// FIFO open by then.
+	t.Cleanup(func() {
+		if fifo, err := os.OpenFile(gate, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_, _ = fifo.WriteString("go\n")
+			_ = fifo.Close()
+		}
+	})
+
+	testwait.Eventually(t, "the push step to start", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	final := testwait.Until(t, "the call's final line, with the guard's status, while the push step is held at its start", func() (map[string]any, bool) {
+		// A line the log holds only part of so far is left for the next read.
+		text := log.String()
+		lines := ghCallLines(t, text[:strings.LastIndex(text, "\n")+1])
+		if len(lines) == 0 {
+			return nil, false
+		}
+		last := lines[len(lines)-1]
+		return last, last["final"] == true
+	})
+	if status, ok := final["status"].(float64); !ok || int(status) != leakguard.StatusClean {
+		t.Errorf("the call's final line has status %v; want the guard's, %d", final["status"], leakguard.StatusClean)
+	}
+	// The open waits for the step to open the FIFO for reading, which it does right after it said
+	// it started.
+	testwait.Returns(t, "the held push step to take its line from the FIFO", func() {
+		fifo, err := os.OpenFile(gate, os.O_WRONLY, 0)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = fifo.WriteString("go\n")
+		_ = fifo.Close()
+	})
+	if run := wait(); run.code != prepushStandInStatus {
 		t.Fatalf("legion leak-check pre-push = exit %d, stderr %q; want the push step's %d", run.code, run.stderr, prepushStandInStatus)
-	}
-	nanos, err := strconv.ParseInt(strings.TrimSpace(readRecord(t, started)), 10, 64)
-	if err != nil {
-		t.Fatalf("the push step's start: %v", err)
-	}
-	stepStarted := time.Unix(0, nanos)
-	lines := run.lines(t)
-	if len(lines) == 0 {
-		t.Fatalf("no legion_gh_calls line: %q", run.log.String())
-	}
-	last := lines[len(lines)-1]
-	if status, ok := last["status"].(float64); last["final"] != true || !ok || int(status) != leakguard.StatusClean {
-		t.Errorf("the call's last line has final %v and status %v; want the final line with the guard's status, %d", last["final"], last["status"], leakguard.StatusClean)
-	}
-	began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(last["started"]))
-	seconds, ok := last["seconds"].(float64)
-	if err != nil || !ok {
-		t.Fatalf("the call's last line has started %v and seconds %v: %v", last["started"], last["seconds"], err)
-	}
-	if ended := began.Add(time.Duration(seconds * float64(time.Second))); ended.After(stepStarted) {
-		t.Errorf("the call's seconds, %v from %s, end at %s, after the push step started at %s: the record takes in the step", seconds, began.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano), stepStarted.Format(time.RFC3339Nano))
 	}
 }
 

@@ -1009,3 +1009,24 @@ func TestPGDiskACheckThatCannotReadTheDiskLogsAndEnsures(t *testing.T) {
 		t.Errorf("the container log holds %q, want the failed reading named", said)
 	}
 }
+
+// A test database's disk (TestPostgresDisk) means nothing without the test database: in either of
+// the launcher's forms, an issue pod's roles directory or the controller's single role, the disk
+// without TestPostgres is refused, naming the flag it needs; with it, an issue pod's form is valid.
+func TestATestDatabaseDiskWithoutTheTestDatabaseIsRefused(t *testing.T) {
+	t.Parallel()
+	const want = "launcher: --test-postgres-disk says the test database's directory is a disk of its own: it needs --test-postgres"
+	issuePod := Config{Connect: "tcp://127.0.0.1:1", Sandbox: "legion-legion-legion-208", PodUID: "pod-1", RolesDir: "/roles", Roles: []string{"tester"},
+		TestPostgresDisk: true}
+	controllerPod := Config{Connect: "tcp://127.0.0.1:1", Sandbox: "legion-legion-controller", PodUID: "pod-1", Token: "launcher-token", Role: "controller",
+		PrivateDir: "/private", TestPostgresDisk: true}
+	for name, cfg := range map[string]Config{"an issue pod's form": issuePod, "the controller's form": controllerPod} {
+		if err := cfg.validate(); err == nil || err.Error() != want {
+			t.Errorf("%s with the disk alone: %v, want %q", name, err, want)
+		}
+	}
+	issuePod.TestPostgres = true
+	if err := issuePod.validate(); err != nil {
+		t.Errorf("an issue pod's form with the test database on its disk was refused: %v", err)
+	}
+}

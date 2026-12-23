@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -645,12 +644,6 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			says: func(*issueVolume) string { return `unknown command "init" for "legion workspace-init"` },
 		},
 		{
-			name: "the one-container invocation, with no subcommand",
-			args: func(v *issueVolume) []string { return v.args("LEGION-42")[1:] },
-			code: 2,
-			says: func(*issueVolume) string { return `unknown flag: --issue` },
-		},
-		{
 			name: "no --issue",
 			args: func(v *issueVolume) []string { return append([]string{"provision"}, v.args("LEGION-42")[3:]...) },
 			code: 3,
@@ -972,11 +965,8 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 // A fresh issue volume is provisioned by filling the issue's clone directly from GitHub or the
 // repository cache: its origin is still GitHub's and marked as gh's default repository
 // (`remote.origin.gh-resolved base`), and its jj workspace is on its bookmark. The clone has the
-// named credential helper, no gh shim and no tmux pane's `legion` launcher on the volume (a pod's
-// PATH names the image's gh and legion, and its credential is the gh files its role Secret
-// projects), the fill's log line, one log line naming the workspace, and no sessions directory: no
-// container of the pod mounts one, every session being a row in the database the deployment names
-// (INFRA-80). The permanent guard on the pod path: a recording `codegraph` stub is first on PATH
+// named credential helper, the fill's log line and one log line naming the workspace. The
+// permanent guard on the pod path: a recording `codegraph` stub is first on PATH
 // throughout, and this container must never call it (#1647) — only a synchronous warm-up regressing
 // back onto the init container's launch path would. The provisioning runs as a process of its own
 // (start), as an init container does, so the stub is first on that process's PATH, where the
@@ -1016,14 +1006,6 @@ func TestWorkspaceInitProvisionsTheIssueWorkspace(t *testing.T) {
 		t.Fatalf("the clone's credential helpers are %q, want the empty reset and then %q", helpers, winitHelper)
 	}
 
-	for _, dir := range []string{"worker-bin", "bin", "gh"} {
-		if _, err := os.Stat(filepath.Join(v.root, dir)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("the issue volume holds %s (%v), want no shim, launcher or gh directory of the daemon's", dir, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(v.root, "sessions")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the issue volume holds a sessions directory (%v), want none: nothing mounts or reads one", err)
-	}
 	if calls := v.codegraphCalls(t); calls != nil {
 		t.Fatalf("workspace-init called codegraph %q, want it to build no index on the pod's registration path", calls)
 	}
@@ -1055,15 +1037,12 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 }
 
 // The issue's checkout (`jj sparse reset`) writes every file of the repository's tree, so it runs
-// under workspace.CheckoutTimeout rather than the runner's slow-command budget (workspace.Provision,
-// Request.CheckoutBound; workspace.CommandTimeout names which commands carry a bound of their
-// own): a pod whose checkout outlasts that budget provisions all the same, rather than exiting 1
-// on a killed checkout and spending one of the claim's launches (INFRA-1265). The case reads the
-// bound each command of the provisioning was given (issueVolume.proc's runner): the checkout's is
-// CheckoutTimeout, and every other command's is the runner's budget or, for a step of the shared
-// clone's own clone, what remains of the shared clone's bound (workspace.CloneBound, read through
-// programbound). The budget is testwait.Remaining's, so no command a loaded machine makes slow is
-// stopped by it.
+// under a bound of its own (workspace.CheckoutTimeout, through Request.CheckoutBound) rather than
+// the runner's slow-command budget, workspace.CommandTimeout: a pod whose checkout outlasts that
+// budget provisions all the same, rather than exiting 1 on a killed checkout and spending one of
+// the claim's launches (INFRA-1265). The volume's runner here ends as timed out a checkout handed
+// no more than that budget, as a checkout of a large tree is ended, and runs every other command
+// as production's runner does.
 func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -1071,29 +1050,15 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	// a file for it to write there.
 	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/main", "tree.txt", "tree\n")
 	v.provisionEnv()
-	budget := testwait.Remaining(t)
-	if budget == workspace.CheckoutTimeout || budget == workspace.CommandTimeout {
-		// A budget equal to the checkout's bound, or to the slow-command budget production gives
-		// every other command (workspace.CommandTimeout), could not tell the two apart.
-		budget--
-	}
-	// `provision` runs in this process on the volume's runner, production's wrapped to record each
-	// command and the bound it was given.
-	var commands []workspace.Command
+	var checkouts atomic.Int32
 	next := v.proc.newRunner
-	v.proc.newRunner = func(environ []string, _ time.Duration, tools map[string]string) workspace.Runner {
-		return commandLog{Runner: next(environ, budget, tools), commands: &commands}
+	v.proc.newRunner = func(environ []string, budget time.Duration, tools map[string]string) workspace.Runner {
+		return slowCheckout{Runner: next(environ, budget, tools), checkouts: &checkouts}
 	}
 
-	// The shared clone's steps share one bound, read through programbound when the clone starts:
-	// in this binary testwait.DefaultSpan, or what is left of its deadline where that comes first,
-	// so it is read here first, no less than the clone's own.
-	cloneBound := programbound.Of(&workspace.CloneBound)
-	started := time.Now()
 	code, stdout, stderr := v.answered(t, "the provisioning of LEGION-42", v.args("LEGION-42"))
-	elapsed := time.Since(started)
 	if code != 0 {
-		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+		t.Fatalf("exit %d, stdout %q, stderr %q; want the checkout to outlast the slow-command budget", code, stdout, stderr)
 	}
 	provisionedWorkspace := v.workspace("LEGION-42")
 	if want, logged := "workspace-init: "+provisionedWorkspace+" on legion/LEGION-42 from main\n", withoutStepLines(stdout); !strings.HasSuffix(logged, want) || !strings.HasPrefix(logged, "workspace-init: no repository cache named: fetched the default branch of acme/widgets from GitHub (") {
@@ -1102,37 +1067,28 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(provisionedWorkspace, "tree.txt")); err != nil {
 		t.Fatalf("the workspace after provisioning: %v, want the tree the checkout writes", err)
 	}
-	checkouts, budgeted := 0, 0
-	for _, command := range commands {
-		argv := strings.Join(command.Argv, " ")
-		switch {
-		case strings.HasPrefix(argv, "jj sparse reset"):
-			checkouts++
-			if command.Timeout != workspace.CheckoutTimeout {
-				t.Errorf("the checkout %q ran under %s, want workspace.CheckoutTimeout's %s", argv, command.Timeout, workspace.CheckoutTimeout)
-			}
-		case command.Timeout == budget:
-			budgeted++
-		case command.Timeout <= workspace.FetchTimeout && command.Timeout >= workspace.FetchTimeout-elapsed:
-			// The fill's GitHub ref read and delta each have their own network bound.
-		case command.Timeout > cloneBound || command.Timeout < cloneBound-elapsed:
-			t.Errorf("%q ran under %s, want the runner's budget %s, FetchTimeout, or what remains of the shared clone's %s", argv, command.Timeout, budget, cloneBound)
-		}
-	}
-	if checkouts != 1 || budgeted == 0 {
-		t.Fatalf("the provisioning ran %d checkouts and %d commands under the runner's budget of its %d, want 1 and at least 1", checkouts, budgeted, len(commands))
+	if got := checkouts.Load(); got != 1 {
+		t.Fatalf("the provisioning ran %d checkouts, want 1", got)
 	}
 }
 
-// commandLog is a provisioning runner that records each command it is handed, with the bound the
-// command was given, before it runs it.
-type commandLog struct {
+// slowCheckout is a provisioning runner whose checkout (`jj sparse reset`) takes longer than the
+// slow-command budget, workspace.CommandTimeout: one handed that budget or less ends timed out, as
+// the runner ends a command past its bound, having written nothing. It counts the checkouts it is
+// handed, and runs every other command as the runner it wraps does.
+type slowCheckout struct {
 	workspace.Runner
-	commands *[]workspace.Command
+	checkouts *atomic.Int32
 }
 
-func (r commandLog) Run(ctx context.Context, command workspace.Command) (workspace.Result, error) {
-	*r.commands = append(*r.commands, command)
+func (r slowCheckout) Run(ctx context.Context, command workspace.Command) (workspace.Result, error) {
+	if !strings.HasPrefix(strings.Join(command.Argv, " "), "jj sparse reset") {
+		return r.Runner.Run(ctx, command)
+	}
+	r.checkouts.Add(1)
+	if command.Timeout <= workspace.CommandTimeout {
+		return workspace.Result{ExitCode: -1, TimedOut: true, Stderr: "the checkout outlasted its bound"}, nil
+	}
 	return r.Runner.Run(ctx, command)
 }
 

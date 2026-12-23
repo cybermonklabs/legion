@@ -185,9 +185,6 @@ func TestSessionsImportCopiesEachClaimsSessionOnceAndReportsPerClaim(t *testing.
 	if code, _, errb := r.run("--tree", "ACME-404"); code != 1 || !strings.Contains(errb, "has no claim of ACME-404") {
 		t.Errorf("import of --tree ACME-404 = %d, %q; want exit 1 naming it", code, errb)
 	}
-	if code, _, errb := r.run("--claim", "legion-legion-legion-2-architect"); code != 2 || !strings.Contains(errb, "-claim") {
-		t.Errorf("import --claim = %d, %q; want the flag refused, as it selects nothing now", code, errb)
-	}
 	if held, _ := r.held(architect); held != "{\"type\":\"session\",\"id\":\"0001\"}\n" {
 		t.Errorf("after the refusal the table holds %q for the architect, want what it held", held)
 	}

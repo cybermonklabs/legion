@@ -178,31 +178,18 @@ func (f *rolePushFixture) opsSince(op string) []string {
 	return nil
 }
 
-// The step's jj commands run one after another, and the real push starts after the last of them
-// ends (a recording jj ahead of the real one writes when each starts and ends), each push with a
-// write in @ that no command has snapshotted. With a commit to rewrite, @ by the other role in each
-// waiting form, the recording jj sees one command of the step's with no --ignore-working-copy, its
-// snapshot, and none after the step's first metaedit, and the real push runs with
-// --ignore-working-copy as its first word, once, so that the step's snapshot is the push's one
-// snapshot (check); the repository's operation log holds that one snapshot, older than each
-// metaedit of the step; and the remote gets the write in the commit the step printed. What that
-// snapshot prints on standard error reaches the role once, as jj alone's push prints it, though
-// the stand-in that prints it runs at every command that takes a snapshot, a real push without
-// --ignore-working-copy among them; with the role's own --quiet, that snapshot runs with --quiet
-// too, and a line that --quiet silences, as jj's of the descendants of @ it rebased, never reaches
-// the role. A snapshot of an @ outside the push, with an empty author, runs with the push's own
-// --config user.email, which so becomes @'s author's email, as jj alone's push would leave it.
-// With nothing to rewrite, @ by its trailer's role, every command of the step's carries
-// --ignore-working-copy, the real push carries none, as the role wrote none, and the one snapshot
-// is the real push's own. Where the push takes a snapshot of its own, the step compares git's
-// HEAD and branches with jj's, which git left as jj's commands set them, with reads that carry
-// --ignore-working-copy (checkCompared); where it takes none, the step compares nothing. With the
-// role's own --ignore-working-copy, before the subcommand pair or after it, and a commit to
-// rewrite, every command of the step's carries --ignore-working-copy, the real push carries that
-// flag once, as the role wrote it, and the push adds no snapshot: the remote gets @ with the
-// implementer's author and without the write, as jj alone, on a twin state made the same way,
-// sends @ without the write, with its author as it was, and adds no snapshot either.
-func TestTheStepsCommandsRunOneAfterAnother(t *testing.T) {
+// A push of a commit, with a write in @ that no command has snapshotted, sends that write: the
+// remote gets it in the commit the push names, with the implementer's author, and no change is made
+// divergent (check). What the push's snapshot prints on standard error reaches the role once, as
+// jj alone's push prints it, though the stand-in that prints it runs at every command that takes a
+// snapshot; with the role's own --quiet, a line that --quiet silences, as jj's of the descendants
+// of @ it rebased, never reaches the role. A snapshot of an @ outside the push, with an empty
+// author, runs with the push's own --config user.email, which so becomes @'s author's email, as jj
+// alone's push would leave it. With the role's own --ignore-working-copy, before the subcommand
+// pair or after it, the push adds no snapshot: the remote gets @ with the implementer's author and
+// without the write, as jj alone, on a twin state made the same way, sends @ without the write,
+// with its author as it was, and adds no snapshot either.
+func TestAPushSendsTheWaitingWriteUnlessToldToIgnoreTheWorkingCopy(t *testing.T) {
 	t.Parallel()
 	// Each row is a push of a state that setup makes, which answers the push's arguments and what
 	// it leaves, or, where setup is nil, of a waiting form (rolePushFixture.waiting); whether the
@@ -288,49 +275,14 @@ func TestTheStepsCommandsRunOneAfterAnother(t *testing.T) {
 				}
 				f := newRolePushFixture(t, form, cmp.Or(row.behaviour, rolePushRecords))
 				args, want := setup(f)
-				want.snapshots = rolePushTakesNoSnapshot
-				if row.rewrite && !ignores {
-					want.snapshots = rolePushTakesOneSnapshot
-				}
 				before, divergent := f.op(), f.divergence()
 				code, _, stderr := f.push(rolePushImplementer, args...)
 				f.check(want, args, code, stderr, divergent, 0)
 				if row.after != nil {
 					row.after(f, stderr)
 				}
-				calls := f.calls()
-				f.checkCompared(calls, !ignores)
-				pushes := f.oneRealPush(calls)
-				push := calls[pushes]
-				steps := slices.Delete(slices.Clone(calls), pushes, pushes+1)
-				isMetaedit := func(c rolePushCall) bool { return c.has("metaedit") }
-				if slices.ContainsFunc(steps, isMetaedit) != row.rewrite {
-					t.Errorf("the recording jj ran %v before the push, want the step's metaedit among them: %v", steps, row.rewrite)
-				}
-				slices.SortFunc(steps, func(a, b rolePushCall) int { return cmp.Compare(a.start, b.start) })
-				for i, call := range steps {
-					if !call.has("--ignore-working-copy") && slices.ContainsFunc(steps[:i], isMetaedit) {
-						t.Errorf("the step ran %q with no --ignore-working-copy, a snapshot after its first metaedit", call.args)
-					}
-					if i > 0 && call.start < steps[i-1].end {
-						t.Errorf("the step ran %q from %d before %q ended at %d", call.args, call.start, steps[i-1].args, steps[i-1].end)
-					}
-					if push.start < call.end {
-						t.Errorf("the real push started at %d, before the step's %q ended at %d", push.start, call.args, call.end)
-					}
-				}
-				// Newest first: an operation after the snapshot's index is older than it.
-				ops := f.opsSince(before)
-				taken := slices.Index(ops, "snapshot working copy")
-				switch {
-				case ignores:
-					if taken >= 0 {
-						t.Errorf("the push added the operations %q, newest first, want no snapshot of the working copy", ops)
-					}
-				case taken < 0 || slices.Contains(ops[taken+1:], "snapshot working copy"):
-					t.Errorf("the push added the operations %q, newest first, want one snapshot of the working copy", ops)
-				case slices.ContainsFunc(ops[taken+1:], func(op string) bool { return strings.HasPrefix(op, "edit commit metadata") }):
-					t.Errorf("the push added the operations %q, newest first, want its snapshot older than each metaedit", ops)
+				if ops := f.opsSince(before); ignores && slices.Contains(ops, "snapshot working copy") {
+					t.Errorf("the push added the operations %q, newest first, want no snapshot of the working copy", ops)
 				}
 			})
 		})

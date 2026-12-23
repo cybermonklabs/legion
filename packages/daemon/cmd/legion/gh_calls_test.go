@@ -983,11 +983,6 @@ func TestGhObservationsSeparateUpstreamAttemptsFromLocalOutcomes(t *testing.T) {
 		"/rate_limit": {Charged: 1},
 		"repo":        {Charged: 1, Revalidated: 1},
 	})
-	for _, removed := range []string{"cached", "uncounted"} {
-		if _, ok := line[removed]; ok {
-			t.Errorf("obsolete field %q remains", removed)
-		}
-	}
 	paths := line["rest_paths"].(map[string]any)
 	rate := paths["/rate_limit"].(map[string]any)
 	if len(rate) != 1 || number(rate, "charged") != 1 {

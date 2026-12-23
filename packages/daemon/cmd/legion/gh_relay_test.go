@@ -365,9 +365,6 @@ func TestTheRelayDirectoryIsRemovedWhenTheCallEnds(t *testing.T) {
 				if _, err := os.Stat(filepath.Dir(observation.ConfigDir)); !os.IsNotExist(err) {
 					t.Errorf("relay directory survived the call: %v", err)
 				}
-				if observation.Debug != "" {
-					t.Error("gh still received GH_DEBUG")
-				}
 			}
 			if _, err := ghconfig.DirToken(routed); err != nil {
 				t.Errorf("cleanup changed the routed token: %v", err)

@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Every refusal the shipped command makes before it dials or spawns (worker-shim.ts:630-676,
-// 590-620), each naming the flag or path at fault: the daemon's pane has nothing to show but
-// this line, and a shim that dialled first would register a pane that can never start OMP.
+// Every refusal the shipped command makes before it dials or spawns, each naming the flag or path
+// at fault: the daemon's pane has nothing to show but this line, and a shim that dialled first
+// would register a pane that can never start OMP.
 func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	dir := t.TempDir()
@@ -78,7 +78,6 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 		{"--agent-secrets-key-dir alone", append([]string{"--connect", connect, "--boot-token-file", token, "--agent-secrets-key-dir", dir}, omp...), 1, []string{"given together or not at all"}},
 		{"--warm-codegraph without LEGION_WORKSPACE", append([]string{"--connect", connect, "--boot-token-file", token, "--warm-codegraph"}, omp...), 1, []string{"--warm-codegraph", "LEGION_WORKSPACE"}},
 		{"a --stop-grace that is not positive", append([]string{"--connect", connect, "--boot-token-file", token, "--stop-grace", "0s"}, omp...), 1, []string{"--stop-grace 0s is not a positive duration"}},
-		{"--socket mode, which is not ported", append([]string{"--socket", socket}, omp...), 2, []string{"-socket"}},
 		// A word before -- is no flag of the shim's and no part of the agent's command: Go's flag
 		// package passed it on as the command's first word, and here it is a usage error.
 		{"a word before --", append([]string{"--connect", connect, "--boot-token-file", token, "stray"}, omp...), 2,

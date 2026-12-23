@@ -2948,6 +2948,15 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 				"LEGION-211 waits on ask ask-7, answered at 2026-10-25T12:00:00Z (reply)\n",
 		},
 		{
+			// The count is of the answered roots the daemon's own published waiting line still
+			// names (api.WaitingLineView): one it does not name, as a root of another Dispatch
+			// project or every root against a daemon below contract 58, counts 0.
+			name:   "two waiting, one answered that the line does not name",
+			issues: `{` + strings.Replace(asked, `"waitingLine":{"place":1,"length":1},`, "", 1) + `,` + gate + `}`,
+			want: "roots waiting on a person: 2, 0 answered and standing in the admission line — LEGION-210 waits on spec version 3 of spec-210, unanswered; " +
+				"LEGION-211 waits on ask ask-7, answered at 2026-10-25T12:00:00Z (reply)\n",
+		},
+		{
 			name:   "one unanswered",
 			issues: `{` + gate + `}`,
 			want:   "roots waiting on a person: 1, 0 answered and standing in the admission line — LEGION-210 waits on spec version 3 of spec-210, unanswered\n",
@@ -2970,51 +2979,6 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 			}
 			if !strings.Contains(out.String(), tc.want) {
 				t.Fatalf("legion state printed %q, want the line %q", out.String(), tc.want)
-			}
-		})
-	}
-}
-
-// The `roots waiting on a person` line counts the answered roots the daemon's own published
-// waiting line still names (api.WaitingLineView), not every answered one: record.Waiting puts
-// every answered root in that line whatever its design gate says, until the pass that resumes
-// it, so what the count leaves out is a root of another Dispatch project, whose line this
-// daemon does not build, and every root at all against a daemon below contract 58, which
-// serves no place. 0 is the true answer for a caller that cannot see the line.
-//
-// The count distinguishes an answered root that still stands in the admission line from one
-// the line no longer names.
-func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
-	t.Parallel()
-	answered := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
-	const (
-		gateWait   = "LEGION-210 waits on spec version 3 of spec-210, unanswered"
-		askWait    = "LEGION-211 waits on ask ask-7, answered at 2026-10-25T12:00:00Z (reply)"
-		unanswered = "roots waiting on a person: 2, 0 answered and standing in the admission line — "
-	)
-	waiting := api.Issue{WaitingOn: &api.WaitingOnView{Kind: "gate", GateVersion: 3, ArtifactID: "spec-210"}}
-	resumed := api.Issue{WaitingOn: &api.WaitingOnView{Kind: "ask", Ask: "ask-7", AnsweredAt: &answered, AnsweredBy: "reply"}}
-	standing := resumed
-	standing.WaitingLine = &api.WaitingLineView{Place: 2, Length: 3}
-	for _, tc := range []struct {
-		name   string
-		issues map[string]api.Issue
-		want   string
-	}{
-		{
-			name:   "an answered root standing in the line",
-			issues: map[string]api.Issue{"LEGION-210": waiting, "LEGION-211": standing},
-			want:   "roots waiting on a person: 2, 1 answered and standing in the admission line — " + gateWait + "; " + askWait,
-		},
-		{
-			name:   "an answered root the line does not name",
-			issues: map[string]api.Issue{"LEGION-210": waiting, "LEGION-211": resumed},
-			want:   unanswered + gateWait + "; " + askWait,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := awaitingSummary(tc.issues); got != tc.want {
-				t.Fatalf("awaitingSummary = %q, want %q", got, tc.want)
 			}
 		})
 	}

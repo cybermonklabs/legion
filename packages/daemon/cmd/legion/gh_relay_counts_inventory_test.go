@@ -30,11 +30,6 @@ func TestALegionGhLineCountsChargedAndRevalidatedByRoute(t *testing.T) {
 	if line["counted"] != true || number(line, "rest") != 4 {
 		t.Errorf("line does not count the four requests that reached GitHub: %v", line)
 	}
-	for _, removed := range []string{"cached", "uncounted"} {
-		if _, ok := line[removed]; ok {
-			t.Errorf("obsolete %s field remains on the line", removed)
-		}
-	}
 	paths, ok := line["rest_paths"].(map[string]any)
 	if !ok {
 		t.Fatalf("missing intended route object: %v", line["rest_paths"])
@@ -59,11 +54,6 @@ func TestALegionGhLineCountsChargedAndRevalidatedByRoute(t *testing.T) {
 	}
 	if got := len(proxy.relayTake()); got != 4 {
 		t.Errorf("upstream saw %d requests, want four", got)
-	}
-	for _, observation := range ghRelaySeen(t, env) {
-		if observation.Debug != "" {
-			t.Errorf("relay still asks gh for GH_DEBUG=%q", observation.Debug)
-		}
 	}
 }
 

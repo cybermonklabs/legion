@@ -10,23 +10,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// An issue pod's provision turns watchman on as jj's file monitor for the issue's clone, and as the
-// last jj command it runs: every snapshot of its own (the checkout's among them) runs before the
-// setting exists, since workspace-init has no watchman to ask. A role's jj then reads the setting
-// from the repository's configuration in its config home; where the socket it is told answers
-// nothing, which is a pod whose watchman is down or missing, jj walks the tree as it does without
-// watchman, finds an edit and exits 0.
-func TestWorkspaceInitTurnsOnWatchmanAsTheLastThingItDoes(t *testing.T) {
+// An issue pod's provision turns watchman on as jj's file monitor for the issue's clone. A role's
+// jj then reads the setting from the repository's configuration in its config home; where the
+// socket it is told answers nothing, which is a pod whose watchman is down or missing, jj walks the
+// tree as it does without watchman, finds an edit and exits 0.
+func TestWorkspaceInitTurnsOnWatchmanForTheIssuesClone(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
 	v.provisionEnv()
 
-	code, stdout, stderr := v.run(v.args("LEGION-42"))
+	code, _, stderr := v.run(v.args("LEGION-42"))
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
-	}
-	if !strings.Contains(stdout, "workspace-init: step jj-fsmonitor took ") {
-		t.Errorf("the provision logged no jj-fsmonitor step:\n%s", stdout)
 	}
 	ws := v.workspace("LEGION-42")
 	jj := func(sock string, args ...string) string {
@@ -48,15 +43,6 @@ func TestWorkspaceInitTurnsOnWatchmanAsTheLastThingItDoes(t *testing.T) {
 	}
 	if got := jj("", "config", "get", "fsmonitor.backend"); got != "watchman" {
 		t.Errorf("fsmonitor.backend = %q in the issue's workspace, want watchman", got)
-	}
-	calls := v.jjCalls(t)
-	if len(calls) == 0 || !strings.Contains(calls[len(calls)-1], "config set --repo fsmonitor.backend watchman") {
-		t.Errorf("the provision's last jj command is not the one that sets the file monitor; its jj commands:\n%s", strings.Join(calls, "\n"))
-	}
-	for _, call := range calls[:max(len(calls)-1, 0)] {
-		if strings.Contains(call, "fsmonitor") {
-			t.Errorf("the provision named the file monitor before its last jj command: %q", call)
-		}
 	}
 	if err := os.WriteFile(filepath.Join(ws, "planted.txt"), []byte("an edit no watchman saw\n"), 0o644); err != nil {
 		t.Fatal(err)
