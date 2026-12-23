@@ -4154,10 +4154,18 @@ private theorem firstActiveRetry (merge : OpaqueMerge.State) :
   have held : ReleaseRetry.RetryCut gap key 4 issue := (firstOriginalRetryCut merge 0).1
   have delivery : sent.fleet.pending 4 (pulseTicket sent) ∧ sent.fleet.sent 4 = some () :=
     firstRetryInFlight merge
-  have cfg : sent.native.limits = some {} := held.configured
-  have detached : sent.modeIssue = none := held.unattached
-  have ungapped : sent.gap = none := held.ungapped
-  have quiet : sent.native.pendingInput = none := held.quiet
+  have cfg : sent.native.limits = some {} := by
+    change gap.native.limits = some {}
+    exact held.configured
+  have detached : sent.modeIssue = none := by
+    change gap.modeIssue = none
+    exact held.unattached
+  have ungapped : sent.gap = none := by
+    change gap.gap = none
+    exact held.ungapped
+  have quiet : sent.native.pendingInput = none := by
+    change gap.native.pendingInput = none
+    exact held.quiet
   have ready : (fleet sent).release = .ready 2 := rfl
   have cap : sent.fleet.backoffCap ≤ 1 := Nat.le_refl 1
   have saved : ∀ j, sent.native.savedReady j = none := by intro j; rfl
@@ -4498,9 +4506,11 @@ private theorem readChoiceKeepsOtherAddresses (merge : OpaqueMerge.State) {j : S
     let d := (readReleaseChoice merge 0).native.drain.rows 0
     d.effects (.start, j) = none ∧ d.effects (.executionGrant, j) = none ∧
       d.receipts (.start, j) = none ∧ d.dispositions (.start, j) = none := by
-  have frame : startAddress (readReleaseChoice merge 0).native j = (none, none, none, none) := calc
-    _ = startAddress (connectedAtPause merge).native j :=
-      sameDrainStartAddress _ _ j rfl
+  let a : NativeState := (readReleaseChoice merge 0).native
+  let b : NativeState := (connectedAtPause merge).native
+  have sameDrain : a.drain = b.drain := rfl
+  have frame : startAddress a j = (none, none, none, none) := calc
+    _ = startAddress b j := sameDrainStartAddress a b j sameDrain
     _ = startAddress (readyAtPause merge).native j := readyKeepsOtherAddress merge other
     _ = startAddress (drainedPause merge).native j := rfl
     _ = startAddress (sent merge).native j := bootCaptureNoOther _ _ _ (.paused 2) other
@@ -5330,11 +5340,11 @@ private abbrev PrefixInputSample (bad : Bool) (n : Nat) :=
     (releasePrefixSenderEvent n) ((repeatedInputs (!bad)).at n)
 
 local macro "prove_release_prefix_samples" n:Lean.Parser.Tactic.elimTarget "," bad:Lean.Parser.Tactic.elimTarget : tactic =>
-  `(tactic|
-    release_indices $n <;> first | omega | (cases $bad <;> constructor <;>
+  `(tactic| release_indices $n <;> first | omega |
+    (cases $bad <;> constructor <;>
       simp [commonPrefixEvent, paddedRoundEvent, roundEvent, paddedPhase, phaseTaken,
-        repeatedInputs, repeatTakes, repeatedCommands, grantLaunchOwner])
-    all_goals intro a native same; subst a; cases native)
+        repeatedInputs, repeatTakes, repeatedCommands, grantLaunchOwner] <;>
+      (intro a native same; subst a; cases native)))
 
 private theorem commonPrefixInputsBoot (bad : Bool) (n : Nat) (early : n < 13) :
     PrefixInputSample bad n := by
@@ -5362,11 +5372,10 @@ private theorem commonPrefixInputSample (bad : Bool) (n : Nat) (early : n < 29) 
 private theorem commonRoundInputSample (bad : Bool) (q phase : Nat) (bounded : phase < 16) :
     ReleaseInputSample bad (29 + 16 * q + phase) (commonRoundEvent bad q phase) .daemon none
       (roundCommands (q + 1) phase) := by
-  have queuedEpisode : 2 + q + 1 + 1 = 3 + (q + 1) := by omega
   have endedEpisode : 2 + (q + 1) = 3 + q := by omega
   rcases phase with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | phase <;>
     first | omega | (cases bad <;> constructor <;> simp [commonRoundEvent, originalRoundEvent,
-      paddedRoundEvent, roundEvent, paddedPhase, phaseTaken, roundCommands, Nat.add_assoc, queuedEpisode, endedEpisode])
+      paddedRoundEvent, roundEvent, paddedPhase, phaseTaken, roundCommands, Nat.add_assoc, endedEpisode])
   all_goals first | omega | (intro a native same; subst a; first | rfl | cases native)
 
 private theorem repeatedInputSample (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
@@ -5553,7 +5562,6 @@ private theorem recurrenceFleetLabel {label : RuleRunner.Event} {e : TimedFleet.
     cases ‹NativeDuties.Duty› <;> simp at captured <;> (subst e; cases tag)
   case duties =>
     cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;>
-      simp only [NativeDuties.Event.timedEvent, RuleRunner.Event.capturedFleet] at captured <;>
       first | contradiction | (cases captured; simp [recurrenceHandler] at tag)
   all_goals first | contradiction | (cases captured; simp [recurrenceHandler] at tag)
 
@@ -6000,7 +6008,6 @@ private theorem routineFleetLabel {label : RuleRunner.Event} {e : TimedFleet.Eve
       (subst e; simp [originalRoutineTag] at tag)
   case duties =>
     cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;>
-      simp only [NativeDuties.Event.timedEvent, RuleRunner.Event.capturedFleet] at captured <;>
       first | contradiction | (cases captured; simp [originalRoutineTag] at tag)
   all_goals first | contradiction | (cases captured; simp [originalRoutineTag] at tag)
 
