@@ -687,11 +687,6 @@ export interface PlanOrderSeed {
   readonly specArtifactId: string;
 }
 
-/** The plan c-plan-order reads: tasks written in an order their `needs` refuse, two tasks that
- *  need each other, and a task whose `needs` names a task the plan no longer holds. The second
- *  write is what leaves that pointer dangling, and it changes no pointer of its own. With
- *  `sized`, the tasks the order places each hold a size (`planOrderDocument`), as the Plan view's
- *  rows of `e2e/issue-page-k.e2e.ts` read it; without it no task holds one. */
 export async function seedPlanOrder(
   options: { readonly sized?: boolean } = {}
 ): Promise<PlanOrderSeed> {

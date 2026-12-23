@@ -71,9 +71,6 @@ export type PlanReads =
       /** Whether the plan's and the spec's blocks reads hold their answers, so the rows are drawn
        *  under the failed lines: only the steps read stands failed, which hides no row. */
       readonly held: boolean;
-      /** Whether a read of the view's is still out, waiting for its first answer or running
-       *  again: a refused read running again is out, and one that waits for its Retry or for the
-       *  network is not. */
       readonly out: boolean;
     };
 
@@ -99,13 +96,6 @@ export function PlanFilterBody({
   /** The issue's read, as the slot is handed it: its close, and which of its documents is its
    *  plan (`planTaskRows`). */
   issue: IssueDetails;
-  /** The names' line while the page's names reads stand failed (`outline-reads.ts`'s
-   *  `useOutlineReads`), the outline's own: its words and a Retry that asks those reads again, and
-   *  none while they do not stand failed. Every reference the bars, the chips and the steps draw
-   *  waits on those names (`published`), so while they stand failed each is drawn as its address
-   *  or as nothing; the line says why. The body draws it over the tree after the lines of its
-   *  own reads (`reads`), as the outline draws it after the lines of the reads its rows come
-   *  from. */
   namesLine: OutlineReads["names"];
   plan: readonly TreeNode[];
   published: PublishedReferences;
@@ -122,8 +112,6 @@ export function PlanFilterBody({
     return held;
   }, [plan]);
   // The documents the plan's tasks are blocks of, and each one's blocks in the order it is
-  // written (`writtenOrder`): every task of the plan, so a words filter changes no task's place.
-  // A document whose read has not answered is left out, so its tasks keep the places the view
   // gives them. The plan document's blocks also give each task its estimate (`planTaskRows`).
   const documentIds = useMemo(() => taskDocumentIds(plan, artifacts), [artifacts, plan]);
   const written = useQueries({
@@ -200,16 +188,12 @@ export function PlanFilterBody({
     setSteps(next);
   };
   // A view with no row to draw - none in the view, or the reads not yet answered - draws no
-  // switch, having nothing to switch between, and draws its own tree (below), with the line the
   // slot hands on (`emptyLine`) once the reads have answered. A view with no task but a row of
   // Legion's run draws the switch and that row. The chart draws one line for each entry, in their
   // order, holding the entry's own rows (`planChart`), so the entries say which rows it draws.
   const empty = !entries.some((entry) =>
     entry.kind === "row" ? draws(entry.row.key) : entry.rows.some((row) => draws(row.key))
   );
-  // The lines the body says over the tree: each read that failed before it first answered, in
-  // the order the slot hands them on, then the names' line (`namesLine`), as the outline draws
-  // it after the lines of the reads its rows come from (`outline-reads.ts`'s `useOutlineReads`).
   const unreadable = reads.state === "failed" ? reads.failed : [];
   const failedLines = [
     ...unreadable.map(({ failure, read, retry, retrying }) => ({
@@ -221,8 +205,6 @@ export function PlanFilterBody({
     })),
     ...namesLine,
   ];
-  // Whether the empty tree says the view holds no task: once the reads have answered, in the
-  // slot's line, which describes the tree.
   const saysEmpty = empty && drawsRows && emptyLine !== undefined;
   const emptyLineId = useId();
   const leaves = useContext(FailedLineLeaves);
@@ -421,7 +403,6 @@ function PlanChart({
   readonly due: string | undefined;
   /** The chart's rows in their order (`planOrder`). */
   readonly entries: readonly GanttEntry[];
-  /** Says the address's node has taken the focus. */
   readonly onLanded: (key: string) => void;
 }): ReactNode {
   const now = useMinute();
@@ -442,11 +423,6 @@ function PlanChart({
   return <GanttChart {...chart} layout={layout} onLand={land} />;
 }
 
-/** What the body says of each read that failed before it first answered: the outline's own
- *  words for that read, since the outline reads the same blocks and draws the same failure on
- *  load (`useIssueTree.ts`), the plan for the plan document's blocks, which hold its tasks, and
- *  the spec for the spec's blocks, which hold the statements; and the steps read's own line, for
- *  the runs Legion recorded. */
 const UNREADABLE_LINES: Readonly<Record<PlanRead, string>> = {
   plan: STATE_LINES.plan_unreadable,
   statements: STATE_LINES.spec_unreadable,
@@ -481,12 +457,6 @@ function estimateFact(minutes: number | undefined): NodeFact {
     : { draw: "text", name: "size", value: estimateWords(minutes) };
 }
 
-/** One cycle, as one line that lists the tasks in it, each a link that lands on that task.
- *  The line is the prototype's own line above the plan (`.psum`, proto-v3.html :490).
- *
- *  In the chart the line is a row of the tree, which is one stop of Tab, so its links take
- *  none and `f` reaches them. Above the steps it is outside the tree, so its links take Tab as
- *  any link does: a task of a cycle is reached by the keyboard in both drawings. */
 function CycleLine({
   inChart = false,
   tasks,
@@ -532,14 +502,6 @@ function TaskLine({ task }: { task: TreeNode }): ReactNode {
   );
 }
 
-/** The words the chart names a chip's target by - a need's, and a statement's a step serves - as
- *  a tie's chip names it (`NodeRow.tsx`'s `Chip`): a block whose words the chip's reading holds by
- *  the line the names store projects from that reading (`namesBlockByLine`,
- *  `KnownReferences.lines`), and any other target by the name the store holds for it - a task or
- *  a statement whose words hold none by the page's word for its kind (`target-naming.ts`'s
- *  `treeContext`) - each cut as a chip cuts it (`chipName`). Nothing for a chip the tree has not
- *  named (no `reading`), and nothing while the store holds no name for it. The reading list's
- *  `node-row-chip` (`DISPATCH_READING_SURFACES`) says why a chip draws its words so. */
 function chipLine(
   chip: Pick<NodeChip, "reading" | "ref"> | undefined,
   { lines, names }: KnownReferences
@@ -616,34 +578,10 @@ function TaskFacts({
   );
 }
 
-/**
- * The statements a task serves, each a chip, in the chart's third column: the parent the filter
- * draws as no row, where it is a statement, and each statement the task is also under. The parent
- * is drawn as a chip beside those, not as a row's text line, so it is named as they are and not
- * through `node-line.tsx`'s `NodeParentLine`, which draws a parent as the text line of a row: each
- * as the row's needs are named (`chipLine`), so as a tie's chip names it - by the line the names
- * store projects from the reading the page published for it where that reading holds words, and
- * by the page's word for its kind where it holds none - a reference inside the line read as its
- * short form, since a name inside a name resolves nothing. The tree draws the parent no chip, so
- * the parent is named by its address and the reading the page published for it (`readings`),
- * which is the reading the tree's chip of it carries. One the store holds no name for yet, one the
- * page published no reading for, and a parent the model gives no address, are named by nothing,
- * as a chip draws nothing until its name comes.
- *
- * Each chip's React key is unique within the task and the same on every render. Two chips of one
- * task can carry the same reference: the server refuses a pointer named twice only by its raw
- * value, so two written differently can name one statement. A chip is keyed by its reference,
- * which every chip drawn has, and a repeat of that key by the count of chips before it that hold
- * it: `ref:` begins the first, and a count and a space begin each repeat, so no repeat takes
- * another chip's key.
- */
 function TaskServes({
   readings,
   task,
 }: {
-  /** How the page names each target its batched read answered (`PublishedReferences.readings`):
-   *  the reading the statement the row is drawn under is named by, as the tree's chip of it would
-   *  carry it (`target-naming.ts`'s `targetNaming`). */
   readings: PublishedReferences["readings"];
   task: TreeNode;
 }): ReactNode {

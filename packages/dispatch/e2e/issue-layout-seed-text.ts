@@ -293,15 +293,6 @@ export const PLAN_ORDER_TASKS = {
  *  asked to (`sized`): one `size` attribute, a whole number of minutes (`30`), for each. */
 export const PLAN_ORDER_MINUTES = 30;
 
-/** A plan whose tasks are written in an order their `needs` refuse: `t1` needs `t2` and `t2`
- *  needs `t3`, so the page draws `t3`, `t2`, `t1`; `t3` serves two statements, and is one task;
- *  `t4` and `t5` need each other; `t6` needs `t9`, which `seedPlanOrder` then removes, leaving
- *  a `needs` the plan does not hold - the one way such a pointer is made, since a write that
- *  introduces one is refused and a write that keeps one unchanged is not
- *  (`packages/envoy/internal/dispatch/pmdoc/pointers.go`). With `sized`, `t1`, `t2`, `t3` and `t6`
- *  each hold a size of `PLAN_ORDER_MINUTES` minutes, so each has a known end and the Plan view's
- *  chart draws its planned bar and the curves that join two of them; without it no task holds a
- *  size. */
 export function planOrderDocument(
   issueKey: string,
   holdsGone: boolean,

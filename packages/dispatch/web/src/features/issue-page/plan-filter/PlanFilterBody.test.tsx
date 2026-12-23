@@ -238,9 +238,6 @@ interface BodyGiven {
   readonly stepsRead?: IssueSteps;
 }
 
-/** A body `renderBody` drew, with `redraw`, which draws it again over another `root` and `reads`,
- *  and where a case gives them, another `published` and other reads beside the tree (`given`,
- *  each in place of the one drawn before). */
 type DrawnBody = RenderResult & {
   readonly redraw: (
     root: TreeNode,
@@ -465,9 +462,6 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
       [1, "30m", expect.stringContaining("left: 66.6")],
     ]);
     expect(view.container.textContent).not.toContain(PLAN_WORDS.no_estimate);
-    // The row is named by what it draws, which begins with the task's first line, and says
-    // what the step needs and the statement it serves, as a chip holding a link to that
-    // statement.
     const step = rowOf(view, "t3");
     expect(step.querySelector("[data-node-words]")?.textContent).toBe("Task t3");
     expect(
@@ -513,9 +507,6 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
   } finally {
     filtered.unmount();
   }
-  // A need whose chip the tree's names read has not answered yet (`answered: false`, no
-  // reading): the row names no need and draws no "needs" with nothing after it, and the curves
-  // still join the bars, whatever the names.
   const unanswered = renderBody(
     {
       ...whole,
@@ -987,12 +978,6 @@ function taskBlock(id: string, size?: number): ArtifactBlock {
 /** The issue's steps read with no Legion task, as the read answers an issue Legion never ran. */
 const NO_STEPS: IssueSteps = { issue: KEY, tasks: [] };
 
-/** A query client holding every read the issue's tree is built from (`useIssueTree.ts`), each
- *  answered and never stale, so none is sent: the plan's blocks (`planBlocks`, its two tasks
- *  unless a case gives others), and the spec's blocks, either of which a case may leave unheld
- *  for its read to go to `api.getArtifactBlocks`; and the issue's steps read (`steps`), answered
- *  with no task unless a case holds another answer, or none (`null`), which the view then sends
- *  once it is drawn. */
 function slotClient({
   planBlocks = [taskBlock("t1"), taskBlock("t2")],
   planHeld = true,
@@ -1035,12 +1020,6 @@ function slotClient({
 
 type DrawnSlot = RenderResult & { readonly redraw: (issue: IssueDetails) => void };
 
-/** Draws the Plan view's slot (`slots/view-plan.tsx`) for `shown` over `client`, in the stage the
- *  page draws a view in (`slots/stage.tsx`), with the providers the page draws every slot under
- *  (`slots/providers.tsx`). `at` is the address the router holds and the slot's route for it,
- *  where a case gives one; where none is given the router holds no address the page reads, and
- *  the slot is handed the issue's own route. `onAddressDrawn` is the stage's call the slot tells
- *  whether it draws the address's node, where a case listens for it. */
 function renderSlot(
   client: QueryClient,
   shown: IssueDetails,

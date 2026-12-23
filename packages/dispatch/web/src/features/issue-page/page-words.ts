@@ -212,7 +212,6 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
    *  owner's plan, which carries the plan's tasks Legion does not run on their own
    *  (`plan-filter/gantt-rows.ts`' `planTaskRows`). */
   legion_run: "Legion's run",
-  /** Before the tasks a step needs. */
   needs: "needs",
   /** A row that holds no estimate: a task with no size, in its track and its facts, and under
    *  Steps. */
@@ -227,7 +226,6 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   now: "Now",
   /** A row still open after its planned end: what its overrun, from that end to now, shows. */
   past_planned_end: "Past its planned end",
-  /** The heading over the statements each step serves. */
   serves: "Serves",
   /** After the instant a row ended, in the track of a row whose end is known and whose start is
    *  not: a record of its end landed, and none of its start. */
@@ -237,8 +235,6 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   /** Before the label of a row this row is blocked by, which had not ended when this row
    *  started: what the arrow between them in the warning colour shows. */
   started_before_end_of: "Started before the end of",
-  /** The heading over each step's words, and the control that draws the plan as ordered
-   *  steps. */
   steps: "Steps",
   /** Before the row a row waits on, whose end is not known, so its own end is not known either. */
   waits_on: "Waits on",

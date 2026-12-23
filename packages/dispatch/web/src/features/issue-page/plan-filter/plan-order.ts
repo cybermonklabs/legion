@@ -104,8 +104,6 @@ export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
     return true;
   });
   const at = new Map(nodes.map((node, index) => [node.key, index]));
-  // What each node needs, by index. A need naming a task this plan does not hold is no edge,
-  // and puts the task under no order.
   const needs = nodes.map((node) =>
     node.dependsOn.flatMap((key) => {
       const index = at.get(key);
@@ -149,12 +147,6 @@ export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
       waitedOn.add(before);
     }
   });
-  // The order is a depth-first walk that places the groups a group needs, each the same way,
-  // before the group itself, so a need stands above the first group that needs it, past only
-  // that group's other needs, and a chain reads down the page. It starts from each group no other
-  // group needs, in the plan's own order, and takes the groups one needs in that order too. A
-  // group placed already keeps its place. Every group is reached from a start, since groups never
-  // wait on each other in a circle: the tasks of such a circle would be one group.
   const entries: GanttEntry[] = [];
   const placed = new Set<number>();
   const place = (group: number): void => {

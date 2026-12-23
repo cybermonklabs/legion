@@ -101,7 +101,6 @@ export function useStepsCatchUp(
   onStart: StepsCatchUpStart
 ): void {
   const queryClient = useQueryClient();
-  // Whether the page is shown, as TanStack reads `visibilitychange` for its own refetch on focus.
   const visible = useSyncExternalStore(focusManager.subscribe, () => focusManager.isFocused());
   useEffect(() => {
     if (!shown || !visible) {

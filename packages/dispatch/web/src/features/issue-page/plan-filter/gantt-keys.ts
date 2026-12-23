@@ -40,12 +40,10 @@ export function useGanttKeys({
   const items = (): HTMLElement[] => [
     ...(chart.current?.querySelectorAll<HTMLElement>(CHART_ROW) ?? []),
   ];
-  /** Which of `held` the reader is on, a link inside it included, or -1 when on none. */
   const at = (held: readonly HTMLElement[]): number => {
     const active = document.activeElement;
     return active === null ? -1 : held.findIndex((row) => row === active || row.contains(active));
   };
-  /** Whether the reader is reading: on the page itself, or on a row of the chart. */
   const reading = (): boolean =>
     document.activeElement === null ||
     document.activeElement === document.body ||
@@ -59,15 +57,11 @@ export function useGanttKeys({
     }
     return from;
   };
-  /** The outline's move to the `index`th of `held` (`useTreeKeymap.ts`'s `moveToRow`). */
   const moveTo = (held: readonly HTMLElement[], index: number): void => {
     const target = held[index];
     if (target !== undefined) moveToRow(target, { preventScroll: true });
   };
   useKeymap("issue", [
-    // The chart is one tab stop: Tab from the page itself enters it at that stop, the row the
-    // reader last stood on, by the outline's own key (`useTreeKeymap.ts`'s `treeEnterKey`), so
-    // after Escape the same Tab goes back to the row under either drawing.
     treeEnterKey({ moveTo: (index) => moveTo(items(), index), rows: items }),
     {
       effect: "moves the reader",
@@ -157,10 +151,7 @@ export function useGanttKeys({
       when: () => items().includes(document.activeElement as HTMLElement),
     },
     {
-      // From a link the reader reached inside a row, Escape gives the row back, since the row
-      // is where the keys that move through the chart are; from the row itself it leaves the
       // chart, once the page has taken Escape for itself, which comes first in the key table's
-      // order. The outline's own Escape, under its id (`useTreeKeymap.ts`'s `tree-leave`).
       effect: "moves the reader",
       id: "tree-leave",
       keys: "Escape",

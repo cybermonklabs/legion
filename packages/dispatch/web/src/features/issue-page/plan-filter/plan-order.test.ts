@@ -82,7 +82,6 @@ function task(
   };
 }
 
-/** What the order draws, in order: a step by its block id, a cycle by the block ids in it. */
 function drawn(entries: readonly GanttEntry[]): string[] {
   return entries.map((entry) =>
     entry.kind === "row"
@@ -96,9 +95,6 @@ function blockOf(id: string): string {
 }
 
 test("a task stands after every task in its needs, wherever the plan writes it", () => {
-  // Written as the chain's last task, a free task, then the chain's first two: the walk starts
-  // from the chain's last task, which nothing needs, and places the chain above it first to last;
-  // then from the free task, which nothing needs either.
   const entries = taskOrder([task("t3", ["t2"]), task("t4"), task("t1"), task("t2", ["t1"])]);
   expect(drawn(entries)).toEqual(["t1", "t2", "t3", "t4"]);
 });
@@ -157,8 +153,6 @@ test("a task that needs itself is a cycle of one, and no step", () => {
 });
 
 test("what a cycle holds up keeps its place after the cycle, and what it waits on stands before", () => {
-  // The first task is needed by the cycle, and the fourth waits on it: the cycle is one place in
-  // the order like any other, so the first task stands before it and the fourth after.
   const entries = taskOrder([
     task("t4", ["t2"]),
     task("t2", ["t1", "t3"]),
@@ -169,8 +163,6 @@ test("what a cycle holds up keeps its place after the cycle, and what it waits o
 });
 
 test("a task whose needs names a task the plan does not hold waits on nothing", () => {
-  // The pointer reads, and nothing in this plan answers to it: the task keeps the place the
-  // plan gave it, and the task it does need still stands before it.
   const entries = taskOrder([task("t2", ["t9"]), task("t3", ["t1", "t9"]), task("t1")]);
   expect(drawn(entries)).toEqual(["t2", "t1", "t3"]);
 });

@@ -312,22 +312,6 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
   );
 }
 
-/**
- * The steps of the issue (`GET /issues/{key}/steps`): one section per task, in the server's order
- * - the tasks of the issue's plan first, then each other task that ran - each with the tasks it
- * needs, each step the plan gives it and where that step stands, and one row per run of a step:
- * its role, type, agent, last model, attempt, start, end and result, the model its role was set
- * to and the models that answered. Where the records of the issue's newest run name an
- * experiment, the tab shows `Experiment <experiment>: variant <variant>` once above its tasks. The
- * records are the Legion daemon's; this tab only reads them, and only through its catch-up
- * (`steps-catch-up.ts`' `useStepsCatchUp`, started at each start: the tab shown, the page shown
- * again, and each refresh that reaches the read) and Retry, so the query fetches nothing on its
- * own: it is never enabled, and a read that failed is asked again by the catch-up's next read, not
- * by the app's retry policy, whose retries no cleanup of the tab could stop. A failed read shows
- * alone only while the tab has drawn nothing; after a read that answered, the failure and its
- * Retry stand above the rows that read drew, since nothing may read again until the next start or
- * Retry.
- */
 export function StepsTab({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
   const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   useStepsCatchUp(issueKey, active, "catch-up");

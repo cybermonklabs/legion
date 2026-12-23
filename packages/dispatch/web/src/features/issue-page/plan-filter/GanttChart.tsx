@@ -166,12 +166,8 @@ const CHART_COLUMNS =
 const CHART_COLUMNS_TWO =
   "grid min-w-0 grid-cols-[330px_minmax(0,1fr)] max-[1241px]:grid-cols-[260px_minmax(0,1fr)]";
 
-/** A column heading, in the prototype's `.cap`. */
 const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
 
-/** The row the reader is on, a bar row's or a cycle's, as the prototype's `.prow.focused` draws
- *  it, and at 760 px and below its card as `.pitem.focused` does: a ring of ink outside a gap of
- *  paper, on the card's own paper, so the mark is not the tint alone. */
 const FOCUSED =
   "bg-page-step-tint shadow-[inset_3px_0_0_var(--color-page-step)] max-[761px]:bg-page-paper max-[761px]:shadow-[0_0_0_2px_var(--color-page-paper),0_0_0_4px_var(--color-page-ink)]";
 
@@ -275,7 +271,6 @@ export function GanttChart({
     [layout.rows]
   );
   const [focused, setFocused] = useState<string | undefined>(undefined);
-  // Where the chart's one tab stop rests, which outlives the focus leaving it.
   const [stop, setStop] = useState<string | undefined>(undefined);
   const tabStop = places.some((place) => place.key === stop)
     ? stop

@@ -96,12 +96,6 @@ function seedSizedPlanOrder(): Promise<PlanOrderSeed> {
  *  words the chart writes them in. */
 const SIZED = { minutes: PLAN_ORDER_MINUTES, words: "30m" } as const;
 
-/** `seedPlanOrder`'s places by node id: its four steps, the chart's rows (the cycle as
- *  `"cycle"`) and the steps' rows, each in the order the page draws them. Each task stands after
- *  every task in its needs, which is not the order the plan is written in: the document holds
- *  `T.first`, `T.second`, `T.third`, and the first needs the second and the second the third.
- *  The two that need each other stand where the order puts them; the task whose need names no
- *  task the plan holds waits on nothing. */
 async function planOrderPlaces(seeded: PlanOrderSeed) {
   const planSlug = (await getArtifact(seeded.planArtifactId)).slug;
   const step = (blockId: string) => blockNodeId(planSlug, blockId);
@@ -399,9 +393,6 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     expect(bar(step(T.third))?.needs, `${T.third} names a step it does not need`).toEqual([]);
     expect(bar(step(T.loose))?.needs, `${T.loose} names a step the plan does not hold`).toEqual([]);
     expect(await facts(T.loose), `${T.loose} names a task after "needs"`).toEqual([SIZED.words]);
-    // A statement chip's name comes with the batched names read, as the words of the treeitem's
-    // name read above do, and the chart draws no chip that has no name yet: so the statements
-    // are read again until they hold.
     const servesOf = async (task: string) =>
       (await planChartRows(page)).find((row) => row.kind === "bar" && row.id === step(task))
         ?.serves;
@@ -1048,7 +1039,6 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
         .filter((row) => row.kind === "bar")
         .map((row) => [row.id, row.estimate] as const)
     );
-    // The cards are settled here: their count and their order are each awaited just above.
     for (const card of await stepLayouts(page)) {
       const at = `the card of ${card.id}`;
       expect(card.row.borderLeftWidth, `${at} has no 4 px left edge`).toBe("4px");

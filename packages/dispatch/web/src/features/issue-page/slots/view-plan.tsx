@@ -74,9 +74,6 @@ export function ViewPlanSlot({
         ]
       : []),
   ];
-  // A read is still out where it holds no answer and either runs - its first read, or a refused
-  // read running again - or has not failed yet. A refused read that waits for its Retry, or for
-  // the network (paused), is not out.
   const out =
     watched.some(
       ({ id, query }) =>
