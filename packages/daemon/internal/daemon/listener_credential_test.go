@@ -30,15 +30,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// listenerRequest is one request as credentialListener received it.
 type listenerRequest struct {
 	method, path string
 	header       http.Header
 }
 
-// credentialListener stands in for the Envoy listener: every route the daemon calls answers as
-// the daemon reads a success — the publish 200, the controller role's lookup naming a live holder,
-// a registration read naming a client instance, a delete 200 — and it keeps every request.
 type credentialListener struct {
 	*httptest.Server
 	mu       sync.Mutex
@@ -69,16 +65,12 @@ func newCredentialListener(t *testing.T) *credentialListener {
 	return l
 }
 
-// received is every request the stand-in has received, in order.
 func (l *credentialListener) received() []listenerRequest {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.requests)
 }
 
-// listenerBrokerConfig is a daemon of project EXAMPLE under runtime: kubernetes that holds no Envoy
-// bearer, beside the exchange audience every enrolled pod trades, as the loader takes it
-// (config.Config.ListenerPresentsBrokerToken).
 func listenerBrokerConfig(envoyURL string) config.Config {
 	return config.Config{
 		Project: "EXAMPLE", EnvoyURL: envoyURL,
@@ -88,10 +80,6 @@ func listenerBrokerConfig(envoyURL string) config.Config {
 	}
 }
 
-// callListener makes, against the listener at cfg.EnvoyURL under credential, every call the daemon
-// makes of it, through the function the daemon makes each with: the outbox's publish
-// (listenerCredential.publisher), the supervisor's role lookup (roleHolderLookup) and clean stop
-// (cleanSessionStop), and the controller sweep's liveness probe (controllerProber).
 func callListener(t *testing.T, cfg config.Config, credential listenerCredential) {
 	t.Helper()
 	ctx := context.Background()
@@ -109,8 +97,6 @@ func callListener(t *testing.T, cfg config.Config, credential listenerCredential
 	}
 }
 
-// The calls the boot's probe (listenerCredentialOf) and then callListener make, as the listener
-// sees each: method and path.
 var listenerCalls = []string{
 	"GET /v1/roles/legion-example-controller",
 	"POST /v1/messages/publish",
@@ -120,10 +106,6 @@ var listenerCalls = []string{
 	"GET /v1/roles/legion-example-controller",
 }
 
-// requireDPoP fails unless request presents token under DPoP beside a proof of its own: an ES256
-// JWS carrying its public key, signed by that key, naming the request's method and the listener's
-// URL with the request's path, and carrying ath, the hash of token, which is what the listener's
-// verifier holds a presentation to (packages/envoy/internal/ciphertoken).
 func requireDPoP(t *testing.T, listenerURL string, request listenerRequest, token string) {
 	t.Helper()
 	what := request.method + " " + request.path
@@ -244,8 +226,6 @@ func TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive(t *testing.T
 			})
 			var mu sync.Mutex
 			var presented []string
-			// The boot's own role lookup is answered unclaimed; the first publish after it is the
-			// one refused, and every publish is kept with the token it carried.
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
 					w.Header().Set("Content-Type", "application/json")
@@ -346,8 +326,6 @@ func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 	if _, err := credentials.listener.publisher(listener.URL).Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	// The boot reads the controller role first under the same token (listenerCredentialOf); the
-	// token read here is the publish's.
 	var publishes []listenerRequest
 	for _, request := range listener.received() {
 		if request.method == http.MethodPost {
@@ -413,8 +391,6 @@ func TestNoEnvoyBearerIsHandedOutWithoutTheKey(t *testing.T) {
 			if _, err := checkOperatorConfig(cfg, lookup); err != nil {
 				t.Fatalf("checkOperatorConfig: %v", err)
 			}
-			// The runtime is built from the same configuration: it hands no launch the bearer, and
-			// holds a launch into a kept pod that carries no exchange identity to that pod's round.
 			opts, err := rigSandboxOptions(cfg, *cfg.Runtime.Kubernetes, "example", lookup, quietLogger())
 			if err != nil {
 				t.Fatalf("sandboxOptions: %v", err)
@@ -430,9 +406,6 @@ func TestNoEnvoyBearerIsHandedOutWithoutTheKey(t *testing.T) {
 	}
 }
 
-// exchangeIdentityFile is a configuration under runtime: kubernetes whose agent_secrets block sets
-// exchange_audience, and which names no envoy_token_file: TestNoEnvoyBearerIsHandedOutWithoutTheKey
-// appends one for its control. Its token files sit beside it.
 const exchangeIdentityFile = `project: EXAMPLE
 postgres_dsn: postgres://legion@127.0.0.1:1/legion
 state_dir: ./state
@@ -491,12 +464,8 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 	type answer struct {
 		status int
 		body   string
-		// hold is how long the listener holds the answer before it writes it.
-		hold time.Duration
+		hold   time.Duration
 	}
-	// boot is the boot's settling of its credentials, trading at broker, against a listener that
-	// gives answers in turn, the last to every later lookup: the listener's URL, the role lookups
-	// it was asked, and the boot's error.
 	boot := func(t *testing.T, broker *credentialBroker, answers []answer) (string, int, error) {
 		t.Helper()
 		var mu sync.Mutex
@@ -558,9 +527,6 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 		broker := newCredentialBroker(t, func(n int64) (int, map[string]any) {
 			switch n {
 			case 0:
-				// A token of one second: never good for the transport's live margin, and past
-				// its renewal moment half a second after it lands (cipherclient's renewalAt), so
-				// a lookup after that trades again.
 				return http.StatusOK, map[string]any{
 					"access_token": daemonBrokerToken, "token_type": "DPoP", "expires_in": 1,
 					"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
@@ -570,8 +536,6 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 			}
 			return mintsTheDaemonsToken(n)
 		})
-		// The listener holds its first answer, a 503, for the token's whole life, so the lookup
-		// the boot makes after it finds the token lapsed.
 		_, made, err := boot(t, broker, []answer{{status: http.StatusServiceUnavailable, hold: time.Second}, {status: http.StatusNotFound, body: unclaimed}})
 		if err == nil || !strings.Contains(err.Error(), "invalid_grant: "+words) || strings.Contains(err.Error(), "ENVOY_PUBLIC_URL") {
 			t.Fatalf("settleCredentials = %v, want the boot refused in the broker's words %q, not as a listener that refuses the token", err, words)
@@ -579,9 +543,6 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 		if trades := broker.trades.Load(); trades != 2 {
 			t.Fatalf("the broker was asked %d trades, want 2: the first, and the one the lookup made again, which a refusal no retry cures ends", trades)
 		}
-		// The first lookup presents the token inside its first half second, unless a loaded
-		// machine stalls the boot that long between the trade and the lookup, and then that
-		// lookup's own trade is the one refused: either way no lookup follows the refusal.
 		if made > 1 {
 			t.Fatalf("the boot made %d role lookups, want at most 1: the boot asked the listener again after the broker refused the trade for good", made)
 		}

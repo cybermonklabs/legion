@@ -44,8 +44,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rigSmokeTask is the seeded implementer's task: a model answers it in one turn that calls no
-// tool, so the claim is idle again at once, whichever model the run takes.
 const rigSmokeTask = "Reply with the one word READY and nothing else. Call no tool."
 
 // TestTheRigBootsAndItsPartsWorkTogetherLive boots the rig and runs its parts one step each, in the
@@ -60,9 +58,6 @@ func TestTheRigBootsAndItsPartsWorkTogetherLive(t *testing.T) {
 	key := r.cfg.Project + "-1"
 	token := r.token(key, claim.RoleImplementer)
 	r.seed(rigSeed{issue: key, phase: phase.Implementing, role: claim.RoleImplementer, task: rigSmokeTask})
-	// The daemon launches the project's controller itself, through the rig's runtime, and wakes it
-	// with a tick every 30 s, so step 9 reads a tick within minutes (pause_rig_test.go sets a short
-	// interval the same way).
 	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	r.cfg.ControllerWakeInterval = 30 * time.Second
 	r.boot()
@@ -80,12 +75,6 @@ func TestTheRigBootsAndItsPartsWorkTogetherLive(t *testing.T) {
 	r.step("a-killed-process-group-leaves-no-process", func() { r.smokeKilledGroup(token) })
 }
 
-// smokeListener reads that the listener is production's: healthy, with production's session age
-// (its /healthz's session_max_age, the session bucket's TTL); built from the pinned commit with its
-// tree unmodified, by the build information Go stamped into the binary; and on NATS under the name
-// the pinned listener gives each of its connections, which names its build (its bus's
-// connectionName: the client's name, then buildversion.ConnectionBuild's legion@<commit>, which
-// the image's -ldflags stamp and lib/live-rig.sh's build stamps the same way).
 func (r *rig) smokeListener() {
 	health := r.listenerHealth()
 	if health["status"] != "healthy" || health["session_max_age"] != rigSessionAge.String() {
@@ -114,11 +103,6 @@ func (r *rig) smokeListener() {
 		testenvoy.PinnedRelease, testenvoy.PinnedRevision, health["session_max_age"], named, testenvoy.PinnedGrantsRelease, testenvoy.PinnedGrantsRevision)
 }
 
-// smokeRegistration reads that token's session, which the daemon records at the pane's
-// claims/register, before its plugin registers with Envoy, is in the listener's own session list,
-// live and registered since the daemon booted, and that the listener names it the live holder of
-// the claim's role. A read of the list the listener does not answer counts as no row, so a run
-// that left the listener out fails here, at registration.
 func (r *rig) smokeRegistration(token claim.Token) {
 	session := r.registered("registration", token)
 	var holder, state string
@@ -132,15 +116,6 @@ func (r *rig) smokeRegistration(token claim.Token) {
 	r.note("GET /v1/roles/%s names %s, %s", token, holder, state)
 }
 
-// smokeUsers reads which user each process reached NATS as (/connz with its users): each
-// session's own connection, the worker's and the controller's, whose name the plugin gives as
-// omp-<session> and its build (packages/pi-envoy/extensions/envoy.ts, clientConnectionName), as
-// members, the no_auth_user, and every other pane's as members too; the listener, the daemon and
-// the scratch Dispatch each as its own user. Each session is the one the daemon holds for its
-// claim. The daemon launches the controller at its boot, as it launches the worker, so the step
-// waits for both as long as a pane's launch may take (paneReady). A client that presents no
-// credential is members too, and its publish to a role's subject, which no session's grant holds,
-// is refused as a permissions violation.
 func (r *rig) smokeUsers(tokens ...claim.Token) {
 	var (
 		users    map[string]int
@@ -236,13 +211,6 @@ func (r *rig) smokeUsers(tokens ...claim.Token) {
 	r.note("nats-server --version: %s", strings.TrimSpace(string(version)))
 }
 
-// smokeReady reads that the daemon took the claim to ready through the real shim: the claim ready
-// or idle in its session; the relay carried the launch's shim connection, whose hello the relay read
-// (helloAt: the shim's first line, which the relay writes to the daemon itself) and which the
-// daemon answered with a hello_ack (shimwire.TypeHelloAck); the launch ran `legion worker-shim`;
-// and the task's turn was answered by the model the run takes. On the stand-in, its record holds a
-// turn of the task; on the gateway, no stand-in runs, and the transcript's reply names the
-// gateway's provider and model.
 func (r *rig) smokeReady(token claim.Token) {
 	var held api.OperatorClaim
 	if !testwait.Holds(paneReady, time.Second, func() bool {
@@ -313,12 +281,6 @@ func (r *rig) smokeReady(token claim.Token) {
 	r.note("the task's turn was answered by %s; Oh My Pi %s at %s", answered, strings.TrimSpace(string(version)), r.omp)
 }
 
-// smokeRoleMessage publishes a message to token's role topic as the daemon publishes its notices
-// (notify.HTTPPublisher, through the front, with the daemon's own Envoy token), and reads that
-// the role's holder was handed it once: one Envoy card of its transcript holds the message's marker
-// (sessionsReadTranscript's cards), still one 60 s later, and the listener stored it once for the
-// holder, with the claim and the reason it carried (roleNotices). The stored message itself is kept
-// in the evidence as stored-role-message.json.
 func (r *rig) smokeRoleMessage(token claim.Token) {
 	held := r.claim(token)
 	marker := "RIG-SMOKE-" + randomSuffix(r.t)
@@ -364,8 +326,6 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 		held.Session, ours[0].seq, clockAt(ours[0].at), ours[0].kind, ours[0].claim, ours[0].reason)
 }
 
-// smokeDispatch creates an issue on the scratch Dispatch and reads its event where Dispatch
-// published it: the rig's stream, as Dispatch's own NATS user.
 func (r *rig) smokeDispatch() {
 	key := createScratchDispatchIssue(r.t, r.scratch.base)
 	subject := "notifications.dispatch.issue." + key + ".>"
@@ -380,10 +340,6 @@ func (r *rig) smokeDispatch() {
 		key, len(stored), subject, clockAt(stored[0].at))
 }
 
-// smokeDaemonRestart restarts the daemon on its own API port: the shim of the claim's launch dials
-// the relay again, which carries it to the new daemon's worker stream, the new daemon acknowledges
-// its hello, the claim is live again, and the daemon's own connection to the shim answers a
-// GetState (runtime.Conn).
 func (r *rig) smokeDaemonRestart(token claim.Token) {
 	launch := r.rt.current(token)
 	if launch == nil {
@@ -425,8 +381,6 @@ func (r *rig) smokeDaemonRestart(token claim.Token) {
 	r.note("the claim is %s, and GetState answered streaming=%v", state, got.IsStreaming)
 }
 
-// smokeFront stops the session's registrations at the front, reads that the front refused one,
-// and lets them through again, after which the listener reads the session registering again.
 func (r *rig) smokeFront(token claim.Token) {
 	session := r.claim(token).Session
 	if session == "" {
@@ -453,19 +407,6 @@ func (r *rig) smokeFront(token claim.Token) {
 	r.note("the listener read %s's registration at %s, after the front let it through at %s", session, clockAt(time.UnixMilli(seen)), clockAt(unblocked))
 }
 
-// smokeController reads the project's controller, which the daemon launched through the rig's
-// runtime: its launch in the window and the working directory the tmux runtime gives it, and the
-// session of its claim once the listener names that session the live holder of the controller's
-// role. It holds that one session through all its reads: the session the daemon records for the
-// claim is that session, live in the listener's own session list and seen since the daemon's
-// latest boot (registered); the first tick the daemon published to the role (record.TickNotice,
-// the admission's tickWake) is stored once for that session (noticesFor), not for whoever holds
-// the role by then; and that session's transcript shows the tick once, where a claim that names
-// another session by then fails the step. A tick carries nothing that tells one tick from the
-// next, so both the stored copy and the delivery are matched by the listener's event id of the
-// stored envelope: a controller's plugin shows the tick as Envoy delivered it, so its card names
-// that event id (pi-envoy's deliver). The delivery is given 10 minutes, since a message that
-// arrives during a turn is shown when that turn ends.
 func (r *rig) smokeController(token claim.Token) {
 	var launch *localPane
 	if !testwait.Holds(paneReady, time.Second, func() bool {
@@ -561,12 +502,6 @@ func (r *rig) smokeController(token claim.Token) {
 	r.note("the transcript of %s's session %s shows the tick once:\n%s", token, session, indentOutput(cards[0]))
 }
 
-// smokeTeardownReader runs the read the script's teardown makes, marked_processes of
-// scripts/e2e/lib/process-tree.sh over the run's mark, from this driver with its own environment,
-// and reads that it names the run's processes, each found apart from that read: the listener (the
-// child of this process that runs the pinned binary), the nats-server, and for each pane the shim
-// its launch started and the shim's Oh My Pi. So the teardown's read that no process is left is
-// not blind.
 func (r *rig) smokeTeardownReader(tokens ...claim.Token) {
 	marked := r.markedProcesses()
 	want := map[string]int{"the nats-server": r.nats.cmd.Process.Pid}
@@ -600,10 +535,6 @@ func (r *rig) smokeTeardownReader(tokens ...claim.Token) {
 	r.note("marked_processes names %d processes of the run, among them %s", len(marked), strings.Join(named, ", "))
 }
 
-// smokeKilledGroup kills the process group of token's current launch, as a person ends a process
-// on its node (killGroup), and reads that within 10 s the teardown's read names neither the shim
-// nor its Oh My Pi, each held to its pid and start time, so a pid the kernel has given another
-// process does not count. It reads nothing of how the daemon answers the death.
 func (r *rig) smokeKilledGroup(token claim.Token) {
 	launch := r.rt.current(token)
 	if launch == nil || !launch.running() {
@@ -640,13 +571,6 @@ func (r *rig) smokeKilledGroup(token claim.Token) {
 	r.note("the kill of %s's process group at %s left neither its shim %d nor its Oh My Pi %d running", token, clockAt(killed), shim, omp)
 }
 
-// ---- the smoke's reads --------------------------------------------------------------------------
-
-// registered reads that token's session, the one the daemon records at the pane's
-// claims/register, before its plugin registers with Envoy, in the listener's own session list:
-// live, and seen since the daemon's latest boot. It answers that session, and notes the row. Where
-// the row is not so within 3 minutes, the step fails at assertion. A read of the list the
-// listener does not answer counts as no row.
 func (r *rig) registered(assertion string, token claim.Token) (session string) {
 	var (
 		row     rigSessionRow
@@ -675,10 +599,6 @@ func (r *rig) registered(assertion string, token claim.Token) (session string) {
 	return session
 }
 
-// rigChildRunning is the first live child of pid that runs the program at path, by the kernel's
-// record (/proc/<child>/exe), and 0 where none does. The children are every thread's
-// (/proc/<pid>/task/*/children), as process-tree.sh's proc_children reads them, since a Go process
-// forks from whichever thread runs the call.
 func rigChildRunning(pid int, path string) int {
 	want, err := filepath.Abs(path)
 	if err == nil {
@@ -706,8 +626,6 @@ func rigChildRunning(pid int, path string) int {
 	return 0
 }
 
-// rigCards is every Envoy card of the session file at path that holds text (sessionsReadTranscript's
-// cards), and none for a file that cannot be read yet.
 func rigCards(path, text string) []string {
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -722,8 +640,6 @@ func rigCards(path, text string) []string {
 	return cards
 }
 
-// rigEventID is the listener's event id of a stored envelope (listenerwire.Envelope's event_id),
-// and "" for data that names none.
 func rigEventID(data []byte) string {
 	var envelope struct {
 		EventID string `json:"event_id"`
@@ -732,17 +648,10 @@ func rigEventID(data []byte) string {
 	return envelope.EventID
 }
 
-// rigReply is one assistant message a session file holds: the provider and the model Oh My Pi
-// recorded on it, why it stopped, and its text.
 type rigReply struct {
 	provider, model, stop, text string
 }
 
-// rigReplies is every assistant message of body, a session file of Oh My Pi's, oldest first: one
-// JSON entry a line, and a line that is no entry skipped. sessionsReadTranscript reads an assistant
-// message's tool calls alone; the provider and the model are fields of the message itself, the
-// message an RPC message_end carries, whose same fields the daemon's stream reads (stream's
-// answeredBy).
 func rigReplies(body []byte) []rigReply {
 	var replies []rigReply
 	for _, line := range bytes.Split(body, []byte("\n")) {

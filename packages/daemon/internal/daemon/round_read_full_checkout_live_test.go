@@ -88,85 +88,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// fullCheckoutScript is the script that runs this driver.
 const fullCheckoutScript = "scripts/e2e/round-read-full-checkout-kind.sh"
 
-// The checkout the origin's default branch holds: the size of the largest issue workspace a
-// deployment's pod is known to read.
 const (
 	fullCheckoutFiles   = 451_940
 	fullCheckoutFolders = 1_393
 	fullCheckoutBytes   = 578_480_128
 )
 
-// The run's clocks and bounds.
 const (
-	// fullCheckoutRoundBudget is the least budget the round's read has where it has a budget of its
-	// own, whatever slow_command_timeout_seconds is.
-	fullCheckoutRoundBudget = 30 * time.Minute
-	// fullCheckoutLargeBudget is slow_command_timeout_seconds at the first boot, under which the
-	// adoption's two snapshots of the checkout pass: a warm snapshot of a tree this size can take
-	// minutes in a pod, so two can pass the default of 300 s.
-	fullCheckoutLargeBudget = time.Hour
-	// fullCheckoutSweep is how often the daemon sweeps its claims and walks its pods
-	// (overrides.orphanSweep), and so how soon after the plan's change the round opens and after
-	// its bound it reads.
-	fullCheckoutSweep = 10 * time.Second
-	// fullCheckoutGrace is pod_update_grace_minutes, the shortest the loader takes: the round reads
-	// at its bound, since the held turn never answers the round.
-	fullCheckoutGrace = time.Minute
-	// fullCheckoutBootTimeout is worker_boot_timeout_seconds: the pod's Oh My Pi starts in the
-	// whole checkout.
-	fullCheckoutBootTimeout = 10 * time.Minute
-	// fullCheckoutLaunchWait bounds the pod's start, whose workspace-init clones and checks out the
-	// whole tree under gVisor, as the issue-pod start proof bounds its own (issuePodStartLiveWait).
-	fullCheckoutLaunchWait = 30 * time.Minute
-	// fullCheckoutCommandWait bounds each command the run itself makes in the pod.
-	fullCheckoutCommandWait = 30 * time.Minute
-	// fullCheckoutWarmupWait bounds the wait for the end of the implementer's CodeGraph warm-up,
-	// which runs up to 30 minutes.
-	fullCheckoutWarmupWait = 35 * time.Minute
-	// fullCheckoutVoidBelow is the shortest snapshot a small setting can be measured below.
-	fullCheckoutVoidBelow = 3 * time.Second
-	// fullCheckoutPing is how often the stand-in writes to a turn it holds, as a long model answer
-	// does, so the turn stays open.
-	fullCheckoutPing = 15 * time.Second
-	// fullCheckoutOutcomeMargin is what the run gives the round's outcome beyond its bound and the
-	// 30 minutes: the sweeps before and after the read, and the replacement's call.
+	fullCheckoutRoundBudget   = 30 * time.Minute
+	fullCheckoutLargeBudget   = time.Hour
+	fullCheckoutSweep         = 10 * time.Second
+	fullCheckoutGrace         = time.Minute
+	fullCheckoutBootTimeout   = 10 * time.Minute
+	fullCheckoutLaunchWait    = 30 * time.Minute
+	fullCheckoutCommandWait   = 30 * time.Minute
+	fullCheckoutWarmupWait    = 35 * time.Minute
+	fullCheckoutVoidBelow     = 3 * time.Second
+	fullCheckoutPing          = 15 * time.Second
 	fullCheckoutOutcomeMargin = 5 * time.Minute
 )
 
-// fullCheckoutIdleReleaseOff is the runtime.kubernetes member that switches the idle release off.
 const fullCheckoutIdleReleaseOff = "    idle_release:\n      idle_minutes: 0\n"
 
-// The daemon's lines the run reads.
 const (
 	fullCheckoutKeptLine = "supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; " +
 		"the round ends with no replacement, and the pod and its roles keep working on the old image and settings"
-	// fullCheckoutReplacedOverLine is the replacement's line where the round was over already when
-	// its record was finished, which carries the same read as podUpdateReplacedLine.
 	fullCheckoutReplacedOverLine = "supervise: the record of this update round's replacement is finished, and the round was over already"
-	// fullCheckoutAdoptedLine is the daemon's line of a working-copy adoption before a phase task, and
-	// fullCheckoutAdoptRefused and fullCheckoutAdoptionRefused the words of its refusal, at the
-	// commits whose task send still adopts the working copy; a commit with no adoption logs none.
-	fullCheckoutAdoptedLine     = "supervise: the working copy was adopted for the phase task"
-	fullCheckoutAdoptRefused    = "refused adopt-working-copy"
-	fullCheckoutAdoptionRefused = "adoption_refused"
-	// fullCheckoutStaleAddress is the runtime's word for a pod that holds an address the daemon no
-	// longer hands, which a relaunch replaces, ending every process in it.
-	fullCheckoutStaleAddress = "holds addresses a pod launched now is not handed"
+	fullCheckoutAdoptedLine      = "supervise: the working copy was adopted for the phase task"
+	fullCheckoutAdoptRefused     = "refused adopt-working-copy"
+	fullCheckoutAdoptionRefused  = "adoption_refused"
+	fullCheckoutStaleAddress     = "holds addresses a pod launched now is not handed"
 )
 
-// The pod's watchman socket, which every role is told and nothing serves.
 var fullCheckoutWatchmanSocket = launcher.WatchmanDir + "/sock"
 
-// fullCheckoutRepository is the repository the run's git origin serves and the issue is on.
 var fullCheckoutRepository = ghrepo.MustParse("legion-e2e/round-read-full-checkout")
 
-// fullCheckoutShim is the bash program, run in the implementer's namespaces (role_enter_sh of
-// scripts/e2e/lib/role-namespaces.sh, which enters the worker-shim's user namespace), that runs its
-// arguments as the shim runs its own commands: in the workspace its LEGION_WORKSPACE names, under its
-// environment alone, WATCHMAN_SOCK and PATH's jj among it.
 const fullCheckoutShim = `shim=
 for d in /proc/[0-9]*; do
   [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$d/status" 2>/dev/null)" = 1 ] || continue
@@ -184,18 +143,13 @@ done
 cd "$dir" || exit 1
 exec env -i "${environ[@]}" "$@"`
 
-// fullCheckoutProbe times the round read's one snapshot of the working copy (workspace.ReadWork's
-// `jj log -R <workspace> -r @`, the template its first argument) in the pod's own clock, and prints
-// the nanoseconds it took and what jj answered.
 const fullCheckoutProbe = `start=$(date +%s%N) && out=$(jj log -R "$PWD" -r @ --no-graph -T "$1") && end=$(date +%s%N) && printf '%s %s\n' "$((end - start))" "$out"`
 
-// fullCheckoutSnapshotTemplate is the template of that snapshot.
 const fullCheckoutSnapshotTemplate = `commit_id ++ " " ++ empty`
 
 // TestThePodUpdateRoundReadsAFullCheckoutLive is the proof (the file's header).
 func TestThePodUpdateRoundReadsAFullCheckoutLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does
-	// (fixtureenv.Live, which startRig calls first).
 	f := newFullCheckoutRun(t)
 	defer f.writeReport()
 	f.step("origin", f.serveOrigin)
@@ -207,14 +161,9 @@ func TestThePodUpdateRoundReadsAFullCheckoutLive(t *testing.T) {
 	f.step("the-round-reads-the-full-checkout", f.roundReads)
 }
 
-// ---- the run ------------------------------------------------------------------------------------
-
-// fullCheckoutRun is one run of the proof.
 type fullCheckoutRun struct {
-	t *testing.T
-	r *rig
-	// host is the driver container's address on the kind network, where every pod reaches the
-	// run's services.
+	t                                    *testing.T
+	r                                    *rig
 	host, image, kubeconfig, kubeContext string
 	rc                                   *rest.Config
 	kube                                 *kubernetes.Clientset
@@ -223,29 +172,22 @@ type fullCheckoutRun struct {
 	model                                *fullCheckoutModel
 	tokens                               *firstMessagePodTokens
 	leakAPI                              string
-	// streamSocket is the worker stream's listening socket, held for the whole run and handed to
-	// both boots, and streamURL the one relay to it every pod is told: a pod whose launcher dials
-	// another address than the daemon hands is replaced, every process in it ended.
-	streamSocket *os.File
-	streamPort   int
-	streamURL    string
-	roleEnter    string
+	streamSocket                         *os.File
+	streamPort                           int
+	streamURL                            string
+	roleEnter                            string
 
 	issue       string
 	implementer claim.Token
 	generation  uint64
 	pod         runtime.SandboxLocator
 	small       time.Duration
-	// turnStart is the implementer's last turn start as the restarted daemon records it, which
-	// every later check holds to.
-	turnStart time.Time
-	// planMark is the daemon's log count before the plan's version 2.
-	planMark int
-	round    upgradeRound
-	report   fullCheckoutReport
+	turnStart   time.Time
+	planMark    int
+	round       upgradeRound
+	report      fullCheckoutReport
 }
 
-// fullCheckoutReport is report.json: every value the run measured.
 type fullCheckoutReport struct {
 	Project            string               `json:"project"`
 	Issue              string               `json:"issue"`
@@ -282,7 +224,6 @@ type fullCheckoutReport struct {
 	Failure            string               `json:"failure,omitempty"`
 }
 
-// fullCheckoutOrigin is the origin's checkout as git reads it back.
 type fullCheckoutOrigin struct {
 	Base    string `json:"base"`
 	Head    string `json:"head"`
@@ -291,26 +232,21 @@ type fullCheckoutOrigin struct {
 	Bytes   int64  `json:"bytes"`
 }
 
-// fullCheckoutOutcome is the daemon's line that ended the round, as the run read it.
 type fullCheckoutOutcome struct {
 	Line               string    `json:"line"`
 	At                 time.Time `json:"at"`
 	WorkspaceRead      string    `json:"workspaceRead"`
 	WorkspaceReadBy    string    `json:"workspaceReadBy"`
 	WorkspaceReadError string    `json:"workspaceReadError,omitempty"`
-	// FromBoundSeconds is from the round's bound to the line: an upper bound of the read's time,
-	// since the daemon logs no start of the read.
-	FromBoundSeconds float64 `json:"fromBoundSeconds"`
+	FromBoundSeconds   float64   `json:"fromBoundSeconds"`
 }
 
-// fullCheckoutDecline is the issue's row of idle_release_declines.
 type fullCheckoutDecline struct {
 	Reason    string    `json:"reason"`
 	PodUID    string    `json:"podUid"`
 	CheckedAt time.Time `json:"checkedAt"`
 }
 
-// fullCheckoutNotClaimed is what the run stands in for or leaves out, which report.json repeats.
 var fullCheckoutNotClaimed = []string{
 	"the issue is created in scratch Dispatch through its API, but its daemon record, plan version 1, the implementer's claim and its phase task are seeded into the daemon's store, not made by the daemon from Dispatch and its routes",
 	"plan version 2 is applied with intake.ApplyFact under register_plan's id, as register_plan applies it, not through the register_plan route",
@@ -321,9 +257,6 @@ var fullCheckoutNotClaimed = []string{
 	"the run shows the round's budget, not a deployment's timing: this checkout's snapshot on this runner is far shorter than 300 s",
 }
 
-// ---- steps --------------------------------------------------------------------------------------
-
-// fullCheckoutStep is one step of the run.
 type fullCheckoutStep struct {
 	f       *fullCheckoutRun
 	name    string
@@ -331,8 +264,6 @@ type fullCheckoutStep struct {
 	result  *upgradeStepResult
 }
 
-// step runs body as the step named name: it prints `== name`, each note, and `ok name` once body
-// returns; a failure prints `FAIL name: why` and ends the run, and so does a void.
 func (f *fullCheckoutRun) step(name string, body func(s *fullCheckoutStep)) {
 	s := &fullCheckoutStep{f: f, name: name, started: time.Now(), result: &upgradeStepResult{Name: name, Notes: []string{}}}
 	f.report.Steps = append(f.report.Steps, s.result)
@@ -348,7 +279,6 @@ func (s *fullCheckoutStep) note(format string, args ...any) {
 	fmt.Printf("   %s\n", line)
 }
 
-// fail ends the run at this step.
 func (s *fullCheckoutStep) fail(format string, args ...any) {
 	why := fmt.Sprintf(format, args...)
 	s.result.Seconds = int(time.Since(s.started).Seconds())
@@ -357,8 +287,6 @@ func (s *fullCheckoutStep) fail(format string, args ...any) {
 	s.f.t.FailNow()
 }
 
-// void ends the run at this step with nothing measured: the reason goes to the evidence's `void`,
-// which the script reads to exit 2 rather than 1.
 func (s *fullCheckoutStep) void(format string, args ...any) {
 	why := fmt.Sprintf(format, args...)
 	s.result.Seconds = int(time.Since(s.started).Seconds())
@@ -368,8 +296,6 @@ func (s *fullCheckoutStep) void(format string, args ...any) {
 	s.f.t.FailNow()
 }
 
-// await reads met every two seconds until it answers true, and fails the step once bound has
-// passed, naming what did not happen and the last read.
 func (s *fullCheckoutStep) await(bound time.Duration, what string, met func() (bool, string)) string {
 	var read string
 	if !testwait.Holds(bound, 2*time.Second, func() bool {
@@ -382,7 +308,6 @@ func (s *fullCheckoutStep) await(bound time.Duration, what string, met func() (b
 	return read
 }
 
-// writeReport writes report.json into the evidence.
 func (f *fullCheckoutRun) writeReport() {
 	if f.model != nil {
 		f.report.ModelTurns = f.model.turnsTaken()
@@ -396,9 +321,6 @@ func (f *fullCheckoutRun) writeReport() {
 	}
 }
 
-// podHoldsTheCheckout waits for the implementer's pod, its adoption of the working copy and its
-// held first turn, and reads that the pod's watchman cannot serve and that the workspace holds the
-// whole checkout, clean, as the shim sees it.
 func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 	r := f.r
 	var held supervise.Claim
@@ -417,8 +339,6 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 		s.fail("read the issue pod %s/%s: %v (uid %v, want %s)", f.pod.Namespace, f.pod.Name, err, actualUID(actual), f.pod.PodUID)
 	}
 	f.report.Pod, f.report.PodName = f.pod.PodUID, f.pod.Name
-	// The held turn is the readiness signal: where the task send adopts the working copy first, the
-	// task, and so its turn, goes out only once the adoption passed.
 	s.await(fullCheckoutLaunchWait, "the implementer's first turn, held by the stand-in", func() (bool, string) {
 		listed, ok := r.heldClaim(f.implementer)
 		return ok && listed.State == string(supervise.StateWorking) && f.model.holdingTurns() == 1,
@@ -444,9 +364,6 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 	}
 	f.report.Workspace = ws
 	f.codegraphWarmupEnded(s)
-	// The working copy is the whole tree, written out: jj's sparse patterns cover the root, and the
-	// files on disk outside .git, .jj and CodeGraph's index, which the clone's info/exclude keeps out
-	// of the working copy, are as many as the tree holds, besides git's index entries.
 	sparse, err := f.asShim("jj", "sparse", "list", "--ignore-working-copy")
 	if err != nil || sparse != "." {
 		s.fail("jj sparse list --ignore-working-copy in %s printed %q (%v), where it prints . alone", ws, sparse, err)
@@ -470,7 +387,6 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 		ws, fullCheckoutFiles, fullCheckoutFiles)
 }
 
-// actualUID is a pod's uid, "" for none.
 func actualUID(pod *corev1.Pod) string {
 	if pod == nil {
 		return ""
@@ -478,9 +394,6 @@ func actualUID(pod *corev1.Pod) string {
 	return string(pod.UID)
 }
 
-// watchmanCannotServe reads that the pod's watchman serves nothing: the shim is told the socket
-// in the image's watchman directory, nothing is at that path as the shim sees it, the launcher
-// never logged watchman serving, and it logged the init's end and its next start.
 func (f *fullCheckoutRun) watchmanCannotServe(s *fullCheckoutStep) {
 	told, err := f.asShim("printenv", launcher.WatchmanSockVariable)
 	if err != nil || told != fullCheckoutWatchmanSocket {
@@ -513,8 +426,6 @@ func (f *fullCheckoutRun) watchmanCannotServe(s *fullCheckoutStep) {
 		told, len(restarts), restarts[len(restarts)-1])
 }
 
-// probe times the round read's snapshot of the working copy three times as the shim runs it, and
-// sets the small slow_command_timeout_seconds a third of the fastest, in whole seconds.
 func (f *fullCheckoutRun) probe(s *fullCheckoutStep) {
 	runs := f.snapshots(s)
 	fastest := slices.Min(runs)
@@ -530,7 +441,6 @@ func (f *fullCheckoutRun) probe(s *fullCheckoutStep) {
 		f.report.Workspace, fullCheckoutSnapshotTemplate, runs, fastest, int(f.small.Seconds()))
 }
 
-// snapshots runs the probe three times and answers what each took in the pod's own clock.
 func (f *fullCheckoutRun) snapshots(s *fullCheckoutStep) []time.Duration {
 	var runs []time.Duration
 	for range 3 {
@@ -548,7 +458,6 @@ func (f *fullCheckoutRun) snapshots(s *fullCheckoutStep) []time.Duration {
 	return runs
 }
 
-// nanos is each duration in nanoseconds.
 func nanos(runs []time.Duration) []int64 {
 	out := make([]int64, len(runs))
 	for i, run := range runs {
@@ -557,9 +466,6 @@ func nanos(runs []time.Duration) []int64 {
 	return out
 }
 
-// restartSmallBudget stops the daemon and boots it again with the small setting on the same held
-// sockets, and reads that the pod, its process and the held turn stay, that nothing was adopted or
-// replaced, and that the snapshot is still at least twice the small setting.
 func (f *fullCheckoutRun) restartSmallBudget(s *fullCheckoutStep) {
 	r := f.r
 	mark := r.daemon.count()
@@ -578,7 +484,6 @@ func (f *fullCheckoutRun) restartSmallBudget(s *fullCheckoutStep) {
 	})
 	f.turnStart = *listed.LastTurnStart
 	f.report.TurnStart = f.turnStart.UTC()
-	// Two sweeps, in which an adoption, a refused adoption or a relaunch of the pod would show.
 	time.Sleep(2 * fullCheckoutSweep)
 	for _, rec := range r.daemon.matching(func(loggedRecord) bool { return true })[mark:] {
 		switch {
@@ -611,7 +516,6 @@ func (f *fullCheckoutRun) restartSmallBudget(s *fullCheckoutStep) {
 		runs, fastest, f.small)
 }
 
-// recordSays is whether the record's message or one of its text attributes holds text.
 func recordSays(rec loggedRecord, text string) bool {
 	if strings.Contains(rec.Message, text) {
 		return true
@@ -624,9 +528,6 @@ func recordSays(rec loggedRecord, text string) bool {
 	return false
 }
 
-// heldTurnStands fails the step unless the stand-in still holds the implementer's one turn, which
-// no other turn followed and no provider error ended, and the daemon lists the implementer working
-// in the turn the restarted daemon recorded.
 func (f *fullCheckoutRun) heldTurnStands(s *fullCheckoutStep) {
 	f.oneTurn(s, time.Now())
 	if holding := f.model.holdingTurns(); holding != 1 {
@@ -638,8 +539,6 @@ func (f *fullCheckoutRun) heldTurnStands(s *fullCheckoutStep) {
 	}
 }
 
-// oneTurn fails the step unless the stand-in was asked for the implementer's first turn alone, so
-// no second task was sent, and no turn of the implementer ended in a provider error before before.
 func (f *fullCheckoutRun) oneTurn(s *fullCheckoutStep, before time.Time) {
 	if turns := f.model.turnsTaken(); turns != 1 {
 		s.fail("the stand-in was asked for %d turns, where it was asked for the implementer's first turn alone", turns)
@@ -651,8 +550,6 @@ func (f *fullCheckoutRun) oneTurn(s *fullCheckoutStep, before time.Time) {
 	}
 }
 
-// planNamesASlot gives version 2 of the owner's plan, which names implementer-2, and waits for the
-// round the daemon opens over the pod for it.
 func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 	f.heldTurnStands(s)
 	f.watchmanCannotServe(s)
@@ -685,9 +582,6 @@ func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 		agent, round, f.round.OpenedAt.UTC().Format(time.RFC3339Nano), f.round.Reasons, read)
 }
 
-// nameSecondImplementer gives version 2 of the owner's plan as register_plan gives it once its reads
-// are made, as automatic_upgrade_live_test.go's nameSecondImplementer does, and answers the name of
-// the new key's agent.
 func (f *fullCheckoutRun) nameSecondImplementer(s *fullCheckoutStep) claim.Agent {
 	r := f.r
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
@@ -709,9 +603,6 @@ func (f *fullCheckoutRun) nameSecondImplementer(s *fullCheckoutStep) claim.Agent
 	return agent
 }
 
-// roundReads waits for the round's outcome for the pod: the replacement after a read that found no
-// work, which passes, or the keep after a read that failed, which fails the run naming the read's
-// error.
 func (f *fullCheckoutRun) roundReads(s *fullCheckoutStep) {
 	round := supervise.PodRound(f.pod.PodUID)
 	bound := f.round.OpenedAt.Add(f.r.cfg.PodUpdateGrace)
@@ -719,9 +610,6 @@ func (f *fullCheckoutRun) roundReads(s *fullCheckoutStep) {
 	want := func(rec loggedRecord) bool {
 		return (rec.Message == fullCheckoutKeptLine || rec.Message == podUpdateReplacedLine || rec.Message == fullCheckoutReplacedOverLine) && rec.Attrs["round"] == round
 	}
-	// Every poll before the outcome is logged reads that the stand-in still holds the implementer's
-	// turn, so the read ran inside it. A replacement deletes the pod before it logs its line, and
-	// the turn ends with the pod: a poll that finds the pod ending already is the replacement's own.
 	var outcome *loggedRecord
 	polls := 0
 	s.await(time.Until(deadline), "the outcome of the round "+round, func() (bool, string) {
@@ -745,20 +633,14 @@ func (f *fullCheckoutRun) roundReads(s *fullCheckoutStep) {
 	f.report.Outcome = &fullCheckoutOutcome{Line: outcome.Message, At: outcome.at.UTC(), WorkspaceRead: read, WorkspaceReadBy: by,
 		WorkspaceReadError: readErr, FromBoundSeconds: outcome.at.Sub(bound).Seconds()}
 	if outcome.Message == fullCheckoutKeptLine {
-		// The kept pod still runs the turn the restarted daemon recorded, held by the stand-in.
 		f.heldTurnStands(s)
 		f.kept(s, round, read, by, readErr)
 		return
 	}
-	// The replacement deleted the pod that held the turn: no other turn was asked for before the
-	// outcome, no turn ended in a provider error before it, and every poll before it read the turn
-	// held (above).
 	f.oneTurn(s, outcome.at)
 	f.replaced(s, round, read, by, outcome.Attrs["atTheBound"], outcome.at.Sub(bound))
 }
 
-// podEnding is whether the implementer's pod is gone or being deleted, as a replacement leaves it,
-// and what the cluster shows of it.
 func (f *fullCheckoutRun) podEnding(s *fullCheckoutStep) (bool, string) {
 	pod, err := f.kube.CoreV1().Pods(f.pod.Namespace).Get(context.Background(), f.pod.Name, metav1.GetOptions{})
 	switch {
@@ -774,8 +656,6 @@ func (f *fullCheckoutRun) podEnding(s *fullCheckoutStep) (bool, string) {
 	return false, "live, in phase " + string(pod.Status.Phase)
 }
 
-// fullCheckoutBuiltRoles is the roles and slots spec's launchers serve, read as the Sandbox runtime
-// reads a live pod's (its builtRoles): each value of a `--role` argument of a container's command.
 func fullCheckoutBuiltRoles(spec corev1.PodSpec) []claim.Role {
 	var roles []claim.Role
 	for _, container := range spec.Containers {
@@ -789,10 +669,6 @@ func fullCheckoutBuiltRoles(spec corev1.PodSpec) []claim.Role {
 	return roles
 }
 
-// fullCheckoutSlotReasonAlone is whether a round's reasons are one reason alone: the drift of the
-// slot agent that a pod built with built lacks, as the Sandbox runtime words it (its slotsDrift:
-// "slots <built>, now <the issue's roles and the plan's slots>"), with no mark of a drift that
-// breaks the pod and nothing beside it.
 func fullCheckoutSlotReasonAlone(reasons string, built []claim.Role, agent claim.Agent) bool {
 	rest, ok := strings.CutPrefix(reasons, "slots "+runtime.JoinRoles(built)+", now ")
 	if !ok {
@@ -808,10 +684,6 @@ func fullCheckoutSlotReasonAlone(reasons string, built []claim.Role, agent claim
 	return slices.Equal(now, want)
 }
 
-// kept reads the round's keep of the pod, which fails the run: the read failed, the issue holds the
-// workspace_unread decline of the pod, and the pod stays. The failure says whether the read timed
-// out in its snapshot of the checkout at the small setting, the result where the round's read has
-// that setting alone.
 func (f *fullCheckoutRun) kept(s *fullCheckoutStep, round, read, by, readErr string) {
 	if read != "failed" || by != string(claim.RoleImplementer) {
 		s.fail("the round %s kept the pod on a read by %q that %s, where only a read by the implementer can fail here: %s", round, by, read, readErr)
@@ -841,8 +713,6 @@ func (f *fullCheckoutRun) kept(s *fullCheckoutStep, round, read, by, readErr str
 	}
 }
 
-// timedOutCommand is the command a shim's timeout names (workspace.RunCommand: `Command timed out
-// after <s> s (…): <argv>`), up to the end of its line, "" where the text names none.
 func timedOutCommand(readErr string) string {
 	_, after, found := strings.Cut(readErr, "Command timed out after ")
 	if !found {
@@ -855,16 +725,10 @@ func timedOutCommand(readErr string) string {
 	return command
 }
 
-// snapshotCommand is whether command is the round read's snapshot of the issue's working copy: a
-// jj log of workspace at @ that reads the working copy, not a task copy's.
 func snapshotCommand(command, workspace string) bool {
 	return strings.Contains(command, " log -R "+workspace+" -r @ ") && !strings.Contains(command, "--ignore-working-copy")
 }
 
-// replaced reads the round's replacement of the pod, which passes the run: the read by the
-// implementer found no work, no line kept the pod, the replacement came at the round's bound and
-// its line within the round's budget of that bound, and the pod is replaced by one built with the
-// slot.
 func (f *fullCheckoutRun) replaced(s *fullCheckoutStep, round, read, by string, atTheBound any, fromBound time.Duration) {
 	if read != "found no work" || by != string(claim.RoleImplementer) {
 		s.fail("the round %s replaced the pod on a read by %q that %s, where the implementer's read finds no work", round, by, read)
@@ -872,16 +736,12 @@ func (f *fullCheckoutRun) replaced(s *fullCheckoutStep, round, read, by string, 
 	if kept := f.r.daemon.firstAfter(0, func(rec loggedRecord) bool { return rec.Message == fullCheckoutKeptLine && rec.Attrs["round"] == round }); kept != nil {
 		s.fail("the round %s was also kept: %+v", round, kept.Attrs)
 	}
-	// The held turn never answers the round, so its read and replacement come at the bound, and the
-	// time from the bound to the line bounds the read from above.
 	if atTheBound != true {
 		s.fail("the round %s replaced the pod with atTheBound %v, where the held turn lets it through at its bound alone", round, atTheBound)
 	}
 	if fromBound < 0 || fromBound >= fullCheckoutRoundBudget+fullCheckoutSweep {
 		s.fail("the round's outcome came %s after its bound, not within 0 and %s and a sweep", fromBound.Round(time.Second), fullCheckoutRoundBudget)
 	}
-	// The read began at or after the bound, so it took at most the time to the line: a line within
-	// the small setting shows a read the setting alone would have held too.
 	if fromBound < f.small {
 		s.void("the round's line came %s after its bound, under the small setting %s: the read finished within the setting, so this run shows nothing of the round's budget",
 			fromBound.Round(time.Millisecond), f.small)
@@ -910,9 +770,6 @@ func (f *fullCheckoutRun) replaced(s *fullCheckoutStep, round, read, by string, 
 	s.note("the pod %s that replaced it is built with the slot %s", replacement.UID, agent)
 }
 
-// ---- reads ----------------------------------------------------------------------------------------
-
-// livePods is every pod of the issue the cluster holds that is not ending.
 func (f *fullCheckoutRun) livePods(s *fullCheckoutStep) []upgradePod {
 	list, err := f.kube.CoreV1().Pods(f.r.cfg.Runtime.Kubernetes.Namespace).List(context.Background(),
 		metav1.ListOptions{LabelSelector: "legion.dev/issue=" + f.issue})
@@ -929,8 +786,6 @@ func (f *fullCheckoutRun) livePods(s *fullCheckoutStep) []upgradePod {
 	return live
 }
 
-// decline is the issue's decline of its pod on record (store.Store.IdleDeclineOf), nil where none
-// stands.
 func (f *fullCheckoutRun) decline(s *fullCheckoutStep) *fullCheckoutDecline {
 	d, err := f.r.st.IdleDeclineOf(testwait.Context(f.t), f.r.project, f.issue)
 	if err != nil {
@@ -942,7 +797,6 @@ func (f *fullCheckoutRun) decline(s *fullCheckoutStep) *fullCheckoutDecline {
 	return &fullCheckoutDecline{Reason: d.Reason, PodUID: d.PodUID, CheckedAt: d.CheckedAt}
 }
 
-// roundOnRecord is the implementer's claim's update round on record.
 func (f *fullCheckoutRun) roundOnRecord(s *fullCheckoutStep) upgradeRound {
 	c, found := firstMessageRecordedClaim(f.t, f.r, f.implementer)
 	if !found {
@@ -951,8 +805,6 @@ func (f *fullCheckoutRun) roundOnRecord(s *fullCheckoutStep) upgradeRound {
 	return upgradeRound{Round: c.UpdateRound, Reasons: c.UpdateReasons, OpenedAt: c.UpdateOpenedAt}
 }
 
-// roleEnterProgram is role_enter_sh of scripts/e2e/lib/role-namespaces.sh, the one program the
-// proofs reach a role of a gVisor issue pod with.
 func (f *fullCheckoutRun) roleEnterProgram(s *fullCheckoutStep) string {
 	library := filepath.Join(proofCheckoutRoot(f.t), "scripts", "e2e", "lib", "role-namespaces.sh")
 	out, err := exec.Command("bash", "-c", `. "$1" && printf '%s' "$role_enter_sh"`, "role-enter", library).Output()
@@ -962,12 +814,7 @@ func (f *fullCheckoutRun) roleEnterProgram(s *fullCheckoutStep) string {
 	return string(out)
 }
 
-// asShim runs command in the issue pod in the implementer's namespaces, as its worker-shim runs its
-// own commands (fullCheckoutShim), and answers its trimmed standard output, or an error carrying
-// its standard error.
 func (f *fullCheckoutRun) asShim(command ...string) (string, error) {
-	// The background's context, not the test's (testwait.Context), whose own deadline can be shorter
-	// than a command over the whole checkout takes.
 	ctx, cancel := context.WithTimeout(context.Background(), fullCheckoutCommandWait)
 	defer cancel()
 	args := append([]string{"--kubeconfig", f.kubeconfig, "--context", f.kubeContext, "-n", f.pod.Namespace, "exec", f.pod.Name,

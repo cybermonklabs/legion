@@ -27,17 +27,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// mergeReadIssue is the closed issue every merge read test reads the merge of, at generation 3.
 const mergeReadIssue = "ACME-1"
 
-// mergeReadStart is when each rig's clock stands as it begins: a UTC day's late evening, so a test
-// that waits two days crosses two UTC midnights.
 var mergeReadStart = time.Date(2026, 11, 27, 22, 0, 0, 0, time.UTC)
 
-// mergeReadBoard is Dispatch as a merge read reads it: the issue's links, the repository it
-// resolves the issue to and its results, each read counted, and each answering failErr while fail
-// is set. onIssue, where set, runs once, during the next issue read: a door's write while the read
-// is under way.
 type mergeReadBoard struct {
 	*outboxDispatch
 	mu       sync.Mutex
@@ -78,31 +71,25 @@ func (d *mergeReadBoard) IssueResults(context.Context, string) (dispatch.IssueRe
 	return d.results, nil
 }
 
-// counted is how many reads of read the board answered or refused.
 func (d *mergeReadBoard) counted(read string) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.reads[read]
 }
 
-// mergeReadPull is one pull request as the GitHub stand-in answers it: its base is main where base
-// is empty.
 type mergeReadPull struct {
 	branch, head, merge, base string
 	merged                    bool
 	at                        time.Time
 }
 
-// mergeReadGitHub is GitHub as a merge read reads it: each pull request it holds, the pages of
-// pull requests each commit is in, the redirects it answers instead, and the paths it fails, each
-// GET counted by its path.
 type mergeReadGitHub struct {
 	url       string
 	mu        sync.Mutex
-	pulls     map[string]mergeReadPull // "owner/repo#n"
-	pages     map[string][][]int       // "owner/repo@sha", each page's numbers
-	redirects map[string]string        // request URI to the path it moved to
-	failing   map[string]int           // request URI to failures left
+	pulls     map[string]mergeReadPull
+	pages     map[string][][]int
+	redirects map[string]string
+	failing   map[string]int
 	answered  func(path string)
 	gets      []string
 }
@@ -137,7 +124,6 @@ func newMergeReadGitHub(t *testing.T) *mergeReadGitHub {
 	return g
 }
 
-// answer writes the pull request or the page r asks for.
 func (g *mergeReadGitHub) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	g.mu.Lock()
@@ -187,7 +173,6 @@ func (g *mergeReadGitHub) answer(t *testing.T, w http.ResponseWriter, r *http.Re
 	}
 }
 
-// count is how many GETs the stand-in was asked, of every path whose suffix is suffix, "" for all.
 func (g *mergeReadGitHub) count(suffix string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -200,8 +185,6 @@ func (g *mergeReadGitHub) count(suffix string) int {
 	return n
 }
 
-// mergeReadRig is one merge read of mergeReadIssue over the real outbox runner and a record of its
-// own, on a clock the test moves.
 type mergeReadRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -227,9 +210,6 @@ func newMergeReadRig(t *testing.T) *mergeReadRig {
 	return r
 }
 
-// restart is a new runner over the same record and stand-ins: a daemon that started again, whose
-// pass begins empty and whose only memory of the read is the row's progress. Its workflow engine
-// judges the base of each merged candidate (judgeCandidateBase).
 func (r *mergeReadRig) restart() {
 	r.runner = &outbox{log: quietLogger(), pool: r.pool, records: r.records, dispatch: r.board, handlers: []intake.Handler{r.handler},
 		tokens: outboxTokens{}, githubAPI: r.github.url, dispatchProject: "ACME", project: "acme", now: r.clock,
@@ -242,14 +222,12 @@ func (r *mergeReadRig) clock() time.Time {
 	return r.now
 }
 
-// at moves the rig's clock to at.
 func (r *mergeReadRig) at(at time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.now = at
 }
 
-// exec runs each statement on the record, in a transaction of its own.
 func (r *mergeReadRig) exec(statements ...string) {
 	r.t.Helper()
 	for _, statement := range statements {
@@ -262,20 +240,17 @@ func (r *mergeReadRig) exec(statements ...string) {
 	}
 }
 
-// clock records the clock a clear kept of acme/widgets#number for the issue.
 func (r *mergeReadRig) clearedClock(number int) {
 	r.exec(fmt.Sprintf(`insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
 		values ('acme/widgets', %d, '%s', now(), now())`, number, mergeReadIssue))
 }
 
-// productionCheck records the issue's closed production check of pull request number at merge.
 func (r *mergeReadRig) productionCheck(number int, merge string) {
 	r.exec(fmt.Sprintf(`insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, closed_at, outcome)
 		values ('%s', 'ACME', '%s', 'acme/widgets', %d, '%s', now(), now() + interval '1 hour', now(), 'recorded')`,
 		mergeReadIssue, mergeReadIssue, number, merge))
 }
 
-// queue writes the issue's pending merge_read row, a person's request at generation 3.
 func (r *mergeReadRig) queue() {
 	r.t.Helper()
 	row, err := record.NewOutboxRow(mergeReadIssue, record.MergeRead{Issue: mergeReadIssue, Generation: 3, Requester: record.RequesterPerson,
@@ -288,8 +263,6 @@ func (r *mergeReadRig) queue() {
 	}
 }
 
-// doorRefresh is a door's ask for one more read of the issue's links (record.Store.RefreshMergeRead),
-// in a transaction of its own, at the rig's clock.
 func (r *mergeReadRig) doorRefresh() error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := r.records.RefreshMergeRead(ctx, tx, mergeReadIssue, r.clock())
@@ -297,8 +270,6 @@ func (r *mergeReadRig) doorRefresh() error {
 	})
 }
 
-// pending is the issue's merge_read row as the outbox holds it: its progress and when it is due
-// next, and whether it stands at all.
 func (r *mergeReadRig) pending() (record.MergeReadProgress, time.Time, bool) {
 	r.t.Helper()
 	var payload []byte
@@ -317,7 +288,6 @@ func (r *mergeReadRig) pending() (record.MergeReadProgress, time.Time, bool) {
 	return decoded.(record.MergeRead).Progress, due.UTC(), true
 }
 
-// turn runs the outbox once at the rig's clock: the row runs where it is due.
 func (r *mergeReadRig) turn() {
 	r.t.Helper()
 	if err := r.runner.RunOnce(r.ctx); err != nil {
@@ -325,13 +295,10 @@ func (r *mergeReadRig) turn() {
 	}
 }
 
-// gets is every GET the read sent: Dispatch's reads and GitHub's.
 func (r *mergeReadRig) gets() int {
 	return r.board.counted("issue") + r.board.counted("results") + r.github.count("")
 }
 
-// drain runs the read's turns, each at the moment its row is due, until the row is gone or waits
-// unread or stopped, for at most limit turns, and answers each turn's GETs.
 func (r *mergeReadRig) drain(limit int) []int {
 	r.t.Helper()
 	var sent []int
@@ -351,7 +318,6 @@ func (r *mergeReadRig) drain(limit int) []int {
 	return nil
 }
 
-// facts is the MergeRead facts the read posted.
 func (r *mergeReadRig) facts() []intake.MergeRead {
 	var read []intake.MergeRead
 	for _, fact := range r.handler.facts() {
@@ -541,7 +507,6 @@ func TestAMergeReadResumesItsPageAndBudget(t *testing.T) {
 		t.Fatalf("the progress after the pass = %d attempts and %d candidates, want 8 and the 102 the pages listed", progress.Attempts, len(progress.Candidates))
 	}
 
-	// The daemon starts again: its pass begins empty, and the read goes on from the row.
 	r.restart()
 	r.at(due)
 	next := progress.Candidates[2]
@@ -561,7 +526,6 @@ func TestAMergeReadResumesItsPageAndBudget(t *testing.T) {
 			r.github.count(first+"/pulls"), first, len(progress.Candidates))
 	}
 
-	// The retry's answer comes, and the daemon stops before it saves it.
 	r.at(due)
 	r.github.mu.Lock()
 	r.github.answered = func(path string) {
@@ -961,12 +925,8 @@ func TestAMergeReadJudgesEachCandidatesBase(t *testing.T) {
 	})
 }
 
-// otherIssuesBranch is the branch of ACME-0's pull request #50, which recordOtherIssuesBranch
-// records: a merge into it is a merge into another issue's branch.
 const otherIssuesBranch = "legion/ACME-0"
 
-// recordOtherIssuesBranch records ACME-0, at work on acme/widgets, and its open pull request #50 on
-// otherIssuesBranch into main.
 func (r *mergeReadRig) recordOtherIssuesBranch() {
 	r.t.Helper()
 	putOutboxIssue(r.t, r.pool, r.records, record.Issue{Key: "ACME-0", Tree: "ACME-0", Project: "ACME", Title: "ACME-0", Phase: phase.Implementing,
@@ -1029,14 +989,10 @@ func TestAMergeReadJudgesTheKnownMergesPullRequest(t *testing.T) {
 	}
 }
 
-// withWorkflow has the rig's runner apply each fact it posts through the workflow as well, so a
-// read's end with no answer queues the merge-unread notice (workflow's tellMergeUnread). The issue
-// stands at done with the status done, so no MergeRead fact moves it.
 func (r *mergeReadRig) withWorkflow() {
 	r.runner.handlers = append(r.runner.handlers, r.runner.engine)
 }
 
-// mergeUnreadReasons is the reason of each merge-unread notice queued for the issue, oldest first.
 func (r *mergeReadRig) mergeUnreadReasons() []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select payload->>'reason' from outbox where issue = $1 and kind = 'controller_notice'
@@ -1051,8 +1007,6 @@ func (r *mergeReadRig) mergeUnreadReasons() []string {
 	return reasons
 }
 
-// toldWhatTheRecordLacks fails the test unless the controller was told once, and that notice names
-// acme/widgets#70, the pull request of the known merge, and the base and final head it lacks.
 func (r *mergeReadRig) toldWhatTheRecordLacks() string {
 	r.t.Helper()
 	reasons := r.mergeUnreadReasons()
@@ -1073,10 +1027,8 @@ func TestAKnownMergeItsReadCannotConfirmEndsWithANotice(t *testing.T) {
 	t.Parallel()
 	merged := mergeReadStart.Add(-time.Hour)
 	for _, tc := range []struct {
-		name string
-		pull *mergeReadPull
-		// answer is what the read stores of #70: a pull request GitHub does not hold neither
-		// merged nor names the issue, and one whose branch names another issue merged and does not.
+		name   string
+		pull   *mergeReadPull
 		answer record.MergeReadAnswer
 	}{
 		{name: "GitHub holds no such pull request"},

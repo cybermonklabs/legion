@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// settingState is a state projection that reads, through the route's own transaction, the
-// statement bound that transaction runs under and the backend it runs on, and answers an empty
-// state; its observed view reads the same two and answers an empty view.
 type settingState struct {
 	bound   string
 	backend int
@@ -44,7 +41,6 @@ func (*settingState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Clai
 	return supervise.Claim{}, false, nil
 }
 
-// read reads the statement bound tx runs under and the backend it runs on.
 func (s *settingState) read(ctx context.Context, tx pgx.Tx) error {
 	return tx.QueryRow(ctx, "select current_setting('statement_timeout'), pg_backend_pid()").Scan(&s.bound, &s.backend)
 }
@@ -88,7 +84,6 @@ func TestTheStateRoutesStatementBoundEndsWithItsTransaction(t *testing.T) {
 			t.Fatalf("the route's own transaction for %s runs under statement_timeout %q, want the route's bound, 2s", target, state.bound)
 		}
 
-		// The pool has one connection, so this read runs on the connection the route gave back.
 		var after string
 		var backend int
 		if err := st.Pool().QueryRow(context.Background(), "select current_setting('statement_timeout'), pg_backend_pid()").Scan(&after, &backend); err != nil {

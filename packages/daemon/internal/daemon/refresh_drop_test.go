@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// staleIdleClaims is n idle claims of n issues, each recording a plugin contract this daemon does
-// not speak, as the refresh pass finds a fleet the boot restored on a new contract.
 func staleIdleClaims(t *testing.T, n int) []supervise.Claim {
 	t.Helper()
 	project, _ := claim.ProjectToken("legion")
@@ -33,8 +31,6 @@ func staleIdleClaims(t *testing.T, n int) []supervise.Claim {
 	return claims
 }
 
-// grantedAfter is how many admissions gate grants in a row, at most limit+1, which a test reads
-// once every credit it expects back should be back.
 func grantedAfter(gate *supervise.RefreshGate, limit int) int {
 	granted := 0
 	for granted <= limit && gate.Admit() != nil {
@@ -166,14 +162,11 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// now is the first claim as its machine holds it when the pass runs.
-		now func(supervise.Claim) supervise.Claim
-		// posted is whether the first claim is posted at all, with no credit.
+		name   string
+		now    func(supervise.Claim) supervise.Claim
 		posted bool
 	}{
 		{name: "suspended since the snapshot", now: func(c supervise.Claim) supervise.Claim {
-			// A suspension lets the process go (supervise's letGo), so the claim records none.
 			c.State, c.SuspendedBy, c.Locator = supervise.StateSuspended, supervise.SuspendedByOperator, nil
 			return c
 		}},
@@ -223,8 +216,6 @@ func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *te
 				t.Fatalf("the pass admitted %v, want only %s: %s is %s now, so the gate's one credit goes to the idle claim after it",
 					admitted, second, first, restored[0].State)
 			}
-			// The post, if any, waits at the first claim's feed, which took it before the pass
-			// returned or takes it now; nothing else posts to that claim here.
 			if tc.posted {
 				testwait.Eventually(t, "the first claim's feed to take the pass's post", func() bool {
 					mu.Lock()

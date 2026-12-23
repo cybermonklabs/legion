@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -38,10 +38,9 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	otherAgent := stepplan.Agent{Task: "p", Place: 2}.ID()
 	critic := record.PlanRole{Role: "critic", PlanVersion: 2, Type: stepplan.TypeReview, Prompt: "# Critic"}
 	for _, line := range []struct {
-		name  string
-		at    phase.Phase
-		roles []claim.Role
-		// together is the place of the step that runs together with the step before it, 0 for none.
+		name     string
+		at       phase.Phase
+		roles    []claim.Role
 		together int
 		place    int
 		start    int
@@ -56,9 +55,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 		stepAgent := stepplan.Agent{Task: "p", Place: line.start}.ID()
 		role := line.roles[line.start-1]
 		for _, tc := range []struct {
-			name string
-			// held is the agent the claim records before the owed start; resumes is whether the owed
-			// start keeps that session rather than beginning one of its own.
+			name    string
 			held    stepplan.AgentID
 			resumes bool
 		}{
@@ -89,7 +86,6 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 					Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
 				task := record.PlanTask{Issue: key, Generation: 1, Task: "p", PlanVersion: 2, BlockText: "Build the widget.",
 					State: record.TaskWaiting}
-				// SeedAt moves the waiting task to its step and opens the leading run.
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 						return err
@@ -107,8 +103,6 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				}
 				putOutboxIssue(t, pool, records, issue)
 				token := mustClaimToken(t, key, role)
-				// The later member of a join needs its own open run as well as the leading
-				// member's. Give the selected run the entry that SendOwedEntry must carry.
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					plan, err := records.Plan(ctx, tx, key, issue.Generation)
 					if err != nil {
@@ -147,7 +141,6 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 					t.Fatalf("seed the %s's open run: %v", role, err)
 				}
 
-				// A claim the daemon suspended, recording held as the agent of its session ses-held.
 				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 				machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
 					Role: role, State: supervise.StateQueued}, "")
@@ -195,7 +188,6 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					// Admission selects the owed entry's scope and its run through OpenStepWorkers too.
 					workers, err := workflow.OpenStepWorkers(*standing, stored, rows, runs)
 					if err != nil {
 						return err

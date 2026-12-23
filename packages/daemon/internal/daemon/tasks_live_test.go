@@ -60,99 +60,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// tasksControlEnv names the control a run of tasks.sh makes; unset or empty, it makes none.
 const tasksControlEnv = "TASKS_CONTROL"
 
-// joinedControlPrefix begins the name of each control of the joined case (tasksControls): a run
-// with one walks the joined case before the four issues (TestTasksLive).
 const joinedControlPrefix = "joined-"
 
-// tasksControls is each control of tasks.sh, by its value of tasksControlEnv, and the check it must
-// fail, as the script's header names them. A control marked "tasks.sh" is a change of the daemon's
-// own code that the script makes before it builds the driver, which reads no change of its own for
-// it; every other is the driver's own change of its input.
 var tasksControls = map[string]string{
-	// c needs nothing and d needs a, b and c: c starts at the gate beside a and b, before b has
-	// passed its own steps. c's needs taken out alone would leave b needed by no task, a second
-	// last task, which Legion refuses for the reason of one last task.
-	"c-needs-nothing": "tasks-at-one-time",
-	// the example issue's plan rows deleted once its plan is given: the check reads no task and
-	// ends UNKNOWN, never ok.
-	"rows-deleted": "tasks-at-one-time",
-	// task e deleted from the plan node of the example issue in Dispatch's store, before the read
-	// after the issue is done.
-	"node-task-deleted": "steps-read",
-	// the key k taken off y's step, so that the step has an agent of its own and starts at the
-	// gate beside x's.
-	"y-own-agent": "step-waits-for-agent",
-	// version 3 changes only the waiting g, which Legion takes.
-	"v3-changes-g": "later-version",
-	// the cycle cut: a needs nothing.
-	"cycle-cut": "cycle-refused",
-	// the joined plan gives a and b the one key k, so b's step waits for k while a's runs.
-	"joined-shared-agent": "joined-concurrent",
-	// tasks.sh: a need counts for the task that needs it only once it is done (workflow's
-	// needsDone), which under the rules of task attestations is once it is attested, not at the
-	// pass of its own steps; c, the one task that attests a and b, then never starts.
-	"joined-needs-attested": "joined-start-after-own-pass",
-	// the fake GitHub answers the merge of b's branch, or of its head, into c's join branch as one
-	// the branch holds already, merging nothing, and a compare from it as ahead, so c's first
-	// joined head lacks b's work.
-	"joined-first-need-only": "joined-initial-ancestry",
-	// tasks.sh: a failed test returns each input its step attests, not only the failed ones
-	// (workflow's returnAttested), so b returns beside a.
-	"joined-return-both": "joined-only-a-returned",
-	// c's tester's working copy stands at the first joined head for its second run, which lacks
-	// a's fix.
-	"joined-old-rejoin": "joined-fix-ancestry",
-	// tasks.sh: a tester's later start in a plan of several tasks asks for a fresh session, naming
-	// its step as another agent's (workflow's started), which a live claim leaves its session
-	// behind for (the outbox's prepareClaimForStep, supervise's revive).
-	"joined-tester-new-session": "joined-tester-session",
-	// tasks.sh: once the inputs a failed test returned pass again, a task that attests them is not
-	// rejoined and moves on to its next step as a pass would, with no test again (the workflow core's
-	// settle pass), so the daemon refuses a's fixed completion and c's tester never runs again.
-	"joined-review-early": "joined-fix-ancestry",
-	// tasks.sh: a rejoined attester goes back to the step after its first attesting step (the
-	// workflow core's rejoinAttester), so the daemon starts c's reviewer once a's fix passes, before
-	// c's corrected test passed.
-	"joined-review-rejoin": "joined-review-sequence",
-	// the driver writes the first attempt's failing verdict on c's tester's row once it re-sends
-	// that delivery, as a daemon that took it would hold it.
-	"joined-stale-evidence": "joined-stale-rejected",
-	// tasks.sh: the old workflow package's attestation predicate (its attesterCovered, under
-	// taskAttested), which the driver asks, takes an input's own-step pass, at its recorded
-	// implementation commit, for a missing certificate, every other rule of a certificate kept.
+	"c-needs-nothing":             "tasks-at-one-time",
+	"rows-deleted":                "tasks-at-one-time",
+	"node-task-deleted":           "steps-read",
+	"y-own-agent":                 "step-waits-for-agent",
+	"v3-changes-g":                "later-version",
+	"cycle-cut":                   "cycle-refused",
+	"joined-shared-agent":         "joined-concurrent",
+	"joined-needs-attested":       "joined-start-after-own-pass",
+	"joined-first-need-only":      "joined-initial-ancestry",
+	"joined-return-both":          "joined-only-a-returned",
+	"joined-old-rejoin":           "joined-fix-ancestry",
+	"joined-tester-new-session":   "joined-tester-session",
+	"joined-review-early":         "joined-fix-ancestry",
+	"joined-review-rejoin":        "joined-review-sequence",
+	"joined-stale-evidence":       "joined-stale-rejected",
 	"joined-own-pass-is-attested": "joined-merge-gated",
-	// tasks.sh: the same predicate no longer asks that a certificate be of the input's recorded
-	// implementation commit, the commit its read head was proved to hold, every other rule kept.
-	"joined-old-pass-attests": "joined-post-fix-unattested",
-	// tasks.sh: the merge gate (the workflow core's mergeAttested) asks every task of the plan to be
-	// done, the task that merges too, which is not done before it merges, so the gate stays closed.
-	"joined-merge-never": "joined-merge-ready",
-	// tasks.sh: a rejoined attester that merges is rejoined at its merge, not at its first attesting
-	// step (the workflow core's rejoinAttester), so once a's fix passes the issue stands in merging
-	// before c's corrected test passed.
-	"joined-merge-rejoin": "joined-review-sequence",
-	// tasks.sh: the owner's retro beside the merge of a plan of several tasks is never enqueued
-	// (workflow's handRetroTask), the move into merging written as before.
-	"joined-retro-start-lost": "joined-retro-start",
-	// tasks.sh: no merger's start of a plan of several tasks is enqueued (workflow's started), the
-	// move into merging written as before.
-	"joined-merger-start-lost": "joined-merger-start",
-	// tasks.sh: each boot counts one more start of each running step of a plan of several tasks
-	// (workflow's booted), as a boot that repeated that work would.
-	"joined-replay-state-lost": "joined-restart-replay",
-	// the old issue's task given a branch of its own in the store once the upgrade has run.
-	"joined-one-task-replaced": "joined-old-one-task",
+	"joined-old-pass-attests":     "joined-post-fix-unattested",
+	"joined-merge-never":          "joined-merge-ready",
+	"joined-merge-rejoin":         "joined-review-sequence",
+	"joined-retro-start-lost":     "joined-retro-start",
+	"joined-merger-start-lost":    "joined-merger-start",
+	"joined-replay-state-lost":    "joined-restart-replay",
+	"joined-one-task-replaced":    "joined-old-one-task",
 }
 
-// tasksLive is one run of tasks.sh's proof: the run over its four issues (nil until fourIssues
-// boots it), what both of the proof's runs are made from (the broker and configuration of the
-// proof, the Dispatch this checkout builds, the checkout, the control the run makes), the person's
-// CLI over the four issues' rig (reads), and what `dispatch steps` printed while a and b both ran
-// (overlap), with what its read found wrong in it (overlapWrong, nil for nothing), which
-// steps-read judges.
 type tasksLive struct {
 	*liveTasksRun
 	test         *testing.T
@@ -188,8 +125,6 @@ func TestTasksLive(t *testing.T) {
 	l.joinedCase()
 }
 
-// fourIssues boots the run over the four issues (newLiveTasksRun), mints the person's CLI over it,
-// runs their five checks and stops that run's daemon, so the broker serves one daemon at a time.
 func (l *tasksLive) fourIssues() {
 	t := l.test
 	t.Helper()
@@ -225,8 +160,6 @@ func (l *tasksLive) fourIssues() {
 	l.d.stop()
 }
 
-// announceOnce prints the control the proof makes and the check it must fail, through run, the
-// first of the proof's runs to boot.
 func (l *tasksLive) announceOnce(run *liveTasksRun) {
 	if !l.announced {
 		run.announce()
@@ -234,9 +167,6 @@ func (l *tasksLive) announceOnce(run *liveTasksRun) {
 	}
 }
 
-// newTasksLive is what tasks.sh's runs are made from: the broker the script names (or a skip naming
-// the script), the control it names, the checkout its script runs from and bun on PATH
-// (liveCLICheckout), and a Dispatch this checkout builds. Neither run boots here.
 func newTasksLive(t *testing.T) *tasksLive {
 	t.Helper()
 	fixtureenv.Live(t)
@@ -246,12 +176,6 @@ func newTasksLive(t *testing.T) *tasksLive {
 	return &tasksLive{test: t, proof: proof, dispatch: startHandoffDispatch(t, root).scratchDispatch, root: root, runsControl: control}
 }
 
-// tasksAtOneTime is the check tasks-at-one-time, on the spec's example plan (examplePlan):
-// once the gate opens, a and b both run, their first steps taken by two agents in two
-// directories, while c, d and e wait; steps-read's first read is made then (readOverlap). The walk
-// then plays every step to e's merge: c starts once b has passed its own steps, d once a and c
-// have, e once d has (startedAfter), the issue reaches done, and every agent of the issue started
-// in its one pod (onePodOf).
 func (l *tasksLive) tasksAtOneTime() {
 	l.t.Helper()
 	ref := l.blockRef
@@ -297,11 +221,6 @@ func (l *tasksLive) tasksAtOneTime() {
 	l.onePodOf(l.key, launches, creates, l.rt.Calls())
 }
 
-// readOverlap is steps-read's first read, made while a and b both run, each agent in the turn of
-// its first step that the walk holds open: `dispatch steps --issue <KEY>` as the person, read again
-// until it prints a's and b's first steps running (overlapRuns) or the wait ends, and then held to
-// the line of each task of the plan, a's and b's first steps running and every other step not
-// started. It fails nothing here: steps-read judges what it kept.
 func (l *tasksLive) readOverlap() {
 	l.t.Helper()
 	l.overlap, l.overlapWrong = l.readStepsUntil(overlapRuns)
@@ -316,12 +235,6 @@ func (l *tasksLive) readOverlap() {
 	l.note("read `dispatch steps --issue %s` as the person while a and b both run; steps-read judges it", l.key)
 }
 
-// stepsRead is the check steps-read: the read readOverlap made while a and b both ran holds the
-// line of each of the plan's five tasks and its needs, with a's and b's first steps running and
-// every other step not started, and those two runs, of two agents; and `dispatch steps --issue
-// <KEY>` as the person, once the issue is done, read again until every run it prints has ended
-// (doneRuns), prints the five tasks with each planned step passed, a passed run of each, and e's
-// retro and merge.
 func (l *tasksLive) stepsRead() {
 	l.t.Helper()
 	l.note("`dispatch steps --issue %s` as the person while a and b both ran:", l.key)
@@ -347,9 +260,6 @@ func (l *tasksLive) stepsRead() {
 	}
 }
 
-// readStepsUntil runs `dispatch steps --issue <KEY>` as the person until holds answers nil of what it
-// printed, or stepRecordsWait ends, the records riding the daemon's outbox, and answers the last
-// output and what holds found wrong in it.
 func (l *tasksLive) readStepsUntil(holds func(key, out string) error) (string, error) {
 	l.t.Helper()
 	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
@@ -364,9 +274,6 @@ func (l *tasksLive) readStepsUntil(holds func(key, out string) error) (string, e
 	}
 }
 
-// exampleTaskLines is the line `dispatch steps` prints of each task of the example plan, in the
-// plan's order: `task <id> needs [<needs>]: <place> <step> <state>, …`, each step's state as state
-// says.
 func exampleTaskLines(state func(task string, place int) string) []string {
 	var lines []string
 	for _, task := range examplePlan.order {
@@ -379,8 +286,6 @@ func exampleTaskLines(state func(task string, place int) string) []string {
 	return lines
 }
 
-// taskLinesOf is each line of a task of the plan that out, what `dispatch steps` printed, holds
-// (`task <id> needs …: …`), in order.
 func taskLinesOf(out string) []string {
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -391,8 +296,6 @@ func taskLinesOf(out string) []string {
 	return lines
 }
 
-// planLinesHold says whether out holds exactly want as its lines of the plan's tasks, naming the
-// first line of want it lacks.
 func planLinesHold(out string, want []string) error {
 	got := taskLinesOf(out)
 	for _, line := range want {
@@ -406,12 +309,8 @@ func planLinesHold(out string, want []string) error {
 	return nil
 }
 
-// stepRecordTypes is the type a step record of each role of the example plan names.
 var stepRecordTypes = map[string]string{"implementer": "implementation", "reviewer": "review", "tester": "testing"}
 
-// overlapRuns says whether out, what `dispatch steps --issue key` printed while a and b both ran,
-// holds the header of the plan's five tasks and exactly two runs: the first steps of a and b, each
-// of an implementer, running, each with an agent, the two agents two.
 func overlapRuns(key, out string) error {
 	printed, err := parseSteps(key, out)
 	if err != nil {
@@ -439,10 +338,6 @@ func overlapRuns(key, out string) error {
 	return nil
 }
 
-// doneRuns says whether out, what `dispatch steps --issue key` printed once the example issue was
-// done, holds the header of the plan's five tasks, a run of each planned step of each task ended
-// passed with its role, its type and an agent, and e's retro and merge ended passed, and no run
-// that has not ended.
 func doneRuns(key, out string) error {
 	printed, err := parseSteps(key, out)
 	if err != nil {
@@ -486,8 +381,6 @@ func doneRuns(key, out string) error {
 	return nil
 }
 
-// dropFromPlanNode deletes task from the tasks of the walk's issue's plan node in Dispatch's own
-// store, the control of steps-read: the plan a person reads then lacks it.
 func (l *tasksLive) dropFromPlanNode(task string) {
 	l.t.Helper()
 	ctx := context.Background()
@@ -511,19 +404,9 @@ func (l *tasksLive) dropFromPlanNode(task string) {
 	l.note("control node-task-deleted: deleted task %s from the plan node of %s in Dispatch's store", task, l.key)
 }
 
-// agentsPlan is the plan of step-waits-for-agent: x and y each one step of the key k, and z, which
-// needs both, so the plan has one last task.
 var agentsPlan = tasksPlan{order: []string{"x", "y", "z"}, needs: map[string][]string{"z": {"x", "y"}},
 	steps: map[string]string{"x": "implementer:k", "y": "implementer:k", "z": "tester"}}
 
-// stepWaitsForAgent is the check step-waits-for-agent, on the plan of x and y whose one step each
-// is of the key k (agentsPlan): once the gate opens, x and y both run. y works on a branch of its
-// own, legion/<KEY>.y, so its step first waits for its join, the branch Legion makes for it, and
-// the check waits at most stepRecordsWait for that wait to end; y's step then waits for its agent
-// with no start of its own. A y whose step never leaves the wait for its join within that bound,
-// or leaves it for anything but the wait for its agent, fails the check naming how it stands. x's
-// step is the one given, to k; once x's step passes, y's step is given to k's claim, in its one
-// session, and the implementer was launched once, for k; once y's step passes, z runs.
 func (l *tasksLive) stepWaitsForAgent() {
 	l.t.Helper()
 	l.givePlanText(l.controlled("y-own-agent", l.planText(agentsPlan),
@@ -559,8 +442,6 @@ func (l *tasksLive) stepWaitsForAgent() {
 	l.tasksNow("once y's step passed")
 }
 
-// yWaits fails the check unless task y, as plan_tasks holds it when, runs with its step waiting for
-// its agent, and step_starts holds no start of it.
 func (l *tasksLive) yWaits(y liveTask, when string) {
 	l.t.Helper()
 	if y.state != string(record.TaskRunning) || y.wait != string(record.StepWaitAgent) {
@@ -572,13 +453,6 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 	}
 }
 
-// The versions of the plan of later-version, as the engine's test of the check writes them
-// (TestALaterVersionAddsChangesAndRemovesTasks), but each task that implements has a step of its
-// own key after its implementer's that attests its work. The workflow asks that of each version it
-// applies (plan.UnattestedSince), in this test and in the engine's, whose task z has its own
-// tester: version 1 has a, which runs, and g, k and z, which wait; version 2 adds f, which needs
-// nothing and z now needs, changes g's steps and removes k; version 3 changes the steps of the
-// running a, and the control's version 3 changes only the waiting g.
 var (
 	changeV1 = tasksPlan{order: []string{"a", "g", "k", "z"}, needs: map[string][]string{"g": {"a"}, "k": {"a"}, "z": {"g", "k"}},
 		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g tester:gt", "k": "tester:k", "z": "implementer:z reviewer:zr"}}
@@ -590,11 +464,6 @@ var (
 		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g tester:gt", "z": "implementer:z reviewer:zr"}}
 )
 
-// laterVersion is the check later-version: while a runs its first step, version 2, which adds f,
-// changes the steps of g, which has not started, and removes k, which has not started, is taken:
-// f's first step is given to its agent, g waits with its changed steps, and k is gone, never
-// started. Version 3, which changes the steps of the running a, is refused 409 PLAN_REFUSED with
-// the one reason that names a (stepplan.RunningTaskChanged), and a keeps the steps it started with.
 func (l *tasksLive) laterVersion() {
 	l.t.Helper()
 	artifact := l.givePlanText(l.planText(changeV1))
@@ -655,18 +524,11 @@ func (l *tasksLive) laterVersion() {
 	l.note("version %d was refused with the one reason of a; a keeps the steps %s", version, changeV1.steps["a"])
 }
 
-// cycleReason is the reason that names the cycle of the plan of cycle-refused, a needing b and b
-// needing a.
 var cycleReason = api.PlanReason{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}
 
-// cyclePlan is the plan of cycle-refused: a needs b, and b needs a. Each task's reviewer attests its
-// work, so the control's cut of a's need leaves a plan register_plan takes.
 var cyclePlan = tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"a": {"b"}, "b": {"a"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer"}}
 
-// cycleRefused is the check cycle-refused: register_plan of a plan whose a needs b and b needs a,
-// on an issue at admitted, is refused 409 PLAN_REFUSED, among its reasons the one that names the
-// cycle (cycleReason), and the issue holds no plan row.
 func (l *tasksLive) cycleRefused() {
 	l.t.Helper()
 	form := l.controlled("cycle-cut", l.planText(cyclePlan), `{#a needs="`+l.blockRef("b")+`" `, `{#a `)
@@ -689,9 +551,6 @@ func (l *tasksLive) cycleRefused() {
 	l.note("the plan was refused naming the cycle; %s holds no plan rows", l.key)
 }
 
-// liveControlOf is the control a run makes, the value of variable, read once fixtureenv.Live gave
-// the process the operator's environment back: "" for none. A value controls does not name fails
-// the run before anything boots.
 func liveControlOf(t *testing.T, variable string, controls map[string]string) string {
 	t.Helper()
 	control := os.Getenv(variable)
@@ -701,11 +560,6 @@ func liveControlOf(t *testing.T, variable string, controls map[string]string) st
 	return control
 }
 
-// liveTasksRun is one run of a live driver over the tasks rig: the rig over the run's issues on one
-// daemon and one Dispatch; the control the run makes (control, a value of variable, which controls
-// maps to the check it must fail, "" for none); why the running check read nothing to judge
-// (unknown); the check whose judgment the walk made, and failed, before that check's own turn
-// (failedAs, failAs); and each claim that took a step of a task, by issue (played).
 type liveTasksRun struct {
 	*tasksRig
 	variable string
@@ -716,12 +570,6 @@ type liveTasksRun struct {
 	played   map[string]map[claim.Token]bool
 }
 
-// newLiveTasksRun readies the tasks rig as newTasksRig readies it (newTasksPodRig), over proof, the
-// broker and the store the script names, and dispatch, a Dispatch the script's checkout builds,
-// with issues issues of one project seeded at admitted (seededOwnerStepsRig); boots its daemon with
-// boot (tasksRig.boot, or a control's own); and registers each issue's architect, the issue's owner,
-// whose session file it keeps on the pod's disk and whose pane the walk plays at each step of a
-// task it is given, its turn begun as that task arrives, as newTasksRig plays its one architect's.
 func newLiveTasksRun(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, boot func(*tasksRig)) *liveTasksRun {
 	t.Helper()
 	r := newTasksPodRig(t, &proof, false)
@@ -739,19 +587,12 @@ func newLiveTasksRun(t *testing.T, proof liveProof, dispatch *scratchDispatch, i
 	return l
 }
 
-// announce prints the control the run makes and the check it must fail.
 func (l *liveTasksRun) announce() {
 	if l.control != "" {
 		l.note("control %s=%s: the check %s must fail", l.variable, l.control, l.controls[l.control])
 	}
 }
 
-// check runs one of the proof's checks between its `== <name>` line and its one line of outcome:
-// `ok <name> (<s>s)`; `UNKNOWN <name> (<s>s): <why>` when it read nothing to judge (nothingRead); or
-// `FAIL <name> (<s>s)` when it failed the test. Either of the last two ends the run. A check whose
-// walk failed another check's judgment (failAs) prints no line of outcome of its own: that check's
-// FAIL line ends the run. The check the run's control names must fail: when it passes, the run ends
-// after its ok line with `FAIL control <variable>=<control>`.
 func (l *liveTasksRun) check(name string, body func()) {
 	l.t.Helper()
 	started := time.Now()
@@ -776,18 +617,12 @@ func (l *liveTasksRun) check(name string, body func()) {
 	}
 }
 
-// nothingRead ends the running check as UNKNOWN: it read nothing to judge, as format says.
 func (l *liveTasksRun) nothingRead(format string, args ...any) {
 	l.t.Helper()
 	l.unknown = fmt.Sprintf(format, args...)
 	l.t.Fatal("UNKNOWN: " + l.unknown)
 }
 
-// failAs ends the run at the check name, whose judgment the walk makes before that check's own
-// turn, where what it judges happens (the joined case's restarts, the stale deliveries while a's fix
-// is pending, and the start of c's review): it prints that check's `== <name>` line, what it saw
-// and its `FAIL <name>` line, and fails the test. The check running now prints no line of its own
-// (check), so the run's last check line is the one that failed.
 func (l *liveTasksRun) failAs(name, format string, args ...any) {
 	l.t.Helper()
 	l.failedAs = name
@@ -797,10 +632,6 @@ func (l *liveTasksRun) failAs(name, format string, args ...any) {
 	l.t.Fatalf("%s: "+format, append([]any{name}, args...)...)
 }
 
-// controlled is form with each old text of pairs (old, new, old, new, ...) replaced by its new,
-// when the run's control is control, and form as it is otherwise. Each old text must stand in form
-// exactly once, so a form that changed fails the run rather than running the control on a plan it
-// was not meant for.
 func (l *liveTasksRun) controlled(control, form string, pairs ...string) string {
 	l.t.Helper()
 	if l.control != control {
@@ -819,9 +650,6 @@ func (l *liveTasksRun) controlled(control, form string, pairs ...string) string 
 	return form
 }
 
-// startWalk moves the walk to the issue key, conflicting as the rig's conflicting says, with
-// nothing of the rig's walk seen yet: the rig keeps what a walk saw for one issue, and a run walks
-// its issues one after another on one daemon.
 func (l *liveTasksRun) startWalk(key string, conflicting bool) {
 	l.t.Helper()
 	l.on(key)
@@ -835,14 +663,11 @@ func (l *liveTasksRun) startWalk(key string, conflicting bool) {
 	}
 }
 
-// liveTask is a task of the walk's issue as plan_tasks holds it at its newest generation: its
-// state, the kind and place of the act it stands at, what its step waits for, and its branch.
 type liveTask struct {
 	state, kind, wait, branch string
 	position                  int
 }
 
-// tasks is each task of the walk's issue as plan_tasks holds it now, by id.
 func (l *liveTasksRun) tasks() map[string]liveTask {
 	l.t.Helper()
 	rows, err := l.st.Pool().Query(context.Background(), `select task, state, running_kind, position, step_wait, branch from plan_tasks
@@ -866,8 +691,6 @@ func (l *liveTasksRun) tasks() map[string]liveTask {
 	return tasks
 }
 
-// tasksNow is each task of the walk's issue as plan_tasks holds it, printed with when. A read of no
-// task is no observation: the check ends UNKNOWN.
 func (l *liveTasksRun) tasksNow(when string) map[string]liveTask {
 	l.t.Helper()
 	tasks := l.tasks()
@@ -892,8 +715,6 @@ func (l *liveTasksRun) tasksNow(when string) map[string]liveTask {
 	return tasks
 }
 
-// waitTasks waits at most stepRecordsWait for the tasks of the walk's issue to hold, and answers
-// them; what names what it waits for.
 func (l *liveTasksRun) waitTasks(what string, holds func(map[string]liveTask) bool) map[string]liveTask {
 	l.t.Helper()
 	var tasks map[string]liveTask
@@ -907,13 +728,10 @@ func (l *liveTasksRun) waitTasks(what string, holds func(map[string]liveTask) bo
 	return tasks
 }
 
-// blockRef is the reference to task's block of the walk's issue's own plan.md.
 func (l *liveTasksRun) blockRef(task string) string {
 	return "dispatch://" + l.key + "/artifact/plan-md#b-" + task
 }
 
-// givePlanText writes text as the walk's issue's plan.md and has its architect give version 1 of
-// it, which the daemon must take, and answers the document's id.
 func (l *liveTasksRun) givePlanText(text string) string {
 	l.t.Helper()
 	artifact := l.document("plan.md", text)
@@ -925,8 +743,6 @@ func (l *liveTasksRun) givePlanText(text string) string {
 	return artifact
 }
 
-// nextVersion writes text as the next version of artifact, the walk's issue's plan.md, as a person
-// uploads a document under a name the issue already holds, and answers the version Dispatch wrote.
 func (l *liveTasksRun) nextVersion(artifact, text string) int {
 	l.t.Helper()
 	var written struct {
@@ -944,8 +760,6 @@ func (l *liveTasksRun) nextVersion(artifact, text string) int {
 	return written.Version.Number
 }
 
-// stepWords is each step of task of the walk's issue's generation, in order, as plan_steps holds
-// it: `role`, or `role:key`.
 func (l *liveTasksRun) stepWords(task string) []string {
 	l.t.Helper()
 	rows, err := l.st.Pool().Query(context.Background(), `select role || coalesce(':' || nullif(agent_key, ''), '') from plan_steps
@@ -968,7 +782,6 @@ func (l *liveTasksRun) stepWords(task string) []string {
 	return words
 }
 
-// startsOf is how many rows of step_starts task of the walk's issue has.
 func (l *liveTasksRun) startsOf(task string) int {
 	l.t.Helper()
 	var starts int
@@ -978,8 +791,6 @@ func (l *liveTasksRun) startsOf(task string) int {
 	return starts
 }
 
-// roleLaunches is the claim of each launch the runtime was asked for of an agent of role on the walk's
-// issue, in order.
 func (l *liveTasksRun) roleLaunches(role claim.Role) []string {
 	var launches []string
 	for _, call := range l.rt.Calls() {
@@ -990,13 +801,6 @@ func (l *liveTasksRun) roleLaunches(role claim.Role) []string {
 	return launches
 }
 
-// attachOn is the rig's attach (tasksRig.attach) over the launches of the walk's issue alone: an
-// agent of each claim of that issue the daemon launched that the rig plays none of yet, a new pane
-// of a claim whose pane the test ended, or whose relaunch it awaits, at that claim's next launch,
-// once the pane the rig played, which that launch stopped, is closed (closeConn), the pane of a
-// reviewer the daemon started again at a new head (restartsReviewer), in which its agent goes on
-// in its session (paneAgain), and a failure for every other launch again of a claim whose pane the
-// rig plays and the test did not end.
 func (l *liveTasksRun) attachOn() {
 	l.t.Helper()
 	calls := l.rt.Calls()
@@ -1030,11 +834,6 @@ func (l *liveTasksRun) attachOn() {
 	}
 }
 
-// nextPromptOn is the rig's nextPrompt (tasksRig.nextPrompt) over the agents of the walk's issue
-// alone (attachOn, promptOn): a prompt held back first (queue), then the issue's agents in token
-// order. A run walks its issues one after another on one daemon, and an agent of an issue walked
-// before may still be given something once that walk ended, which no walk of another issue takes;
-// the rig's own reads every agent it plays, of one issue in its own tests.
 func (l *liveTasksRun) nextPromptOn(what string) (*stepClaimant, shimwire.Prompt) {
 	l.t.Helper()
 	var got takenPrompt
@@ -1049,9 +848,6 @@ func (l *liveTasksRun) nextPromptOn(what string) (*stepClaimant, shimwire.Prompt
 	return got.agent, got.prompt
 }
 
-// promptOn is one look for a prompt of the walk's issue: a prompt held back first (queue), then,
-// once every launch of the issue is met (attachOn), the first prompt an agent of the issue holds,
-// in token order, kept among the prompts the walk saw. ok is false where none is there now.
 func (l *liveTasksRun) promptOn() (takenPrompt, bool) {
 	l.t.Helper()
 	if len(l.queue) > 0 {
@@ -1083,11 +879,6 @@ func (l *liveTasksRun) promptOn() (takenPrompt, bool) {
 	return takenPrompt{}, false
 }
 
-// takeStartsOf is the rig's takeStarts of tasks over the agents of the walk's issue alone
-// (nextPromptOn): the first steps of tasks, each given to its own agent, taken (take), every other
-// prompt given meanwhile held back (queue), and the state of every task once all are taken kept
-// (together). It counts each agent as an agent of a step of the walk's issue (played). A prompt
-// an agent of another issue of the run holds stays with that agent, for the walk of its issue.
 func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 	l.t.Helper()
 	taken := map[string]takenPrompt{}
@@ -1111,10 +902,6 @@ func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 	return taken
 }
 
-// nextStepOn is the rig's nextStep (tasksRig.nextStep) over the agents of the walk's issue alone
-// (nextPromptOn): the next prompt that tells a step of a task, passing over each that tells none
-// (passOver), taken (take), with its agent, which it counts as an agent of a step of the issue
-// (played).
 func (l *liveTasksRun) nextStepOn(what string) (*stepClaimant, taskStep) {
 	l.t.Helper()
 	for {
@@ -1130,8 +917,6 @@ func (l *liveTasksRun) nextStepOn(what string) (*stepClaimant, taskStep) {
 	}
 }
 
-// firstStepOf is the next step given an agent of the walk's issue (nextStepOn), which must be the
-// first step of task: any other step given first fails the check.
 func (l *liveTasksRun) firstStepOf(task string) (*stepClaimant, taskStep) {
 	l.t.Helper()
 	c, step := l.nextStepOn("the first step of task " + task)
@@ -1141,9 +926,6 @@ func (l *liveTasksRun) firstStepOf(task string) (*stepClaimant, taskStep) {
 	return c, step
 }
 
-// walkUntil works each step the daemon gives an agent of the walk's issue as the rig's walk works
-// it (nextStepOn, tasksRig.workStep), in the order given, until it is given a step stop holds of,
-// which it takes and answers unworked, or, with stop nil, until the issue is done.
 func (l *liveTasksRun) walkUntil(what string, stop func(taskStep) bool) (*stepClaimant, taskStep) {
 	l.t.Helper()
 	for !l.done {
@@ -1159,26 +941,13 @@ func (l *liveTasksRun) walkUntil(what string, stop func(taskStep) bool) (*stepCl
 	return nil, taskStep{}
 }
 
-// drainKinds are the kinds of outbox row that start or join a step's work: a row of one of them
-// still queued for the walk's issue is work the daemon has yet to give (queuedWork).
 var drainKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindTaskBranch), string(record.OutboxKindIssueBranch)}
 
-// drainUntil works each step the daemon gives an agent of the walk's issue, in the order given, as
-// walkUntil works it, until it is given a step stop holds of, which it takes and answers unworked,
-// with true; or until the daemon has no more work for the issue to give, with false: no agent of
-// the issue was given a prompt, and the daemon held no work of the issue on its way to an agent
-// (queuedWork), for liveSettle together. Each named start a check asserts is judged once the drain
-// has ended so, never at the end of a wait for it. A daemon that still holds such work once
-// stepRecordsWait has passed fails the check naming it.
 func (l *liveTasksRun) drainUntil(what string, stop func(taskStep) bool) (*stepClaimant, taskStep, bool) {
 	l.t.Helper()
 	return l.drainUntilOr(what, stop, nil)
 }
 
-// drainUntilOr is drainUntil, but a daemon that still holds work of the issue once stepRecordsWait
-// has passed is first judged by held, with that work, where held is not nil: a check whose judgment
-// names such work (a launch of a role it forbids in the interval) fails there, and drainUntilOr
-// fails the running check naming the work only where held returns.
 func (l *liveTasksRun) drainUntilOr(what string, stop func(taskStep) bool, held func(queued []string)) (*stepClaimant, taskStep, bool) {
 	l.t.Helper()
 	deadline := time.Now().Add(stepRecordsWait)
@@ -1223,11 +992,6 @@ func (l *liveTasksRun) drainUntilOr(what string, stop func(taskStep) bool, held 
 	return nil, taskStep{}, false
 }
 
-// queuedWork is the work of the walk's issue on its way to an agent: each row the outbox holds of
-// the issue that starts or joins a step's work (drainKinds) and is due within liveSettle, `<kind>
-// attempt <n>: <last error>`; each claim of the issue the daemon is launching, `<claim> launching`;
-// and each delivery to a claim of the issue that no turn of its agent has taken yet,
-// `<claim> owes <delivery>`.
 func (l *liveTasksRun) queuedWork() []string {
 	l.t.Helper()
 	rows, err := l.st.Pool().Query(context.Background(), `
@@ -1257,8 +1021,6 @@ func (l *liveTasksRun) queuedWork() []string {
 	return queued
 }
 
-// issuePart is the part of each claim token of issue that every claim of the issue shares
-// (claim.Token.Cut).
 func (l *liveTasksRun) issuePart(issue string) string {
 	l.t.Helper()
 	part, _, ok := l.tokenOf(issue, claim.RoleArchitect).Cut()
@@ -1268,14 +1030,6 @@ func (l *liveTasksRun) issuePart(issue string) string {
 	return part
 }
 
-// onePodOf fails the check unless every launch of an agent of issue (launches) went into the one pod
-// the runtime created for the issue's Sandbox (creates), each claim that took a step of the issue
-// (played) was launched once, and once more for each restart of a reviewer at a new head in the
-// session of the agent the rig plays (reviewerRestart, each launch of the claim in calls read
-// against the one before it), so every step it took, in every task, ran in that one session, and
-// Legion asked the runtime to replace no pod. Any other launch again of such a claim fails it, as
-// the process of an implementer the runtime reported gone launched again does. A read of no launch
-// of the issue is no observation: the check ends UNKNOWN.
 func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates []string, calls []fake.Call) {
 	l.t.Helper()
 	part := l.issuePart(issue)

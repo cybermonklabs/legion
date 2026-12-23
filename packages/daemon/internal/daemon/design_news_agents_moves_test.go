@@ -22,22 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The cases of an agent's own record of the approved design that moves, comes back, is named
-// again or is started again. A case writes each step's place and the entry its run raised, as the
-// engine writes it, and reads what a start carries through outbox.newsForStart. Each news record
-// is keyed by the agent name of the run's actual claim, not by a role or a current plan fallback.
-
-// agentStep is one step of a task of a plan these cases seed: the role that works it and its agent.
 type agentStep struct {
 	role  claim.Role
 	agent claim.Agent
 }
 
-// agentPlan records the rig's root with a plan whose tasks wait at no act, without needing a
-// document service. It removes the seed's default task first. Each logical agent has an idle
-// named claim, holding its first step's role and session ses-<agent>, given entry 1. A plan of
-// several tasks ends with z, needing each of them and never started, its one task that no task
-// needs, as intake requires (record.HoldPlanSinks); z's agent has no claim.
 func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Agent]claim.Token {
 	r.t.Helper()
 	r.member(reconcileRoot, "", phase.Admitted)
@@ -80,11 +69,6 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 	return tokens
 }
 
-// runStep moves task to its step at position, running, worked in role by the claim token, as the
-// step's start writes it: the task's place on the plan rows, the run of that step under that claim
-// raising entry (record.RunStart.Entry; the run of the task's earlier step ended, as its move ends
-// it), role's phases row naming that claim at that step, and the root where its tasks then put it
-// (standsAsRows).
 func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, token claim.Token, entry int64) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -113,10 +97,6 @@ func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, t
 	})
 }
 
-// standsAsRows writes the rig's root where its plan rows now put it, as a step's start writes its
-// issue through the workflow's one writer (workflow.Engine.WriteIssue): with no state of its own,
-// which a move of a task onto a step of its line clears (workflow's moveTask), so a root whose task
-// runs at a step of a role the issue's plan defines stands at step.
 func (r *newsReconcileRig) standsAsRows(tx pgx.Tx) error {
 	issue, err := r.records.Issue(r.ctx, tx, reconcileRoot)
 	if err != nil {
@@ -129,7 +109,6 @@ func (r *newsReconcileRig) standsAsRows(tx pgx.Tx) error {
 	return workflow.New(r.records, workflow.Config{Project: issue.Project}, quietLogger(), workflowtest.Core).WriteIssue(r.ctx, tx, *issue)
 }
 
-// endRunsOf ends each open run of task of the rig's root, as a move of the task off its step does.
 func (r *newsReconcileRig) endRunsOf(tx pgx.Tx, task string) error {
 	open, err := r.records.OpenRuns(r.ctx, tx, []string{reconcileRoot})
 	if err != nil {
@@ -146,7 +125,6 @@ func (r *newsReconcileRig) endRunsOf(tx pgx.Tx, task string) error {
 	return nil
 }
 
-// endTask moves task to done at its merge, so none of its steps runs any more, and ends its run.
 func (r *newsReconcileRig) endTask(task string) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -157,9 +135,6 @@ func (r *newsReconcileRig) endTask(task string) {
 	})
 }
 
-// enter writes agent's record of issue's holder audience as the entry of its step writes it
-// (record.Store.BaselineAgentTold, the fresh agent's rule): agent is the claim name, its claim runs
-// session, and before (empty where none ran) is the claim name of its task's preceding agent.
 func (r *newsReconcileRig) enter(issue string, agent claim.Agent, session string, before claim.Agent) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -168,8 +143,6 @@ func (r *newsReconcileRig) enter(issue string, agent claim.Agent, session string
 	})
 }
 
-// takes is agent's taking the spec from version 4 to version 5 on its record of the root's holder
-// audience: the final credit of a delivery that told it (record.Store.RaiseTold, design_news_folded).
 func (r *newsReconcileRig) takes(agent claim.Agent) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -178,8 +151,6 @@ func (r *newsReconcileRig) takes(agent claim.Agent) {
 	})
 }
 
-// carries is what a start of role on the root, under the claim token, carries of the approved
-// design: the items of the news the start's executor reads for it (outbox.newsForStart).
 func (r *newsReconcileRig) carries(role claim.Role, token claim.Token) []record.DeliveryNewsItem {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, reconcileRoot)
@@ -191,7 +162,6 @@ func (r *newsReconcileRig) carries(role claim.Role, token claim.Token) []record.
 	return decodedItems(r.t, start.news)
 }
 
-// decodedItems is the items of encoded, a delivery's news, none where it carries none.
 func decodedItems(t *testing.T, encoded []byte) []record.DeliveryNewsItem {
 	t.Helper()
 	if len(encoded) == 0 {
@@ -204,16 +174,12 @@ func decodedItems(t *testing.T, encoded []byte) []record.DeliveryNewsItem {
 	return news.Items
 }
 
-// agentItem is the item of the spec from version 4 to version 5 on agent's record of the root's
-// holder audience.
 func agentItem(agent claim.Agent) record.DeliveryNewsItem {
 	item := heldItem(reconcileRoot, 4)
 	item.Agent = agent
 	return item
 }
 
-// wantRecord fails the test unless agent's own record of issue's holder audience took version of
-// the spec.
 func (r *newsReconcileRig) wantRecord(when, issue string, agent claim.Agent, version int) {
 	r.t.Helper()
 	told := r.recordOf(issue, record.AudienceHolder, agent)
@@ -337,12 +303,6 @@ func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 	})
 }
 
-// requestChanges is key's reviewer requesting changes to the head it reviews and completing its
-// phase, as the handoff route applies it once the review is recorded on its phases row: the round
-// ends rejected, and key goes back to its step of the type implementation. Each request names a
-// handoff record and an event of its own, by the entry the reviewer's run stands on
-// (roleEntryRun), so a reviewer that requests changes twice in one generation completes twice
-// (complete names one of each for the phase and generation).
 func (r *newsPathRig) requestChanges(key string) {
 	r.t.Helper()
 	row := rolePhaseRow(r.t, r.pool, key, claim.RoleReviewer)
@@ -495,8 +455,6 @@ func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) 
 	r.member(reconcileChild, reconcileRoot, phase.Accepting)
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	// The owner's acceptance names no agent on the issue (record.PlaceAgent), so its step's record
-	// is the issue's own.
 	reviewer, accepting := claim.Agent(claim.RoleReviewer), claim.Agent("")
 	r.enter(reconcileChild, reviewer, "ses-reviewer", "")
 	r.enter(reconcileChild, accepting, "", reviewer)

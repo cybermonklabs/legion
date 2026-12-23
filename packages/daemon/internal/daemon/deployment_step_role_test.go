@@ -26,14 +26,8 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 	return id
 }
 
-// stepChecker is a role outside Legion's six, which an issue's plan defines: no phase of Legion's
-// is its, so a step of it runs as the phase step, and the plan rows name it as the role of the
-// issue's running step (record.Issue.Running).
 const stepChecker claim.Role = "checker"
 
-// seedCheckerStep writes key's plan `implementer checker` at generation, of the type
-// implementation and testing, with its task waiting. The issue's seed (seedIssueAt) then
-// places it at checker's step 2 and opens that step's run.
 func seedCheckerStep(t *testing.T, pool *store.Pool, records record.Store, key string, generation uint64) {
 	t.Helper()
 	ctx := context.Background()
@@ -51,7 +45,6 @@ func seedCheckerStep(t *testing.T, pool *store.Pool, records record.Store, key s
 	}
 }
 
-// openBackstops is the roles whose backstop of key is armed and has not fired, in role order.
 func openBackstops(t *testing.T, pool *store.Pool, key string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select role from pod_wake_backstops where issue = $1 and not fired order by role`, key)

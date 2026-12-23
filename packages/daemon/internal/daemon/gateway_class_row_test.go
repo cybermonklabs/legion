@@ -1,9 +1,5 @@
 package daemon
 
-// The run of a gateway_class outbox row: one write of its target's mark through the runtime
-// (runtime.GatewayClassWriter), whose answer the run acts on in the transaction that finishes the
-// row, and the key every row of the kind is written under.
-
 import (
 	"context"
 	"encoding/json"
@@ -32,8 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The lines the Sandbox runtime ends each attempt of a write of the mark with (internal/runtime/
-// sandbox's gateway_class.go), as these tests read them from the runtime's own log.
 const (
 	markWrittenLog   = "sandbox runtime: wrote the gateway-class mark"
 	markRefusedLog   = "sandbox runtime: Kubernetes refused the gateway-class mark's write; a fresh write of the target follows"
@@ -41,10 +35,6 @@ const (
 	markUnneededLog9 = markUnneededPrefix + "9)"
 )
 
-// markAPI is the package's Kubernetes stand-in (issueSandboxAPI) on a server of the test's own,
-// which counts every PATCH of a Sandbox, can refuse the next ones with Kubernetes' 403, as an RBAC
-// refusal answers, and can hold a patch it applied before its answer goes back (held), as an
-// answer still on its way leaves the writer waiting.
 type markAPI struct {
 	*issueSandboxAPI
 	url     string
@@ -54,7 +44,6 @@ type markAPI struct {
 	held    func()
 }
 
-// newMarkAPI is markAPI holding sandboxes, on a server closed with the test.
 func newMarkAPI(t *testing.T, sandboxes ...map[string]any) *markAPI {
 	t.Helper()
 	api := &markAPI{issueSandboxAPI: newIssueSandboxAPI(sandboxes...)}
@@ -97,22 +86,18 @@ func (a *markAPI) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(answer.Body.Bytes())
 }
 
-// refuseNext has the API refuse the next n patches of a Sandbox.
 func (a *markAPI) refuseNext(n int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.refuse = n
 }
 
-// patched is how many patches of a Sandbox reached the API, refused ones included.
 func (a *markAPI) patched() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.patches
 }
 
-// replace deletes the Sandbox name and makes another under the same name with uid, as a delete and
-// a launch that made it again leave it.
 func (a *markAPI) replace(name, uid string, object map[string]any) {
 	a.issueSandboxAPI.mu.Lock()
 	defer a.issueSandboxAPI.mu.Unlock()
@@ -122,8 +107,6 @@ func (a *markAPI) replace(name, uid string, object map[string]any) {
 	a.putLocked("sandboxes", name, object)
 }
 
-// templateMark is the gateway-class label and counter annotation the Sandbox name's pod template
-// carries, "" for each it does not.
 func (a *issueSandboxAPI) templateMark(name string) (label, counter string) {
 	held := a.sandbox(name)
 	spec, _ := held["spec"].(map[string]any)
@@ -136,8 +119,6 @@ func (a *issueSandboxAPI) templateMark(name string) (label, counter string) {
 	return label, counter
 }
 
-// markedSandbox is a Running issue Sandbox of project legion whose pod template carries the
-// gateway-class label label and the counter annotation counter, each left off where it is "".
 func markedSandbox(name, uid, issue, label, counter string) map[string]any {
 	object := issueSandbox(name, uid, issue, issue)
 	labels, annotations := map[string]any{"legion.dev/sandbox": name}, map[string]any{}
@@ -154,8 +135,6 @@ func markedSandbox(name, uid, issue, label, counter string) map[string]any {
 	return object
 }
 
-// markRuntime is the real Sandbox runtime of project legion over api, reading st and logging to
-// log, built as issueSandboxRuntime builds it; it stops when the test ends, before the server.
 func markRuntime(t *testing.T, api *markAPI, st sandbox.Store, log *slog.Logger) *sandbox.Runtime {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -167,9 +146,6 @@ func markRuntime(t *testing.T, api *markAPI, st sandbox.Store, log *slog.Logger)
 	return rt
 }
 
-// gatewayRowRig is an outbox as the boot's early runner of the gateway-class lane is built
-// (workflowRuntime.startGatewayClassLane): the project's records, the runtime's write of the mark,
-// and a clock the test holds, which RunOnce drains at.
 type gatewayRowRig struct {
 	pool   *store.Pool
 	st     *store.Store
@@ -194,17 +170,14 @@ func newGatewayRowRig(t *testing.T) *gatewayRowRig {
 	return rig
 }
 
-// logger is the rig's log, which the runtime the test builds writes to beside the outbox.
 func (r *gatewayRowRig) logger() *slog.Logger { return slog.New(slog.NewJSONHandler(r.logs, nil)) }
 
-// queue writes a gateway_class row of target, due now, keyed as the daemon keys it.
 func (r *gatewayRowRig) queue(t *testing.T, target record.GatewayClass) {
 	t.Helper()
 	row := mustOutboxRow(t, record.GatewayClassKey("LEGION", target), target, r.clock.Now())
 	enqueueOutbox(t, r.pool, r.runner.records, row)
 }
 
-// drain runs every row due at the clock's time, as one sweep of the lane would.
 func (r *gatewayRowRig) drain(t *testing.T) {
 	t.Helper()
 	if err := r.runner.RunOnce(context.Background()); err != nil {
@@ -212,7 +185,6 @@ func (r *gatewayRowRig) drain(t *testing.T) {
 	}
 }
 
-// gatewayRow is one gateway_class row the outbox holds.
 type gatewayRow struct {
 	id       int64
 	issue    string
@@ -222,7 +194,6 @@ type gatewayRow struct {
 	leased   bool
 }
 
-// gatewayRows is every gateway_class row the outbox holds, in id order.
 func gatewayRows(t *testing.T, pool *store.Pool) []gatewayRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, issue, payload, next_at, attempts, lease_token <> ''
@@ -249,8 +220,6 @@ func gatewayRows(t *testing.T, pool *store.Pool) []gatewayRow {
 	return held
 }
 
-// seedMarkRecord records issue, and takes out the gateway_class row its first write queued where
-// the record is high, so the rows a test reads are the ones it queues itself.
 func seedMarkRecord(t *testing.T, pool *store.Pool, issue record.Issue) {
 	t.Helper()
 	putOutboxIssue(t, pool, record.NewStore(), issue)
@@ -259,8 +228,6 @@ func seedMarkRecord(t *testing.T, pool *store.Pool, issue record.Issue) {
 	}
 }
 
-// setGatewayClassSeq sets the record of key's gateway-class counter, as the changes of its class
-// before the test would have raised it.
 func setGatewayClassSeq(t *testing.T, pool *store.Pool, key string, seq int64) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update issues set gateway_class_seq = $2 where key = $1`, key, seq); err != nil {
@@ -268,13 +235,11 @@ func setGatewayClassSeq(t *testing.T, pool *store.Pool, key string, seq int64) {
 	}
 }
 
-// p0Record is the record of key at its own priority, a root of its own tree in the workflow.
 func p0Record(key string, priority record.Priority) record.Issue {
 	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: key, Title: "Mark", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", Priority: priority}
 }
 
-// runtimeLines is every line of the rig's log whose message is msg, decoded.
 func (r *gatewayRowRig) runtimeLines(t *testing.T, msg string) []map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -286,20 +251,13 @@ func (r *gatewayRowRig) runtimeLines(t *testing.T, msg string) []map[string]any 
 	return found
 }
 
-// markLines is every line the Sandbox runtime wrote of a write of the mark, the attempt's end.
 func (r *gatewayRowRig) markLines(t *testing.T) []map[string]any {
 	t.Helper()
 	return loggedMessages(t, r.logs.String(), "sandbox runtime: ")
 }
 
-// noMarks is a runtime that writes no gateway-class mark: the fake with every method but
-// runtime.GatewayClassWriter's, as the tmux runtime implements none of it.
 type noMarks struct{ runtime.Runtime }
 
-// finishFails is the outbox's store with the next fails finishes of a leased row failing, as a
-// run the daemon's stop cut short leaves its transaction rolled back, and the next blocks finishes
-// held until their transaction's context ends, as a statement a locked row or a stalled server
-// holds is.
 type finishFails struct {
 	record.Store
 	fails, blocks atomic.Int32
@@ -360,7 +318,6 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 			if want := ran.Add(gatewayClassPace); !follow.nextAt.Equal(want) {
 				t.Fatalf("try %d's follow-up is due at %s, want %s: the held clock's %s and the row's pace %s", try, follow.nextAt, want, ran, gatewayClassPace)
 			}
-			// Not due before its pace: a drain at the try's own moment runs nothing.
 			rig.drain(t)
 			if got := len(rt.CallsOf("WriteGatewayClass")); got != try {
 				t.Fatalf("try %d's follow-up ran at once (%d writes), want it held to its pace", try, got)
@@ -398,7 +355,6 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 				}
 			})
 		}
-		// The fake's own answer, for a runtime that reads the Sandbox gone: the row ends with it.
 		rig := newGatewayRowRig(t)
 		rt := fake.NewRuntime()
 		rig.runner.marks = rt
@@ -410,28 +366,19 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 		}
 	})
 
-	// Each follow-up is a fresh write: it reads the Sandbox by the uid its row names and the
-	// record, decides by the Sandbox runtime's decideMark, and logs what it found and did, never
-	// what became of the try before it. The first try of each row is refused (403).
 	t.Run("each follow-up is a fresh write", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name string
-			// priority and seq are the record of the key, none where recorded is false.
-			recorded bool
-			priority record.Priority
-			seq      int64
-			// label and counter are the template before the first try.
-			label, counter string
-			// between is the template the Sandbox carries before the follow-up runs, as another
-			// writer left it, "" for each to leave the template as the refused try found it.
+			name                         string
+			recorded                     bool
+			priority                     record.Priority
+			seq                          int64
+			label, counter               string
 			betweenLabel, betweenCounter string
-			// msg is the one line the follow-up writes, and fields what it names; wantLabel and
-			// wantCounter the template it leaves.
-			msg                    string
-			fields                 map[string]any
-			wantLabel, wantCounter string
-			patches                int
+			msg                          string
+			fields                       map[string]any
+			wantLabel, wantCounter       string
+			patches                      int
 		}{
 			{name: "the template already carries the record's counter 9", recorded: true, priority: record.P0, seq: 9,
 				counter: "8", betweenLabel: "high", betweenCounter: "9",
@@ -643,7 +590,6 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 		rig.runner.marks = markRuntime(t, api, rig.st, rig.logger())
 		rig.queue(t, record.GatewayClass{Issue: key, SandboxUID: "uid-1"})
 		api.refuseNext(1)
-		// Every try of the finish fails, as a store that stays down fails them.
 		failing.fails.Store(gatewayClassFinishTries)
 		rig.drain(t)
 		rows := gatewayRows(t, rig.pool)
@@ -771,8 +717,6 @@ func TestGatewayClassRefusedFollowUpKeepsATriggerQueuedDuringItsRun(t *testing.T
 func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	// The trigger keeps the key each gateway_class row is queued under, in the transaction that
-	// queues it: the table outlives the rows, which the lanes end. The database is this test's own.
 	if _, err := pool.Exec(context.Background(), `
 		create table gateway_keys_seen (issue text not null, payload jsonb not null);
 		create function gateway_keys_seen() returns trigger language plpgsql as $$
@@ -792,8 +736,6 @@ func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", project: "legion", marks: rt, log: log}
 	runner.records = projectRecords{Store: record.NewStore(), project: "LEGION", wake: runner.wake, log: log}
 	runLanes(t, runner, clock)
-	// The boot's step and the launch's word queue their rows due at the wall clock's now; the lanes
-	// list them at the held clock's, which is set ahead so each row is due when its commit wakes it.
 	clock.advance(time.Hour)
 	w := &workflowRuntime{pool: pool, records: runner.records, dispatchProject: "LEGION", projectID: "legion", log: log, bootRecord: 41}
 
@@ -890,7 +832,6 @@ func TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns(t *testing.T) {
 	if err := w.enqueueGatewayClass(t.Context(), runtime.GatewayClassTarget{Issue: "LEGION-208", SandboxUID: "uid-issue"}); err != nil {
 		t.Fatal(err)
 	}
-	// A lane that still ran would take the woken row within milliseconds, as it took the first.
 	time.Sleep(time.Second)
 	if calls := rt.CallsOf("WriteGatewayClass"); len(calls) != 1 {
 		t.Fatalf("the runtime was asked %d writes, want only the one before the stop: %+v", len(calls), calls)
@@ -919,7 +860,6 @@ func TestALaunchsWordIsTakenAtOnceAndQueuedUntilItLands(t *testing.T) {
 		call := calls
 		mu.Unlock()
 		if call == 1 {
-			// The store holds the first queue until the test lets it go, then refuses it.
 			select {
 			case <-held:
 			case <-ctx.Done():

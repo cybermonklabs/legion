@@ -20,27 +20,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// linkedWalk is a walk of the step records' rig (stepRecordsRig) whose Dispatch is the real one,
-// publishing its events on the daemon's broker, behind a proxy that answers the webhook App check
-// the scratch Dispatch has no GitHub App to answer, and whose GitHub holds a pull request of a
-// second repository, linkedNumber, that the walk's issue links once it stands in merging.
 type linkedWalk struct {
 	*stepRecordsRig
 }
 
 const linkedBranch = "fix/deploy"
 
-// linkedNumber is the number of the pull request of the second repository, linkedDeploy, that the
-// walks of the rig link: a number no pull request of the issue's own repository holds.
 func (r *stepRecordsRig) linkedNumber() int {
 	return r.number + 7000000
 }
 
 func newLinkedWalk(t *testing.T) *linkedWalk {
 	t.Helper()
-	// The broker is taken first: testnats.URL empties it of every stream, then
-	// startScratchDispatchOn provisions ENVOY_NOTIFICATIONS on it (testnatsstream.Provision) before
-	// Dispatch starts, and the daemon consumes Dispatch's events from that stream.
 	natsURL := testnats.URL(t)
 	through := behindTheWebhookCheck(t, startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}))
 	walk := &linkedWalk{stepRecordsRig: newStepRecordsRigWith(t, newLiveProofWith(t, natsURL, false, true), through, 1)}
@@ -48,10 +39,6 @@ func newLinkedWalk(t *testing.T) *linkedWalk {
 	return walk
 }
 
-// behindTheWebhookCheck is scratch as the daemon reaches it through a proxy that answers the check
-// of Dispatch's webhook App (checkWebhookApp) as installed on every repository, which the scratch
-// Dispatch, holding no GitHub App, cannot answer: otherwise the webhook lookup fails and the link
-// is not read. Every other request reaches scratch as it was sent.
 func behindTheWebhookCheck(t *testing.T, scratch *scratchDispatch) *scratchDispatch {
 	t.Helper()
 	target, err := url.Parse(scratch.base)
@@ -67,15 +54,12 @@ func behindTheWebhookCheck(t *testing.T, scratch *scratchDispatch) *scratchDispa
 		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(front.Close)
-	// The daemon signs its broker token's proof for the front's URL, which Dispatch takes once told.
 	scratch.acceptProofsAt(front.URL)
 	through := *scratch
 	through.base = front.URL
 	return &through
 }
 
-// toMerging walks the issue to merging, with its own pull request open, as the walk of the step
-// records does.
 func (w *linkedWalk) toMerging() {
 	w.plan()
 	w.implement()
@@ -85,15 +69,11 @@ func (w *linkedWalk) toMerging() {
 	w.retro()
 }
 
-// link has Dispatch link the issue to the second repository's pull request, as a person does, and
-// waits for the daemon to hold the pull request in the issue's set.
 func (w *linkedWalk) link() {
 	w.t.Helper()
 	w.linkTo(linkedDeploy, w.linkedNumber())
 }
 
-// linkTo has Dispatch link the walk's issue to pull request number of repo, as a person does,
-// and waits for the daemon to hold the pull request open in the issue's set.
 func (r *stepRecordsRig) linkTo(repo string, number int) {
 	r.t.Helper()
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"external_links": []map[string]string{
@@ -103,7 +83,6 @@ func (r *stepRecordsRig) linkTo(repo string, number int) {
 	})
 }
 
-// pullState is the state the daemon's record holds of pull request number of repo, "" for none.
 func (r *stepRecordsRig) pullState(repo string, number int) string {
 	var state string
 	err := r.st.Pool().QueryRow(context.Background(), `select state from pull_requests where lower(repo) = lower($1) and number = $2`, repo, number).Scan(&state)
@@ -116,7 +95,6 @@ func (r *stepRecordsRig) pullState(repo string, number int) string {
 	return state
 }
 
-// mergeOwn is GitHub merging the issue's own pull request, and the daemon recording it.
 func (w *linkedWalk) mergeOwn() {
 	w.t.Helper()
 	w.github.merged(w.number)
@@ -126,16 +104,12 @@ func (w *linkedWalk) mergeOwn() {
 	})
 }
 
-// mergeLinked is GitHub merging the linked pull request, as Envoy relays it from acme/deploy.
 func (w *linkedWalk) mergeLinked() {
 	w.t.Helper()
 	w.github.merged(w.linkedNumber())
 	w.linkedMerged(w.linkedNumber(), linkedBranch, stepRecordsHead)
 }
 
-// linkedMerged is Envoy relaying GitHub's merge of pull request number of the second repository,
-// linkedDeploy, from branch at head, which GitHub already answers merged; it waits for the daemon
-// to record the merge.
 func (r *stepRecordsRig) linkedMerged(number int, branch, head string) {
 	r.t.Helper()
 	payload, err := json.Marshal(map[string]string{"action": "closed", "kind": "pr", "repo": linkedDeploy, "number": fmt.Sprint(number), "merged": "true",
@@ -150,7 +124,6 @@ func (r *stepRecordsRig) linkedMerged(number int, branch, head string) {
 	})
 }
 
-// stands fails the test unless GET /legion/v1/state shows the issue in want.
 func (r *stepRecordsRig) stands(after string, want phase.Phase) {
 	r.t.Helper()
 	got, ok := r.d.state().Issues[r.key]

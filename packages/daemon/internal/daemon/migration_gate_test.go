@@ -38,15 +38,12 @@ func TestTheMigrationLeavesAGateThatNeverOpenedUnopened(t *testing.T) {
 	records := record.NewStore()
 	root, parked := bootProject+"-1", bootProject+"-2"
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		// The root whose architect is writing the spec, and the child of its tree a person
-		// parked before any approval, which the record keeps at phase done.
 		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
 		if _, err := seedIssueAt(ctx, tx, records, bootIssue(parked, root, "backlog", phase.Done), phase.Done); err != nil {
 			return err
 		}
-		// The gate as the architect registered it: a document and a version, with no approval.
 		if _, err := tx.Exec(ctx, `insert into design_gates (issue, artifact_id, latest_version, approved_version)
 			values ($1, 'spec', 1, null)`, root); err != nil {
 			return err
@@ -68,7 +65,6 @@ func TestTheMigrationLeavesAGateThatNeverOpenedUnopened(t *testing.T) {
 		t.Fatalf("the migration marked the gate of %s as having opened, though no version of its spec was ever approved: a parked child is recorded at phase done whatever the gate did", root)
 	}
 
-	// And the boot that follows leaves the architect its slot.
 	handlers := bootHandlers(t, records, 2)
 	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot-1", intake.DaemonBooted{Boot: 1}, handlers...); err != nil {
 		t.Fatalf("apply the first boot on the release: %v", err)

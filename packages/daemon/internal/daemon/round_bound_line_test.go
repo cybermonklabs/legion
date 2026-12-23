@@ -1,14 +1,5 @@
 package daemon
 
-// The Legion reviewer's item 1 on #5285 at 69e00593: the bound's own line, `supervise pod update
-// replaced at the bound`, whose words a production check reads, comes before the finish of the
-// replacement's record, since the replacement is made by then (roundReplaced). The walk ends a
-// round whose pod a launch replaced as the round's own replacement at each sweep until the store
-// finishes that record (endRoundALaunchReplaced), with the launch's reading of the round's end each
-// time, so a store that refuses the finish must not have the line written again at each try: one
-// replacement, one line. The round's own line, which says the round is over, comes once, after the
-// finish commits, and says the bound let the replacement through.
-
 import (
 	"testing"
 	"time"
@@ -19,11 +10,6 @@ import (
 
 func TestALaunchsReplacementAtTheBoundWritesTheBoundsLineOnceThoughItsFinishIsRefused(t *testing.T) {
 	t.Parallel()
-	// The tester, which the daemon released before the round's ask reached it, is launched past the
-	// round's bound into the round's pod, which no role process runs in. The implementer holds the
-	// round's ask and has not answered it, so the bound is what lets the replacement through. The
-	// round is over a drift that breaks the pod, so the launcher's read, which finds a commit that
-	// origin does not hold, keeps nothing.
 	launching := releasedUnasked(claim.RoleTester)
 	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false)
 	launching.reasons, heldAsk.reasons = roundBreakingDrift, roundBreakingDrift
@@ -36,8 +22,6 @@ func TestALaunchsReplacementAtTheBoundWritesTheBoundsLineOnceThoughItsFinishIsRe
 	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleTester], podUpdatePod); err != nil || !ends {
 		t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 	}
-	// The launch suspends the Sandbox over the round's pod, and the Sandbox holds no pod until the
-	// launch's role comes up.
 	rig.rt.ScriptIssuePod(podUpdateIssue, "")
 
 	rig.wantRoundOpenWhileRefused()

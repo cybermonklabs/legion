@@ -23,10 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// openBackstopTokens is the claim each open backstop of issue wakes, sorted: the claim its row
-// names, and the role's own token where it names none, as the store reads the row
-// (store.Store's due read of pod_wake_backstops, and armPodBackstop, which writes a role's own
-// token as no claim, claim.Token.NamedForRole).
 func openBackstopTokens(t *testing.T, pool *store.Pool, issue string) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select project, role, claim from pod_wake_backstops where issue = $1 and not fired`, issue)
@@ -54,8 +50,6 @@ func openBackstopTokens(t *testing.T, pool *store.Pool, issue string) []string {
 	return got
 }
 
-// seedStepWorker records token on the actual run of role's step. An ended issue keeps the
-// replacement run ended too, so production-check readers still exercise historical ownership.
 func seedStepWorker(t *testing.T, pool *store.Pool, issue string, role claim.Role, token claim.Token) {
 	t.Helper()
 	run := seedEntryRun(t, pool, issue, role, record.RunEntry{Entry: 1}, time.Time{})
@@ -161,7 +155,6 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 		c.Token, c.ServedEntry, c.GivenEntry = token, 1, 1
 		r.putClaim(c)
 	}
-	// The entry belongs to the numbered agent's stored run.
 	seedStepWorker(t, r.pool, pauseIssue, claim.RoleImplementer, numbered)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -196,13 +189,10 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 	if open() != 1 {
 		t.Fatalf("the release armed %d open implementer backstops, want one for the step's worker", open())
 	}
-	// A suspend of the role's own claim takes over its release but keeps the backstop: the own
-	// claim is not the step's worker.
 	runner.takeOverRelease(r.ctx, pauseIssue, own)
 	if open() != 1 {
 		t.Fatalf("a suspend of the own claim dropped the implementer backstop, want it kept: the worker is the numbered agent")
 	}
-	// A suspend of the numbered agent, the step's worker, drops it.
 	runner.takeOverRelease(r.ctx, pauseIssue, numbered)
 	if open() != 0 {
 		t.Fatalf("a suspend of the numbered agent left the implementer backstop, want it dropped: it works the step")
@@ -221,7 +211,6 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 		Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5})
 	own := mustClaimToken(t, pauseIssue, claim.RoleImplementer)
 	numbered := secondAgentToken(t, pauseIssue, claim.RoleImplementer)
-	// Two released claims of the implementer role; the numbered agent works the step.
 	for _, token := range []claim.Token{own, numbered} {
 		if err := w.idleStore.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
 			Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
@@ -230,8 +219,6 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 		}
 	}
 	seedStepWorker(t, pool, pauseIssue, claim.RoleImplementer, numbered)
-	// A release recorded, then its backstop armed and due (ArmPodBackstop refuses one with no arm
-	// time).
 	woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	if _, _, err := w.idleStore.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: pauseIssue, Generation: 1,
 		Roles: []string{string(claim.RoleImplementer)}, At: woke}); err != nil {
@@ -256,9 +243,6 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 	}
 }
 
-// backstopWokeClaim is the one claim the backstop's wake queued a start for (the start row's claim
-// as the executor reads it, record.SuperviseRequest.ClaimOf), failing the test where there is not
-// exactly one such row.
 func backstopWokeClaim(t *testing.T, pool *store.Pool) claim.Token {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where kind = 'supervise' and issue = $1

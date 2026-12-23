@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// inFlightBoard is closeWaitBoard whose next upload, where during is set, waits for during to run
-// to its end on a goroutine of its own before Dispatch takes the version: a Dispatch slow to
-// answer, with a change of the record made by another caller while the row's upload is in flight.
-// The upload runs on t's goroutine (the test's drain runs each row there), so the wait for during
-// is t's.
 type inFlightBoard struct {
 	*closeWaitBoard
 	t      *testing.T
@@ -80,8 +75,6 @@ func TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			// applyFact applies fact and says why it was not taken, so a goroutine other than the
-			// test's can apply one and leave the failing to the test's own goroutine.
 			applyFact := func(id string, fact intake.Fact) (intake.Result, error) {
 				result, err := intake.ApplyFact(ctx, pool, "api", "tester:"+tc.name+":"+id, fact, engine)
 				if err == nil && (result.Refusal != nil || result.Defect == nil) {
@@ -125,8 +118,6 @@ func TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion(t *test
 				}
 				return len(rows)
 			}
-			// countPublishRows counts the issue's close_wait_publish rows, those under a live lease
-			// alone where leasedOnly; it fails nothing, so any goroutine may call it.
 			countPublishRows := func(leasedOnly bool) (int, error) {
 				var count int
 				err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'close_wait_publish'
@@ -176,8 +167,6 @@ func TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion(t *test
 				t.Fatalf("the first drain ran %d rows and wrote %d versions, want 1 and 1", n, len(board.versions))
 			}
 
-			// A is withdrawn; the row that writes it is claimed, and while its upload is in flight,
-			// under its live lease, B is withdrawn by another caller.
 			withdraw(a, reasonA)
 			leasedDuring, waitingDuring := -1, -1
 			var duringErr error
@@ -218,7 +207,6 @@ func TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion(t *test
 				t.Fatalf("close_wait_publish rows after that upload = %d, want 1 waiting to write B", got)
 			}
 
-			// That row's upload is refused for good: the row finishes, and B stays.
 			versions := len(board.versions)
 			board.uploadErr = &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: "CAP_EXCEEDED", Message: "a markdown document is at most 1 MiB"}
 			if n := drain(); n != 1 {
@@ -235,7 +223,6 @@ func TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion(t *test
 				t.Fatalf("close_wait_publish rows after a refused upload = %d, want 0: the refusal finishes the row", got)
 			}
 
-			// The next write of the wait, a report, carries B into the next version, which clears it.
 			report("c", "Defect C: internal/retry/loop.go:42 loops after the budget ends, and so does :44.")
 			if got := withdrawnNow(); !slices.Equal(got, []int64{b}) {
 				t.Fatalf("the stored wait's withdrawals after the next report = %v, want [%d] kept through the write", got, b)

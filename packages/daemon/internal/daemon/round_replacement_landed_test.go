@@ -1,20 +1,5 @@
 package daemon
 
-// R7 of #5285, GPT-6.1 Sol's point 1 on #5285 at 0259f8af (and the Legion
-// reviewer's point 3), which the spec's architect ruled a fix inside R7: a round's replacement
-// whose suspension landed is a replacement made, whatever the call answered. The Sandbox runtime
-// writes the suspension that takes the pod before it waits for the pod to go (replaceRoundPod),
-// so a call whose wait ran out of its bound, or a daemon that stopped in that wait, has taken the
-// pod all the same. The daemon records the replacement, with the read of the workspace before it,
-// by issue and pod before the runtime acts, and a later sweep finishes it from that record: it
-// ends the round as the replacement it was and tells the issue's architect what the read found.
-// It never reads such a pod again and never keeps it: a read of a pod whose processes are going
-// can fail, and a failed read over a drift the roles can keep working under would keep a pod that
-// is already on its way out. The cases are the pod still there under its suspended Sandbox, the
-// pod gone with each role back in the pod that replaced it, and a daemon that restarted after the
-// call. The control is a call refused before its suspension: the round stays open, and the next
-// sweep reads the workspace again and replaces the pod over that read.
-
 import (
 	"context"
 	"errors"
@@ -28,20 +13,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// errWaitedOut is a replacement's wait for its pod to go, run out once its suspension landed.
 var errWaitedOut = fmt.Errorf("replace the pod: wait out its pod: %w", context.DeadlineExceeded)
 
-// landedRoles are the two roles of the pod in each case here, both of which answer the round.
 var landedRoles = []claim.Role{claim.RoleImplementer, claim.RoleTester}
 
-// stillThere is the pod still there under its suspended Sandbox at the next sweep: its role
-// processes are going, so a read of the workspace through them can no longer be made.
 func stillThere(r *podUpdateRig) *podUpdateRig {
 	r.rt.FailWorkspaceWork(podUpdateIssue, errRoundRead)
 	return r
 }
 
-// goneWithItsRoles is the pod gone at the next sweep, each role back in the pod that replaced it.
 func goneWithItsRoles(r *podUpdateRig) *podUpdateRig {
 	for _, role := range landedRoles {
 		r.displacedInto(role, podUpdateReplacementPod)
@@ -49,8 +29,6 @@ func goneWithItsRoles(r *podUpdateRig) *podUpdateRig {
 	return r
 }
 
-// restartedOverIt is a daemon restarted after the call: it reads the cluster as the first daemon
-// left it, the Sandbox suspended over the pod, and a read through the going pod's roles fails.
 func restartedOverIt(r *podUpdateRig) *podUpdateRig {
 	next := r.restart()
 	next.rt.ScriptSuspendedOver(podUpdatePod)
@@ -64,7 +42,6 @@ func TestAReplacementWhoseSuspensionLandedIsFinishedFromItsOwnRead(t *testing.T)
 		name  string
 		drift string
 		work  runtime.WorkspaceWork
-		// after is the pod and the daemon as the next sweep finds them, and the rig that sweeps.
 		after func(*podUpdateRig) *podUpdateRig
 		notes int
 	}{

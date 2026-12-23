@@ -82,23 +82,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The mark as an operator reading a live object spells it: the pod template's label and its value,
-// and the counter annotation beside it.
 const (
 	gatewayLiveLabel = "legion.dev/gateway-class"
 	gatewayLiveHigh  = "high"
 	gatewayLiveSeq   = "legion.dev/gateway-class-seq"
 )
 
-// gatewayLivePolicy is case 8's ValidatingAdmissionPolicy and its binding, both of this name.
 const gatewayLivePolicy = "legion-gateway-class-refusal"
 
-// gatewayLiveControls are the drivers the script builds, by GATEWAY_CLASS_CONTROL: the checkout's,
-// which runs every case, its end reads and control (d); and each negative control, which runs the
-// case or cases it must fail, under a project of its own. Control (a) launches with no mark and
-// must fail cases 1 and 2 at each pod's first watch event; control (b)'s write of the mark on a
-// started pod does nothing and must fail case 3; control (c) decides by the own priority alone and
-// must fail case 4.
 var gatewayLiveControls = map[string]struct {
 	project string
 	cases   []int
@@ -109,30 +100,19 @@ var gatewayLiveControls = map[string]struct {
 	"c": {project: "GWCTLC", cases: []int{4}},
 }
 
-// The issues of the run, by the number of their key (<project>-<n>). case 4's two are the numbers
-// of internal/intake/testdata/dispatch-resolved/resolved-only.json, whose events name ACME-13 under
-// ACME-7, rewritten to the run's issues 13 and 12.
 const (
-	issueHolder      = 1  // case 2: the P0 root that fills the P0 bound of 1
-	issueHeld        = 2  // case 2: the P0 root the bound holds, launched once the bound is lifted
-	issueOwn         = 3  // case 3: the root whose own priority moves
-	issueParent      = 7  // case 2's P1 root; case 8's refused write
-	issueChildParent = 12 // case 4: the Dispatch parent of case 4's issue, never handed to Legion, so admission starts case 4's issue as a root of its own while Dispatch still resolves its priority through this parent
-	issueChild       = 13 // case 4: the issue with no priority of its own, under issueChildParent; case 8's deleted Sandbox
-	issueFirstDemote = 21 // case 5, first hold: P0 demoted to P1
-	issueFirstRaise  = 22 // case 5, first hold: P1 promoted to P0
-	issueLastDemote  = 23 // case 5, second hold: P0 demoted to P1
-	issueLastRaise   = 24 // case 5, second hold: P1 promoted to P0
-	issueSuspended   = 31 // case 6: promoted while its Sandbox is Suspended
-	// boot: a P1 root of the run's repository that the store records, admitted, before the daemon
-	// boots, as a root an earlier start recorded, and the board holds at the same status, priority
-	// and sequence (seedBootRoot). The controller's gh directories are the owners the review App is
-	// installed on (appauth.ControllerCredential), and the daemon replaces the controller's pod the
-	// first time it serves an owner that pod lacks (sandbox's movedGhDirs, a moved address of a pod
-	// no round covers). The boot's listing could not record the root: it records no issue of a
-	// repository the daemon has not read yet, and leaves that repository to the recovery after the
-	// boot (prepareRead).
-	issueBoot = 41
+	issueHolder      = 1
+	issueHeld        = 2
+	issueOwn         = 3
+	issueParent      = 7
+	issueChildParent = 12
+	issueChild       = 13
+	issueFirstDemote = 21
+	issueFirstRaise  = 22
+	issueLastDemote  = 23
+	issueLastRaise   = 24
+	issueSuspended   = 31
+	issueBoot        = 41
 )
 
 var (
@@ -174,9 +154,6 @@ func TestTheGatewayClassMarkLive(t *testing.T) {
 	r.check(t, "control-d-replaced-pod", r.controlReplacedPod)
 }
 
-// markLive is one run of the proof: what the driver was handed, the daemon it boots and the
-// stand-ins around it, the cluster's clients and the watches of its pods and Sandboxes, and what
-// each case leaves for the cases and the end reads after it.
 type markLive struct {
 	t         *testing.T
 	ctx       context.Context
@@ -201,25 +178,15 @@ type markLive struct {
 	sandboxes *liveEvents
 	observed  *os.File
 
-	mu sync.Mutex
-	// seq is the last Dispatch sequence of each issue's events; high is the class the record of
-	// each issue the run drove holds after its last event (record.Issue.StartsNow).
-	seq  map[string]int
-	high map[string]bool
-	// kept is the first read of each pod the run reads, by pod name, which the end compares with a
-	// last read; deleted names each Sandbox whose pod the proof deleted itself, which it leaves out.
-	kept    map[string]podKept
-	deleted map[string]bool
-	// edits are the template states the proof wrote itself (case 7), by Sandbox name, which no line
-	// of the daemon's names.
-	edits map[string][]string
-	// controllerClaim is the controller's volume claim as case 1 read it.
+	mu              sync.Mutex
+	seq             map[string]int
+	high            map[string]bool
+	kept            map[string]podKept
+	deleted         map[string]bool
+	edits           map[string][]string
 	controllerClaim string
 }
 
-// newMarkLive reads what the script hands the driver, readies the stand-ins, the store, the
-// stream and the watches, and writes the proof's legion.yaml and loads it as `legion start` does.
-// The daemon is booted by the boot subtest.
 func newMarkLive(t *testing.T) *markLive {
 	t.Helper()
 	env := map[string]string{}
@@ -229,8 +196,6 @@ func newMarkLive(t *testing.T) *markLive {
 			t.Fatalf("%s is unset; scripts/e2e/gateway-class-kind.sh sets it", name)
 		}
 	}
-	// The proof creates, patches and deletes Sandboxes and pods, so it runs only on a kind
-	// cluster, the one its script made, and never on whatever the operator's current context is.
 	if !strings.HasPrefix(env["LEGION_E2E_KUBE_CONTEXT"], "kind-") {
 		t.Fatalf("LEGION_E2E_KUBE_CONTEXT %q is no kind cluster's context (kind-<name>); the proof runs only on the cluster its script creates", env["LEGION_E2E_KUBE_CONTEXT"])
 	}
@@ -247,8 +212,6 @@ func newMarkLive(t *testing.T) *markLive {
 	r.observed = evidenceFile(t, filepath.Join(r.evidence, "observations.txt"))
 	r.note("driver %q (control %q): cases %v, namespace %s", pick.project, control, pick.cases, r.namespace)
 
-	// The stand-ins the pods are handed listen on the container's own address on the kind
-	// network: the loader refuses a loopback dispatch_url or envoy_url under runtime: kubernetes.
 	host := env["LEGION_E2E_STREAM_HOST"]
 	r.board = newLiveDispatch(t, pick.project)
 	r.board.lists = true
@@ -308,8 +271,6 @@ func newMarkLive(t *testing.T) *markLive {
 	return r
 }
 
-// check runs one of the proof's checks as a subtest between its `== name` line and its `ok name
-// (<s>s)` or `FAIL name (<s>s)` line, and answers whether it passed.
 func (r *markLive) check(t *testing.T, name string, body func(*testing.T)) bool {
 	t.Helper()
 	started := time.Now()
@@ -323,13 +284,10 @@ func (r *markLive) check(t *testing.T, name string, body func(*testing.T)) bool 
 	return passed
 }
 
-// note prints one line under the running check.
 func (r *markLive) note(format string, args ...any) {
 	fmt.Printf("   "+format+"\n", args...)
 }
 
-// observe prints one observation the evidence keeps, `observe <key=value>…`, and keeps it in
-// observations.txt.
 func (r *markLive) observe(format string, args ...any) {
 	line := "   observe " + fmt.Sprintf(format, args...)
 	fmt.Println(line)
@@ -338,16 +296,12 @@ func (r *markLive) observe(format string, args ...any) {
 	r.mu.Unlock()
 }
 
-// failAt ends the case with its failing observation (failing).
 func (r *markLive) failAt(t *testing.T, which, kind, format string, args ...any) {
 	t.Helper()
 	r.failing(t, which, kind, format, args...)
 	t.FailNow()
 }
 
-// failing fails the case with its failing observation, printed and kept as the line a negative
-// control's check reads (`FAILING OBSERVATION <case> <kind>: …`), and lets it go on; it answers
-// the observation.
 func (r *markLive) failing(t *testing.T, which, kind, format string, args ...any) string {
 	t.Helper()
 	msg := fmt.Sprintf(format, args...)
@@ -360,10 +314,8 @@ func (r *markLive) failing(t *testing.T, which, kind, format string, args ...any
 	return msg
 }
 
-// key is the run's issue numbered n.
 func (r *markLive) key(n int) string { return r.cfg.Project + "-" + strconv.Itoa(n) }
 
-// sandboxOf is the name of key's issue Sandbox and of its pod.
 func (r *markLive) sandboxOf(t *testing.T, key string) string {
 	t.Helper()
 	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
@@ -373,20 +325,13 @@ func (r *markLive) sandboxOf(t *testing.T, key string) string {
 	return sandbox.SandboxName(token)
 }
 
-// controllerSandbox is the name of the project controller's Sandbox and of its pod.
 func (r *markLive) controllerSandbox() string {
 	return sandbox.SandboxName(claim.ControllerToken(r.project))
 }
 
-// boot records the boot's root (seedBootRoot), boots the whole daemon from the loaded
-// configuration, waits for its first /readyz 200, requires the one count line of the boot's
-// gateway-class step, which the daemon has logged by then, and requires the state to show the
-// boot's root.
 func (r *markLive) boot(t *testing.T) {
 	key := r.seedBootRoot(t)
 	r.d = startDaemonLoggingFor(r.t, t, r.cfg, r.o, r.log)
-	// A launch held when the run ends is let go before the daemon's stop, which a cleanup
-	// registered earlier runs after this one.
 	r.t.Cleanup(r.holds.releaseAll)
 	ready := r.awaitReady(t)
 	ids := r.bootIDs(t)
@@ -394,9 +339,6 @@ func (r *markLive) boot(t *testing.T) {
 	if len(ids) != 1 || len(lines) != 1 {
 		t.Fatalf("the daemon logged boots %v and %d lines of the boot's gateway-class step, want one of each", ids, len(lines))
 	}
-	// A root the boot released (done) is no live record, so the controller's first pod would hold
-	// no gh directory of its owner and be replaced at case 2's first issue: the boot fails here
-	// instead, naming why.
 	root, recorded := r.state(t).Issues[key]
 	if !recorded || root.Phase != phase.Implementing || root.Slot == nil {
 		t.Fatalf("the state shows %s, the P1 root of %s the store recorded before the boot, recorded %t at phase %q with a slot %t at the daemon's first /readyz 200, want it at %s in a slot",
@@ -406,12 +348,6 @@ func (r *markLive) boot(t *testing.T) {
 		key, root.Phase, gatewayClassKindRepository)
 }
 
-// seedBootRoot records the boot's root (issueBoot) before the daemon boots: a P1 root of the run's
-// repository standing at implementing on the plan and run that put it there (seedIssueAt), in the
-// next free admission slot, its tree's lifecycle held by the workflow, as a root an earlier start
-// of the daemon recorded and admitted. The board holds it in progress at P1 and at the record's
-// sequence. The daemon's first read of the live records names the run's repository, so the
-// controller's first pod holds its owner's gh directory. It answers the root's key.
 func (r *markLive) seedBootRoot(t *testing.T) string {
 	t.Helper()
 	key := r.key(issueBoot)
@@ -445,8 +381,6 @@ func (r *markLive) seedBootRoot(t *testing.T) string {
 	return key
 }
 
-// caseController is case 1: the controller's Sandbox carries the mark when the daemon makes it,
-// and its pod carries the label at its first watch event, before it runs.
 func (r *markLive) caseController(t *testing.T) {
 	name := r.controllerSandbox()
 	made, ok := r.sandboxes.await(t, 5*time.Minute, func(e liveEvent) bool { return e.Name == name && e.Type == string(watch.Added) })
@@ -486,11 +420,6 @@ func (r *markLive) caseController(t *testing.T) {
 	r.observe("case=1 volume_claim=%s uid=%s", claimName, pvc.UID)
 }
 
-// caseLaunch is case 2, in the order that leaves no other writer of the mark to hide a launch that
-// writes none (control (a)): a P0 root fills the P0 bound of 1, so the next P0 root's record is
-// committed while the bound holds it; once that record's own row has run and found no Sandbox, the
-// operator lifts the bound, which admits and launches it, and its pod's first watch event carries
-// the label. A P1 root's pod carries none at its first.
 func (r *markLive) caseLaunch(t *testing.T) {
 	holder, held, plain := r.key(issueHolder), r.key(issueHeld), r.key(issueParent)
 	r.handOver(t, holder, "", ownP0)
@@ -523,8 +452,6 @@ func (r *markLive) caseLaunch(t *testing.T) {
 	}
 	r.observe("case=2 issue=%s pod=%s uid=%s bound_lifted=%s first_event=ADDED at=%s phase=%s label=%q counter=%s", held, name, added.UID, stamp(lifted), stamp(added.At),
 		added.Phase, added.Label, added.Seq)
-	// No other writer of the mark came between the row that found no Sandbox and the pod: no row of
-	// the record was queued, so the launch's own writes alone made the template the pod took.
 	if rows := r.rows(t, held, gone.at); slices.ContainsFunc(rows, func(row rowSeen) bool { return row.at.Before(added.At) }) {
 		t.Errorf("a gateway_class row of %s was queued between its row that found no Sandbox (%s) and its pod's first watch event (%s): %v", held, stamp(gone.at), stamp(added.At), rows)
 	}
@@ -548,9 +475,6 @@ func (r *markLive) caseLaunch(t *testing.T) {
 	r.awaitRunning(t, name)
 }
 
-// caseOwnPriority is case 3: on a running pod, an event that sets the issue's own priority to P0
-// sets the label and the next, to P1, takes it off, each within 30 seconds of the record's
-// commit; first as a Dispatch that sends no resolved_priority field, then with it.
 func (r *markLive) caseOwnPriority(t *testing.T) {
 	key := r.key(issueOwn)
 	r.handOver(t, key, "", ownP1)
@@ -577,11 +501,6 @@ func (r *markLive) caseOwnPriority(t *testing.T) {
 	}
 }
 
-// caseInheritedPriority is case 4: a todo issue with no priority of its own, under a Dispatch
-// parent never handed to Legion, runs in a pod the daemon's admission starts as a root of its own;
-// the two events of resolved-only.json, captured from a real Dispatch, with their keys rewritten to
-// the run's issues, resolve it to P0 from an issue above it and then to no priority, and its pod's
-// label follows each within 30 seconds of the commit.
 func (r *markLive) caseInheritedPriority(t *testing.T) {
 	parent, child := r.key(issueChildParent), r.key(issueChild)
 	r.board.place(parent, "todo", "", false)
@@ -637,12 +556,6 @@ func (r *markLive) caseInheritedPriority(t *testing.T) {
 	}
 }
 
-// caseOverlap is case 5: four launches, each held at one of the launch's two holds while a change
-// of its issue's record commits. Held before step 2's last read (LaunchAfterTemplate), the pod is
-// created with the changed mark, as its first watch event shows; held after it
-// (LaunchBeforeRunning) and released only once the change's own row has logged its run, the pod
-// carries the changed mark within 30 seconds of the commit, and the launch logs no read of the
-// record after the hold. The four run at once, each on an issue of its own.
 func (r *markLive) caseOverlap(t *testing.T) {
 	for _, launch := range []struct {
 		name, point string
@@ -709,8 +622,6 @@ func (r *markLive) caseOverlap(t *testing.T) {
 				r.failAt(t, "case-5", "within-30s", "the pod %s (uid %s) of %s, whose change to %s committed at %s after its launch's last read, does not carry it by %s",
 					name, added.UID, key, gatewayLiveValue(launch.high), stamp(row.at), stamp(row.at.Add(markBound)))
 			}
-			// The launch reads the record no more after its last pass: no line of a write of the
-			// mark, nor of a read that found nothing to write, names its Sandbox after the release.
 			time.Sleep(liveSettle)
 			late := slices.Concat(r.markLines(t, markWrittenLog, name, released), r.markLines(t, markUnneededPrefix, name, released))
 			if len(late) != 0 {
@@ -723,10 +634,6 @@ func (r *markLive) caseOverlap(t *testing.T) {
 	}
 }
 
-// caseSuspended is case 6: while an issue's Sandbox is Suspended, between its launch's template
-// and the launch's passes (LaunchAfterTemplate holds the launch there), a promotion to P0 writes
-// the template and starts no pod; once the launch goes on, its pod's first watch event carries the
-// label.
 func (r *markLive) caseSuspended(t *testing.T) {
 	key := r.key(issueSuspended)
 	name := r.sandboxOf(t, key)
@@ -776,8 +683,6 @@ func (r *markLive) caseSuspended(t *testing.T) {
 	r.awaitRunning(t, name)
 }
 
-// Missing counters model templates from a release before gateway-class marking; the P1 template
-// separately exercises repair of a stale high label.
 func (r *markLive) caseRestart(t *testing.T) {
 	p0, p1 := r.sandboxOf(t, r.key(issueHolder)), r.sandboxOf(t, r.key(issueOwn))
 	controller := r.controllerSandbox()
@@ -859,12 +764,6 @@ func (r *markLive) caseRestart(t *testing.T) {
 	}
 }
 
-// caseRefused is case 8: while a ValidatingAdmissionPolicy of the run refuses each Sandbox patch
-// that changes the label, a promotion leaves the pod unlabelled and the daemon's log names
-// Kubernetes' answer; a demotion and a second promotion follow; the Sandbox of another issue whose
-// write was refused is deleted, and the daemon stops that write naming the Sandbox gone; and once
-// the policy goes, the first pod carries the label within 30 seconds, with one line for the write
-// that landed.
 func (r *markLive) caseRefused(t *testing.T) {
 	key, other := r.key(issueParent), r.key(issueChild)
 	name, otherName := r.sandboxOf(t, key), r.sandboxOf(t, other)
@@ -949,13 +848,6 @@ func (r *markLive) caseRefused(t *testing.T) {
 		labelled.At.Sub(removed).Round(time.Millisecond), landed[0].fields["counter"], landed[0].fields["cause"])
 }
 
-// endInvariants reads the run's end, before control (d): every pod the proof read and did not
-// delete keeps its Sandbox's uid, its own uid, and each container's restarts and start, and the
-// controller's volume claim its uid; the store holds no update round and the daemon's log no line
-// of one; nothing the daemon made but the controller's pod and the pods of P0 issues carries the
-// label; and every line of a write of the mark names its Sandbox, its target, the value, the
-// counter and the cause, and matches a mark the Sandbox's template took, as every label the
-// daemon put on or took off a template has its line.
 func (r *markLive) endInvariants(t *testing.T) {
 	r.mu.Lock()
 	kept := keptInOrder(r.kept)
@@ -1015,10 +907,6 @@ func (r *markLive) endInvariants(t *testing.T) {
 	}
 }
 
-// controlReplacedPod is control (d): the proof deletes a P0 issue's pod; the uid comparison of the
-// end reads it as a new pod, and the pod Agent Sandbox makes again from the template carries the
-// label at its first watch event, so neither a replaced pod nor a mark written on a pod alone can
-// pass.
 func (r *markLive) controlReplacedPod(t *testing.T) {
 	name := r.sandboxOf(t, r.key(issueHolder))
 	first, kept := r.keptOf(name)
@@ -1054,10 +942,6 @@ func (r *markLive) controlReplacedPod(t *testing.T) {
 	}
 }
 
-// labelOnlyWhereDue holds every object the daemon made in the namespace to the mark's one place:
-// no Sandbox's own labels, no volume claim template, no claim and no Secret carry the key, and
-// the only pods that carry it are the controller's and those of issues the record resolves to P0
-// now, as the run's events left them and as the state shows them.
 func (r *markLive) labelOnlyWhereDue(t *testing.T) {
 	sandboxes, err := r.dyn.Resource(controllerSweepLiveSandboxes).Namespace(r.namespace).List(r.ctx, metav1.ListOptions{})
 	if err != nil {
@@ -1130,11 +1014,6 @@ func (r *markLive) labelOnlyWhereDue(t *testing.T) {
 	r.observe("end objects sandboxes=%d claims=%d secrets=%d pods=%d labelled_pods=%d due=%d", len(sandboxes.Items), len(claims.Items), len(secrets.Items), len(pods.Items), carriers, len(due))
 }
 
-// writesHaveTheirLines holds the daemon's lines of a write of the mark to the Sandboxes' templates
-// the watch saw: each line names its Sandbox, the issue or the controller, the value, the counter
-// and the cause, and the Sandbox's template took that value at that counter; and each change of a
-// template's label, the creation of a Sandbox carrying it among them, that the proof did not make
-// itself (case 7's edits) has a line of the daemon's naming that Sandbox, value and counter.
 func (r *markLive) writesHaveTheirLines(t *testing.T) {
 	written := r.logLines(t, markWrittenLog)
 	events := r.sandboxes.all()
@@ -1149,7 +1028,6 @@ func (r *markLive) writesHaveTheirLines(t *testing.T) {
 			t.Errorf("a line of a write of the mark lacks its Sandbox, value, counter, cause, or issue or controller: %v", line.fields)
 			continue
 		}
-		// A write by rule (b) says its counter removed: the template then carries none.
 		if counter == "removed" {
 			counter = ""
 		}
@@ -1183,7 +1061,6 @@ func (r *markLive) writesHaveTheirLines(t *testing.T) {
 		}
 		counter := e.Seq
 		if counter == "" {
-			// A write by rule (b) took the counter off with the label: its line says removed.
 			counter = "removed"
 		}
 		if !slices.ContainsFunc(written, func(line markLogLine) bool {
@@ -1195,10 +1072,6 @@ func (r *markLive) writesHaveTheirLines(t *testing.T) {
 	r.observe("end written_lines=%d template_label_changes=%d proof_edits=%d", len(written), transitions, len(edits))
 }
 
-// measure waits for the gateway_class row a change of key's record queued in the commit after sent,
-// then for the label of key's pod to agree with high, and fails the case where 30 seconds pass from
-// the commit to the label on the pod; it prints the event's send, the record's commit, the daemon's
-// write and the label's arrival on the pod.
 func (r *markLive) measure(t *testing.T, which, what, key string, high bool, sent time.Time) {
 	t.Helper()
 	name := r.sandboxOf(t, key)
@@ -1229,10 +1102,6 @@ func (r *markLive) measure(t *testing.T, which, what, key string, high bool, sen
 		pod.podUID, stamp(sent), stamp(row.at), stamp(written.at), written.fields["counter"], stamp(labelled.At), labelled.At.Sub(row.at).Round(time.Millisecond))
 }
 
-// handOver is a person handing key to Legion as a root of its own, or a child of parent, at
-// priority: the board shows it todo with Legion's label, and Dispatch's issue.updated of that
-// move, at sequence 2, goes out on the stream; the daemon admits it and launches its architect. It
-// answers the moment the event went out.
 func (r *markLive) handOver(t *testing.T, key, parent string, priority liveDispatchPriority) time.Time {
 	t.Helper()
 	r.board.place(key, "todo", parent, true)
@@ -1258,8 +1127,6 @@ func (r *markLive) handOver(t *testing.T, key, parent string, priority liveDispa
 	return sent
 }
 
-// priorityEvent publishes Dispatch's issue.updated of key at its next sequence, the issue as the
-// board holds it, at priority, its `changed` naming changed, and answers the moment it went out.
 func (r *markLive) priorityEvent(t *testing.T, key string, priority *liveDispatchPriority, changed ...string) time.Time {
 	t.Helper()
 	seq, stored, eventID := r.storeNextEvent(key, priority, func(body map[string]any) {}, changed...)
@@ -1277,9 +1144,6 @@ func (r *markLive) priorityEvent(t *testing.T, key string, priority *liveDispatc
 	return sent
 }
 
-// olderPriorityEvent publishes the issue.updated of key at its next sequence in the form a
-// Dispatch that sends no resolved_priority gives it: own priority own, and no resolved_priority
-// or priority_from, the board answering a read of key with none of the three keys.
 func (r *markLive) olderPriorityEvent(t *testing.T, key string, own int) time.Time {
 	t.Helper()
 	seq, stored, eventID := r.storeNextEvent(key, nil, func(body map[string]any) { body["priority"] = own }, "priority")
@@ -1289,15 +1153,6 @@ func (r *markLive) olderPriorityEvent(t *testing.T, key string, own int) time.Ti
 	return sent
 }
 
-// storeNextEvent makes and stores key's next issue.updated on the board in one step
-// (liveDispatch.storeIssueUpdateNext): at the next sequence, as Dispatch numbers each event of an
-// issue after the one before it, whoever wrote it, 2 for an issue the run has sent no event of, as
-// a Dispatch issue's first event after its creation is, else one past the run's last, and in each
-// case past the newest the board answers, which the daemon's own status writes and posts move on
-// (appendEvent); the issue as the board then holds it at priority, edited by edit, in the run's
-// repository, its `changed` naming changed. An event numbered at or below the board's newest would
-// read as one the daemon had already read where a catch-up after case 7's restart took the board's
-// sequence for the issue's. It answers the sequence, the stored event and its envelope id.
 func (r *markLive) storeNextEvent(key string, priority *liveDispatchPriority, edit func(body map[string]any), changed ...string) (int, json.RawMessage, string) {
 	r.mu.Lock()
 	own := r.seq[key] + 1
@@ -1315,18 +1170,12 @@ func (r *markLive) storeNextEvent(key string, priority *liveDispatchPriority, ed
 	return int(seq), stored, eventID
 }
 
-// publish puts Dispatch's event of key on the stream the daemon consumes, once the board stores it
-// under its next global id (liveDispatch.storeNext), and answers the moment it was sent
-// (publishStored).
 func (r *markLive) publish(t *testing.T, key string, event map[string]any) time.Time {
 	t.Helper()
 	stored, eventID := r.board.storeNext(event)
 	return r.publishStored(t, key, stored, eventID)
 }
 
-// publishStored puts the event of key the board stored as stored under eventID on the stream the
-// daemon consumes, under the event id dispatch-<id> that the daemon reads it back by, and answers
-// the moment it was sent.
 func (r *markLive) publishStored(t *testing.T, key string, stored json.RawMessage, eventID string) time.Time {
 	t.Helper()
 	subject := "notifications.dispatch.issue." + key + ".issue.updated"
@@ -1346,26 +1195,22 @@ func (r *markLive) publishStored(t *testing.T, key string, stored json.RawMessag
 	return sent
 }
 
-// setClass keeps that key's record is at seq and resolves to P0 where high is.
 func (r *markLive) setClass(key string, seq int, high bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seq[key], r.high[key] = seq, high
 }
 
-// classOf is the class the run's last event of key left its record at.
 func (r *markLive) classOf(key string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.high[key]
 }
 
-// resolvesToP0 is whether priority resolves to P0: the resolved priority Dispatch sends.
 func resolvesToP0(priority liveDispatchPriority) bool {
 	return priority.resolved != nil && *priority.resolved == 0
 }
 
-// priorityShown is priority as the observations print it.
 func priorityShown(priority liveDispatchPriority) string {
 	level := func(p *int) string {
 		if p == nil {
@@ -1376,7 +1221,6 @@ func priorityShown(priority liveDispatchPriority) string {
 	return fmt.Sprintf("own:%s,resolved:%s,from:%q", level(priority.own), level(priority.resolved), priority.from)
 }
 
-// awaitAdmitted waits until the state shows key holding an admission slot.
 func (r *markLive) awaitAdmitted(t *testing.T, key string) {
 	t.Helper()
 	if !r.until(t, 2*time.Minute, func() bool { return holdsSlot(r.state(t), key) }) {
@@ -1384,14 +1228,11 @@ func (r *markLive) awaitAdmitted(t *testing.T, key string) {
 	}
 }
 
-// awaitRunning waits until pod name runs, every container of it running, and answers the read,
-// kept as the pod's first read where it is the run's first of the pod.
 func (r *markLive) awaitRunning(t *testing.T, name string) podKept {
 	t.Helper()
 	return r.awaitRunningWithin(t, name, 5*time.Minute, nil)
 }
 
-// awaitRunningWithin is awaitRunning bounded by limit, whose failure prints why, where why is set.
 func (r *markLive) awaitRunningWithin(t *testing.T, name string, limit time.Duration, why func() string) podKept {
 	t.Helper()
 	var read podKept
@@ -1415,7 +1256,6 @@ func (r *markLive) awaitRunningWithin(t *testing.T, name string, limit time.Dura
 	return read
 }
 
-// keptOf is the first read of pod name the run kept.
 func (r *markLive) keptOf(name string) (podKept, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1423,7 +1263,6 @@ func (r *markLive) keptOf(name string) (podKept, bool) {
 	return pod, kept
 }
 
-// awaitReady waits for the daemon's first /readyz 200 and answers when it came.
 func (r *markLive) awaitReady(t *testing.T) time.Time {
 	t.Helper()
 	client := &http.Client{Timeout: 5 * time.Second}
@@ -1442,8 +1281,6 @@ func (r *markLive) awaitReady(t *testing.T) time.Time {
 	return ready
 }
 
-// stopDaemon stops the running daemon as a signal stops `legion start` and waits for its run to
-// return, failing t, the running case, where it does not; it answers when the run returned.
 func (r *markLive) stopDaemon(t *testing.T) time.Time {
 	t.Helper()
 	d := r.d
@@ -1465,10 +1302,8 @@ func (r *markLive) stopDaemon(t *testing.T) time.Time {
 	return stopped
 }
 
-// base is the daemon's API as the driver reaches it.
 func (r *markLive) base() string { return "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port) }
 
-// state is GET /legion/v1/state now, presenting the operator's bearer as every state read needs.
 func (r *markLive) state(t *testing.T) api.State {
 	t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -1488,7 +1323,6 @@ func (r *markLive) state(t *testing.T) api.State {
 	return state
 }
 
-// operatorPost sends one operator request, under the operator's bearer.
 func (r *markLive) operatorPost(t *testing.T, path string, body any) (int, []byte) {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -1510,7 +1344,6 @@ func (r *markLive) operatorPost(t *testing.T, path string, body any) (int, []byt
 	return response.StatusCode, answer
 }
 
-// until polls cond every half second for limit and answers whether it held.
 func (r *markLive) until(t *testing.T, limit time.Duration, cond func() bool) bool {
 	t.Helper()
 	deadline := time.Now().Add(limit)
@@ -1525,7 +1358,6 @@ func (r *markLive) until(t *testing.T, limit time.Duration, cond func() bool) bo
 	}
 }
 
-// until2 is until for a read that answers what it found.
 func (r *markLive) until2(t *testing.T, limit time.Duration, read func() (markLogLine, bool)) (markLogLine, bool) {
 	t.Helper()
 	var found markLogLine
@@ -1537,7 +1369,6 @@ func (r *markLive) until2(t *testing.T, limit time.Duration, read func() (markLo
 	return found, held
 }
 
-// markLogLine is one line of the daemon's JSON log: when it was written, its message and its fields.
 type markLogLine struct {
 	at     time.Time
 	msg    string
@@ -1549,7 +1380,6 @@ func (l markLogLine) String() string {
 	return fmt.Sprintf("%s %q %v", stamp(l.at), l.msg, l.fields)
 }
 
-// logLines is every line of the daemon's log whose message starts with prefix.
 func (r *markLive) logLines(t *testing.T, prefix string) []markLogLine {
 	t.Helper()
 	var lines []markLogLine
@@ -1562,21 +1392,16 @@ func (r *markLive) logLines(t *testing.T, prefix string) []markLogLine {
 	return lines
 }
 
-// markLines is every line of the daemon's log whose message starts with prefix, naming Sandbox
-// name, written at since or later.
 func (r *markLive) markLines(t *testing.T, prefix, name string, since time.Time) []markLogLine {
 	t.Helper()
 	return slices.DeleteFunc(r.logLines(t, prefix), func(line markLogLine) bool { return line.fields["sandbox"] != name || line.at.Before(since) })
 }
 
-// linesShown is every line of the mark naming Sandbox name since since, for a failure to print.
 func (r *markLive) linesShown(t *testing.T, name string, since time.Time) []markLogLine {
 	t.Helper()
 	return slices.DeleteFunc(r.logLines(t, "sandbox runtime: "), func(line markLogLine) bool { return line.fields["sandbox"] != name || line.at.Before(since) })
 }
 
-// awaitLine waits, for limit, for the first line whose message starts with prefix naming Sandbox
-// name at since or later.
 func (r *markLive) awaitLine(t *testing.T, prefix, name string, since time.Time, limit time.Duration) (markLogLine, bool) {
 	t.Helper()
 	return r.until2(t, limit, func() (markLogLine, bool) {
@@ -1588,8 +1413,6 @@ func (r *markLive) awaitLine(t *testing.T, prefix, name string, since time.Time,
 	})
 }
 
-// awaitWritten waits, for limit, for the daemon's line of a write of the mark that leaves high on
-// Sandbox name at since or later; with no limit it reads the log once.
 func (r *markLive) awaitWritten(t *testing.T, name string, since time.Time, high bool, limit time.Duration) (markLogLine, bool) {
 	t.Helper()
 	return r.until2(t, limit, func() (markLogLine, bool) {
@@ -1602,9 +1425,6 @@ func (r *markLive) awaitWritten(t *testing.T, name string, since time.Time, high
 	})
 }
 
-// awaitRowRun waits, for 30 seconds, for the line of the run of a change's row on Sandbox name
-// committed at committed: its write of high, or its line that the template already carries the
-// mark the record needs (the Sandbox runtime's WriteGatewayClass).
 func (r *markLive) awaitRowRun(t *testing.T, name string, committed time.Time, high bool) (markLogLine, bool) {
 	t.Helper()
 	return r.until2(t, markBound, func() (markLogLine, bool) {
@@ -1618,7 +1438,6 @@ func (r *markLive) awaitRowRun(t *testing.T, name string, committed time.Time, h
 	})
 }
 
-// bootIDs is the boot id of every boot the daemon's log says started, in order.
 func (r *markLive) bootIDs(t *testing.T) []int64 {
 	t.Helper()
 	var ids []int64
@@ -1630,7 +1449,6 @@ func (r *markLive) bootIDs(t *testing.T) []int64 {
 	return ids
 }
 
-// gatewayLiveValue is the value a line of a write of the mark names for a class.
 func gatewayLiveValue(high bool) string {
 	if high {
 		return gatewayLiveHigh
@@ -1638,11 +1456,6 @@ func gatewayLiveValue(high bool) string {
 	return "removed"
 }
 
-// watchRows has the store keep the moment each gateway_class row was inserted, in the transaction
-// that commits it, so a mark's bound is read from the commit of the change that queued its row
-// (awaitRow): the row is inserted in that transaction, so its moment is the commit's or just before
-// it, and a bound read from it is never shorter than one read from the commit. The database is the
-// run's own.
 func (r *markLive) watchRows() {
 	r.t.Helper()
 	if _, err := r.st.Pool().Exec(r.ctx, `
@@ -1659,14 +1472,11 @@ func (r *markLive) watchRows() {
 	}
 }
 
-// rowSeen is one gateway_class row's insert: when, and the Sandbox uid it names ("" for a change's
-// own row, which names none).
 type rowSeen struct {
 	at  time.Time
 	uid string
 }
 
-// rows is every change's own gateway_class row of key inserted at since or later, in order.
 func (r *markLive) rows(t *testing.T, key string, since time.Time) []rowSeen {
 	t.Helper()
 	found, err := r.st.Pool().Query(r.ctx, `select at, coalesce(payload->>'sandboxUid', '') from gateway_rows_seen
@@ -1686,7 +1496,6 @@ func (r *markLive) rows(t *testing.T, key string, since time.Time) []rowSeen {
 	return rows
 }
 
-// awaitRow waits, for 30 seconds, for the first change's own row of key inserted at sent or later.
 func (r *markLive) awaitRow(t *testing.T, key string, sent time.Time) (rowSeen, bool) {
 	t.Helper()
 	var row rowSeen
@@ -1701,7 +1510,6 @@ func (r *markLive) awaitRow(t *testing.T, key string, sent time.Time) (rowSeen, 
 	return row, held
 }
 
-// dumpRows writes every gateway_class row the run saw to the evidence, at the end.
 func (r *markLive) dumpRows() {
 	found, err := r.st.Pool().Query(context.Background(), `select at, issue, payload::text from gateway_rows_seen order by at`)
 	if err != nil {
@@ -1719,10 +1527,6 @@ func (r *markLive) dumpRows() {
 	_ = os.WriteFile(filepath.Join(r.evidence, "gateway-rows.tsv"), []byte(b.String()), 0o600)
 }
 
-// installPolicy installs case 8's ValidatingAdmissionPolicy and its binding, the CEL of
-// sandbox-patch-answers-kind.sh's, which refuse every Sandbox update that changes the template's
-// gateway-class label in the run's namespace, and answers once a dry run of such a change of
-// Sandbox name is refused, which shows the policy in force.
 func (r *markLive) installPolicy(t *testing.T, name string) time.Time {
 	t.Helper()
 	label := func(object string) string {
@@ -1768,10 +1572,6 @@ func (r *markLive) installPolicy(t *testing.T, name string) time.Time {
 	return inForce
 }
 
-// removePolicy deletes case 8's binding and then its policy, and answers the moment before the
-// binding's delete went out: the binding's delete alone can let a patch through, so case 8's clock
-// starts there, and a slow delete of the policy does not stretch it. It prints when each delete
-// returned. A nil t, the run's cleanup, ignores what it cannot delete.
 func (r *markLive) removePolicy(t *testing.T) time.Time {
 	policies := r.kube.AdmissionregistrationV1()
 	ctx := context.Background()
@@ -1789,8 +1589,6 @@ func (r *markLive) removePolicy(t *testing.T) time.Time {
 	return removing
 }
 
-// unlabelledFor holds pod name to no label of the key for d: no event of it from the start of the
-// wait carries one, and the last event it ever had carries none.
 func (r *markLive) unlabelledFor(t *testing.T, name string, d time.Duration) {
 	t.Helper()
 	pod, _ := r.keptOf(name)
@@ -1807,7 +1605,6 @@ func (r *markLive) unlabelledFor(t *testing.T, name string, d time.Duration) {
 	r.observe("case=8 pod=%s uid=%s unlabelled_from=%s to=%s", name, pod.podUID, stamp(since), stamp(time.Now()))
 }
 
-// sandbox is Sandbox name as the API server holds it now, as its watch event would show it.
 func (r *markLive) sandbox(t *testing.T, name string) liveEvent {
 	t.Helper()
 	s, err := r.dyn.Resource(controllerSweepLiveSandboxes).Namespace(r.namespace).Get(r.ctx, name, metav1.GetOptions{})
@@ -1817,8 +1614,6 @@ func (r *markLive) sandbox(t *testing.T, name string) liveEvent {
 	return sandboxEvent("READ", s)
 }
 
-// podKept is one read of a pod and its Sandbox: their uids and each container's restarts and
-// start, which the end compares with a later read.
 type podKept struct {
 	name, podUID, sandboxUID string
 	running                  bool
@@ -1826,13 +1621,11 @@ type podKept struct {
 	readAt                   time.Time
 }
 
-// containerKept is one container's restart count and its running start, "" where it runs none.
 type containerKept struct {
 	restarts  int32
 	startedAt string
 }
 
-// read reads pod name and its Sandbox from the API server.
 func (r *markLive) read(t *testing.T, name string) (podKept, error) {
 	t.Helper()
 	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(r.ctx, name, metav1.GetOptions{})
@@ -1857,7 +1650,6 @@ func (r *markLive) read(t *testing.T, name string) (podKept, error) {
 	return read, nil
 }
 
-// differences is what changed from p, a first read, to later, a later read of the same pod name.
 func (p podKept) differences(later podKept) []string {
 	var changed []string
 	if p.sandboxUID != later.sandboxUID {
@@ -1880,7 +1672,6 @@ func (p podKept) differences(later podKept) []string {
 	return changed
 }
 
-// containersShown is each container's restarts and start, as the observations print them.
 func (p podKept) containersShown() string {
 	var shown []string
 	for _, name := range slices.Sorted(maps.Keys(p.containers)) {
@@ -1890,7 +1681,6 @@ func (p podKept) containersShown() string {
 	return strings.Join(shown, ",")
 }
 
-// keptInOrder is the values of kept in name order.
 func keptInOrder(kept map[string]podKept) []podKept {
 	var pods []podKept
 	for _, name := range slices.Sorted(maps.Keys(kept)) {
@@ -1899,11 +1689,6 @@ func keptInOrder(kept map[string]podKept) []podKept {
 	return pods
 }
 
-// liveEvent is one watch event of a pod or a Sandbox of the namespace, as received: its type, the
-// object's name, uid and resourceVersion, the mark its labels and annotations carry (a pod's own,
-// or a Sandbox's pod template's), a pod's phase and whether every container of it runs, a
-// Sandbox's operatingMode and whether its own labels carry the key, and whether it is being
-// deleted. LISTED is an object the watch's first list held.
 type liveEvent struct {
 	At          time.Time `json:"at"`
 	Type        string    `json:"type"`
@@ -1920,10 +1705,8 @@ type liveEvent struct {
 	Deleting    bool      `json:"deleting,omitempty"`
 }
 
-// high is whether the object carries the mark: the label with the value high.
 func (e liveEvent) high() bool { return e.Labelled && e.Label == gatewayLiveHigh }
 
-// wants is whether the object carries what class high asks for: the label high, or none of the key.
 func (e liveEvent) wants(high bool) bool {
 	if high {
 		return e.high()
@@ -1931,13 +1714,10 @@ func (e liveEvent) wants(high bool) bool {
 	return !e.Labelled
 }
 
-// markState is the label and counter the object carries, as one comparable word.
 func (e liveEvent) markState() string { return markStateOf(e.high(), e.Seq) }
 
-// markStateOf is markState of a label (high or none) and a counter.
 func markStateOf(high bool, seq string) string { return fmt.Sprintf("%t@%s", high, seq) }
 
-// podEvent is the watch event typ of pod.
 func podEvent(typ string, pod *corev1.Pod) liveEvent {
 	label, labelled := pod.Labels[gatewayLiveLabel]
 	running := pod.Status.Phase == corev1.PodRunning && len(pod.Status.ContainerStatuses) > 0
@@ -1950,7 +1730,6 @@ func podEvent(typ string, pod *corev1.Pod) liveEvent {
 		Seq: pod.Annotations[gatewayLiveSeq], Phase: string(pod.Status.Phase), Running: running, Deleting: pod.DeletionTimestamp != nil}
 }
 
-// sandboxEvent is the watch event typ of Sandbox s.
 func sandboxEvent(typ watch.EventType, s *unstructured.Unstructured) liveEvent {
 	labels, _, _ := unstructured.NestedStringMap(s.Object, "spec", "podTemplate", "metadata", "labels")
 	annotations, _, _ := unstructured.NestedStringMap(s.Object, "spec", "podTemplate", "metadata", "annotations")
@@ -1961,7 +1740,6 @@ func sandboxEvent(typ watch.EventType, s *unstructured.Unstructured) liveEvent {
 		Seq: annotations[gatewayLiveSeq], Mode: mode, OwnLabelled: own, Deleting: s.GetDeletionTimestamp() != nil}
 }
 
-// liveEvents is every event one watch received, in order, each also written to the evidence.
 type liveEvents struct {
 	mu     sync.Mutex
 	events []liveEvent
@@ -1969,7 +1747,6 @@ type liveEvents struct {
 	added  chan struct{}
 }
 
-// add keeps e and wakes every wait.
 func (l *liveEvents) add(e liveEvent) {
 	l.mu.Lock()
 	l.events = append(l.events, e)
@@ -1981,14 +1758,12 @@ func (l *liveEvents) add(e liveEvent) {
 	l.mu.Unlock()
 }
 
-// all is every event received so far.
 func (l *liveEvents) all() []liveEvent {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.events)
 }
 
-// last is the latest event of the object named name.
 func (l *liveEvents) last(name string) (liveEvent, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -2000,7 +1775,6 @@ func (l *liveEvents) last(name string) (liveEvent, bool) {
 	return liveEvent{}, false
 }
 
-// await waits, for limit, for the first event received that match holds of, and answers it.
 func (l *liveEvents) await(t *testing.T, limit time.Duration, match func(liveEvent) bool) (liveEvent, bool) {
 	t.Helper()
 	deadline := time.After(max(limit, 0))
@@ -2022,10 +1796,6 @@ func (l *liveEvents) await(t *testing.T, limit time.Duration, match func(liveEve
 	}
 }
 
-// watch starts the watch of every pod (kind "pod") or every Sandbox ("sandbox") of the namespace,
-// from a list it keeps as LISTED events, through client-go's RetryWatcher, which watches again
-// from the last resourceVersion it saw whenever the API server ends a watch, so no event between
-// two watches is lost and no object's first event is read twice. Its events go to path too.
 func (r *markLive) watch(t *testing.T, kind, path string) *liveEvents {
 	t.Helper()
 	events := &liveEvents{file: evidenceFile(t, path), added: make(chan struct{})}
@@ -2081,23 +1851,18 @@ func (r *markLive) watch(t *testing.T, kind, path string) *liveEvents {
 	return events
 }
 
-// launchHolds are the proof's two holds of a launch (sandbox.Options.LaunchAfterTemplate and
-// LaunchBeforeRunning): a case arms a point for an issue, and the next launch of that issue that
-// reaches the point tells it so and waits until the case lets it go. A launch no case armed passes.
 type launchHolds struct {
 	mu    sync.Mutex
 	armed map[string]*heldPoint
 	all   []*heldPoint
 }
 
-// heldPoint is one armed hold: where the launch that reached it tells the case, and what lets it go.
 type heldPoint struct {
 	reached chan markHeld
 	free    chan struct{}
 	once    sync.Once
 }
 
-// markHeld is a launch at its hold: when it got there, and the target it holds.
 type markHeld struct {
 	at     time.Time
 	target runtime.GatewayClassTarget
@@ -2105,7 +1870,6 @@ type markHeld struct {
 
 func newLaunchHolds() *launchHolds { return &launchHolds{armed: map[string]*heldPoint{}} }
 
-// arm makes the next launch of issue that reaches point wait there.
 func (h *launchHolds) arm(point, issue string) *heldPoint {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -2115,10 +1879,8 @@ func (h *launchHolds) arm(point, issue string) *heldPoint {
 	return held
 }
 
-// release lets the launch at the hold go on, once.
 func (p *heldPoint) release() { p.once.Do(func() { close(p.free) }) }
 
-// releaseAll lets every hold go, as the run ends.
 func (h *launchHolds) releaseAll() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -2127,8 +1889,6 @@ func (h *launchHolds) releaseAll() {
 	}
 }
 
-// hook is the runtime's call at point: a launch of an armed issue waits there until released or
-// until its own context ends.
 func (h *launchHolds) hook(point string) func(context.Context, runtime.GatewayClassTarget) {
 	return func(ctx context.Context, target runtime.GatewayClassTarget) {
 		h.mu.Lock()
@@ -2146,9 +1906,6 @@ func (h *launchHolds) hook(point string) func(context.Context, runtime.GatewayCl
 	}
 }
 
-// gatewayClassBoard is the run's Dispatch: the package's board (liveDispatch), whose every issue a
-// read answers on the run's public repository, since the daemon records a root on the repository
-// its own read of the issue gives (prepareIssue) and every pod clones it.
 type gatewayClassBoard struct {
 	board *liveDispatch
 	repo  string
@@ -2177,7 +1934,6 @@ func (b gatewayClassBoard) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// rewrite sets resolved_repo to the run's repository in every issue object of decoded.
 func (b gatewayClassBoard) rewrite(decoded any) {
 	switch value := decoded.(type) {
 	case map[string]any:
@@ -2191,8 +1947,6 @@ func (b gatewayClassBoard) rewrite(decoded any) {
 	}
 }
 
-// serveOnHost serves handler on host, the driver container's address on the kind network, and
-// answers its URL, closed with the test.
 func serveOnHost(t *testing.T, host string, handler http.Handler) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
@@ -2207,11 +1961,6 @@ func serveOnHost(t *testing.T, host string, handler http.Handler) string {
 	return "http://" + listener.Addr().String()
 }
 
-// gatewayClassGitHub is GitHub as the run's daemon reads it: every repository with its default
-// branch (the run's repository's own, master, and main for any other) at one commit, each issue
-// branch the workflow creates taken, a GraphQL root that knows no pull request, and the shared leak
-// check's tarball at any tag (the proofs' stand-in check, liveLeakCheckMembers). Nothing else is
-// answered, and nothing reaches github.com.
 func gatewayClassGitHub(t *testing.T) string {
 	t.Helper()
 	setting, err := liveLeakCheckSetting()
@@ -2246,16 +1995,12 @@ func gatewayClassGitHub(t *testing.T) string {
 	}})
 }
 
-// gatewayClassLiveTokens is the package's placeholder App tokens (idleRigAppTokens) installed on the
-// owner of the run's repository, which every pod's gh bundle and the boot's proof of each App's key
-// read (appauth.Source.InstalledOwners).
 type gatewayClassLiveTokens struct{ idleRigAppTokens }
 
 func (gatewayClassLiveTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return []string{strings.ToLower(gatewayClassKindRepository.Owner())}, nil
 }
 
-// stamp is a moment as the observations print it, "-" for none.
 func stamp(at time.Time) string {
 	if at.IsZero() {
 		return "-"

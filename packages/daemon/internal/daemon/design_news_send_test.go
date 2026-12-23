@@ -26,9 +26,6 @@ const (
 	newsAdmitted = "LEGION-503"
 )
 
-// newsRig is one tree on the record store of a database of its own, gated on its spec by the
-// deployment and on its Verification document by its root's registration, and the daemon's answer
-// to supervise's Deps.DesignNews over it (workflowRuntime.designNews).
 type newsRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -56,8 +53,6 @@ func newNewsRig(t *testing.T) *newsRig {
 		}
 		putOutboxIssue(t, pool, records, issue)
 	}
-	// The spec stands approved at version 5, the version Dispatch recorded last, and the
-	// Verification document at version 4.
 	r.gate(record.DesignStepSpec, "artifact-spec", 5, 5)
 	r.gate(record.DesignStepCriteria, "artifact-checks", 4, 4)
 	r.inTx(func(tx pgx.Tx) error {
@@ -78,7 +73,6 @@ func newNewsRig(t *testing.T) *newsRig {
 		if err := records.SettleOpening(r.ctx, tx, newsRoot, record.AudienceHolder, "", true); err != nil {
 			return err
 		}
-		// What changed in the spec from version 3 to 5 is recorded; from 4 to 5 is not yet.
 		return records.PutDesignChanges(r.ctx, tx, record.DesignChanges{
 			VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 3, To: 5}, State: record.DesignChangesRead,
 			Sections: []record.SectionChange{{Heading: "Design", Change: "changed"}},
@@ -94,7 +88,6 @@ func (r *newsRig) inTx(write func(pgx.Tx) error) {
 	}
 }
 
-// gate writes the root's row of step: document artifact at version latest, approved at approved.
 func (r *newsRig) gate(step record.DesignStep, artifact string, latest, approved int) {
 	r.t.Helper()
 	seq := int64(30)
@@ -107,21 +100,16 @@ func (r *newsRig) gate(step record.DesignStep, artifact string, latest, approved
 	})
 }
 
-// send is the daemon's answer for a phase task to issue's claim of role carrying news.
 func (r *newsRig) send(issue string, role claim.Role, news record.DeliveryNews) (string, *record.DeliveryNews) {
 	r.t.Helper()
 	return r.sendAs(issue, role, news, false)
 }
 
-// sendAlone is the daemon's answer for a task queued for news alone (supervise.Delivery.NewsOnly)
-// to issue's claim of role.
 func (r *newsRig) sendAlone(issue string, role claim.Role, news record.DeliveryNews) (string, *record.DeliveryNews) {
 	r.t.Helper()
 	return r.sendAs(issue, role, news, true)
 }
 
-// sendAs is the daemon's answer for a delivery to issue's claim of role carrying news, queued for
-// that news alone where newsOnly says so.
 func (r *newsRig) sendAs(issue string, role claim.Role, news record.DeliveryNews, newsOnly bool) (string, *record.DeliveryNews) {
 	r.t.Helper()
 	encoded, err := json.Marshal(news)
@@ -143,9 +131,6 @@ func (r *newsRig) sendAs(issue string, role claim.Role, news record.DeliveryNews
 	return task, &decoded
 }
 
-// newsItem is the news of version to of step's document to issue's audience, which took from,
-// rendered in the run every rig here records its issues in: generation 1 of the issue and of its
-// tree's root.
 func newsItem(issue string, audience record.DesignAudience, step record.DesignStep, artifact string, from, to int) record.DeliveryNewsItem {
 	return record.DeliveryNewsItem{Issue: issue, Audience: audience, Step: step, Artifact: artifact, From: new(from), To: to,
 		Generation: 1, TreeGeneration: 1}
@@ -194,16 +179,12 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 		t.Fatalf("design_changes rows after a send that dropped an item = %d, want one for the tree", queued)
 	}
 
-	// The reviewer's holder already took version 5, so a task queued for that news alone is left
-	// with nothing to say.
 	reviewer := record.DeliveryNews{
 		Items: []record.DeliveryNewsItem{newsItem(newsReviewed, record.AudienceHolder, record.DesignStepSpec, "artifact-spec", 3, 5)}}
 	if task, carried := r.sendAlone(newsReviewed, claim.RoleReviewer, reviewer); task != "" || carried != nil {
 		t.Fatalf("the reviewer's news-only task = %q carrying %+v, want nothing left to say", task, carried)
 	}
 
-	// The tester's pair, from version 4 to 5, has no change set recorded yet: its phase start is
-	// sent as its own text, carrying no news, and the item stays owed for a later start.
 	const testerText = "Test the change. Issue: LEGION-502. Phase: testing."
 	tester := record.DeliveryNews{Task: testerText,
 		Items: []record.DeliveryNewsItem{newsItem(newsTested, record.AudienceHolder, record.DesignStepSpec, "artifact-spec", 4, 5)}}
@@ -211,8 +192,6 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 		t.Fatalf("the tester's task = %q carrying %+v, want its own text alone and no news", task, carried)
 	}
 
-	// The writer saves version 6 of the spec after the implementer's task was queued: the gate
-	// closes, and the task sent now says so. The approval of version 5 still stands below it.
 	r.gate(record.DesignStepSpec, "artifact-spec", 6, 5)
 
 	task, carried = r.send(newsRoot, claim.RoleImplementer, implementer)
@@ -226,8 +205,6 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{standing}) {
 		t.Fatalf("the task still carries %+v, want the standing spec item", carried)
 	}
-	// Every later send dropped an item too, and none queued a second reconcile beside the one still
-	// to run.
 	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where kind = 'design_changes'`).Scan(&queued); err != nil || queued != 1 {
 		t.Fatalf("design_changes rows after every send = %d (%v), want the one still to run", queued, err)
 	}
@@ -270,7 +247,6 @@ func TestAnItemWhoseReviewHistoryIsRecordedUnreadIsSentSoAndOneNotYetReadIsDropp
 		t.Fatalf("the tester's task with its history recorded unread and the tree's reconcile still to run = %q carrying %+v, want its own text alone and no news", task, carried)
 	}
 
-	// The reconcile runs and finishes, its last attempt leaving the history unread.
 	if _, err := r.pool.Exec(r.ctx, `delete from outbox where kind = 'design_changes' and issue = $1`, newsRoot); err != nil {
 		t.Fatalf("finish the tree's reconcile: %v", err)
 	}
@@ -312,8 +288,6 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 	tester := record.DeliveryNews{Task: testerText, Items: []record.DeliveryNewsItem{attached}}
 	unreadWords := "The version your phase last took could not be read: " + strconv.Quote(reason) + "."
 
-	// A reconcile of the tree is queued, and the record holds no unread row: a start would attach
-	// nothing, but the delivery carries the item as it was attached.
 	r.inTx(func(tx pgx.Tx) error { return record.QueueDesignNews(r.ctx, r.records, tx, newsRoot, time.Now()) })
 	task, carried := r.send(newsTested, claim.RoleTester, tester)
 	if !strings.HasPrefix(task, testerText+"\n\n") || !strings.Contains(task, "version 5, since a version the daemon could not read") ||
@@ -324,7 +298,6 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 		t.Fatalf("the re-sent task carries %+v, want the item as attached", carried)
 	}
 
-	// The reconcile reads the history: the told row takes version 4, whose pair is not recorded yet.
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.FillTold(r.ctx, tx, newsTested, record.AudienceHolder, "", map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
 	})
@@ -338,7 +311,6 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 		t.Fatalf("the re-sent task carries %+v, want the item re-keyed to version 4, its unread history kept", carried)
 	}
 
-	// The pair from version 4 is recorded: the re-send tells it, and lets the unread history go.
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.PutDesignChanges(r.ctx, tx, record.DesignChanges{
 			VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 5}, State: record.DesignChangesRead,
@@ -455,11 +427,6 @@ func TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothingAndOneOwedTh
 		Unchanged: true, ReadAt: time.Now()})
 }
 
-// summaryOfAMemberOwedNoWork records changes, a pair from version 4 to 5 that changes nothing of
-// the work (record.DesignChanges.WorkUnchanged), and reads the tester's line of the root
-// architect's summary twice: owed no opening, it is told nothing in words true of either such pair;
-// owed the opening, it is owed the version and its next start carries it, and the summary names
-// the pair with no change list, empty or not.
 func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 	t.Helper()
 	r := newNewsRig(t)
@@ -496,7 +463,6 @@ func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 	}
 }
 
-// rootSummary is the root architect's news-only summary of spec version 5, since version 3.
 func rootSummary() record.DeliveryNews {
 	return record.DeliveryNews{Task: "A person approved a new version of the design of LEGION-500.",
 		Items: []record.DeliveryNewsItem{newsItem(newsRoot, record.AudienceArchitect, record.DesignStepSpec, "artifact-spec", 3, 5)}}

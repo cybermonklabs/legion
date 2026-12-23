@@ -120,9 +120,6 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// queued reads the issue's notice rows, and fails unless there is exactly one: its id and
-			// its attempts so far. A refusal that ended the row and queued a new one would show a new
-			// id with no attempts, which a count of rows cannot tell from the row waiting.
 			queued := func(when string) (int64, int) {
 				t.Helper()
 				rows, err := pool.Query(ctx, "select id, attempts from outbox where issue = $1 and kind = $2", key, kind)

@@ -68,10 +68,8 @@ func TestTheClaimIndexBuildIsTriedAgainUntilItIsValid(t *testing.T) {
 	t.Run("the daemon's stop", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name  string
-			build func(context.Context) error
-			// retries is the retry lines the builder logs before the stop: the stop comes once
-			// they are logged.
+			name    string
+			build   func(context.Context) error
 			retries int
 		}{
 			{"in a pause after a build that never passes", func(context.Context) error { return errors.New("the server went away") }, 1},

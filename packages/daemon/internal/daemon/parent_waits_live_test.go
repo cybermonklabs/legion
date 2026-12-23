@@ -71,10 +71,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// parentWaitsBase is the root's base branch, the repository's default, which the child's pull
-// request merges into; parentWaitsHead is the head of the root's pull request, which its
-// implementer's completion reports; and parentWaitsChildHead and parentWaitsChildMerge are the
-// head the child's pull request merges at and its merge commit.
 const (
 	parentWaitsBase       = "main"
 	parentWaitsHead       = "pw1"
@@ -106,11 +102,6 @@ func TestParentWaitsLive(t *testing.T) {
 	r.step("step4-the-childs-merge-and-done-take-the-root-back-to-implementing-naming-the-child", r.rootComesBack)
 }
 
-// newParentWaitsLive boots the daemon over the script's broker once seed has recorded the root as
-// seedGatedRoot records it, with its design gate approved and its architect's claim mid-launch too.
-// Before the boot it files the child on the Dispatch stand-in alone, unlabelled in backlog under
-// the root, as an architect files a child it has not released: the board lists nothing at boot,
-// so the daemon has neither a record nor a mirror row of the child until its release.
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	t.Helper()
 	r := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child goes first")}
@@ -123,11 +114,6 @@ func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	return r
 }
 
-// seed records the root through seedGatedRoot on an open pull request at parentWaitsHead, with its
-// implementer serving run 1 and no phases row, so its implementing phase stands under way with no
-// start written and not delivered: the case where admission stops a worker in the middle of its
-// phase. Its design gate is approved and its architect's claim is mid-launch for boot to relaunch.
-// seed places no child: each run's constructor seeds the child its case needs.
 func (r *parentWaitsLive) seed() {
 	r.t.Helper()
 	r.seedGatedRoot(parentWaitsHead)
@@ -135,11 +121,6 @@ func (r *parentWaitsLive) seed() {
 		r.key, r.number, parentWaitsHead, parentWaitsBase)
 }
 
-// publishIssue publishes Dispatch's own issue.updated event of key at status under parent, which
-// the daemon's consumer reads as it reads any issue event: the echo of the daemon's own write
-// (daemon true, the daemon's session its actor) or a person's move (daemon false). The board moves
-// with it, as Dispatch's board moves, and stores the event (publishDispatch), and each event
-// carries the next sequence.
 func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)
@@ -159,9 +140,6 @@ func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) 
 	r.note("drove Dispatch's issue.updated envelope of %s: %s under %s, actor %s %s, sequence %d", key, status, parent, actor["kind"], actor["id"], r.seq)
 }
 
-// quoted is GET /legion/v1/state now, with its `admission` member printed under the step as the
-// route served it and one line for the root and one for the child naming the fields the steps
-// turn on, so what the run prints is the answer the step was judged on.
 func (r *parentWaitsLive) quoted(what string) api.State {
 	t := r.t
 	t.Helper()
@@ -196,8 +174,6 @@ func (r *parentWaitsLive) quoted(what string) api.State {
 	return state
 }
 
-// waitForState polls GET /legion/v1/state until want holds of it, then prints and returns that
-// answer under the step's heading. A wait that gives up prints the answer it last had.
 func (r *parentWaitsLive) waitForState(what string, want func(api.State) bool) api.State {
 	r.t.Helper()
 	held := false
@@ -211,15 +187,10 @@ func (r *parentWaitsLive) waitForState(what string, want func(api.State) bool) a
 	return r.quoted(what)
 }
 
-// implementerTopic is the Envoy role topic of the root's implementer, where a phase-ended message
-// to it is published (record.PhaseEnded, outbox's phaseEnded).
 func (r *parentWaitsLive) implementerTopic() string {
 	return notify.RoleTopicPrefix + string(r.token(claim.RoleImplementer))
 }
 
-// Step 1. The root is implementing and holds a slot of the cap; its implementer's relaunched
-// claim is registered and ready, and works a turn of its own, the phase under way; its architect's
-// is registered and ready too, which is the session that releases the child in step 2.
 func (r *parentWaitsLive) rootHoldsASlot() {
 	t := r.t
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
@@ -251,14 +222,6 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 		root.Architect.State, r.arch.session)
 }
 
-// Step 2. The architect releases the child with release_children: the release writes todo to
-// Dispatch, and Dispatch's echo of that write records the child in the root's tree. The admission
-// pass of that event finds the child open under the root, whose implementer is in the middle of
-// its phase, so the root stands in awaiting_children: in admission.blocked naming the child, in
-// neither admission.active nor admission.waiting, with no slot. Its implementer gets one message
-// on its own role topic naming the child and saying its phase ended, and keeps its turn; its
-// architect gets one awaiting-children notice. The role topic is read first: with no open child,
-// nothing reaches it, and that is where a daemon that never moves the root fails this step.
 func (r *parentWaitsLive) releaseMovesTheRoot() {
 	t := r.t
 	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
@@ -314,7 +277,6 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	}
 	r.note("read back: one %s notice on %s's architect topic — %s", workflow.AwaitingChildrenNoticeKind, r.key, notices[0].Payload)
 
-	// Nothing repeats either of them while the root waits, and the implementer keeps its turn.
 	time.Sleep(liveSettle)
 	if again := r.notices.acceptedOn(topic); len(again) != 1 {
 		t.Fatalf("%s took %d messages over %s, want the one", topic, len(again), liveSettle)
@@ -329,10 +291,6 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
 }
 
-// Step 3. From the turn it kept, the implementer reports its completion of the phase the pass
-// ended, with its implement report, as a worker that had not read its message would. The daemon
-// refuses it 409 HANDOFF_NOT_CURRENT_PHASE and records nothing, and the root stays in
-// awaiting_children with no slot; then the implementer ends its turn.
 func (r *parentWaitsLive) endedPhaseRefused() {
 	t := r.t
 	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", r.imp.report("implement"))
@@ -355,12 +313,6 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)
 }
 
-// Step 4. The child's pull request opens and merges, as GitHub's events say, and a person then
-// closes the child, as Dispatch's event says. The admission pass of that event finds no open
-// child under the root, which goes back to the start it held, implementing, takes a slot and is
-// out of admission.blocked; its implementer, idle on its own connection, is started with the task
-// it held, which now names the child that merged during the wait with its pull request, and which
-// asks for no merge of the default branch (dispatch://INFRA-3320 R12).
 func (r *parentWaitsLive) rootComesBack() {
 	t := r.t
 	childPullRequest := func(want record.PullRequestState) func(api.State) bool {
@@ -396,9 +348,6 @@ func (r *parentWaitsLive) rootComesBack() {
 	r.note("read back: the implementer's connection was sent its start, which it took — %s", prompt.Message)
 }
 
-// publishChildPullRequest publishes GitHub's event of action on the child's pull request, from its
-// issue branch into the default branch (publishPullRequest): "opened" records the pull request for
-// the child, and "closed", carrying the merge commit, is its merge.
 func (r *parentWaitsLive) publishChildPullRequest(action string) {
 	r.t.Helper()
 	event := livePullRequestEvent{action: action, number: r.childPR, issue: r.child, head: parentWaitsChildHead,

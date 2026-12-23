@@ -47,7 +47,6 @@ import (
 // that step.
 func TestAFailedReadLosesNoHeadHandedToItsBase(t *testing.T) {
 	t.Parallel()
-	// A read the base logs: its attempt, its wait in the ladder's waits, and what it answered.
 	type logged struct {
 		attempt, waits int
 		answered       string
@@ -63,8 +62,6 @@ func TestAFailedReadLosesNoHeadHandedToItsBase(t *testing.T) {
 	failWrites := func(w *workflowRuntime, armed *armedFailure) {
 		w.engineOver(failingPullWrites{Store: record.NewStore(), armed: armed})
 	}
-	// The lines the failed steps log: the base's record read, the base's mint, the climb's read,
-	// and a write the climb's read and the base's read made of GitHub's answer.
 	const (
 		baseRecordRead = "github: read the record of a pull request owed a merge-state read"
 		baseMint       = "github: mint the implement App token to read the merge state"
@@ -73,20 +70,14 @@ func TestAFailedReadLosesNoHeadHandedToItsBase(t *testing.T) {
 		baseWrite      = "github: the record did not take GitHub's merge state for a pull request owed a merge-state read"
 	)
 	for _, tc := range []struct {
-		name string
-		// second is whether a second read of a conflict hands the head over, rather than a climb.
-		second bool
-		// GitHub answers `unknown` before its answer after, answer at it, then the next time, and
-		// CONFLICTING after that. wrap, when there is one, puts in the step that fails once it is
-		// armed, at answer after.
+		name         string
+		second       bool
 		after        int32
 		answer, then pullAnswer
 		wrap         func(*workflowRuntime, *armedFailure)
-		// warning is the line the failed step logs, once.
-		warning string
-		// logs is every read the base logs; reads, GitHub's reads in all, the base's among them.
-		logs  []logged
-		reads int32
+		warning      string
+		logs         []logged
+		reads        int32
 	}{
 		{name: "the base's record read after a climb's handover", after: mergeStateLadderReads, answer: unknownPull, then: conflictingPull, wrap: failReads, warning: baseRecordRead, logs: noAnswerThenDirty, reads: mergeStateLadderReads + 1},
 		{name: "the base's record read after a second read's handover", second: true, after: mergeStateLadderReads, answer: unknownPull, then: conflictingPull, wrap: failReads, warning: baseRecordRead, logs: noAnswerThenDirty, reads: mergeStateLadderReads + 1},
@@ -161,9 +152,6 @@ func TestAFailedReadLosesNoHeadHandedToItsBase(t *testing.T) {
 // next event, and the record would stand at `unknown`.
 func TestAClimbWhoseFirstReadFailsLeavesTheHeadWithItsBase(t *testing.T) {
 	t.Parallel()
-	// A larger unit, so the base's first read after the handover, two of them on, usually comes
-	// after the climb's first read. The refusal is served by route (refuseREST), to the climb's REST
-	// read alone, so a slow run in which the base's query comes first changes nothing it holds.
 	const slower = 200 * time.Millisecond
 	rig := newReadRig(t, approvedCapture, func(read int32) pullAnswer {
 		if read <= mergeStateLadderReads {
@@ -178,8 +166,6 @@ func TestAClimbWhoseFirstReadFailsLeavesTheHeadWithItsBase(t *testing.T) {
 		defer rig.w.mergeStateMu.Unlock()
 		return rig.w.baseReadOf[ownWork("CAPTURE-1")] != ""
 	})
-	// The head's next CI settlement asks for a read of its own (workflow's askMergeState), and
-	// GitHub refuses that climb's first read.
 	rig.refuseREST.Store(true)
 	later := settledChecksOnCode()
 	later.Generation, later.Snapshot = 2, "settled-later"
@@ -247,13 +233,10 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 		return w.baseReads[key] != nil
 	}
 	for _, tc := range []struct {
-		name string
-		// handed is whether the head is handed to its base before the climb, and ended whether
-		// that batch ends during the climb's first read, before the push.
+		name          string
 		handed, ended bool
-		// reads is GitHub's reads in all, the push's the last of them, and readsAre what they are.
-		reads    int32
-		readsAre string
+		reads         int32
+		readsAre      string
 	}{
 		{name: "no batch holds the issue", reads: 2, readsAre: "the climb's first read and the push's"},
 		{name: "its base's batch holds the issue", handed: true, reads: 2, readsAre: "the climb's first read and the push's"},
@@ -268,8 +251,6 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 				switch {
 				case read == 1:
 					if tc.ended {
-						// The base's follow comes due now; GitHub answers it clean, and the
-						// batch, with nothing owed, ends.
 						w.mergeStateMu.Lock()
 						if batch := w.baseReads[key]; batch == nil {
 							t.Errorf("no batch of main holds CAPTURE-1 as the climb's first read runs, want the one the hand-over made")
@@ -284,7 +265,6 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 							t.Errorf("the base's batch did not end after its follow read the issue")
 						}
 					}
-					// The push to main commits while the climb's first read runs.
 					w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{PullRequestKey: workflow.PullRequestKey{Repo: "acme/widgets", Number: 86}}})
 					return cleanPull
 				case read < push:
@@ -297,15 +277,12 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 				return conflictingPull
 			})
 			current.Store(rig)
-			// No wait of the ladder's comes due in the test: a follow falls due two hours on.
 			rig.w.mergeStateRetry = time.Hour
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			go rig.w.readMergeStates(ctx)
 			if tc.handed {
 				rig.w.queueBaseReads(acme, "main", []baseRequest{{pull: ownWork("CAPTURE-1"), head: "code"}}, false)
-				// The climb notes this batch and this request as it begins: nothing else puts the
-				// issue anywhere before it, and the follow's first read is two hours on.
 				if held, asked := rig.w.heldUnder(ownWork("CAPTURE-1")); held != key || asked == 0 {
 					t.Fatalf("the base's batch holds CAPTURE-1 as %q under request %d, want main's batch under a request of its own", held, asked)
 				}
@@ -336,7 +313,6 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 func TestAClimbsFirstReadTakesTheIssueOutOfItsBase(t *testing.T) {
 	t.Parallel()
 	rig := newReadRig(t, captureInTesting, func(int32) pullAnswer { return cleanPull })
-	// No wait of the ladder's comes due in the test: the follow falls due two hours on.
 	rig.w.mergeStateRetry = time.Hour
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -356,18 +332,14 @@ func TestAClimbsFirstReadTakesTheIssueOutOfItsBase(t *testing.T) {
 	}
 }
 
-// armedFailure is a failure a test arms (on) and the stand-in that fails takes up once.
 type armedFailure struct {
 	on atomic.Bool
 }
 
-// fire says whether the step that asks fails now: once, the first time it asks after the failure
-// was armed.
 func (a *armedFailure) fire() bool {
 	return a.on.CompareAndSwap(true, false)
 }
 
-// failingIssueRecords fails one armed issue read so a test can make the post-start phase check fail.
 type failingIssueRecords struct {
 	record.Store
 	armed *armedFailure
@@ -380,9 +352,6 @@ func (s failingIssueRecords) Issue(ctx context.Context, tx pgx.Tx, issue string)
 	return s.Store.Issue(ctx, tx, issue)
 }
 
-// failingPullRecords is a runtime's records whose next read of a pull request's row
-// (PullRequestRowByNumber, the read pullRequestRow makes for a climb and a base's reads) fails once
-// armed, as a transient error of the database fails it, and which read as records do after that.
 type failingPullRecords struct {
 	record.Store
 	armed *armedFailure
@@ -395,8 +364,6 @@ func (s failingPullRecords) PullRequestRowByNumber(ctx context.Context, tx pgx.T
 	return s.Store.PullRequestRowByNumber(ctx, tx, repo, number)
 }
 
-// failingPullWrites is an engine's records whose next write of a pull request fails once armed, as
-// a transient error of the database fails it, and which write as records do after that.
 type failingPullWrites struct {
 	record.Store
 	armed *armedFailure
@@ -409,8 +376,6 @@ func (s failingPullWrites) PutPullRequest(ctx context.Context, tx pgx.Tx, pr rec
 	return s.Store.PutPullRequest(ctx, tx, pr)
 }
 
-// failingTokens is a runtime's token source whose next mint of an installation token fails once
-// armed, as a mint GitHub does not answer in time fails, and which mints as before after it.
 type failingTokens struct {
 	appauth.Tokens
 	armed *armedFailure
@@ -423,8 +388,6 @@ func (s failingTokens) Token(ctx context.Context, role appauth.AppRole, owner st
 	return s.Tokens.Token(ctx, role, owner)
 }
 
-// mintTimedOut is the error a mint of role's token for owner answers when GitHub does not answer
-// it in time: appauth's TransientError, which carries no answer of GitHub's.
 func mintTimedOut(role appauth.AppRole, owner string) error {
 	return &appauth.TransientError{Err: fmt.Errorf("mint the %s token for %s: %w", role, owner, context.DeadlineExceeded)}
 }

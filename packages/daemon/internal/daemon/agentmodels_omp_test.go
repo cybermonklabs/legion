@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// agentModelPlugin lays out a pi-legion under dir whose one skill dispatches three task agents
-// the plugin ships: oracle declaring its model as `@oracle`, reviewer as the list `["@review"]`, and
-// plain declaring none.
 func agentModelPlugin(t *testing.T, dir string) string {
 	t.Helper()
 	return testPlugin(t, dir, map[string]string{
@@ -62,18 +59,13 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 	packedRelease(t, "pi-legion")
 	packedRelease(t, "pi-envoy")
 	for _, testCase := range []struct {
-		name  string
-		roles string
-		// config is the rest of the profile's config.yml, after modelRoles.
-		config string
-		env    map[string]string
-		pane   bool
-		skip   bool
-		// shipped probes the releases this checkout packs — the real @sjawhar/pi-legion and
-		// @sjawhar/pi-envoy — with the daemon's own role prompts, in place of agentModelPlugin.
-		shipped bool
-		// missingSkill is a path under the packed pi-legion the row takes out before it probes:
-		// the release of a build that did not ship that skill.
+		name         string
+		roles        string
+		config       string
+		env          map[string]string
+		pane         bool
+		skip         bool
+		shipped      bool
 		missingSkill string
 		want         []string
 	}{
@@ -96,15 +88,10 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 		{name: "an override that expands to a model", roles: "  default: fake/m1\n  review: fake/m1\n",
 			config: "task:\n  agentModelOverrides:\n    oracle: fake/m1\n"},
 		{name: "an agent that declares no model, with no default role", roles: "  review: fake/m1\n  oracle: fake/m1\n"},
-		// The answer comes from a session_shutdown handler Oh My Pi abandons after 2 s; at the pin the
-		// process outlives it, so a key slower than that still answers. A pin that ends the process
-		// with the handler would refuse this boot.
 		{name: "a key command slower than the shutdown handler's 2 s", roles: "  default: fake/m1\n  review: fake/m1\n  oracle: slowkey/m4\n"},
 		{name: "the shipped prompts on the packed releases, on a route that gives deep a model",
 			roles:   "  default: fake/m1\n  review: fake/m1\n  oracle: fake/m1\n  deep: fake/m1\n",
 			shipped: true},
-		// Refuse a release missing one required bundled skill. This rules out a probe
-		// that passes because it never read the packaged skills.
 		{name: "the shipped prompts, on a release that ships one community skill less",
 			roles:        "  default: fake/m1\n  review: fake/m1\n  oracle: fake/m1\n  deep: fake/m1\n",
 			shipped:      true,
@@ -124,8 +111,6 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Probe the packaged plugins as a pod loads them, with the tree's daemon API contract.
-			// The other cases use test plugins with contract 3.
 			var root, envoyRoot string
 			references, contract := promptrefs.New(), 3
 			if testCase.shipped {
@@ -133,8 +118,6 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 				references, contract = prompts.RoleReferences(), api.DaemonAPIVersion()
 				if testCase.missingSkill != "" {
 					skill := filepath.Join(root, testCase.missingSkill)
-					// The release ships it: a row that took out nothing would pass on a probe
-					// that never read the package.
 					if _, err := os.Stat(filepath.Join(skill, "SKILL.md")); err != nil {
 						t.Fatalf("the packed release ships no %s to take out: %v", testCase.missingSkill, err)
 					}
@@ -157,8 +140,6 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 					environ = append(environ, name+"="+value)
 				}
 				installPlugins(t, omp, environ, envoyRoot, root)
-				// A pane loads the plugins through discovery, as the daemon's boot gate on tmux
-				// probes it.
 				err = pluginGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
 					contract: contract, roleReferences: references, skipAgentModels: testCase.skip, log: log}.verify(context.Background())
 			} else {

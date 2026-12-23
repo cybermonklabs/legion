@@ -30,22 +30,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The commits reviewerWaitRig's GitHub stand-in answers acme/widgets#86 at, and the commit its
-// merge made where a test merges it.
 const (
 	reviewWaitHead  = "1111111111111111111111111111111111111111"
 	reviewWaitBase  = "2222222222222222222222222222222222222222"
 	reviewWaitMerge = "3333333333333333333333333333333333333333"
 )
 
-// reviewerWaitRig wires sup's launches of the fixture issue's reviewer as the daemon wires them: the spec
-// reads the commits the reviewer reviews from the pull request pool's record holds
-// (specs.reviewCommits), the head the record holds fences its work (workflowRuntime.reviewHead),
-// and the record's queued first-message start says whether a launch with no recorded pull request
-// waits for one (workflowRuntime.firstMessageKeepEnds), against a GitHub stand-in that answers
-// acme/widgets#86 at reviewWaitBase..reviewWaitHead. The machines run on the held clock it answers
-// with a probe interval of an hour, so a reviewer launch that waits for a pull request is tried
-// again after reviewPullRequestRetry's 30 seconds alone.
 func reviewerWaitRig(t *testing.T, sup *supervisor, pool *store.Pool) *heldClock {
 	t.Helper()
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,8 +63,6 @@ func reviewerWaitRig(t *testing.T, sup *supervisor, pool *store.Pool) *heldClock
 	return clock
 }
 
-// recordReviewPullRequest records acme/widgets#86 at reviewWaitHead as the fixture issue's open pull
-// request in pool.
 func recordReviewPullRequest(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -85,9 +73,6 @@ func recordReviewPullRequest(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// queueReviewerStart queues request, a supervise start of the fixture issue's reviewer, in pool's outbox
-// as the workflow queues one, and answers the row's id: the id the outbox hands the claim before it
-// runs the start (supervise.Machine.StartedBy).
 func queueReviewerStart(t *testing.T, pool *store.Pool, request record.SuperviseRequest) int64 {
 	t.Helper()
 	row := mustOutboxRow(t, "LEGION-208", request, time.Now())
@@ -102,26 +87,17 @@ func queueReviewerStart(t *testing.T, pool *store.Pool, request record.Supervise
 	return id
 }
 
-// reviewerFirstMessage is the first-message start of the fixture issue's reviewer at generation, as the
-// workflow queues it for a message to a role with no claim (workflow's firstMessageWake): taskless,
-// of the role message's wake, marked FirstMessage.
 func reviewerFirstMessage(t *testing.T, generation uint64) record.SuperviseRequest {
 	t.Helper()
 	return record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: generation,
 		WakeKind: pods.WakeRoleMessage, WakeDetail: string(mustClaimToken(t, "LEGION-208", claim.RoleReviewer)), FirstMessage: true}
 }
 
-// reviewerStep is the start of the fixture issue's reviewer for its own step: the reviewing phase's
-// first entry at generation, with its task.
 func reviewerStep(generation uint64) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: generation,
 		Phase: phase.Reviewing, Entry: 1, Task: "Review the change."}
 }
 
-// waitingReviewer gives the fixture issue's reviewer its claim from its first message, as the outbox runs
-// the first-message start (internal/daemon's outbox): the start queued at generation 1, the claim
-// created and told of the start's row, then spawned for the start's work. The launch waits for the
-// issue's pull request: no recorded pull request is the rig's start.
 func waitingReviewer(t *testing.T, sup *supervisor, pool *store.Pool) (*supervise.Machine, claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -142,11 +118,6 @@ func waitingReviewer(t *testing.T, sup *supervisor, pool *store.Pool) (*supervis
 	return machine, token
 }
 
-// failsAsOnMain holds that machine's reviewer launch ended as main ends a reviewer launch whose
-// issue records no pull request: every try refused and charged, the claim failed once its
-// launch budget ran out, its failure naming the refusal, and no process started. A failed claim is
-// what the workflow tells the tree's architect of (a worker-died notice). launched is what the
-// launch's own decision answered, nil for a launch a timer ran.
 func failsAsOnMain(t *testing.T, sup *supervisor, machine *supervise.Machine, launched error) {
 	t.Helper()
 	if errors.Is(launched, supervise.ErrLaunchWaits) {
@@ -165,8 +136,6 @@ func failsAsOnMain(t *testing.T, sup *supervisor, machine *supervise.Machine, la
 	}
 }
 
-// noReviewPullRequest holds that pool's record answers no pull request for the fixture issue's reviewer
-// (record.Postgres.MergePullRequestRow, which the launch reads): the precondition of a refusal.
 func noReviewPullRequest(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	if err := store.TransactWith(context.Background(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -217,7 +186,6 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	if count := strings.Count(logs.String(), `"retryAfter"`); count != 2 {
 		t.Fatalf("logged %d bounded waits, want one for each of the two attempts: %s", count, logs.String())
 	}
-	// The wait is logged once per try at WARN; a timer's retry that waits again is no fault.
 	if strings.Contains(logs.String(), `"msg":"supervise: timer"`) {
 		t.Fatalf("a waiting retry logged a timer fault: %s", logs.String())
 	}
@@ -255,9 +223,6 @@ func TestReviewerWaitingForPullRequestStopsWhenIssueLeaves(t *testing.T) {
 	clock := reviewerWaitRig(t, sup, pool)
 	rt := sup.deps.Runtime.(*fake.Runtime)
 	machine, token := waitingReviewer(t, sup, pool)
-	// The issue leaves the workflow: the suspension is held, as one of any launching claim is, and
-	// the retry ends the wait in that suspension rather than a launch, even with the pull request
-	// recorded by then.
 	if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "the issue left the workflow"}); !errors.Is(err, supervise.ErrSuspendHeld) {
 		t.Fatalf("suspend the waiting reviewer = %v, want it held", err)
 	}
@@ -481,11 +446,6 @@ func TestAFirstMessageReviewersWaitEndsAtTheBound(t *testing.T) {
 	failsAsOnMain(t, sup, machine, nil)
 }
 
-// nextChangeWithoutPullRequest records the fixture issue as a next change leaves it (workflow's
-// StartNextChange): its pull request acme/widgets#86 merged at generation 1, the change's clear
-// deleted that merged row and kept the merge only as the issue's snapshot
-// (record.Postgres.ClearChangeGeneration), and the issue stands at generation 2 in at, so no pull
-// request is recorded on its branch.
 func nextChangeWithoutPullRequest(t *testing.T, pool *store.Pool, at phase.Phase) {
 	t.Helper()
 	records := record.NewStore()

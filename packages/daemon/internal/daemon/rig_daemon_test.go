@@ -57,9 +57,6 @@ func TestRigDaemon(t *testing.T) {
 	t.Cleanup(func() { t.Logf("all daemon rig cases completed in %s", time.Since(started)) })
 	run, wait := subtestsAtOnce(t)
 
-	// The route: in its retro, the implementer sends one report_defect through the daemon's HTTP
-	// API with its claim's grant. The daemon records the defect, the issue stays in retro, and no
-	// retro failed.
 	run("the route", func(t *testing.T) {
 		r := newRigDaemon(t, rigDaemonSteps)
 		r.passSteps(0, len(rigDaemonSteps))
@@ -88,10 +85,6 @@ func TestRigDaemon(t *testing.T) {
 		t.Logf("the route case: defect %s of %s recorded, %s stands in %s", got.Defects[0].ID, got.Issue, got.Issue, got.Phase)
 	})
 
-	// The transfer: a claim keeps the session that registered first, so a second session's
-	// registration on the implementer's claim is refused (claim.SameAgentRefusal). The
-	// controller's fresh session stops the claim and launches it again in a new session, which
-	// then registers and reports ready, and the claim names it.
 	run("the transfer", func(t *testing.T) {
 		r := newRigDaemon(t, rigDaemonSteps)
 		r.passSteps(0, 1)
@@ -131,11 +124,6 @@ func TestRigDaemon(t *testing.T) {
 			token, first.session, taken.session, spawned.Spec.Generation)
 	})
 
-	// The stacked merge: in merging, ACME-1's pull request merges into the branch of its parent
-	// ACME-0's open pull request (newStackedRigDaemon), which is no merge of ACME-1. The store
-	// records the pull request merged with that decision and holds no merge snapshot of ACME-1,
-	// which stays in merging with no Dispatch status written. An architect is told once, through a
-	// redelivery of the merge and a restart.
 	run("the stacked merge", func(t *testing.T) {
 		r := newStackedRigDaemon(t)
 		r.passSteps(0, len(rigDaemonSteps))
@@ -150,7 +138,6 @@ func TestRigDaemon(t *testing.T) {
 		r.wantStackedMerge(commit)
 		r.wantStackedMergeNotice()
 
-		// A distinct envelope reaches the workflow rather than stopping at intake's deduplication.
 		r.awaitProcessed("github", r.publishPullAs(r.number, "closed", fmt.Sprintf("pr-%d-closed-redelivery", r.number)))
 		r.wantStackedMergeNotice()
 
@@ -160,10 +147,6 @@ func TestRigDaemon(t *testing.T) {
 		r.wantStackedMergeNotice()
 	})
 
-	// The stacked merge before merging: the same merge while ACME-1 stands in reviewing moves no
-	// phase. ACME-1 then walks its remaining steps and its retro into merging, its pull request
-	// still recorded as merged into another issue's branch and no merge snapshot of its own, and an
-	// architect is told once.
 	run("the stacked merge before merging", func(t *testing.T) {
 		r := newStackedRigDaemon(t)
 		r.passSteps(0, 1)
@@ -184,12 +167,8 @@ func TestRigDaemon(t *testing.T) {
 	wait()
 }
 
-// rigDaemonSteps is the Steps line of the task in TestRigDaemon.
 var rigDaemonSteps = []string{"implementer", "reviewer", "acceptance:owner"}
 
-// The stacked cases' issue is a child of rigStackedIssue, and the base of its pull request is
-// rigStackedBase: the branch of rigStackedIssue's open pull request #rigStackedPull into main at
-// rigStackedHead (newStackedRigDaemon).
 const (
 	rigStackedIssue = "ACME-0"
 	rigStackedBase  = "legion/" + rigStackedIssue
@@ -197,49 +176,29 @@ const (
 	rigStackedHead  = "5ac4ed0000000000000000000000000000000000"
 )
 
-// rigDefectRoute is the daemon's route of the `legion` tool's report_defect.
 const rigDefectRoute = "/legion/v1/defects/report"
 
-// rigDaemonWorld is the one issue a rigDaemon runs: its key, whose project is the daemon's, its
-// title, the number of its pull request, that pull request's head and base, and its task's Steps
-// line, as plan.Step strings.
 type rigDaemonWorld struct {
 	issue, title string
-	ancestors    []*rigDispatchIssue // root first, immediate parent last
+	ancestors    []*rigDispatchIssue
 	child        *rigDispatchIssue
 	number       int
 	head, base   string
 	steps        []string
-	// basePull is the open pull request of another issue of the world whose head branch is base,
-	// which the store records (seedAt) and GitHub holds (rigDaemonOver, configureMoment) before the
-	// boot, nil where the world records no pull request on base.
-	basePull *record.PullRequest
+	basePull     *record.PullRequest
 }
 
-// rigDaemon is the label's whole daemon on the doneByChecksRig for one world.
-// The owner gives no plan, so the task runs the project's default_steps, which are the world's steps.
-// Every request the run sends to the daemon's HTTP API goes through a recording handler in front
-// of the daemon's own (calls). The project's controller session, once registered, mints the grant
-// of a fresh session.
 type rigDaemon struct {
 	*doneByChecksRig
 	world                               rigDaemonWorld
 	calls                               *rigCalls
 	controllerSession, controllerSecret string
-	// daemonLog is where the booted daemon writes its log, the rig's quiet one (liveProof.log) when
-	// nil.
-	daemonLog         *slog.Logger
-	personStatus      func(issue, status string) createdIssue
-	releaseRetroStart func()
-	childStarted      bool
+	daemonLog                           *slog.Logger
+	personStatus                        func(issue, status string) createdIssue
+	releaseRetroStart                   func()
+	childStarted                        bool
 }
 
-// newRigDaemon is TestRigDaemon's daemon: issue ACME-1, its pull request at
-// stepRecordsHead, on a Dispatch of the test's own whose App reads the rig's GitHub stand-in. The
-// test makes the project, its default repository and the delivery settings in that Dispatch. The
-// person files the issue with its spec, approves the spec and adds the Verification document before
-// writing the issue's status. The daemon starts over the fake runtime with its gate on that spec
-// (start).
 func newRigDaemon(t *testing.T, steps []string) *rigDaemon {
 	t.Helper()
 	return newFakeRigDaemon(t, rigDaemonWorld{
@@ -247,10 +206,6 @@ func newRigDaemon(t *testing.T, steps []string) *rigDaemon {
 	}, rigWorldFile{})
 }
 
-// newStackedRigDaemon is newRigDaemon on rigDaemonSteps with ACME-1 filed as a child of
-// rigStackedIssue and its pull request based on rigStackedBase, the branch of its parent's open
-// pull request, which the store records and GitHub holds before the boot. So a merge of ACME-1's
-// pull request goes into another issue's branch (workflow's Engine.OtherIssueBase).
 func newStackedRigDaemon(t *testing.T) *rigDaemon {
 	t.Helper()
 	base := stepRecordsPullRequest(rigStackedIssue, rigStackedPull)
@@ -264,16 +219,10 @@ func newStackedRigDaemon(t *testing.T) *rigDaemon {
 func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *rigDaemon {
 	t.Helper()
 	natsURL := workflowNATS(t)
-	// The proof creates the stream the daemon consumes before Dispatch starts.
-	// startScratchDispatchOn then reconciles it to the listener's settings through
-	// testnatsstream.Provision; creating it with the test's settings after that is refused as a
-	// stream already in use.
 	proof := newLiveProofOn(t, natsURL)
 	standIn := newDoneByChecksGitHub(t)
 	dispatchOptions := scratchDispatchOptions{natsURL: natsURL, github: standIn.url}
 	if file.Child != nil && file.Child.Comment != "" {
-		// Fake claimants hold daemon claims, not Envoy roles. Keep the mention lookup inside
-		// the test, where Envoy answers that the role is unclaimed.
 		listener := httptest.NewServer(newControllerRoleListener())
 		t.Cleanup(listener.Close)
 		dispatchOptions.env = []string{"ENVOY_URL=" + listener.URL}
@@ -297,12 +246,6 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 	return r
 }
 
-// rigDaemonOver readies the daemon of world over proof, dispatch and standIn before anything is
-// written: the project is the issue's, whose default_steps are the world's steps, and the
-// runtime of the fake claimants is a fake of the rig's own, which every launch reaches unless the
-// caller boots the daemon over another runtime that holds it (start). GitHub's stand-in opens the
-// issue's pull request at the world's head, after the world's base pull request (basePull), so the
-// issue's head follows the base's.
 func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, standIn *doneByChecksGitHub, world rigDaemonWorld) *rigDaemon {
 	t.Helper()
 	project, _, ok := strings.Cut(world.issue, "-")
@@ -324,8 +267,6 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16),
 	}}}
 	r.rt = fake.NewRuntime()
-	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
-	// the daemon cloning acme/widgets from github.com.
 	r.rt.InPod = true
 	r.issues = []walkIssue{{key: world.issue, title: world.title, number: world.number}}
 	r.on(world.issue)
@@ -336,16 +277,10 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	if base := r.world.basePull; base != nil {
 		r.standIn.openOn(base.Number, base.Branch, base.HeadSHA, base.Base)
 	}
-	// Dispatch checks that a result's commit exists before it records the world's passes.
 	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
 	return r
 }
 
-// start seeds the daemon's store with the issue as Dispatch handed it to Legion and opens the
-// gate on spec, which the person approved in that Dispatch (seedAt). It publishes GitHub's opened
-// event for the pull request rigDaemonOver opened in the stand-in. It boots the daemon
-// over o, puts the recording handler in front of the daemon's HTTP API, and registers the tree's
-// architect, a fake claimant, at the boot's relaunch.
 func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 	t := r.t
 	t.Helper()
@@ -357,8 +292,6 @@ func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 	r.worker(claim.RoleArchitect)
 }
 
-// rigAppTokens gives each App a bot email, as appauth.botIdentity does for real leases.
-// The scored pane needs it both to author commits and to validate the role identities it reads on push.
 type rigAppTokens struct{ *workflowTokenRecorder }
 
 func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -379,8 +312,6 @@ func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 	return lease, nil
 }
 
-// bootRig starts the label's daemon and installs the API call recorder. It also captures JSON
-// logs across boots so stepClaimant.turnAlone can confirm its own turn's start.
 func (r *rigDaemon) bootRig(o overrides) {
 	t := r.t
 	t.Helper()
@@ -402,14 +333,12 @@ func (r *rigDaemon) bootRig(o overrides) {
 	r.d.base = r.calls.url
 }
 
-// restart boots the daemon on the same store and waits for the new boot's sweep to commit.
 func (r *rigDaemon) restart() {
 	r.t.Helper()
 	r.d.stop()
 	rebindHeldPorts(r.t, &r.cfg)
 	r.calls = nil
 	r.bootRig(fakeRuntime(r.rt, r.built))
-	// The daemon serves HTTP before its boot fact is necessarily applied.
 	var bootID int64
 	if err := r.st.Pool().QueryRow(r.t.Context(), "select max(id) from daemon_boot where project = $1", r.cfg.Project).Scan(&bootID); err != nil {
 		r.t.Fatalf("read the restart's boot ID: %v", err)
@@ -433,10 +362,6 @@ func (r *rigDaemon) wantStackedMergeNotice() {
 	}
 }
 
-// wantStackedMerge fails unless the store records the issue's pull request merged at commit into
-// the world's base with the merge's decision that this base is another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), and the issue holds no merge snapshot: a merge into
-// another issue's branch is no merge of the issue (workflow's Engine.merged).
 func (r *rigDaemon) wantStackedMerge(commit string) {
 	r.t.Helper()
 	pr := recordedPull(r.t, r.st.Pool(), r.key)
@@ -449,16 +374,6 @@ func (r *rigDaemon) wantStackedMerge(commit string) {
 	}
 }
 
-// seedAt records the issue as stepRecordsRig.seed does: a root handed to Legion at admitted,
-// its gate open on spec, which the person approved at version 1 in the rig's Dispatch, and its
-// lifecycle under the workflow. Its pull request is open and clean at the world's head, in the
-// same repository as the issue. The world's base pull request (basePull), another issue's, is
-// recorded as the world gives it, before the issue's own, and its issue with it where the seed
-// holds no row of that issue: a sibling a rebuilt case names by its key alone, which stands done
-// in a tree of its own, handed to no one, so the boot starts no work for it and it holds up no
-// tree of the world. Its architect's claim is a launch a previous daemon began and
-// never recorded, which the boot relaunches. It writes no role prompt of its own (writePrompt),
-// so each launch carries the label's own prompt.
 func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	t := r.t
 	t.Helper()
@@ -486,8 +401,6 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			issue.Parent = &r.world.ancestors[n-1].Key
 		}
 		if child := r.world.child; child != nil {
-			// An unrecorded backlog child prevents its parent's sign-off. This child is parked
-			// by the workflow before the walk; its later todo actually re-enters the tree.
 			parked := r.fixtureIssue(child.Key, child.Title, child.Rank, child.LastSeq, child.Status, phase.Done)
 			parked.Parent = &r.key
 			if _, err := seedIssueAt(ctx, tx, r.records, parked, phase.Done); err != nil {
@@ -497,9 +410,6 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 		if err := recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
 			return err
 		}
-		// Rebuilt cases keep their recorded retro-before-merge line rather than starting a new
-		// run on the current default. The rig's retro and child-in-retro moments belong to that
-		// line; the production default still starts the retro beside the merger.
 		if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge)
 			values ($1, $2, $3, $4, false)`, issue.Key, int64(issue.Generation), issue.Tree, time.Now()); err != nil {
 			return err
@@ -515,8 +425,6 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 				return err
 			}
 			if held == nil {
-				// pull_requests.issue references issues(key). The issue stands in done, its copy
-				// written with it (seedIssueAt), not at admitted, where a bare record stands.
 				row := r.fixtureIssue(base.Issue, "", "", 0, record.DoneStatus, phase.Done)
 				row.Tree = base.Issue
 				if _, err := seedIssueAt(ctx, tx, r.records, row, phase.Done); err != nil {
@@ -545,9 +453,6 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	}
 }
 
-// passSteps has fake claimants pass the steps of the task from place from up to, not including,
-// place to, each step's agent taking its task and finishing it, and waits after each for the
-// issue to stand in the next step's phase, or in retro after the last step.
 func (r *rigDaemon) passSteps(from, to int) {
 	r.t.Helper()
 	for place := from; place < to; place++ {
@@ -560,10 +465,6 @@ func (r *rigDaemon) passSteps(from, to int) {
 	}
 }
 
-// passStep is one passing run of step by its fake claimant, and the wait for the issue to stand
-// in next. Each completion and review that names a commit names the world's head. The reviewer's
-// step on a pull request GitHub has merged is the merged round (reviewMerged), since the daemon
-// takes no review of a merged pull request.
 func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	r.t.Helper()
 	switch step {
@@ -586,8 +487,6 @@ func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	}
 }
 
-// signOffTo is the tree architect answering in a turn of its own and signing off the issue
-// through its own route (stepRecordsRig.signOff); the issue then reaches next.
 func (r *rigDaemon) signOffTo(next phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -599,13 +498,10 @@ func (r *rigDaemon) signOffTo(next phase.Phase) {
 	r.waitPhase(next)
 }
 
-// dispatchAPI is the run's Dispatch as the agent's bearer reaches it.
 func (r *rigDaemon) dispatchAPI() rigDispatch {
 	return rigDispatch{base: r.dispatch.base, token: r.dispatch.token}
 }
 
-// reportDefect is c's report_defect of text at the world's head, sent as its `legion` tool sends
-// it, with a grant minted for c now, answered as the daemon's status and body.
 func (r *rigDaemon) reportDefect(c *stepClaimant, text string) (int, string) {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, rigDefectRoute,
@@ -613,8 +509,6 @@ func (r *rigDaemon) reportDefect(c *stepClaimant, text string) (int, string) {
 	return status, string(body)
 }
 
-// registerAs is a registration on the launch of bootToken as session, answered as the daemon's
-// status and body.
 func (r *rigDaemon) registerAs(bootToken, session string) (int, string) {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
@@ -624,8 +518,6 @@ func (r *rigDaemon) registerAs(bootToken, session string) (int, string) {
 	return status, string(body)
 }
 
-// refusalOf is the sentence of a refusal's body, {"error": <sentence>}, and "" for a body of any
-// other shape.
 func refusalOf(body string) string {
 	var refusal struct {
 		Error string `json:"error"`
@@ -636,8 +528,6 @@ func refusalOf(body string) string {
 	return refusal.Error
 }
 
-// awaitNewLaunch waits for a launch of token's claim after the first before of them, and fails
-// unless exactly one came and it is a Spawn under a boot token other than old.
 func (r *rigDaemon) awaitNewLaunch(token claim.Token, before int, old string) fake.Call {
 	r.t.Helper()
 	var launches []fake.Call
@@ -657,9 +547,6 @@ func (r *rigDaemon) awaitNewLaunch(token claim.Token, before int, old string) fa
 	return launched[0]
 }
 
-// registerController registers a session as the project's controller, as `legion controller
-// start` registers the operator's own (claimCompactionLive.registerController), and keeps the
-// registration's secret, which mints the controller's grants (controllerGrant).
 func (r *rigDaemon) registerController() {
 	t := r.t
 	t.Helper()
@@ -687,8 +574,6 @@ func (r *rigDaemon) registerController() {
 	r.controllerSecret = registered.Secret
 }
 
-// freshSession is the controller's fresh_session of role's claim on the issue, with a controller
-// grant minted now (claimCompactionLive.controllerGrant), answered as the daemon's status and body.
 func (r *rigDaemon) freshSession(role claim.Role) (int, string) {
 	t := r.t
 	t.Helper()
@@ -706,8 +591,6 @@ func (r *rigDaemon) freshSession(role claim.Role) (int, string) {
 	return status, string(body)
 }
 
-// writeRigFile writes v as JSON to path, through a file beside it that it then renames, so a
-// reader never reads half of it.
 func writeRigFile(t *testing.T, path string, v any) {
 	t.Helper()
 	encoded, err := json.MarshalIndent(v, "", "  ")
@@ -723,10 +606,6 @@ func writeRigFile(t *testing.T, path string, v any) {
 	}
 }
 
-// rigDaemonRecord is RigDaemonRecord of
-// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts: the issue as the daemon's
-// state shows it, every call of the run (rigCalls), each defect and step record, and any
-// pushes to the merge-forward fixture's origin.
 type rigDaemonRecord struct {
 	Issue        string            `json:"issue"`
 	Phase        string            `json:"phase"`
@@ -738,9 +617,6 @@ type rigDaemonRecord struct {
 	ChildStarted bool              `json:"childStarted,omitempty"`
 }
 
-// rigDaemonCall is one request to the daemon's HTTP API: when it came, its method, its path, the
-// daemon's status, and the request's and the answer's bodies, each its JSON value, null for an
-// empty body and a string for a body that is no JSON.
 type rigDaemonCall struct {
 	At     string          `json:"at"`
 	Method string          `json:"method"`
@@ -750,9 +626,6 @@ type rigDaemonCall struct {
 	Answer json.RawMessage `json:"answer"`
 }
 
-// rigDaemonDefect is one row of the daemon's defects of the issue, open, carried or withdrawn
-// (record.Defect): CarriedBy is the generation of the change that carries it, null for none, and
-// Withdrawn the time a withdrawal ended it, null while none has.
 type rigDaemonDefect struct {
 	ID         string  `json:"id"`
 	Text       string  `json:"text"`
@@ -763,7 +636,6 @@ type rigDaemonDefect struct {
 	Withdrawn  *string `json:"withdrawn"`
 }
 
-// rigDaemonStep is one step record of the issue, as GET /api/v1/issues/{key}/steps serves it.
 type rigDaemonStep struct {
 	Task    string `json:"task"`
 	Step    int    `json:"step"`
@@ -773,12 +645,10 @@ type rigDaemonStep struct {
 	Result  string `json:"result"`
 }
 
-// rigRecord is the run's record now. The calls are read last, so they hold the reads this makes.
 func (r *rigDaemon) rigRecord() rigDaemonRecord {
 	t := r.t
 	t.Helper()
 	issue := r.issue(r.key)
-	// Read with the agent's bearer, which the run's own Dispatch takes as well as the test's.
 	var read stepRecordsRead
 	if err := r.dispatchAPI().call(http.MethodGet, "/api/v1/issues/"+r.key+"/steps", nil, &read, http.StatusOK); err != nil {
 		t.Fatalf("read the steps of %s: %v", r.key, err)
@@ -791,8 +661,6 @@ func (r *rigDaemon) rigRecord() rigDaemonRecord {
 		Defects: r.defects(), Steps: steps, Calls: r.calls.all(), Pushes: []rigDaemonPush{}, ChildStarted: r.childStarted}
 }
 
-// defects is each defect of the issue in the daemon's store, open, carried or withdrawn, in the
-// order it was recorded.
 func (r *rigDaemon) defects() []rigDaemonDefect {
 	t := r.t
 	t.Helper()
@@ -821,9 +689,6 @@ func (r *rigDaemon) defects() []rigDaemonDefect {
 	return all
 }
 
-// rigCalls is the recording handler in front of the daemon's HTTP API, served at url: it forwards
-// each request to the daemon at target, and keeps it with the daemon's answer, whatever its status,
-// before the caller has the answer.
 type rigCalls struct {
 	target string
 	url    string
@@ -832,8 +697,6 @@ type rigCalls struct {
 	calls  []rigDaemonCall
 }
 
-// newRigCalls serves a recording handler in front of target until the test ends, before the
-// daemon behind it stops.
 func newRigCalls(t *testing.T, target string) *rigCalls {
 	t.Helper()
 	transport := &http.Transport{}
@@ -888,15 +751,12 @@ func (c *rigCalls) keep(call rigDaemonCall) {
 	c.calls = append(c.calls, call)
 }
 
-// all is every call kept so far, in the order each was answered.
 func (c *rigCalls) all() []rigDaemonCall {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]rigDaemonCall{}, c.calls...)
 }
 
-// rigJSON is a body as a JSON value: null when it is empty, itself when it is JSON, and a string
-// of it otherwise.
 func rigJSON(body []byte) json.RawMessage {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {

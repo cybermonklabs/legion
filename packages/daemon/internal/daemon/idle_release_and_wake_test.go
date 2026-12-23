@@ -31,55 +31,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The issues of the rig, one pod each. Each subtest drives the pods it names and no other, so one
-// release wave readies them all and no subtest waits for another's.
 const (
-	idleRigDelivery   = "delivery"
-	idleRigChecks     = "checks"
-	idleRigRoleWake   = "role-message"
-	idleRigAgentWake  = "agent-message"
-	idleRigBackstop   = "backstop"
-	idleRigKeepNone   = "keeps-nothing"
-	idleRigSubscribed = "subscribed-topic"
-	idleRigStopped    = "stopped-topic"
-	idleRigStuck      = "stuck-resume"
-	idleRigRestart    = "daemon-restart"
-	idleRigHeldStop   = "held-stop"
-	idleRigLapsed     = "lapsed-holder"
-	idleRigFreed      = "freed-claim"
-	// The four pods whose sessions end as a released Oh My Pi's does in production
-	// (idleRigPlan.ExitsAsReleasedInProduction): one per message a sender sends that wakes such a
-	// pod, and one for the daemon's own hook prompts.
+	idleRigDelivery           = "delivery"
+	idleRigChecks             = "checks"
+	idleRigRoleWake           = "role-message"
+	idleRigAgentWake          = "agent-message"
+	idleRigBackstop           = "backstop"
+	idleRigKeepNone           = "keeps-nothing"
+	idleRigSubscribed         = "subscribed-topic"
+	idleRigStopped            = "stopped-topic"
+	idleRigStuck              = "stuck-resume"
+	idleRigRestart            = "daemon-restart"
+	idleRigHeldStop           = "held-stop"
+	idleRigLapsed             = "lapsed-holder"
+	idleRigFreed              = "freed-claim"
 	idleRigJustReleasedAgent  = "just-released-agent"
 	idleRigJustReleasedRole   = "just-released-role"
 	idleRigJustReleasedRouted = "just-released-routed"
 	idleRigJustReleasedOutbox = "just-released-outbox"
-	// The three issues a person closes after the release, whose run had no retro (INFRA-5602): the
-	// retro's agent released and woken in its own retro, and the root architect of a closed tree
-	// and of a tree past its linger, each woken by a finding sent to its role topic.
-	idleRigRetroAfterClose = "retro-after-close"
-	idleRigClosedTree      = "closed-tree"
-	idleRigExpiredTree     = "expired-tree"
-	// The root whose architect's own exit suspends it, and a message to its role topic wakes it.
-	idleRigExitedArchitect = "exited-architect"
-	// The tree of two pods whose linger's end comes while the retro after the close of its child
-	// is open (INFRA-5602's s27): the root, and the child in its tree (idleRigChildOf).
-	idleRigPastLinger      = "past-linger"
-	idleRigPastLingerChild = "past-linger-child"
+	idleRigRetroAfterClose    = "retro-after-close"
+	idleRigClosedTree         = "closed-tree"
+	idleRigExpiredTree        = "expired-tree"
+	idleRigExitedArchitect    = "exited-architect"
+	idleRigPastLinger         = "past-linger"
+	idleRigPastLingerChild    = "past-linger-child"
 )
 
-// idleRigSubscribedTopic is the topic the subscribed pod's session takes with envoy_subscribe: a
-// team topic, which is neither a role topic nor an agent subject. It is a team topic because the
-// team namespace is the one an agent names a topic of its own under that the notification stream
-// captures, and a session is delivered only what its own consumer holds (dispatch://INFRA-771):
-// the listener refuses a publish to a notification topic no stream subject captures, by name, so
-// a topic of this test's own invention would answer 400 here rather than reach the session.
 const idleRigSubscribedTopic = "notifications.team.idlerig-watched"
 
-// idleRigStoppedTopic is followed only by the pod whose interest row the rig stops.
 const idleRigStoppedTopic = "notifications.team.idlerig-stopped"
 
-// idleRigSender is the session every message of this test is sent from.
 const idleRigSender = "idle-rig-sender"
 
 // TestIdleReleaseAndWake is INFRA-945's A3 acceptance rig: the Go daemon on a real Postgres, a
@@ -98,13 +79,8 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigDelivery, idleRigChecks, idleRigRoleWake, idleRigAgentWake, idleRigBackstop, idleRigRestart)
 	rig.awaitReleased(rig.issues...)
 
-	// What each role was given before its pod was released — the phase task the daemon's boot
-	// handed it — is what every count below is taken from.
 	rig.markPrompts()
 
-	// The task each role was given at the rig's start is its phase's own: the daemon's boot
-	// starts the implementer of an issue at `implementing`, whose phase it is, and gives it that
-	// phase's task.
 	t.Run("APhaseTaskReachesItsRole", func(t *testing.T) {
 		idleRigRequireBootPhaseTasks(t, rig)
 	})
@@ -113,9 +89,6 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigWakeAll(t, rig)
 	})
 
-	// This reads what the pass above drove: the five wakes happen once, and this counts what each
-	// woken role was given for them. The pass above waited for every one of these tasks, so a
-	// count of none here is a task that never came rather than one still on its way.
 	t.Run("EachWokenRoleGetsItsTaskOnceNamingTheWake", func(t *testing.T) {
 		for _, wake := range idleRigWakes(rig) {
 			prompts := rig.newPrompts(wake.issue)
@@ -132,9 +105,6 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		}
 	})
 
-	// Each of the five wakes gives its woken role a task of no phase: the row every wake writes
-	// names none (workflow's wakeRow), and the operator's delivery is the operator's own task,
-	// which names none either.
 	t.Run("ATaskWithNoPhaseReachesItsRole", func(t *testing.T) {
 		for _, wake := range idleRigWakes(rig) {
 			if idleRigCount(rig.newPrompts(wake.issue), wake.task) == 0 {
@@ -143,20 +113,10 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		}
 	})
 
-	// Last, because it restarts the daemon: the worker stream binds a port of its own on every
-	// boot, so the launchers of the pods the earlier subtests woke are left dialling the old one.
 	t.Run("AMessageSentDuringTheReleaseReachesTheWokenSessionOnceAcrossARestart", func(t *testing.T) {
-		// First the two the daemon was up for, the role message and the direct message of the
-		// five-wake pass. The role message's sender tries again, keeping nothing, and that next
-		// attempt reaches the woken session exactly once. The direct message needs no next
-		// attempt: the listener stored it when it was sent, so that one send reaches the woken
-		// session exactly once, from the session's own consumer.
 		idleRigRetryPublish(t, rig, rig.issue(idleRigRoleWake), "the role message the sender tried again", "role-retry-1")
 		idleRigDeliveredOnce(t, rig, rig.issue(idleRigAgentWake), "the direct message, again")
 
-		// Then the same two across a restart, on a pod still released: the listener reports both
-		// wakes while the daemon is down, its durable consumer holds them, and the daemon acts on
-		// them once it is back.
 		issue := rig.issue(idleRigRestart)
 		token := string(rig.token(issue))
 		session := rig.session(issue)
@@ -185,13 +145,6 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		rig.restart()
 		rig.awaitResumed(issue, 2)
 		idleRigAwaitWakeAck(t, rig, replaySeq)
-		// The two wakes the listener reported while the daemon was down reach it on its durable
-		// consumer once it is back, and the first of them resumes the claim: a wake acts only on
-		// a claim that is still released (workflow's wakeReleased), so the pod comes back once
-		// and its role is given exactly one task, naming the wake that woke it.
-		// The resume is the claim's; the task reaches its agent once the replacement pod is up and
-		// the delivery's own retry has found it, which is a few seconds later. Either wake may be
-		// the one that took it, so this waits for the task rather than for one wake's wording.
 		idleRigEventually(t, "the task the wake gave "+issue.key+"'s woken role", func() bool {
 			return len(rig.newPrompts(issue)) > 0
 		})
@@ -209,14 +162,6 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		if !strings.Contains(prompts[0].Text, idleRigWakePreamble) {
 			t.Errorf("%s's task does not say its pod was released and brought back: %q", issue.key, prompts[0].Text)
 		}
-		// The role message was kept for the role's next holder, so the claim the wake's own pod
-		// makes is what hands it over (drainKeptRole) and it reaches the woken session once:
-		// nothing but this pod coming back claims that role, so the kept copy moves no sooner
-		// than the wake. The direct message was stored on the session's own agent subject when it
-		// was sent, the listener knowing the session from its record (idleRigStoredForGone). The
-		// woken session registers under the same id, and its new consumer starts at the floor
-		// the released one left, so it is handed that message from its own consumer, once, and
-		// its sender has no second attempt to make.
 		idleRigDeliveredOnce(t, rig, issue, "sent while the daemon was down")
 		idleRigDeliveredOnce(t, rig, issue, "sent to the session while the daemon was down")
 		if resumes := idleRigReplayResumeCount(t, rig, issue); resumes != beforeResumes+1 {
@@ -257,21 +202,11 @@ func TestIdleWakesForTopicsAndDormantClaims(t *testing.T) {
 	t.Run("APhaseTaskReachesItsRole", func(t *testing.T) {
 		idleRigRequireBootPhaseTasks(t, rig)
 	})
-	// Row (a) of check k3 (dispatch://INFRA-2846): a role message published right after the
-	// release finds the claim the released session left standing. The role process removed its
-	// session's record as it stopped and nothing else (idleRigRoleProcess.unregister), so the
-	// claim names a holder that is not live, and the listener keeps the message for the role's
-	// next live holder and answers 202 holder_lapsed (spec R4), raising the wake report beside
-	// that answer.
 	run("ARoleMessageToALapsedHolderIsKeptWakesTheRoleAndReachesItOnce", func(t *testing.T) {
 		idleRigKeptWakesAndReaches(t, rig, rig.issue(idleRigLapsed), idleRigRoleLapsed,
 			"kept while the released session's claim stood", "lapsed-holder-1")
 	})
 
-	// Row (b) of check k3: a role message published after the released session's claim is freed
-	// finds the role unclaimed, and the listener keeps it and answers 202 unclaimed, raising the
-	// wake report beside that answer. The claim is freed by the listener's forced release, for
-	// this row's pod alone (idleRigListener.freeClaims).
 	run("ARoleMessageToAFreedClaimIsKeptWakesTheRoleAndReachesItOnce", func(t *testing.T) {
 		issue := rig.issue(idleRigFreed)
 		if status, body := rig.listener.freeClaims(rig.session(issue)); status != http.StatusNoContent {
@@ -284,15 +219,6 @@ func TestIdleWakesForTopicsAndDormantClaims(t *testing.T) {
 	run("ARoleMessageThatKeepsNothingStillWakesTheRole", func(t *testing.T) {
 		issue := rig.issue(idleRigKeepNone)
 		token := string(rig.token(issue))
-		// A role publish to a released role has two answers now that the listener keeps a role
-		// message for the role's next holder (sjawhar/legion#2588): kept, which the five-wake
-		// pass's own role message and rows (a) and (b) above take, and this one, row (c) of check
-		// k3. `keep: false` is the field a sender that holds a queue of its own sets
-		// (notify.Publish), it keeps nothing, and it is answered 404 with the holder state the
-		// listener found: holder_lapsed, since the released session's claim still stands
-		// (dispatch://INFRA-2846/spec R4). It is the `keep: false` case R3 item 3 names, and the
-		// one where only the wake can bring the role back: nothing waits on the role's kept lane,
-		// so the sender's next attempt is the only way this message ever reaches a session.
 		status, body := rig.listener.publish(map[string]any{
 			"topic": notify.RoleTopicPrefix + token, "message": "keeps nothing", "keep": false,
 			"source": "agent", "source_session": idleRigSender, "idempotency_key": "keep-none-1",
@@ -303,8 +229,6 @@ func TestIdleWakesForTopicsAndDormantClaims(t *testing.T) {
 		if prompts := rig.newPrompts(issue); len(prompts) != 1 {
 			t.Fatalf("the woken role was given %v, want exactly one task", idleRigTexts(prompts))
 		}
-		// Nothing was kept, so the woken session is given nothing until the sender tries again;
-		// its next attempt reaches it, once.
 		if messages := rig.agents.messages(issue.key, string(issue.role)); len(messages) != 0 {
 			t.Errorf("the woken session was given %v, want nothing: the publish kept nothing", idleRigTexts(messages))
 		}
@@ -312,8 +236,6 @@ func TestIdleWakesForTopicsAndDormantClaims(t *testing.T) {
 	})
 
 	run("AnEventOnASubscribedTopicWakesThePodAndReachesIt", func(t *testing.T) {
-		// The release stopped the process without removing its interest row. The listener
-		// finds the session gone and reports the wake for the topic it still follows.
 		rig.awaitFollowedTopicWake(t, rig.issue(idleRigSubscribed), idleRigSubscribedTopic,
 			"an event on a topic the session took", "subscribed-1")
 	})
@@ -327,13 +249,7 @@ func TestIdleWakesForTopicsAndDormantClaims(t *testing.T) {
 
 	run("AResumeWithNoFirstTurnAfterTenMinutesIsWarnedAndRecordedStuck", func(t *testing.T) {
 		issue := rig.issue(idleRigStuck)
-		// From here its session acknowledges the task its wake gives it and takes no turn.
 		rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: false})
-		// A role message, because R5's resume is what the daemon records for a wake it answered
-		// (store.RecordPodWakeTx); a delivery the daemon already held is its own account of why
-		// the pod came back and records none. This sender sets no keep flag, so the listener
-		// keeps the message for the role's next holder and answers 202 kept, and raises the wake
-		// report beside that answer as it does beside the 404 (roleSend.noHolder).
 		status, body := rig.listener.publish(map[string]any{
 			"topic": notify.RoleTopicPrefix + string(rig.token(issue)), "message": "take up your phase",
 			"source": "agent", "source_session": idleRigSender, "idempotency_key": "stuck-1",
@@ -343,10 +259,6 @@ func TestIdleWakesForTopicsAndDormantClaims(t *testing.T) {
 		idleRigEventually(t, "the resume of "+issue.key+" recorded", func() bool {
 			return len(rig.resumesOf(issue)) == 1
 		})
-		// The clock the stuck pass reads is the resume's stuck clock against the daemon's now
-		// (warnStuckResumes), so the test moves the wake and its clock ten minutes into the past.
-		// The role process acknowledged its task and started no turn, so no first turn was ever
-		// stamped.
 		rig.ageResume(issue, 11*time.Minute)
 		idleRigEventually(t, "the warning about the resume with no first turn", func() bool {
 			return rig.logged("wake: a released pod's resume has had no first turn since its wake",
@@ -372,10 +284,6 @@ func TestIdleWakesForTopicsAndDormantClaims(t *testing.T) {
 	})
 	wait()
 	letStopEnd()
-	// A tree root's architect reports its own exit, which suspends its
-	// claim. A message to its role topic, which no live session holds, is kept and its wake
-	// reported, the daemon starts the architect again in the session it kept, and the woken
-	// process gets the message once, through the real listener.
 	t.Run("AMessageToARootArchitectItsOwnExitSuspendedWakesItAndReachesIt", func(t *testing.T) {
 		idleRigExitedArchitectWoken(t, rig)
 	})
@@ -397,15 +305,10 @@ func TestIdleWakesForMessagesAfterProductionRelease(t *testing.T) {
 	})
 	rig.markPrompts()
 	run, wait := subtestsAtOnce(t)
-	// First, while the release is moments old: the role claim each of these processes left
-	// standing is freed by the listener's reaper once it has gone a live window unrenewed, and the
-	// role message below must find that claim still naming the released session before then.
 	run("AMessageToAJustReleasedRoleWakesItsPod", func(t *testing.T) {
 		idleRigWakeJustReleased(t, rig)
 	})
 
-	// The daemon's own messages to a released role, two hook prompts, whose rows wake the role's
-	// pod and then publish while its woken session has not claimed the role yet.
 	run("TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce", func(t *testing.T) {
 		idleRigOutboxWakesJustReleased(t, rig)
 	})
@@ -422,36 +325,18 @@ func TestIdleWakesAfterTreeClose(t *testing.T) {
 		idleRigRequireBootPhaseTasks(t, rig)
 	})
 	run, wait := subtestsAtOnce(t)
-	// INFRA-5602's s14 and s15: a person closes an issue whose run had no retro, and the retro Legion
-	// runs after the close brings its released implementer back for the retro's task. Once that
-	// turn has ended, the idle period releases the retro's agent as it releases a role of an issue
-	// in the workflow, and a message to its role topic brings it back in its kept session.
 	run("ARetroAfterACloseIsReleasedAndComesBackOnAMessageToItsRole", func(t *testing.T) {
 		idleRigRetroReleasedAndWoken(t, rig)
 	})
 
-	// INFRA-5602's s27: the linger's end of a tree comes while the retro after the close of its
-	// child is open, and applies at its deadline: it closes the tree's other claims and leaves the
-	// retro its agent. Once the agent's turn has ended, the idle period releases it, and a message
-	// to its role topic brings it back in its kept session, as in s14 and s15.
 	run("ARetroOpenPastTheLingersDeadlineIsReleasedAndWoken", func(t *testing.T) {
 		idleRigRetroOpenPastTheLingersDeadline(t, rig)
 	})
 
-	// INFRA-5602's s16: the close of a tree whose root architect is live suspends that architect,
-	// and the retro its run owes runs after the close. With the retro's agent's turn over and its
-	// pod released, a finding sent to the root architect's role topic, which no live session holds,
-	// is kept and its wake reported, the daemon resumes the architect's claim in its kept session,
-	// and the woken process gets the finding once.
 	run("AMessageToTheRootArchitectOfAClosedTreeResumesItAndReachesIt", func(t *testing.T) {
 		idleRigClosedTreesArchitectWoken(t, rig)
 	})
 
-	// INFRA-5602's s21: a root parked in the backlog lingers, its linger's end retires every claim
-	// of the tree, and a person then closes it done, which owes its run a retro in the tree's
-	// reopened lifecycle. With the retro's agent's turn over and its pod released, a finding sent to
-	// the root architect's role topic relaunches the retired architect in its kept session there,
-	// and its process gets the finding once.
 	run("AMessageToTheRetiredRootArchitectOfAnExpiredTreeRelaunchesIt", func(t *testing.T) {
 		idleRigExpiredTreesArchitectRelaunched(t, rig)
 	})
@@ -487,26 +372,15 @@ func idleRigReplayResumeCount(t *testing.T, rig *idleWakeRig, issue idleRigIssue
 	return count
 }
 
-// idleRigWakePreamble is the sentence every wake's task opens with (workflow.WakeTask).
 var idleRigWakePreamble = workflow.WakeTask("", "", workflow.StoppedByRelease)[:len("Your issue's pod had been released while it was idle, and this wake brought it back.")]
 
-// idleRigDeliveredTask is the task the daemon has for the role of the delivery pod, which is R3
-// item 1's wake: the delivery is its own account of why the pod came back.
 const idleRigDeliveredTask = "the daemon had this task for you while your pod was gone"
 
-// idleRigWake is one of the five wakes of R3: the issue whose pod it brings back, and the words
-// the task it gives its woken role names that wake with.
 type idleRigWake struct {
 	issue idleRigIssue
 	task  string
 }
 
-// idleRigWakes is the five wakes with the task each gives, written once: the pass that drives
-// them waits for each of these tasks and the subtest that counts them reads the same words, so
-// neither can assert on a wording the other does not wait for. The role token and the session id
-// are the released process's, and a relaunched process registers the same of both (a resumed
-// session keeps the id of the session file its launch resumes, newIdleRigRoleProcess), so this
-// reads the same before a wake and after it.
 func idleRigWakes(rig *idleWakeRig) []idleRigWake {
 	checks, role, agent := rig.issue(idleRigChecks), rig.issue(idleRigRoleWake), rig.issue(idleRigAgentWake)
 	return []idleRigWake{
@@ -518,27 +392,14 @@ func idleRigWakes(rig *idleWakeRig) []idleRigWake {
 	}
 }
 
-// idleRigWakeAll drives the five wakes of R3, once each, and waits for each pod to come back and
-// for the task its wake gives it.
 func idleRigWakeAll(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
-	// 1. A delivery the daemon has for a role of the pod. It reaches the released claim through
-	//    deliverResuming, the same path every workflow start takes to a suspended claim.
 	delivery := rig.issue(idleRigDelivery)
 	rig.deliver(delivery, idleRigDeliveredTask)
 
-	// 2. A CI settlement the daemon records for the head of the issue's pull request, while the
-	//    phase worker's phase is open.
 	checks := rig.issue(idleRigChecks)
 	rig.publishSettlement(checks)
 
-	// 3. A message published to a role topic of the pod, from a sender that sets no keep flag:
-	//    no live session holds the role, whose claim still names the released session, so the
-	//    listener keeps the message for the role's next live holder and answers the sender 202
-	//    kept for the lapsed holder (sjawhar/legion#2588, dispatch://INFRA-2846), raising the wake
-	//    report beside that answer. The kept copy waits for a live holder of the role, which
-	//    nothing but this pod coming back brings, so the wake is still the only thing that moves
-	//    this message on.
 	role := rig.issue(idleRigRoleWake)
 	status, body := rig.listener.publish(map[string]any{
 		"topic": notify.RoleTopicPrefix + string(rig.token(role)), "message": "the role message, again",
@@ -546,12 +407,6 @@ func idleRigWakeAll(t *testing.T, rig *idleWakeRig) {
 	})
 	idleRigKept(t, status, body, idleRigRoleLapsed)
 
-	// 4. A message sent to the agent subject of a released session. The session's entry went
-	//    with its pod and the listener's known-session store still holds its record, so the
-	//    listener stores the message on the session's agent subject, answers the sender 200
-	//    stopped and gone, and raises the wake report beside that answer, as it raised it beside
-	//    the 404 such a send was answered before the store. The stored message waits in the
-	//    session's own consumer for the session to run again under the same id.
 	agent := rig.issue(idleRigAgentWake)
 	status, body = rig.listener.send(map[string]any{
 		"target_session": rig.session(agent), "message": "the direct message, again",
@@ -559,29 +414,19 @@ func idleRigWakeAll(t *testing.T, rig *idleWakeRig) {
 	})
 	idleRigStoredForGone(t, status, body)
 
-	// 5. The backstop, which needs nothing sent: it was armed by the release itself, and the
-	//    test brings its due time forward rather than waiting the period out.
 	backstop := rig.issue(idleRigBackstop)
 	rig.dueBackstop(backstop)
 	for _, issue := range []idleRigIssue{delivery, checks, role, agent, backstop} {
 		rig.awaitResumed(issue, 2)
 	}
-	// The claim's resume and the task are two steps of one outbox `start` row, in that order: the
-	// row resumes the claim, waits out the relaunch, and only then delivers the row's task
-	// (outbox's start executor). A wake's task therefore reaches its woken role strictly after
-	// the resume above, so every wake waits for its own task as well.
 	for _, wake := range idleRigWakes(rig) {
 		rig.awaitTask(wake.issue, wake.task)
 	}
 	for _, issue := range []idleRigIssue{delivery, checks, role, agent, backstop} {
-		// A second pod was made for the wake. Whether one stands now is not asserted: a woken pod
-		// that goes quiet again for the rig's idle period (idleRigIdleMinutes) is released afresh,
-		// which is the rule working, not a wake that failed.
 		if started := rig.pods.starts(issue.pod); started < 2 {
 			t.Errorf("%s's pod was started %d times, want a second pod for the wake", issue.key, started)
 		}
 	}
-	// Each wake is recorded against the release it ended, with the kind that woke it.
 	kinds := map[string]string{
 		delivery.key: "",
 		checks.key:   pods.WakeChecks,
@@ -605,22 +450,10 @@ func idleRigWakeAll(t *testing.T, rig *idleWakeRig) {
 	}
 }
 
-// idleRigRoleLapsed is the holder state a role of a released pod resolves to: its session's
-// record is removed as its process stops, by the process itself (idleRigRoleProcess.unregister)
-// or, for one that ends as a released Oh My Pi does, by the daemon's clean stop
-// (idleRigPlan.ExitsAsReleasedInProduction), and its claim is left standing, so the claim names a
-// holder that is not live. It is the word both answers of a role publish carry for it — the
-// 202's kept_reason and the 404's reason (roleholder.HolderLapsed).
 const idleRigRoleLapsed = roleholder.HolderLapsed
 
-// idleRigRoleUnclaimed is the holder state of a role no claim names, in the same two answers: a
-// released pod's role once its claim is freed (idleRigListener.freeClaims).
 const idleRigRoleUnclaimed = roleholder.Unclaimed
 
-// idleRigRoleAnswer is what a role publish's answer says about the keep and the holder: the
-// 202's own kept, kept_reason and kept_until (listenerwire.PublishResponse), the 404's reason
-// (listenerwire.RoleRefusal), which names the same holder states in the same words, and the holder
-// and holder_state both carry for a holder the claim names.
 type idleRigRoleAnswer struct {
 	Kept        bool   `json:"kept"`
 	KeptReason  string `json:"kept_reason"`
@@ -639,11 +472,6 @@ func idleRigRoleAnswerOf(t *testing.T, body string) idleRigRoleAnswer {
 	return answer
 }
 
-// idleRigKept is the answer a role publish gets when the listener kept the message for the
-// role's next live holder: 202, kept true, kept_reason naming the state the resolution found, and
-// kept_until naming the end of the copy's hour, in epoch milliseconds, which lies ahead of the
-// answer. Every field is read, so a 202 that kept nothing cannot pass for one that kept the
-// message.
 func idleRigKept(t *testing.T, status int, body, reason string) {
 	t.Helper()
 	answer := idleRigRoleAnswerOf(t, body)
@@ -657,10 +485,6 @@ func idleRigKept(t *testing.T, status int, body, reason string) {
 	}
 }
 
-// idleRigKeptNothing is the answer a role publish gets when nothing was kept: the 404 whose
-// reason names the state the resolution found, which is what a sender's own fallback runs on
-// (notify.ErrNoHolder). The absent kept flag is read too, so a publish the listener kept after
-// all cannot pass for one that kept nothing.
 func idleRigKeptNothing(t *testing.T, status int, body, reason string) {
 	t.Helper()
 	if answer := idleRigRoleAnswerOf(t, body); status != http.StatusNotFound || answer.Kept || answer.Reason != reason {
@@ -669,12 +493,6 @@ func idleRigKeptNothing(t *testing.T, status int, body, reason string) {
 	}
 }
 
-// idleRigKeptWakesAndReaches holds rows (a) and (b) of check k3 for the released role of issue:
-// a role message from a sender that sets no keep flag is answered 202 kept for reason, the wake
-// the listener reports beside that answer brings the role back with one task naming the role
-// message, and the kept copy reaches the woken session once. The woken pod's claim of the role
-// is what hands the copy over (drainKeptRole): nothing but that pod coming back gives the role a
-// live holder, so the copy moves no sooner than the wake.
 func idleRigKeptWakesAndReaches(t *testing.T, rig *idleWakeRig, issue idleRigIssue, reason, message, key string) {
 	t.Helper()
 	token := string(rig.token(issue))
@@ -691,24 +509,6 @@ func idleRigKeptWakesAndReaches(t *testing.T, rig *idleWakeRig, issue idleRigIss
 	idleRigDeliveredOnce(t, rig, issue, message)
 }
 
-// idleRigRetryPublish is the sender's next attempt at a role message, which the wake exists to
-// make reach a live session: the sender repeats while no live session holds the role — each such
-// attempt is itself a wake — and the one attempt the listener accepts reaches the woken session
-// exactly once.
-//
-// It publishes keep: false, the field the one sender that retries from a queue of its own sets
-// (the Legion daemon's notices, notify.Publish). Nothing is kept for the role, so the attempt a
-// live holder took is the only way this message can reach the session and the count below reads
-// that attempt and nothing else. Every other role publish of the rig lets the listener keep the
-// message, as the daemon's own kept publishes do. One kept copy is counted by no function: the
-// five-wake pass's role message (idleRigWakeAll's `role-wake-1`), whose pass reads the wake it
-// raises and not the copy's hand-over. Every other is counted where it is handed over
-// (idleRigDeliveredOnce), by the function that counts it: idleRigKeptWakesAndReaches counts one
-// copy for each of rows (a) and (b) of check k3; idleRigWakeJustReleased counts the
-// just-released role's message; idleRigOutboxWakesJustReleased counts the daemon's two hook
-// prompts; and the restart subtest
-// (AMessageSentDuringTheReleaseReachesTheWokenSessionOnceAcrossARestart) counts the role message
-// sent while the daemon was down.
 func idleRigRetryPublish(t *testing.T, rig *idleWakeRig, issue idleRigIssue, message, key string) {
 	t.Helper()
 	publish := func() int {
@@ -724,18 +524,11 @@ func idleRigRetryPublish(t *testing.T, rig *idleWakeRig, issue idleRigIssue, mes
 	idleRigDeliveredOnce(t, rig, issue, message)
 }
 
-// The words a send's answer gives its target (listenerwire.SendResponse, cmd/listener's
-// sendHandler): state stopped is a session nothing holds the relay subject of, or one the listener
-// knows only by its known-session record, and recipient_state gone is a session the registry
-// holds no entry of within the gone horizon. A role publish names a lapsed holder's session by the
-// same word, its holder_state.
 const (
 	idleRigSendStopped   = "stopped"
 	idleRigRecipientGone = "gone"
 )
 
-// idleRigSendAnswer is what a send's answer says of its target: the state the listener found it
-// in, its recipient state and its last registration (Unix ms).
 type idleRigSendAnswer struct {
 	State          string `json:"state"`
 	RecipientState string `json:"recipient_state"`
@@ -751,20 +544,12 @@ func idleRigSendAnswerOf(t *testing.T, body string) idleRigSendAnswer {
 	return answer
 }
 
-// idleRigIsStoredForGone is whether a send's answer is the one a send to a released session gets:
-// the session's entry went with its pod and the listener's known-session store still holds its
-// record, so the listener stores the message on the session's agent subject and answers 200,
-// state stopped, recipient_state gone and last_seen the record's. Every field is read, so neither
-// the 404 of a session no store knows nor the answer of a live one can pass for it. It decodes the
-// body itself and fails nothing, so a caller that carries on past a wrong answer can.
 func idleRigIsStoredForGone(status int, body string) bool {
 	var answer idleRigSendAnswer
 	return status == http.StatusOK && json.Unmarshal([]byte(body), &answer) == nil &&
 		answer.State == idleRigSendStopped && answer.RecipientState == idleRigRecipientGone && answer.LastSeen > 0
 }
 
-// idleRigStoredForGone fails the test unless the send's answer is the one a send to a released
-// session gets (idleRigIsStoredForGone).
 func idleRigStoredForGone(t *testing.T, status int, body string) {
 	t.Helper()
 	if !idleRigIsStoredForGone(status, body) {
@@ -773,16 +558,8 @@ func idleRigStoredForGone(t *testing.T, status int, body string) {
 	}
 }
 
-// idleRigHeldStopMessage is the direct message sent to the held-stop pod's session while its
-// stop is held.
 const idleRigHeldStopMessage = "sent while the release was still stopping the session"
 
-// idleRigSendDuringTheStop sends the direct message to the issue's session while the release
-// wave stops the issue's role: after the role process has deleted its session record and said
-// that it is stopping, and before the release records the claim as released. The listener knows
-// the session only by its known-session record, so it stores the message, and its send route
-// reports the wake at once (cmd/listener's reportAgentWake). That wake finds the claim live in a
-// release that has not ended.
 func idleRigSendDuringTheStop(t *testing.T, rig *idleWakeRig, issue idleRigIssue) listenerwire.SendResponse {
 	t.Helper()
 	status, body := rig.listener.send(map[string]any{
@@ -954,8 +731,6 @@ func idleRigRetryHeldWake(t *testing.T, rig *idleWakeRig, issue idleRigIssue, le
 	return notBefore
 }
 
-// stopTopicInterest writes what the listener's reaper would write after its 15-minute
-// allowance, which the rig cannot shorten. The row keeps the registration's directory and time.
 func (r *idleWakeRig) stopTopicInterest(t *testing.T, issue idleRigIssue) {
 	t.Helper()
 	ctx, cancel := replyContext(t)
@@ -983,9 +758,6 @@ func (r *idleWakeRig) stopTopicInterest(t *testing.T, issue idleRigIssue) {
 		t.Fatalf("stop the interest row of %s: %v", session, err)
 	}
 
-	// Do not publish through a live row the listener has not yet replaced in memory.
-	// A listener of the release before this one refuses the stopped row (500, "is unreadable"),
-	// so that answer also lets the negative control reach the wake assertion.
 	idleRigEventually(t, "the listener reading the stopped interest row of "+session, func() bool {
 		replies, cancelReplies := replyContext(t)
 		defer cancelReplies()
@@ -1014,8 +786,6 @@ func (r *idleWakeRig) stopTopicInterest(t *testing.T, issue idleRigIssue) {
 	})
 }
 
-// awaitFollowedTopicWake publishes one event and checks the recorded resume, the task and
-// delivery to the session's own consumer. The delivery check can cause a later agent wake.
 func (r *idleWakeRig) awaitFollowedTopicWake(t *testing.T, issue idleRigIssue, topic, message, key string) {
 	t.Helper()
 	status, body := r.listener.publish(map[string]any{
@@ -1040,20 +810,6 @@ func (r *idleWakeRig) awaitFollowedTopicWake(t *testing.T, issue idleRigIssue, t
 	}
 }
 
-// idleRigDeliveredOnce holds the once-ness R3 items 3 and 4 ask of a sender whose message the
-// wake brought a session back for: the one attempt the listener accepted reaches the woken
-// session exactly once, and stays at one.
-//
-// What makes "stays at one" something to read rather than a span to wait out is the session's
-// own consumer. Every message a session is given reaches it as a frame of that one consumer, in
-// the order the listener stored them, and the role process records each frame as it answers it
-// (idleRigRoleProcess.openDelivery and relayed, idle_rig_agent_test.go) — a role-lane forward
-// included, since the listener stores that on the session's agent subject and it comes back as
-// a frame of the same consumer. So a second copy of the message, from whichever lane, is
-// recorded before a message the listener took after it: this sends one such message and waits
-// for it, and the count is read once that message is in. That is what the six-second poll it
-// replaces was waiting out, and it is an observation of the rig's own delivery rather than a
-// guess at how long one takes.
 func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, message string) {
 	t.Helper()
 	recorded := func(text string) int {
@@ -1062,9 +818,6 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 	idleRigEventually(t, "the message reaching the woken session of "+issue.key, func() bool {
 		return recorded(message) >= 1
 	})
-	// The text is the session's own message count, which only grows, so each of this row's
-	// deliveries is followed by a message of its own and no wait here is answered by an earlier
-	// one. It holds none of the message's own words, which idleRigCount matches on.
 	after := fmt.Sprintf("the rig's next message to %s, its %dth", issue.key,
 		len(rig.agents.messages(issue.key, string(issue.role))))
 	status, body := rig.listener.send(map[string]any{
@@ -1075,11 +828,6 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 		t.Fatalf("the message sent to the session of %s after %q answered %d %s, want 200",
 			issue.key, message, status, body)
 	}
-	// A woken pod that goes quiet is released afresh within the rig's idle period, so the
-	// session may have gone again since the message reached it. Such a send is stored and
-	// answered stopped, and raises the wake its pod comes back for, so its record waits for a
-	// pod as well as for the delivery: the wait's bound is testwait.Remaining's (idleRigWaiting).
-	// The send's answer is still read, so an answer that does not decode fails the row.
 	idleRigSendAnswerOf(t, body)
 	idleRigEventually(t, "the message sent to "+issue.key+" after the one its wake was for", func() bool {
 		return recorded(after) >= 1
@@ -1090,15 +838,11 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 	}
 }
 
-// idleRigUntil is idleRigEventually at a sender's pace: a second between attempts, so a retry
-// loop that is itself a wake does not send a hundred of them a second. Its bound is
-// testwait.Remaining's, as idleRigEventually's is (idleRigWaiting).
 func idleRigUntil(t *testing.T, what string, attempt func() bool) {
 	t.Helper()
 	idleRigWaiting(t, what, time.Second, attempt)
 }
 
-// awaitTask waits until the issue's woken role has been given a task carrying want.
 func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 	r.t.Helper()
 	idleRigEventually(r.t, "the woken role of "+issue.key+" given its wake's task", func() bool {
@@ -1106,13 +850,6 @@ func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 	})
 }
 
-// idleRigSettle runs check now and again for the whole of within, so a test that must see
-// nothing happen watches for it rather than reading once and moving on. Its span is the watch
-// itself, where every other wait of the row takes testwait.Remaining's bound: it has one caller,
-// the backstop of an issue that waits on another issue, whose claim is that nothing was woken. Each
-// wake tick of the span reads that backstop due and passes over it, and a pass that wakes nothing
-// leaves nothing positive to wait for. Every other wait of the row is for something that does
-// happen, and gives up only at the end of that bound (idleRigWaiting).
 func idleRigSettle(t *testing.T, within time.Duration, check func()) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -1125,7 +862,6 @@ func idleRigSettle(t *testing.T, within time.Duration, check func()) {
 	}
 }
 
-// idleRigTexts is what a failure prints of the messages a role recorded.
 func idleRigTexts(messages []idleRigMessage) []string {
 	texts := make([]string, 0, len(messages))
 	for _, message := range messages {
@@ -1134,9 +870,6 @@ func idleRigTexts(messages []idleRigMessage) []string {
 	return texts
 }
 
-// deliver hands the issue's role a task the daemon holds for it, through the route that posts a
-// RequestDeliver to the claim's machine — the same event every workflow start carries, and the
-// one deliverResuming resumes a released claim for.
 func (r *idleWakeRig) deliver(issue idleRigIssue, task string) {
 	r.t.Helper()
 	token := r.token(issue)
@@ -1147,7 +880,6 @@ func (r *idleWakeRig) deliver(issue idleRigIssue, task string) {
 	}
 }
 
-// session is the session id the issue's role process registered.
 func (r *idleWakeRig) session(issue idleRigIssue) string {
 	r.t.Helper()
 	seen := r.agents.role(issue.key, string(issue.role))
@@ -1157,7 +889,6 @@ func (r *idleWakeRig) session(issue idleRigIssue) string {
 	return seen.Session
 }
 
-// resumesOf is every recorded resume of the issue.
 func (r *idleWakeRig) resumesOf(issue idleRigIssue) []api.ResumeRecord {
 	r.t.Helper()
 	var mine []api.ResumeRecord
@@ -1169,8 +900,6 @@ func (r *idleWakeRig) resumesOf(issue idleRigIssue) []api.ResumeRecord {
 	return mine
 }
 
-// dueBackstop brings the issue's armed backstop due now, which is the clock the backstop pass
-// reads: the row's due time against the daemon's own (workflowRuntime.fireDueBackstops).
 func (r *idleWakeRig) dueBackstop(issue idleRigIssue) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(context.Background(),
@@ -1180,9 +909,6 @@ func (r *idleWakeRig) dueBackstop(issue idleRigIssue) {
 	}
 }
 
-// armedADayAgo moves the issue's open backstop's arm time more than workflow.WaitSilenceBound
-// into the past, which is the clock the backstop of an issue waiting on another issue is
-// measured on (fireDueBackstops, workflow's podBackstopDue).
 func (r *idleWakeRig) armedADayAgo(issue idleRigIssue) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(context.Background(),
@@ -1193,8 +919,6 @@ func (r *idleWakeRig) armedADayAgo(issue idleRigIssue) {
 	}
 }
 
-// backstopOf is the issue's newest backstop row: when it was armed, whether it was fired, and
-// whether there is one.
 func (r *idleWakeRig) backstopOf(issue idleRigIssue) (armed time.Time, fired, found bool) {
 	r.t.Helper()
 	err := r.pool.QueryRow(context.Background(), `select armed_at, fired from pod_wake_backstops
@@ -1208,8 +932,6 @@ func (r *idleWakeRig) backstopOf(issue idleRigIssue) (armed time.Time, fired, fo
 	return armed.UTC(), fired, true
 }
 
-// newestReleaseAt is the moment the issue's newest release was recorded (pod_releases.at), which
-// the release writes just before it arms its backstop (outbox.recordPodRelease, armBackstops).
 func (r *idleWakeRig) newestReleaseAt(issue idleRigIssue) time.Time {
 	r.t.Helper()
 	var at time.Time
@@ -1220,20 +942,12 @@ func (r *idleWakeRig) newestReleaseAt(issue idleRigIssue) time.Time {
 	return at.UTC()
 }
 
-// waitsOnAnother records the issue as an issue the daemon started that waits on blocker
-// (recordWaitingOn), with Dispatch showing blocker in progress. Without the unfinished blocker,
-// an admission pass of the booted daemon gives the issue its slot back and clears the mark
-// (admit's promoteHolds) before any wake tick reads it.
 func (r *idleWakeRig) waitsOnAnother(issue idleRigIssue, blocker string) {
 	r.t.Helper()
 	r.board.place(blocker, "in_progress", "", false)
 	recordWaitingOn(context.Background(), r.t, r.pool, r.cfg.Project, issue.key, blocker, time.Now().UTC())
 }
 
-// ageResume moves the issue's recorded wakes, and the stuck clock each starts, into the past. The
-// stuck pass reads the resume's stuck clock against the daemon's clock and nothing else
-// (warnStuckResumes, store's clock_at), so this row is the clock the ten minutes of R5 is measured
-// on.
 func (r *idleWakeRig) ageResume(issue idleRigIssue, by time.Duration) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(context.Background(),
@@ -1244,19 +958,8 @@ func (r *idleWakeRig) ageResume(issue idleRigIssue, by time.Duration) {
 	}
 }
 
-// idleRigRetroTask is words every retro task carries, its first line's (workflow's continueLine at
-// the retro): a role given a task carrying them has been given its retro's.
 const idleRigRetroTask = "Phase: retro."
 
-// idleRigRetroReleasedAndWoken is INFRA-5602's s14 and s15 on the retro-after-close pod, whose
-// implementer the release wave released while its issue was in implementing. A person closes the
-// issue, and its run had no retro, so the close keeps that implementer, the agent of the retro on
-// main, and the retro's start brings it back with the retro's task, which it takes a turn on.
-// With that turn over and the retro open, the idle period releases it as it releases a role of an
-// issue in the workflow: its claim suspended as released and its pod gone (s14). A message to its
-// role topic, which no live session holds, is kept for it, and the wake the listener reports
-// brings it back in the session it kept, with one task naming the wake, and the kept message
-// reaches it once (s15).
 func idleRigRetroReleasedAndWoken(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
 	issue := rig.issue(idleRigRetroAfterClose)
@@ -1267,10 +970,6 @@ func idleRigRetroReleasedAndWoken(t *testing.T, rig *idleWakeRig) {
 	idleRigRetroAgentReleasedAndWoken(t, rig, issue, "retro-after-close-1")
 }
 
-// idleRigRetroAgentReleasedAndWoken is s14 and s15 from the moment the agent of issue's retro after
-// its close has taken the retro's task: the idle period releases it, and a message to its role
-// topic, published under key, is kept and wakes it in the session it kept, with one task naming
-// the wake, and reaches it once.
 func idleRigRetroAgentReleasedAndWoken(t *testing.T, rig *idleWakeRig, issue idleRigIssue, key string) {
 	t.Helper()
 	token := rig.token(issue)
@@ -1308,14 +1007,6 @@ func idleRigRetroAgentReleasedAndWoken(t *testing.T, rig *idleWakeRig, issue idl
 	idleRigDeliveredOnce(t, rig, issue, message)
 }
 
-// idleRigRetroOpenPastTheLingersDeadline is INFRA-5602's s27 on the past-linger tree: a child of
-// the root's tree is closed, whose run had no retro, so its retro after the close opens and its
-// agent takes the retro's task. A person then closes the root, which lingers, and the linger's end
-// is brought forward. It applies at its deadline although the child's retro is open (an open retro
-// holds no other issue): every claim of the root retires, and the child's claim, the retro's agent,
-// does not, since the end writes no close row for the issue whose retro is open. With the agent's
-// turn over the idle period releases it, and a message to its role topic wakes it, as in s14 and
-// s15.
 func idleRigRetroOpenPastTheLingersDeadline(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
 	root, child := rig.issue(idleRigPastLinger), rig.issue(idleRigPastLingerChild)
@@ -1335,14 +1026,6 @@ func idleRigRetroOpenPastTheLingersDeadline(t *testing.T, rig *idleWakeRig) {
 	idleRigRetroAgentReleasedAndWoken(t, rig, child, "past-linger-1")
 }
 
-// idleRigClosedTreesArchitectWoken is INFRA-5602's s16 on the closed-tree pod: its root architect
-// runs, and a person closes the root, whose run had no retro. The close suspends the architect,
-// as a root's close suspends every role but the ones it keeps, and keeps the implementer, whose
-// retro's task the retro's start brings it. The retro's agent publishes a finding to the root
-// architect's role topic (the publish below stands for it), which no live session holds: the
-// listener keeps it and reports the wake, the daemon resumes the claim the close suspended, in
-// the session it kept, while the retro after the close is open in its tree, and the woken
-// architect's process gets the finding once, through the real listener.
 func idleRigClosedTreesArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
 	issue := rig.issue(idleRigClosedTree)
@@ -1356,10 +1039,6 @@ func idleRigClosedTreesArchitectWoken(t *testing.T, rig *idleWakeRig) {
 		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByDaemon)
 	})
 	rig.awaitTask(issue, idleRigRetroTask)
-	// The retro's agent shares the pod with the architect it woke, and the pod's start gate holds
-	// the second role's start until the first's session load has settled, a timer the rig's clock
-	// never fires (stillClock). With the retro's turn over its agent is released first, as s14
-	// does, so the woken architect is the only role the pod starts.
 	rig.awaitReleased(issue)
 
 	finding := "a requirement the retro after the close found unmet"
@@ -1375,14 +1054,6 @@ func idleRigClosedTreesArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	idleRigDeliveredOnce(t, rig, architect, finding)
 }
 
-// idleRigExpiredTreesArchitectRelaunched is INFRA-5602's s21 on the expired-tree pod: its root
-// architect runs, and a person parks the root in the backlog, which starts no retro. The tree
-// lingers, its linger's end is brought forward, and that end retires every claim of the tree.
-// A person then closes the root done: its run had no retro, so the close owes one, in the tree's
-// lifecycle reopened for it, and the retro's start relaunches the implementer for the retro's
-// task. A finding published to the root architect's role topic, which no live session holds, is
-// kept and its wake relaunches the retired architect in the session it kept, in that reopened
-// lifecycle, and its process gets the finding once.
 func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
 	issue := rig.issue(idleRigExpiredTree)
@@ -1403,8 +1074,6 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 
 	rig.person(issue, "done")
 	rig.awaitTask(issue, idleRigRetroTask)
-	// As in s16, the retro's agent is released before the finding wakes the architect, so the pod
-	// starts one role.
 	rig.awaitReleased(issue)
 
 	finding := "a requirement the retro after the linger found unmet"
@@ -1412,8 +1081,6 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 		"topic": notify.RoleTopicPrefix + string(token), "message": finding,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": "expired-tree-finding-1",
 	})
-	// The linger's end retired the claim and may have freed the role's claim on the listener, so
-	// the role resolves to a lapsed holder or to no holder at all; either way the message is kept.
 	if answer := idleRigRoleAnswerOf(t, body); status != http.StatusAccepted || !answer.Kept ||
 		(answer.KeptReason != idleRigRoleLapsed && answer.KeptReason != idleRigRoleUnclaimed) {
 		t.Fatalf("the finding's publish answered %d %s, want 202 kept for %q or %q: no live session holds the role",
@@ -1426,19 +1093,6 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 	idleRigDeliveredOnce(t, rig, architect, finding)
 }
 
-// idleRigExitedArchitectWoken is the exited-architect pod's case: its root
-// architect runs, and its process reports its own exit (POST /legion/v1/claims/exit, as pi-legion
-// reports it with the registration's secret), which suspends the claim of a tree's root rather than
-// retiring it. A message published to the root architect's role topic, which no live session holds,
-// is kept and its wake reported: the daemon starts the architect again in the session it kept, and
-// the woken process gets the message once, through the real listener.
-//
-// The exit is posted once the daemon has applied the launch's ready and the outbox holds nothing
-// for the architect (idleRigAwaitNothingHeld). That ready queues a catch-up (workflow's
-// claimReady), and a notice still queued for a root architect its own exit suspended resumes it at
-// the notice's next attempt (the outbox's exitWake). An exit posted before that attempt can be
-// followed by the resume before the exit's answer reaches the rig, so that no read finds the claim
-// suspended and the wait for it runs to the end of testwait.Remaining's bound.
 func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
 	issue := rig.issue(idleRigExitedArchitect)
@@ -1462,8 +1116,6 @@ func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 		"topic": notify.RoleTopicPrefix + string(token), "message": message,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": "exited-architect-1",
 	})
-	// The exit ended the process, so the role's claim on the listener names a lapsed holder, or none
-	// once the listener's reaper freed it; either way the message is kept.
 	if answer := idleRigRoleAnswerOf(t, published); status != http.StatusAccepted || !answer.Kept ||
 		(answer.KeptReason != idleRigRoleLapsed && answer.KeptReason != idleRigRoleUnclaimed) {
 		t.Fatalf("the message's publish answered %d %s, want 202 kept for %q or %q: no live session holds the role",
@@ -1476,14 +1128,6 @@ func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	idleRigDeliveredOnce(t, rig, architect, message)
 }
 
-// idleRigAwaitNothingHeld waits until the daemon has applied the ready of architect's launch, a
-// tree root's architect, and the outbox holds nothing that starts it again by rule once its own
-// exit has suspended it (supervise.Claim.ExitSuspended): no notice queued on its issue, since a
-// notice's attempt resumes such a claim (the outbox's exitWake), and no start of its role, since
-// the start resumes it when it runs. The ready's fact queues the launch's catch-up in the
-// transaction that marks the fact processed, and the claim reads ready before that fact is
-// applied (supervise's durableWrite publishes the claim, then reports the ready), so one statement
-// reads the mark and the rows: a read that finds the mark finds the catch-up too.
 func idleRigAwaitNothingHeld(t *testing.T, rig *idleWakeRig, architect idleRigIssue, launch uint64) {
 	t.Helper()
 	ready := terminalEventID(supervise.Claim{Token: rig.token(architect), Generation: launch}, supervise.StateReady)
@@ -1502,10 +1146,6 @@ func idleRigAwaitNothingHeld(t *testing.T, rig *idleWakeRig, architect idleRigIs
 	})
 }
 
-// markRunStarted records the run issue stands on as started, as the workflow records it when an
-// issue's first phase starts (record.Store.MarkRunStarted). The rig seeds each issue in
-// implementing with no such start behind it, so a close would otherwise read its run as one
-// Legion never started, which owes no retro (INFRA-5602's P1).
 func (r *idleWakeRig) markRunStarted(issue idleRigIssue) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1515,9 +1155,6 @@ func (r *idleWakeRig) markRunStarted(issue idleRigIssue) {
 	}
 }
 
-// person is a person's move of issue to status on the Dispatch dashboard, as Dispatch's event of
-// it reaches the daemon (child_adoption_live_test.go's publishIssueBy): the board shows the
-// status first and stores the event, which carries the issue's next sequence.
 func (r *idleWakeRig) person(issue idleRigIssue, status string) {
 	r.t.Helper()
 	var seq int64
@@ -1544,11 +1181,6 @@ func (r *idleWakeRig) person(issue idleRigIssue, status string) {
 	})
 }
 
-// startArchitect starts the root architect of issue, a tree root of the rig, as admission's
-// promotion starts a tree's architect: a plain start of the role, which the outbox runs by
-// creating the claim and spawning it in the issue's pod, where podReady starts its launcher. It
-// waits for the architect's process to register and its claim to be live, and answers the
-// architect as the rig's waits read a role.
 func (r *idleWakeRig) startArchitect(issue idleRigIssue) idleRigIssue {
 	r.t.Helper()
 	enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, issue.key,
@@ -1559,8 +1191,6 @@ func (r *idleWakeRig) startArchitect(issue idleRigIssue) idleRigIssue {
 	return architect
 }
 
-// idleRigWaitsOnAnother is the issue of the rig below: its pod is released while it is at work,
-// and then the daemon records it as waiting on another issue.
 const idleRigWaitsOnAnother = "waits-on-another"
 
 // R9 of dispatch://INFRA-2746, on the acceptance rig of INFRA-945 (idle_rig_test.go says where
@@ -1599,7 +1229,6 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 	started := rig.pods.starts(issue.pod)
 	rig.dueBackstop(issue)
 
-	// Every wake tick of this span reads the row due and passes over it.
 	idleRigSettle(t, 12*idleRigTick, func() {
 		state := rig.api.claim(token)
 		if state.State != string(supervise.StateSuspended) || state.SuspendedBy != string(supervise.SuspendedByReleased) {
@@ -1627,9 +1256,6 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 	rig.kube.requireServed(t)
 }
 
-// idleRigReplayWakeReports identifies the role report and the agent report stored while the daemon
-// is down: the role message's one report, marked kept once its copy was stored, and the agent
-// message's report, so the replay check can wait for their actual consumption.
 func idleRigReplayWakeReports(t *testing.T, rig *idleWakeRig, after uint64, token, session string) uint64 {
 	t.Helper()
 	stream, err := rig.js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")

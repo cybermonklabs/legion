@@ -26,12 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The tests of new work on a closed issue whose work merged (D17 of the done-by-checks plan, Task
-// 13) through the daemon's workflow: a request applied through the engine and admission as the
-// daemon applies an event, the merge read it queues run by the daemon's outbox runner against a
-// Dispatch and a GitHub of the test's own, the fact that read carries back, the controller's tick,
-// and the outbox's close of a tree. Each drives an mnwRig (merged_new_work_rig_test.go).
-
 // A merged child of a tree that runs, whose record holds no row of its merge (NONE): a whole-tree
 // clear before this release deleted its pull request row and kept no clock. A real Dispatch holds
 // its merged pull request #41, attributed to it, and a check of it that runs after the merge, so
@@ -52,8 +46,6 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	r.waits(mnwChild, 1, record.RequesterPerson)
 
 	r.readMerge(mnwChild, 20)
-	// The change waits at admitted until admission's pass, which follows Dispatch's delivery rank,
-	// has the rank it asked for: its answer starts the change's first phase.
 	r.ranked()
 
 	got := r.started(mnwChild, 2, record.RequesterPerson)
@@ -64,9 +56,6 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	if after := r.gates(mnwChild); !reflect.DeepEqual(after, gates) {
 		t.Fatalf("%s's gate after its next change started = %v, want the approved design %v", mnwChild, after, gates)
 	}
-	// The todo queued no child-status (r.waits). The one that stands now is the start of the change's
-	// first phase, which every child that takes a slot is told with (ChildStartedNotice); a re-entry
-	// would add its own beside it.
 	if told := r.noticed(mnwChild, "child-status"); told != 1 {
 		t.Fatalf("child-status notices of %s = %d, want one, the start of its change's first phase: a re-entry adds another", mnwChild, told)
 	}
@@ -100,8 +89,6 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each check reports before the test stops, so a notice on the wrong topic fails both the count
-	// and the architect's topic in one run.
 	controllerTold := func(want int, when, why string) {
 		t.Helper()
 		delivered := r.delivered(mnwMergeUnread)
@@ -208,8 +195,6 @@ func TestALinkEndsTheWaitOfAClearedMergedChild(t *testing.T) {
 	}
 }
 
-// mnwHolder is a closed root of the rename case, whose pull request row holds the number the
-// renamed root's row named under the new name, so the rename deletes that row.
 const mnwHolder = "ACME-9"
 
 // A closed root whose record holds only a retained pull request row, #7 on the repository's old
@@ -347,8 +332,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 		}
 	}
 
-	// The tree runs: its root in implementing, its lifecycle open at epoch 1, its architect launched
-	// on a session it registered.
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Implementing, "in_progress", mnwSeq)
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := recordtest.SeedAt(ctx, tx, r.records, root, phase.Implementing)
@@ -370,8 +353,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 		t.Fatalf("register the architect: %v", err)
 	}
 
-	// The root closes at its merge and lingers, and its linger expires while the runtime's release of
-	// the tree fails: the close reserves the cleanup and retires the architect, and the cleanup waits.
 	root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", new(r.clock().Add(-time.Minute))
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, r.records, root, phase.Done); err != nil {
@@ -392,9 +373,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	reserved("after the close whose release failed")
 	before := launches()
 
-	// A person's todo: the root's next change waits at admitted as a queued root. Admission's pass
-	// follows Dispatch's delivery rank, so the rank the todo's pass asked for is answered here: the
-	// pass its answer runs reaches the root, and the reserved cleanup is what holds it.
 	r.apply("dispatch", mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 	r.ranked()
 	got := r.started(mnwRoot, 2, record.RequesterPerson)
@@ -412,7 +390,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 		t.Fatalf("the architect launched %d times while its tree's cleanup stood reserved, want none", launches()-before)
 	}
 
-	// The release succeeds: the reserved cleanup confirms, and nothing launches in its epoch.
 	rt.FailCleanupTree(nil)
 	for range 10 {
 		if !lifecycle().CleanupConfirmedAt.IsZero() {
@@ -428,9 +405,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 		t.Fatalf("the architect launched %d times in the epoch whose cleanup confirmed, want none", launches()-before)
 	}
 
-	// The next admission pass promotes the root: its tree's next epoch opens, and the architect
-	// launches bound to it. Where the tick's pass asked for the delivery rank again, the pass its
-	// answer runs is the one that promotes.
 	r.tick()
 	r.ranked()
 	for range 5 {

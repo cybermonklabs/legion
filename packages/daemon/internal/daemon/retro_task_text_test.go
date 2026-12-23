@@ -19,23 +19,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The words that tell which retro of no phase a retro's task is of: the task of the retro after a
-// close says the issue is closed (workflow's retroAfterCloseTask, the first clause of R2), and the
-// task of the retro beside the merge says it is not (workflow's retroBesideMergeTask). They stand
-// in this file, which builds without the e2e tag, beside the one reading of a retro's task
-// (retroTaskText), so the live proof (retro_after_close_live_test.go) and this test read the same
-// words.
 const (
 	retroClosedClause     = "This issue is closed"
 	retroBesideMergeWords = "This issue is not closed: the merger merges its pull request beside this retro."
 )
 
-// retroTaskText says whether message is a retro's task, and, with closed, one after a close.
 func retroTaskText(message string, closed bool) bool {
 	return strings.Contains(message, "Phase: retro.") && (!closed || strings.Contains(message, retroClosedClause))
 }
 
-// retroTaskOfTheMerge fails the test unless task is the task of the retro beside the merge.
 func retroTaskOfTheMerge(t *testing.T, who, task string) {
 	t.Helper()
 	if !retroTaskText(task, false) || !strings.Contains(task, retroBesideMergeWords) {
@@ -43,17 +35,6 @@ func retroTaskOfTheMerge(t *testing.T, who, task string) {
 	}
 }
 
-// releaseIdlePod is the release of the idle pod of the walk's issue while c, its implementer, has
-// ended its turn and holds no task: the store holds c's claim as the release's role stop leaves it,
-// suspended by `released` (supervise.SuspendedByReleased), with no process and its session kept,
-// as liveProof.admitReleased seeds one. Nothing but a start or a wake brings such a claim back:
-// the boot's resume by rule resumes none. The fake runtime keeps no pod, so the release is
-// written while no daemon runs (restartWith), and the next boot restores the claim released. The
-// walk forgets c's pane, which the release stopped, until the claim's next launch (reattach).
-//
-// The stop waits for the implementer's claim to be idle in memory and in the store, for no start
-// of the issue to be queued, and for the architect's pane to be out of every turn of its own, so
-// the stop cuts off nothing in flight.
 func (r *ownerStepsRig) releaseIdlePod(c *stepClaimant) {
 	t := r.t
 	t.Helper()
@@ -75,7 +56,6 @@ func (r *ownerStepsRig) releaseIdlePod(c *stepClaimant) {
 	}
 }
 
-// heldRetroTask waits for c's claim to hold the task of the retro beside the merge, and answers it.
 func (r *ownerStepsRig) heldRetroTask(c *stepClaimant) api.DeliveryView {
 	r.t.Helper()
 	var held api.DeliveryView
@@ -146,16 +126,12 @@ func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 	if got := r.d.state().Issues[r.key].Phase; got != phase.Merging {
 		t.Fatalf("%s stands in %s after version 2, want merging", r.key, got)
 	}
-	// Nothing is written for the version: the record still holds the retro's task as its start
-	// composed it, and the send's read of the plan (Deps.TaskText) is what carries "Text two".
 	if pending := r.d.claim(implementer.token).Pending; pending == nil || pending.ID != held.ID || pending.DeliveredAt != nil {
 		t.Fatalf("after version 2 the implementer holds %+v, want the retro's task %s unsent", pending, held.ID)
 	} else {
 		holdsText(t, "held retro after version 2", pending.Task, one, two)
 	}
 
-	// The pod comes back: the resumed process says ready in the implementer's own session, and the
-	// held task is sent to it.
 	r.reattach(implementer)
 	retro := takeText(implementer)
 	retroTaskOfTheMerge(t, "retro", retro)

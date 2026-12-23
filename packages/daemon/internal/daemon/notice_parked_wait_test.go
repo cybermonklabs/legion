@@ -30,10 +30,7 @@ import (
 func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// parked is whether the wake pacing holds the architect's launch, a wake of the released
-		// claim having resumed it; otherwise the claim is released still, and the row's own
-		// attempt wakes it.
+		name   string
 		parked bool
 		waited string
 		level  string
@@ -50,9 +47,6 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 			trees := outboxTreeStore(t, pool, "LEGION-1")
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			if tc.parked {
-				// A machine takes its deps where it is built, so the clock and the pacing go in
-				// before the claim is created. The pacing lets the launch out an hour ahead
-				// (parkedFor), and the clock fires no timer the test does not fire (heldClock).
 				clock := &heldClock{}
 				sup.deps.Clock, sup.deps.WakePace = clock, parkedFor(clock, time.Hour)
 			}
@@ -73,8 +67,6 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 						held.State, held.Locator, held.WakeWaiting)
 				}
 			} else if err := trees.PutClaim(ctx, machine.Claim()); err != nil {
-				// A delivery wake takes nothing for a claim the record holds no row of
-				// (recordedReleasedClaim says why the row is put here).
 				t.Fatalf("record the released architect's claim: %v", err)
 			}
 			publisher := &holderPublisher{}

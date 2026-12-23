@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// workerLane is every event the worker lane holds queued, in the order of its rows.
 func workerLane(t *testing.T, pool *store.Pool) []workerevent.Event {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where kind = 'worker_event' order by id`)
@@ -41,7 +40,6 @@ func workerLane(t *testing.T, pool *store.Pool) []workerevent.Event {
 	return events
 }
 
-// eventsOfKind is the events of kind among events, in their order.
 func eventsOfKind(events []workerevent.Event, kind string) []workerevent.Event {
 	var of []workerevent.Event
 	for _, event := range events {
@@ -52,10 +50,6 @@ func eventsOfKind(events []workerevent.Event, kind string) []workerevent.Event {
 	return of
 }
 
-// refuseWorkerNotices makes the database refuse the insert of each worker_event row that carries a
-// notice, failing the transaction that writes it, for the first times inserts (every insert where
-// times is 0) until heal drops the refusal. The count is a sequence, which a failed transaction
-// does not roll back.
 func refuseWorkerNotices(t *testing.T, pool *store.Pool, times int) (heal func()) {
 	t.Helper()
 	limit := times
@@ -85,9 +79,6 @@ func refuseWorkerNotices(t *testing.T, pool *store.Pool, times int) (heal func()
 	}
 }
 
-// ownerStepCase is an owner-step delivery of LEGION-208's acceptance (newEndCase) through a
-// listener on the wire, with the outbox recording each notice the listener takes on the worker
-// lane of LEGION.
 func ownerStepCase(t *testing.T) (*endCase, *wireListener, *outbox) {
 	t.Helper()
 	c := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
@@ -99,7 +90,6 @@ func ownerStepCase(t *testing.T) (*endCase, *wireListener, *outbox) {
 	return c, listener, runner
 }
 
-// sentReason is the Reason of the owner-step the listener was sent: the task the owner is told.
 func sentReason(t *testing.T, sent wireEnvelope) string {
 	t.Helper()
 	var notice record.Notice

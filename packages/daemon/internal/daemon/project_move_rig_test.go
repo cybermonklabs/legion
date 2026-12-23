@@ -27,16 +27,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// goHomeKeys are the homes `go` derives its caches and its configuration from where GOPATH,
-// GOMODCACHE, GOCACHE and GOENV are unset, as on a CI runner: the module cache under $HOME/go, the
-// build cache under the cache home and the configuration under the config home.
 var goHomeKeys = []string{"HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"}
 
-// goHomes is each of goHomeKeys the test process held as it began, before any test set its own on
-// the process, as KEY=value entries. The idle rig sets the home of its workspaces on the process
-// (idleRigWorkspaces, fixtureenv.Home), and a `go build` under that home finds a cold module cache
-// in the test's temporary directory: it downloads every module there, and the read-only files
-// it leaves fail t.TempDir's removal.
 var goHomes = func() []string {
 	var homes []string
 	for _, key := range goHomeKeys {
@@ -47,13 +39,6 @@ var goHomes = func() []string {
 	return homes
 }()
 
-// legionBuild is this test binary's one build of `legion`, which every buildLegion of the process
-// answers. One build serves every test that runs the command: a build takes about a minute in an
-// issue pod, and each race leg runs its group of this package's tests under one deadline. The
-// binary goes into the directory testbuild builds into
-// (testbuild.Dir), which testbuild.Main removes once the tests are done, since a test's own
-// temporary directory is gone before the next test runs; by is the test whose call built it, and
-// took is how long its `go build` ran.
 var legionBuild struct {
 	once   sync.Once
 	binary string
@@ -98,8 +83,6 @@ func buildLegion(t *testing.T) string {
 	return legionBuild.binary
 }
 
-// compileLegion builds this checkout's CLI for plain Go test runs. Bazel tests
-// use the declared binary instead. Both link the no-network fixture settings.
 func compileLegion(binary string) (time.Duration, error) {
 	pkg, err := testcheckout.Find()
 	if err != nil {
@@ -126,9 +109,6 @@ type idleRigCommand struct {
 	err            error
 }
 
-// legion runs the `legion` binary with args against the rig's daemon, as an operator runs it on the
-// daemon's own host: it finds the daemon by --port (daemonAddress) and reads the operator's bearer
-// from the file the configuration names.
 func (r *idleWakeRig) legion(binary string, args ...string) idleRigCommand {
 	r.t.Helper()
 	ran := legionRun(binary, args...)
@@ -138,8 +118,6 @@ func (r *idleWakeRig) legion(binary string, args ...string) idleRigCommand {
 	return ran
 }
 
-// legionRun runs the `legion` binary with args and answers what it printed and its exit. It fails
-// nothing itself, so a goroutine of its own may run it.
 func legionRun(binary string, args ...string) idleRigCommand {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -164,10 +142,6 @@ func (r *idleWakeRig) releaseArgs(flags ...string) []string {
 	return slices.Concat([]string{"project", "release"}, r.operatorFlags(), flags, []string{"--json"})
 }
 
-// projectRelease runs `legion project release … --json` with the extra flags given, once every
-// role whose report the release reads has reported since its last turn
-// (awaitReportsSinceLastTurn), and answers the run and the release it printed. A dry run waits as
-// well, since it names each pod a release would ask by the same reports.
 func (r *idleWakeRig) projectRelease(binary string, flags ...string) (idleRigCommand, api.ProjectReleaseResponse) {
 	r.t.Helper()
 	r.awaitReportsSinceLastTurn()
@@ -207,21 +181,11 @@ type idleRigStart struct {
 
 const idleRigStartsTable = "idle_rig_outbox_starts"
 
-// startWatcher reads every `start` row written into the outbox since it began. The outbox deletes
-// a row once its start ran, which at a boot is a few milliseconds after the row's write, so a
-// reader of the outbox itself misses rows however often it reads: the rig's database copies each
-// row into idleRigStartsTable in the transaction that writes it, and the watcher reads that copy.
 type startWatcher struct {
-	pool *store.Pool
-	// floor is the newest start recorded when the watch began: a row at or under it was written
-	// before, by whatever the test did earlier, and is not counted.
+	pool  *store.Pool
 	floor int64
 }
 
-// watchStarts begins reading the outbox's start rows written from now on. A rig's first watch
-// makes the table and the trigger that fills it, in one transaction, so a later watch finds both
-// or neither. The database is the rig's own clone (isolatedOutboxPool), dropped when the test
-// ends, so no other test sees either.
 func (r *idleWakeRig) watchStarts() *startWatcher {
 	r.t.Helper()
 	ctx := context.Background()
@@ -276,9 +240,6 @@ func (w *startWatcher) seen() (map[string][]idleRigStart, error) {
 	return byRole, rows.Err()
 }
 
-// letStart ends the rig's hold of issue (idleRigSeed.heldBack): the pod of the issue that stands,
-// and each made from now on, readies its disk and starts its launchers. A test lets an issue
-// start once.
 func (r *idleWakeRig) letStart(issue idleRigIssue) {
 	r.t.Helper()
 	if issue.heldBack == nil {
@@ -287,22 +248,10 @@ func (r *idleWakeRig) letStart(issue idleRigIssue) {
 	close(issue.heldBack)
 }
 
-// stopLaunchers stops every launcher of issue's pod in cluster while the pod stands, as the end
-// of the pod's one container stops them. The rig starts a pod's launchers once, as the pod comes
-// up (podReady), so none of them starts again in that pod.
 func (r *idleWakeRig) stopLaunchers(cluster *issueSandboxAPI, issue idleRigIssue) {
 	r.pods.podGone(cluster.prefix, issue.pod)
 }
 
-// deleteEverySandboxByHand deletes every Sandbox of cluster as a person's `kubectl delete
-// sandboxes --all` does (issueSandboxAPI.deleteEverySandbox), and returns the names it deleted
-// only when the pod of each is gone and no process of that pod runs. kubectl waits for a
-// foreground delete, which deletes the pods before their Sandboxes, and the end of a pod ends its
-// processes. A daemon restarted before then finds the role processes of a deleted pod still
-// running. Each one dials the new daemon again and holds its claim's stream at the generation that
-// the claim records. The claim's relaunch in another cluster is then refused
-// (stream.Listener.register, "already bound to a live stream"), its process exits, and each such
-// exit charges a launch failure, until the launch budget is spent and the claim fails.
 func (r *idleWakeRig) deleteEverySandboxByHand(cluster *issueSandboxAPI) []string {
 	r.t.Helper()
 	deleted := cluster.deleteEverySandbox()
@@ -317,12 +266,6 @@ func (r *idleWakeRig) deleteEverySandboxByHand(cluster *issueSandboxAPI) []strin
 	return deleted
 }
 
-// onAnotherAccount has the pod of the Sandbox name read as running on the Kubernetes service
-// account account, as a pod made before an operator changed the account issue pods run as: the
-// pod's spec names account, which the pod update sweep reads as drift that breaks the pod
-// (sandbox's accountDrift, runtime.DriftAccount), so a round opens over it.
-// Its containers are left as they are, on the daemon's own image, so the runtime's image mark
-// reads no other image. It answers whether the API held the pod.
 func (a *issueSandboxAPI) onAnotherAccount(name, account string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -367,11 +310,6 @@ func (r *idleWakeRig) outboxRowsOf(issue string, kind record.OutboxKind) []idleR
 	return rows
 }
 
-// dueNow makes every row of kind the outbox holds for issue due now, and answers how many rows
-// that is. The outbox runs a row by its due time, so a test moves that time in place of waiting
-// while a stopped daemon stays down. The rig drives its other clocks the same way, each by a row
-// it back-dates (idleRigTick). It is called while no daemon runs, since a running outbox writes
-// the due time of a row it holds.
 func (r *idleWakeRig) dueNow(issue string, kind record.OutboxKind) int64 {
 	r.t.Helper()
 	moved, err := r.pool.Exec(context.Background(),

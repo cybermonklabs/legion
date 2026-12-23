@@ -1,19 +1,5 @@
 package daemon
 
-// Each builder of a task writes an outbox row, and the outbox copies the row's role, task and phase
-// onto the delivery it hands the claim (the outbox's start). The phase decides what the claim's
-// machine does with the task: a task of a phase the issue has left is dropped rather than sent, a
-// suspension retires it, and its working copy line is written again at its send from the repository
-// the claim's process works (supervise's currentWorkingCopy). A look and an architect's start name
-// no phase, so neither is dropped for the issue's phase. No send changes a working copy, and none
-// waits for another claim of its issue: each role works in its copy in its own turn.
-//
-// So each builder is pinned where it writes its row: its task reaches the role it is for, once,
-// naming the phase it should, and no other role of the issue is sent anything for it. In every case
-// the daemon's own builder writes the row, through the fact the daemon applies or the pass it runs,
-// and the real outbox executes that row against the daemon's machines. The pod update round's asks
-// are pinned beside the fleet round (TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn).
-
 import (
 	"context"
 	"fmt"
@@ -42,12 +28,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// builderProject is the Dispatch project of every issue here; its claims, its trees and its
-// runtime are keyed by the normalized token "legion" (claim.ProjectToken).
 const builderProject = "LEGION"
 
-// The issues the cases drive, one tree each. The production check's look runs under checkRoot's
-// closed root.
 const (
 	builderWaitingRoot   = "LEGION-2602"
 	builderLingeringRoot = "LEGION-2603"
@@ -56,13 +38,6 @@ const (
 	builderPlanningRoot  = "LEGION-2606"
 )
 
-// builderRig is one daemon's workflow and supervision over a database of its own: the record
-// store, the workflow engine and admission as the handlers every fact is applied through, the
-// outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
-// claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
-// as daemon_supervision.go wires it for what these cases read: the step check (Deps.StepStands),
-// the root architect's two answers (Deps.RootHears, Deps.RootTask), and the ready and failure facts
-// each claim's machine reports (workflowRuntime.terminal).
 type builderRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -74,11 +49,8 @@ type builderRig struct {
 	sup       *supervisor
 	rt        *fake.Runtime
 	runner    *outbox
-	// workers is the connection each claim's agent is reached over, made when the rig first boots
-	// or restores the claim; it records every prompt the daemon sends that agent.
-	workers map[claim.Token]*fake.Conn
-	// ran is the newest start row the rig has run.
-	ran int64
+	workers   map[claim.Token]*fake.Conn
+	ran       int64
 }
 
 func newBuilderRig(t *testing.T) *builderRig {
@@ -123,7 +95,6 @@ func (r *builderRig) token(issue string, role claim.Role) claim.Token {
 	return mustClaimToken(r.t, issue, role)
 }
 
-// put records each issue as the workflow holds it.
 func (r *builderRig) put(issues ...record.Issue) {
 	r.t.Helper()
 	for _, issue := range issues {
@@ -131,8 +102,6 @@ func (r *builderRig) put(issues ...record.Issue) {
 	}
 }
 
-// openTree opens root's tree lifecycle as admission opened it when the tree first ran, which a
-// tree keeps through its linger: every claim of it is bound to that lifecycle.
 func (r *builderRig) openTree(root string) {
 	r.t.Helper()
 	if _, err := r.st.OpenTreeLifecycle(r.ctx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
@@ -140,14 +109,10 @@ func (r *builderRig) openTree(root string) {
 	}
 }
 
-// builderSession is the session the agent of issue's role registers and the file it keeps it in:
-// the one a live claim is seeded with, and the one a claim that keeps none boots on.
 func builderSession(issue string, role claim.Role) (session, file string) {
 	return "ses_" + issue + "_" + string(role), "/sessions/" + issue + "-" + string(role) + ".jsonl"
 }
 
-// live is the claim of issue's role as a running agent leaves it between turns: launched in tree,
-// registered and ready on its session, holding nothing.
 func (r *builderRig) live(tree, issue string, role claim.Role) supervise.Claim {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -157,8 +122,6 @@ func (r *builderRig) live(tree, issue string, role claim.Role) supervise.Claim {
 		PluginContract: r.sup.deps.PluginContract, Locator: workingPane(token)}
 }
 
-// suspended is the claim of issue's role as a close or a linger leaves it: suspended by the daemon
-// with its session kept, so the start that brings it back resumes that session.
 func (r *builderRig) suspended(tree, issue string, role claim.Role) supervise.Claim {
 	r.t.Helper()
 	c := r.live(tree, issue, role)
@@ -166,7 +129,6 @@ func (r *builderRig) suspended(tree, issue string, role claim.Role) supervise.Cl
 	return c
 }
 
-// admitClaims writes each claim as the daemon admits one, bound to its tree's lifecycle.
 func (r *builderRig) admitClaims(claims ...supervise.Claim) {
 	r.t.Helper()
 	for _, c := range claims {
@@ -176,8 +138,6 @@ func (r *builderRig) admitClaims(claims ...supervise.Claim) {
 	}
 }
 
-// restoreClaims builds the machine of every claim the store holds, as a boot restores them, each
-// with its agent's connection.
 func (r *builderRig) restoreClaims() {
 	r.t.Helper()
 	claims, err := snapshotClaims(r.ctx, r.st, "legion")
@@ -192,8 +152,6 @@ func (r *builderRig) restoreClaims() {
 	}
 }
 
-// worker is the connection the agent of token's claim is reached over, registered the first time
-// it is asked for.
 func (r *builderRig) worker(token claim.Token) *fake.Conn {
 	if conn, ok := r.workers[token]; ok {
 		return conn
@@ -204,23 +162,16 @@ func (r *builderRig) worker(token claim.Token) *fake.Conn {
 	return conn
 }
 
-// apply is one fact as the daemon applies it: through the engine and admission, in one transaction
-// keyed by its id.
 func (r *builderRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
 	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
-// complete is a phase worker's completion as the completion route applies it (applyCompletion),
-// keyed by its id, which the workflow takes.
 func (r *builderRig) complete(id string, fact intake.HandoffComplete) {
 	r.t.Helper()
 	applyCompletion(r.t, r.pool, id, fact, r.engine, r.admission)
 }
 
-// run runs every start row the outbox holds past the last one the rig ran, oldest first, as the
-// supervise lane runs one — leased, executed and finished — and waits for every send that started.
-// These are the rows the builders wrote; nothing here writes one.
 func (r *builderRig) run() {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
@@ -253,7 +204,6 @@ func (r *builderRig) run() {
 	r.settle()
 }
 
-// settle waits for every send any machine started to have had its outcome handled.
 func (r *builderRig) settle() {
 	for _, m := range r.sup.supervised() {
 		testwait.Returns(r.t, "the machine's decisions in flight to end", m.Wait)
@@ -274,8 +224,6 @@ func (r *builderRig) claimOf(issue string, role claim.Role) supervise.Claim {
 	return r.machine(issue, role).Claim()
 }
 
-// handle hands the claim of issue's role ev, as a source that hands a machine its event directly
-// does, and waits for the send it may start.
 func (r *builderRig) handle(issue string, role claim.Role, ev supervise.Event) {
 	r.t.Helper()
 	m := r.machine(issue, role)
@@ -285,9 +233,6 @@ func (r *builderRig) handle(issue string, role claim.Role, ev supervise.Event) {
 	testwait.Returns(r.t, "the machine's decisions in flight to end", m.Wait)
 }
 
-// boot is the agent of issue's role coming up on the launch its claim stands at: the shim's hello,
-// the agent's registration and its ready, on the session the claim keeps, or a fresh one for a
-// claim that has none. The ready is what sends a task the claim holds.
 func (r *builderRig) boot(issue string, role claim.Role) {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -309,7 +254,6 @@ func (r *builderRig) boot(issue string, role claim.Role) {
 	}
 }
 
-// delivered is the delivery id of every prompt the agent of issue's role was sent, in order.
 func (r *builderRig) delivered(issue string, role claim.Role) []string {
 	r.t.Helper()
 	conn, ok := r.workers[r.token(issue, role)]
@@ -323,7 +267,6 @@ func (r *builderRig) delivered(issue string, role claim.Role) []string {
 	return ids
 }
 
-// wantSent holds issue's role to one prompt, of the task delivered as id.
 func (r *builderRig) wantSent(issue string, role claim.Role, id string) {
 	r.t.Helper()
 	if got := r.delivered(issue, role); !slices.Equal(got, []string{id}) {
@@ -331,7 +274,6 @@ func (r *builderRig) wantSent(issue string, role claim.Role, id string) {
 	}
 }
 
-// wantNothingSent holds issue's role to nothing at all: no task held and no prompt.
 func (r *builderRig) wantNothingSent(issue string, role claim.Role) {
 	r.t.Helper()
 	if held := r.claimOf(issue, role).Pending; held != nil {
@@ -342,7 +284,6 @@ func (r *builderRig) wantNothingSent(issue string, role claim.Role) {
 	}
 }
 
-// heldTask is the task the claim of issue's role holds, which the start row the rig ran gave it.
 func (r *builderRig) heldTask(issue string, role claim.Role) supervise.Delivery {
 	r.t.Helper()
 	held := r.claimOf(issue, role).Pending
@@ -372,12 +313,6 @@ func TestEachBuildersTaskReachesItsOwnRoleOnce(t *testing.T) {
 	}
 }
 
-// aLookNamesNoPhase: a production check's look is a start with no phase (workflow's startLook),
-// fenced on the check and its look rather than on a phase, because it runs after the issue's close.
-// The checking role reads production with the working copy as the issue's last phase left it. The
-// look here is the wake a pending report named, coming due as the fact its check_wake row applies
-// (the outbox's checkWake), under a closed root whose linger suspended the implementer the check
-// records: the look's start resumes it and its ready sends the look.
 func aLookNamesNoPhase(r *builderRig) {
 	root := checkRoot()
 	check := openCheck(root, "a1b2c3d4")
@@ -399,11 +334,6 @@ func aLookNamesNoPhase(r *builderRig) {
 	r.wantSent(root.Key, claim.RoleImplementer, look.ID)
 }
 
-// theArchitectsStartNamesNoPhase: the start admission writes for a tree's root architect names no
-// phase, since an architect works no phase of its own. That start carries a task only when the root
-// keeps a decision nobody in its tree heard (ParkedDecisionTask), so a person answers an ask of the
-// root while it waits in `todo` for its slot; the controller's tick then admits it, the architect's
-// start launches the architect, and its ready sends the task naming that decision.
 func theArchitectsStartNamesNoPhase(r *builderRig) {
 	const ask = "ask-1"
 	r.put(record.Issue{Key: builderWaitingRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -422,13 +352,6 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 	r.wantSent(builderWaitingRoot, claim.RoleArchitect, start.ID)
 }
 
-// aReadmissionSendsThePhaseOwnerAlone: a person sets a closed root back to `todo` inside its
-// linger, and the promotion that re-admits it brings back every role of its mid-phase child that
-// has run (admit's startMidPhaseMembers). The owner of the child's phase is given the task that
-// carries the phase on, on a start that names the phase, and is sent it once. Every other role
-// comes back on a start that names the phase too, but carries no task, so nothing is sent to it:
-// such a role is brought back so that a person can talk to it, and the work of the phase is the
-// owner's.
 func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 	others := []claim.Role{claim.RolePlanner, claim.RoleTester}
 	until := time.Now().Add(time.Hour)
@@ -446,13 +369,9 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 	}
 	r.restoreClaims()
 
-	// The root closed with no merge in its record: a person's confirmation that its work never
-	// merged (D17) is what lets the todo take today's re-admission.
 	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
 	r.apply("todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
 		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
-	// The owner's start waits for the child's own admission slot (workflow.StartOrOwe), which the
-	// pass after the one that wrote it grants, as the controller's next tick does.
 	r.apply("tick-after-the-readmission", intake.ControllerTick{})
 	r.run()
 	r.boot(builderMember, claim.RoleImplementer)
@@ -474,12 +393,6 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 	}
 }
 
-// aReadyOwnersResumeTaskIsSentOnce: a phase owner whose claim becomes ready with nothing pending
-// is given its phase's task again (workflow's readyWorkerTask), on a start that names the phase.
-// The tester's process dies mid-testing and the machine relaunches its session; the relaunched
-// agent's ready is the claim becoming ready with nothing pending, which the daemon applies as a
-// fact (workflowRuntime.terminal) read against the claim the store holds. The implementer, idle on
-// the same issue, is sent nothing.
 func aReadyOwnersResumeTaskIsSentOnce(r *builderRig) {
 	issue := record.Issue{Key: builderTestingRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: builderProject, Tree: builderTestingRoot, Title: "Workflow", Phase: phase.Testing, Generation: 1,
@@ -509,12 +422,6 @@ func aReadyOwnersResumeTaskIsSentOnce(r *builderRig) {
 	r.wantNothingSent(issue.Key, claim.RoleImplementer)
 }
 
-// aPhaseStartGoesAtOnceBesideATurn: a transition starts its phase's worker on one row that carries
-// the task and names the phase (Engine.started, through workflow.StartOrOwe). The planner completes
-// planning from inside its turn, as the handoff route applies that completion, and the implementer
-// the transition creates comes up while that turn still runs: its ready sends its phase task at
-// once, beside the planner's open turn, since the send changes no working copy and so waits for no
-// other claim. The planner is sent nothing.
 func aPhaseStartGoesAtOnceBesideATurn(r *builderRig) {
 	issue := record.Issue{Key: builderPlanningRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: builderProject, Tree: builderPlanningRoot, Title: "Workflow", Phase: phase.Planning, Generation: 1,
@@ -528,7 +435,6 @@ func aPhaseStartGoesAtOnceBesideATurn(r *builderRig) {
 	}
 	r.restoreClaims()
 
-	// The planner is in the turn it completes planning from.
 	r.handle(issue.Key, claim.RolePlanner, supervise.StreamTurnStart{Claim: planner})
 	r.complete("plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner,
 		Summary: "planned", HandoffRecord: "plan-1", HandoffVersion: 1})

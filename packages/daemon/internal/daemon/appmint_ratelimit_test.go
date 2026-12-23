@@ -1,9 +1,5 @@
 package daemon
 
-// The boot's waits for GitHub's rate limit on its App calls (c-boot-mint-rate-limit): the tests of
-// the start's rate-limit waits, the clock they run on (limitClock), the stand-in answers that refuse
-// the start for the limit (spentUntil), and the readers of the lines the start writes for each wait.
-
 import (
 	"context"
 	"fmt"
@@ -23,15 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// limitClock is a test's clock for every wait of the start's App calls (appCallBounds.clock) and
-// for the GitHub stand-in that refuses the start for the rate limit (spentUntil): the time of day
-// moved on by every wait the start has slept, each sleep returning at once, so a wait for a reset
-// or for the minute a refusal naming no time asks costs the test nothing, while the start, the
-// stand-in and the test's checks all read one time. The start sleeps on it for every wait of its
-// App calls (bootprobe.RunOn): the rate-limit waits, and the 10 ms waits after an attempt that
-// failed transiently, was pending or waited (quickAppMints), which move it 10 ms. A sleep longer
-// than holdOver (holdOver above 0) holds until its ctx ends instead, so a test stops the start
-// inside a wait of that length, whatever the waits before it were.
 type limitClock struct {
 	mu       sync.Mutex
 	ahead    time.Duration
@@ -60,16 +47,12 @@ func (c *limitClock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
-// limitCalls are quickAppMints making the start's waits on a limitClock of the test's own, which
-// it returns with them.
 func limitCalls() (*appCallBounds, *limitClock) {
 	calls, clock := quickAppMints(), &limitClock{}
 	calls.clock = clock
 	return calls, clock
 }
 
-// clockedLogger is a JSON logger to logs whose lines carry clock's time when written, so a test
-// compares a line's time with the waits the start decided on that clock (loggedAt).
 func clockedLogger(logs io.Writer, clock bootprobe.Clock) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{ReplaceAttr: func(groups []string, attr slog.Attr) slog.Attr {
 		if len(groups) == 0 && attr.Key == slog.TimeKey {
@@ -79,15 +62,8 @@ func clockedLogger(logs io.Writer, clock bootprobe.Clock) *slog.Logger {
 	}}))
 }
 
-// rateLimitWaitLine is the line a start logs for each wait for GitHub's rate limit on an App call
-// (bootprobe.Run's wait outcome).
 const rateLimitWaitLine = "boot probe waits out GitHub's rate limit"
 
-// spentUntil is an answer for appTokensWith or commandTokens: each request refused names is
-// answered with GitHub's 403 for a spent rate limit (spentLimit) until the limit's reset, ahead of
-// the first such request on the clock now, which it stores in reset; every request after the
-// reset, and every other request, is left to the stand-in. A test whose start waits on a
-// limitClock reads the reset on that clock too.
 func spentUntil(now func() time.Time, ahead time.Duration, reset *atomic.Int64, refused func(r *http.Request) bool) func(w http.ResponseWriter, r *http.Request) bool {
 	return func(w http.ResponseWriter, r *http.Request) bool {
 		if !refused(r) {
@@ -102,12 +78,8 @@ func spentUntil(now func() time.Time, ahead time.Duration, reset *atomic.Int64, 
 	}
 }
 
-// keyProofRead is whether r is the boot's proof of an App's key: its read of the App's
-// installations under the App's JWT (proveAppKeys).
 func keyProofRead(r *http.Request) bool { return r.URL.Path == "/app/installations" }
 
-// oneRateLimitWait is the one rate-limit wait line of the daemon's JSON log logs, and fails the
-// test unless there is exactly one, for probe.
 func oneRateLimitWait(t *testing.T, logs, probe string) map[string]any {
 	t.Helper()
 	waits := loggedLines(t, logs, rateLimitWaitLine)
@@ -117,7 +89,6 @@ func oneRateLimitWait(t *testing.T, logs, probe string) map[string]any {
 	return waits[0]
 }
 
-// loggedDuration is the duration a JSON log line holds under key.
 func loggedDuration(t *testing.T, line map[string]any, key string) time.Duration {
 	t.Helper()
 	text, _ := line[key].(string)
@@ -184,8 +155,6 @@ func TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof(t *testing
 	if took := clock.Now().Sub(started); took < time.Minute {
 		t.Errorf("the daemon served %s after it started, want after the minute's wait", took)
 	}
-	// The line gives the wait left when it is written, to a tenth of a second, so a slow runner
-	// can show a little under the minute decided; never more.
 	if wait := loggedDuration(t, oneRateLimitWait(t, logs.String(), "GitHub App key proof"), "wait"); wait <= time.Minute-time.Second || wait > time.Minute {
 		t.Errorf("the wait line's wait = %s, want 1m0s, the wait for a refusal that names no time", wait)
 	}
@@ -238,11 +207,6 @@ func TestABootWaitsOutARateLimitOnATokenCommandsAppRead(t *testing.T) {
 	}
 }
 
-// bootStoppedWhen runs the daemon on cfg with tokens, logging to logs as JSON, until ready reads
-// what the test waits for in the log, then stops it, and says how long run took to return after the
-// stop. The test fails if ready does not hold within within, if run returns before the stop, or if
-// it returns an error after it. With calls on a clock of the test's own (limitCalls), each line
-// carries that clock's time (clockedLogger).
 func bootStoppedWhen(t *testing.T, cfg config.Config, tokens appauth.Source, calls *appCallBounds, logs *syncBuffer, within time.Duration, ready func(logs string) bool) time.Duration {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -387,8 +351,6 @@ func TestABootWaitsAsLongAsGitHubAsksAtMostTheMaximum(t *testing.T) {
 func TestABootWaitsOneMinuteThenTwoForRefusalsOfOneCallThatNameNoTime(t *testing.T) {
 	t.Parallel()
 	calls, clock := limitCalls()
-	// The minute's wait passes at once, the transient attempts' 10 ms waits too however slow an
-	// attempt is, and the wait of two minutes holds until the stop.
 	clock.holdOver = time.Minute
 	tokens, _ := appTokensWith(t, discoveredOnAcme, func(w http.ResponseWriter, r *http.Request) bool {
 		if !keyProofRead(r) {
@@ -450,9 +412,6 @@ func TestABootEndsWhenItsRateLimitWaitsReachTheirBound(t *testing.T) {
 		return true
 	})
 	logs := &syncBuffer{}
-	// The clock starts once the test holds its NATS server and its database: workflowNATS waits for
-	// a server of the package's pool, which every test holding one at the same moment delays, and
-	// that wait is no part of the start the bound ends.
 	cfg := workflowConfig(t, workflowNATS(t))
 	started := clock.Now()
 	err := bootsOn(t, cfg, tokens, calls, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil)))

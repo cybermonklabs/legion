@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// fastReadiness overrides readinessRetry for a test's lifetime, restored on cleanup, so a gate
-// that would otherwise wait up to a minute between attempts costs the suite nothing.
 func fastReadiness(t *testing.T, retry bootprobe.Retry) {
 	t.Helper()
 	previous := readinessRetry

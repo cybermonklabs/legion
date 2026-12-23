@@ -2,9 +2,6 @@
 
 package daemon
 
-// This file is also the test-only overlay for the pinned producer. It uses that producer's
-// unchanged Dispatch and daemon code. No progress, claim, plan or scheduler table is seeded.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -31,11 +28,6 @@ const composedPinnedWriter = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65"
 
 var composedContentToken = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// composedRig reuses the actual public-admission rig, not ownerStepsRig's seeded fixture.
-// Only agents/runtime, the listener and GitHub's external API are stood in for. Git is real.
-//
-// board is a scratch Dispatch its caller already started. With nil, the rig starts the Dispatch
-// of the checkout under test, with only the options the pinned producer's scratch helper has too.
 func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 	t.Helper()
 	nats := os.Getenv(liveNATSURLEnv)
@@ -52,9 +44,6 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 		if repository.Handler(w, r) {
 			return
 		}
-		// The architect that admission launches reads its repository's role file, which this
-		// repository does not hold. The answer is written here rather than by answerRoleFileRead,
-		// which the pinned producer's archive, where this file also compiles, does not have.
 		const rolePath = "/repos/acme/widgets/contents/.legion/roles"
 		if r.Method == http.MethodGet && (r.URL.Path == rolePath || strings.HasPrefix(r.URL.Path, rolePath+"/")) {
 			w.WriteHeader(http.StatusNotFound)
@@ -95,8 +84,6 @@ func composedEvidence(t *testing.T) string {
 	return dir
 }
 
-// Keep actual response shapes, with credentials, run-local addresses and the host's name removed.
-// Captures contain only the neutral ACME project created by the test, never a deployed service.
 func composedCapture(t *testing.T, name string, value any, replacements ...string) {
 	t.Helper()
 	body, err := json.Marshal(value)
@@ -260,9 +247,6 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 	}
 }
 
-// Dumps are full runtime evidence outside the repository. pg_dump takes its own consistent
-// snapshot; it never writes the producer's database. The connection is isolated test input and
-// is passed through the child's private environment, never an argument or a capture.
 func composedDump(t *testing.T, name, dsn string) {
 	t.Helper()
 	config, err := pgconn.ParseConfig(dsn)
@@ -272,14 +256,10 @@ func composedDump(t *testing.T, name, dsn string) {
 	if config.Database == "" {
 		t.Fatalf("capture %s: the test connection names no database", name)
 	}
-	// Database returns a pool URL, while scratch Dispatch uses PlainDatabase. This shared
-	// normalization removes pool-only keys from either without moving the connection.
 	plain, err := testdb.DatabaseURL(dsn, config.Database)
 	if err != nil {
 		t.Fatalf("capture %s: normalize the test database connection: %v", name, err)
 	}
-	// This file cannot import hosttool: it also compiles inside the pinned producer's archive,
-	// which has no packages/envoy/hosttool.
 	resolved, err := exec.Command("python3", "-I", "-c", "import sys; print(sys.executable)").Output()
 	python := strings.TrimSpace(string(resolved))
 	if err != nil || !filepath.IsAbs(python) {
@@ -314,10 +294,6 @@ func composedDump(t *testing.T, name, dsn string) {
 	}
 }
 
-// Reuse the loopback guard's libpq loader and option metadata, not another URI grammar.
-// Each keyword goes to the environment variable libpq declares for it, including SSL and
-// options. A keyword with no environment representation is refused, never silently dropped.
-// The normalized DSN is removed before pg_dump starts, and credential values mask its output.
 const composedDumpRunner = `
 import ctypes
 import os

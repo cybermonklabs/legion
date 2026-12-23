@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// appOwners answers the installed owners the role's App reaches, using the boot proof until
-// the first bundle has been built and excluding owners whose directories could not be minted.
 func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim.Role) []string {
 	return func(app appauth.AppRole, role claim.Role) []string {
 		if app == "" {
@@ -53,30 +51,10 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 	}
 }
 
-// runtimeFactory builds the runtime over the worker stream (C3): ctx is supervision's lifetime,
-// listener the stream listener, address the one every agent's shim dials (shimAddress), tokens the
-// workflow's App tokens and repository the workflow's repository of an issue (issueRepository;
-// both nil without a workflow), roleApps the boot's one reader of a claim's App (roleApps), which
-// the runtime's gh credential and its walks read, st the store the runtime reads, and cached the
-// repositories the Sandbox runtime keeps a repository cache of: the repositories of the project's
-// live issue records and of the launches since their last read (workflowRuntime.cacheRepositories;
-// none without a workflow). The rename rule every role's gh bundle resolves a configured pair by,
-// one repository at a time (appauth.GitHubCredential, repositories.servesRepository), is the
-// repository state's own and is given to the factory where it is built. held is whether the
-// daemon's project release holds every pod now (projectRelease.held), which the Sandbox runtime
-// reads at every act that would make one (sandbox.Options.ProjectReleaseHolds); a runtime that
-// runs no pod takes it and reads nothing of it. openSupervision hands it the plan the workflow
-// completed, so no factory reads a field the workflow sets after prepare.
 type runtimeFactory func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
 	repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 	held func() bool) (runtime.Runtime, error)
 
-// writeOnIssue posts one message on the issue, with the document it links when it links one,
-// through the outbox's Dispatch message row that the plan's enqueue writes, and answers whether
-// it queued it: it queues none on another project's issue (plan.enqueue), and refuses the write
-// where there is no enqueue: a deployment with no workflow has no outbox to write to and no
-// Dispatch issue to write on. Supervision writes through it, by the plan it holds (podupdate's
-// podWentWithoutItsRound).
 func (p plan) writeOnIssue(ctx context.Context, issue string, post record.MessagePost) (bool, error) {
 	if p.enqueue == nil {
 		return false, fmt.Errorf("write on %s: this deployment has no workflow to write through", issue)
@@ -84,17 +62,6 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 	return p.enqueue(ctx, issue, post)
 }
 
-// launchVariants is the one reader a launch's arms come from: the experiments the project
-// declares, resolved against the answers the daemon's own store recorded for the launch's unit
-// and against the launch's role (experiment.Launch, which decides which keys to read and which
-// arms the rows put the launch in). Everything here is the transaction that reads those rows.
-//
-// It reads the daemon's own store rather than the workflow's, in a transaction of its own as the
-// supervisor's predicates read a record: the operator's spawn draws a tree's experiments through
-// the same store with no workflow configured (api's drawExperiments), and a launch that could not
-// read that draw back would run the unit against an arm the daemon had already recorded for it.
-// A declaration no launch could use names no key to read, so such a deployment opens no
-// transaction per worker spawn at all (experiment.Launch.Keys).
 func launchVariants(st *store.Store, declared []config.Experiment, stateDir string) func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error) {
 	launch := experiment.ForLaunch(declared, stateDir)
 	records := record.NewStore()
@@ -115,14 +82,6 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 	}
 }
 
-// launchMergedHeads is the one reader a launch's merged heads come from (specs.mergedHeads): the
-// merged heads the record of the launch's issue names, read from the daemon's own store for
-// project, the claim token's spelling (store.Store.MergedHeads), as the reads of the issue's
-// workspace that the idle release and the update round make read them. There is one only under a
-// runtime rt that sends them, one whose launch reads the issue's pod through its launcher before
-// its own replacement of that pod (runtime.PodWorkspaceReader, the Sandbox runtime's
-// launchTaken); under any other, tmux's among them, it is nil, and a launch reads and carries
-// none.
 func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func(ctx context.Context, issue string) ([]string, error) {
 	if _, ok := rt.(runtime.PodWorkspaceReader); !ok {
 		return nil
@@ -132,19 +91,10 @@ func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func
 	}
 }
 
-// promptAgents is the sorted names of every task agent the role prompts dispatch
-// (prompts.RoleReferences), which the registration answers (api.Options.PromptAgents, whose
-// register writes an empty list for none).
 func promptAgents(references promptrefs.Names) []string {
 	return slices.Sorted(maps.Keys(references[promptrefs.TaskAgents]))
 }
 
-// launchSpecs is the specs every launch of the daemon is built by (supervise.Deps.Specs), from its
-// configuration and its plan: openSupervision's, over the plan the workflow completed, and the
-// launch tests', over the plan boot prepared, so a test of a launch runs the daemon's own wiring.
-// hostWorkspaces, variants, mergedHeads and planRole need supervision's
-// runtime and store: whether the runtime leaves workspaces to the host, each launch's experiment
-// arms, merged heads for a runtime.PodWorkspaceReader, and the issue's stored role definitions.
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error),
 	mergedHeads func(ctx context.Context, issue string) ([]string, error), planRole planRoleReader) specs {
@@ -169,47 +119,12 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	}
 }
 
-// noPluginInstall is c's launch installing no plugin at all, whatever contract the claim records:
-// the runtime is Kubernetes and the claim's role runs on Claude Code, whose plugin there is the
-// worker image's own claude-envoy. No install reaches it (specs.stalePluginInstall installs none
-// for that backend, and no npm install reaches the image's own) and no relaunch moves it, because
-// the launch keeps the pod the claim already runs in: only a new image carries another
-// claude-envoy, which the pod its issue gets after its idle release brings.
-//
-// Under tmux a Claude Code role is exempt from nothing. Its pane loads the claude-envoy held at
-// LEGION_CLAUDE_PLUGIN_DIR (resolveClaude; tmux's ClaudeLaunch, whose MCP configuration and
-// plugin argument every launch writes afresh), so a relaunch once that pane's turn ends brings
-// the worker up on whatever that directory holds now, exactly as an Oh My Pi pane comes back on
-// the plugin installed on the daemon's host. No tmux launch installs a plugin for any backend
-// (specs.stalePluginInstall), so a relaunch is the whole of the lane there — and for this role
-// it is enough.
-//
-// It is one rule read in three places, each of which would otherwise act on a claim no install
-// of this deployment can move: this package's own stale-plugin pass (refreshStalePlugins); the
-// machine's stale registration, which supervise cannot decide for itself because a role's
-// backend is the daemon's configuration (supervise.Deps.NoPluginInstall, handed this same
-// function); and the API's stale-caller refusal, which would otherwise hold such a worker's
-// grants, its handoff_complete and its ready on a relaunch that never comes
-// (api.Options.NoPluginInstall, api's staleClaim). The state's count of the lane's work reads it
-// too (source.noPluginInstall). The harness is the one worker_backends names for c's role
-// (config.Config.BackendFor), which names Legion's roles alone, so a role of an issue's plan runs
-// on Oh My Pi.
 func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
 		return cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) == runtime.BackendClaude
 	}
 }
 
-// paneDataDirs is where a claim's own agent keeps the data of the harness it runs, as the
-// runtime that launched it names them (supervise.Deps.PaneDataDirs, runtime.PaneDataDirsNamer):
-// the tmux runtime's pane user's HOME and XDG_DATA_HOME, and a Claude Code claim's own Claude
-// Code directory. The backend is the one the deployment's configuration names for the claim's
-// role (config.Config.BackendFor) alone, and nothing the claim records, so it is composed here,
-// where both are known. A role an issue's plan defines runs on Oh My Pi, and worker_backends,
-// which names Legion's roles alone, names none of them. It is nil for a runtime that names no such
-// directories — the Sandbox runtime, and the tmux runtime of a deployment that runs its panes as
-// the daemon's own user — and the supervisor then refuses no registration by where its session
-// file stands.
 func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) []string {
 	namer, names := rt.(runtime.PaneDataDirsNamer)
 	if !names {
@@ -220,13 +135,6 @@ func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) [
 	}
 }
 
-// podStarts is the gate the machines of this daemon start their roles' processes through
-// (supervise.Deps.PodStarts): one per daemon, on clock, the machines' own unless a test names the
-// gate's (overrides.podStartClock), under the Kubernetes runtime alone, where every role of an
-// issue runs in the issue's one pod under one memory limit. tmux runs each role in a pane of the
-// host's, with no pod for two loads to meet in, so it gets none and no start waits. settle, where
-// it is not zero, is how long after its agent's registration a load holds the pod
-// (overrides.podLoadSettle).
 func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *supervise.PodStarts {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil
@@ -237,13 +145,6 @@ func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *
 	return supervise.NewPodStarts(clock)
 }
 
-// gatewayClassWriter is the runtime's write of the gateway-class mark: rt itself under
-// `runtime: kubernetes`, where rt writes it (runtime.GatewayClassWriter, the Sandbox runtime), and
-// none otherwise. tmux runs every role in a pane of the host's, with no pod template to mark, so
-// under it the boot queues no row for the mark, no launch tells of one, no runner of the
-// gateway-class lane of its own starts, and a gateway_class row that PutStanding queued finishes
-// with no act (outbox.gatewayClass). Every part of the daemon that writes or queues the mark reads
-// this one rule, as the idle release reads idleRelease, so none decides otherwise.
 func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayClassWriter, bool) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil, false

@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// leakCheckRedirectToken is the token the stand-in GitHub's redirect carries in its query, of no
-// real token's shape.
 const leakCheckRedirectToken = "plantedRedirectToken4k"
 
 // GitHub answers the daemon's read of the shared public leak check with a redirect to its download

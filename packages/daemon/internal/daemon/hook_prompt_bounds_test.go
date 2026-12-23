@@ -44,8 +44,6 @@ func TestAHookPromptPastItsHourOrToARoleNotComingIsNeverPublished(t *testing.T) 
 
 			drainAt(t, runner, 0, "drain the hook prompt")
 
-			// The architect's notice of an ended prompt is published to the architect's own topic,
-			// so only the implementer's topic is counted here.
 			if reached := deliveriesTo(publisher, notify.RoleTopicPrefix+string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))); reached != tc.delivered {
 				t.Fatalf("the prompt reached the implementer %d times, want %d, and no publish at all of a prompt that ended", reached, tc.delivered)
 			}
@@ -107,9 +105,6 @@ func TestAMessageRowAPostTriedIsNoOpenWindow(t *testing.T) {
 	}
 }
 
-// heldMessageBarrier stops each NameUndeliveredHookPrompt call that opened a window until release
-// is closed, after its own store call returned and while its transaction still holds the
-// window's lock, and signals arrived for each such call.
 type heldMessageBarrier struct {
 	record.Store
 	arrived chan struct{}

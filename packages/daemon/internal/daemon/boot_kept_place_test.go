@@ -12,8 +12,6 @@ import (
 func TestTheBootHandsTheClaimOwedLongestTheNextWaitingPlacePastASpentOne(t *testing.T) {
 	t.Parallel()
 	pacer := wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), newWaveClock()).Pacer
-	// The fresh pacer lets its first place out at its join, with nothing bound to it, so the
-	// pool starts with a spent turn followed by two places still waiting.
 	spent := pacer.Join(wakepace.Second)
 	if _, out := spent.Let(); !out {
 		t.Fatal("the fresh pacer's first place waits, want it let out at its join")

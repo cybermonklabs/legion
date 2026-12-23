@@ -24,51 +24,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// bootReads is what boot reads from the configuration, the daemon's environment and the files they
-// name before it writes anything (readBoot).
 type bootReads struct {
 	project, operatorToken string
-	// paneDispatchToken is the bearer every tmux pane presents to Dispatch, dispatch_token_file's:
-	// never the token the daemon trades for its own session, which is its only Dispatch credential.
-	paneDispatchToken string
-	// stateToken is the read-only bearer state_token_file holds, "" when the file names none.
-	stateToken          string
-	secrets             map[string]string
-	paneNatsUser        string             // the pane seed's user's public key, "" with no pane seed
-	nats                natsConnection     // the user the daemon's own NATS connection authenticates as
-	privateNameRules    *leakguard.RuleSet // compiled from the launch secret leakguard.RulesSecret; nil when the deployment names no rule file
-	instructions        []byte             // nil when the configuration names none
-	planGuidance        []byte             // nil when the configuration names none
-	variantInstructions []variantInstructions
-	hookPrompts         map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
-	rolePrompts         []rolePrompt      // the words read for each role with a configured prompt file
-	tmux                tmuxReads         // runtime: tmux
-	sandbox             sandboxReads      // runtime: kubernetes
-	// warnings are the lines of what the operator configured that the daemon takes and warns of
-	// (checkOperatorConfig), and the line of a boot probe of the pane user that ended before it
-	// answered or finished, or could not read its self-test helper's /proc entry
-	// (launchProbe.warning).
-	warnings []string
+	paneDispatchToken      string
+	stateToken             string
+	secrets                map[string]string
+	paneNatsUser           string
+	nats                   natsConnection
+	privateNameRules       *leakguard.RuleSet
+	instructions           []byte
+	planGuidance           []byte
+	variantInstructions    []variantInstructions
+	hookPrompts            map[string]string
+	rolePrompts            []rolePrompt
+	tmux                   tmuxReads
+	sandbox                sandboxReads
+	warnings               []string
 }
 
-// sharedBearerRefusal is readBoot's refusal of a daemon that configures dispatch_url on the shared
-// dispatch_token_file bearer, naming the setting that fixes it.
 const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
 
-// variantInstructions is one declared variant's instructions file as boot read it: the experiment
-// and the arm that name it, and the operator's file verbatim. Boot writes one copy per entry
-// under the state directory (writeInstructionsCopies), named and headed as the arm's declaration
-// says (config.Variant.MemoryBlock), each launch reads the file again into that copy
-// (instructionsCopies.refresh), and a launch's prompt ends with the copies of the arms its unit was
-// drawn into.
 type variantInstructions struct {
 	experiment string
 	variant    config.Variant
 	contents   []byte
 }
 
-// rolePrompt records a role prompt boot read and how to read it again before a launch.
-// The source is the path as diagnostics may show it, not necessarily the actual path.
 type rolePrompt struct {
 	name   claim.Role
 	source string
@@ -76,34 +57,6 @@ type rolePrompt struct {
 	read   func() ([]byte, error)
 }
 
-// readBoot is every refusal boot makes from the configuration, the daemon's environment (environ,
-// the `os.Environ()` form this process was started with, and getenv for the OMP invocation) and
-// the files they name, writing nothing: the project key's
-// shape (config.CheckProjectKey), the project token, the operator bearer's file, the read-only
-// state bearer's file when configured (state_token_file), operator configuration colliding with
-// Legion's own (checkOperatorConfig, whose warnings it logs on log, each as it reads), the
-// daemon's service token set beside a setting of its own NATS nkey seed
-// (natsauth.RefuseServiceTokenBesideDaemonSeed, on presence alone, before the launch secrets or
-// any seed is read, so the refusal names both settings whatever the pane seed's file holds), the
-// launch secrets (readLaunchSecrets), the deployment's private-name rule file among them, which it
-// compiles (compilePrivateNameRules), the daemon's own NATS credential (natsauth.DaemonCredential:
-// its service token's file, else its own nkey seed, else the pane seed, with their refusals), the
-// instructions file, the owners' plan guidance file, every declared variant's instructions file,
-// the file of every hook that reads its words from one (`hooks[].prompt_file`), the configured
-// role prompt files (`role_prompt_files`), the Dispatch bearer's
-// file, or under dispatch_token_broker the transition token's file where the configuration names
-// one, and the runtime's own reads (readTmux, readSandbox).
-// hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
-// runtime, and host the steps readTmux asks this host about the pane user through
-// (paneUserHost): thisHost everywhere but a boot's test, which stands in for them
-// (overrides.paneUser). prepare runs it first; CheckStart is it
-// for `legion config check`, so the check refuses whatever boot refuses before its first write,
-// with one exception: under dispatch_token_broker, the identity variables boot trades with and
-// its first trade at the secrets broker are boot's alone (dispatchCredential), so a check reads
-// the file and needs no identity. What boot does after it is not a
-// check's to do: create the state directory, write the instructions and plan guidance copies and
-// the Dispatch token file, read provider keys from secretsd, and run the plugin gate or the image
-// probe.
 func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (bootReads, error) {
 	var r bootReads
 	var err error
@@ -131,16 +84,12 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	for _, warning := range r.warnings {
 		log.Warn(warning)
 	}
-	// The service token beside a daemon seed setting is refused before the launch secrets are
-	// read, so a pane seed file the daemon cannot read does not hide which two settings collide.
 	if err := natsauth.RefuseServiceTokenBesideDaemonSeed(cfg.NatsDaemonNkeySeedFile, cfg.NatsDaemonServiceTokenFile, lookup); err != nil {
 		return bootReads{}, err
 	}
 	if r.secrets, err = readLaunchSecrets(cfg, lookup); err != nil {
 		return bootReads{}, err
 	}
-	// The rule file is compiled from the bytes every launch carries, read once (launchSecrets), so
-	// the rules the daemon's branch create runs and the rules each role runs are one file.
 	if content, named := r.secrets[leakguard.RulesSecret]; named {
 		if r.privateNameRules, err = compilePrivateNameRules(cfg.PrivateNameRulesNamedBy, cfg.PrivateNameRulesFile, content); err != nil {
 			return bootReads{}, err
@@ -169,10 +118,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			return bootReads{}, err
 		}
 	}
-	// Every hook that reads its words from a file rather than writing them in the key, read as
-	// the deployment's instructions are and refused the same way. The engine is given words and
-	// never a path, so a file a hook names is as much a part of boot as the instructions are: a
-	// missing one refuses boot, and `legion config check` with it.
 	for index, hook := range cfg.Hooks {
 		if hook.PromptFile == "" {
 			continue
@@ -186,8 +131,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		}
 		r.hookPrompts[hook.Name] = words
 	}
-	// Boot writes the words of each prompt file `role_prompt_files` names to the role's copy
-	// (writeInstructionsCopies), which each launch of the role reads.
 	for _, role := range slices.Sorted(maps.Keys(cfg.RolePromptFiles)) {
 		file := cfg.RolePromptFiles[role]
 		words, err := file.Read(role)
@@ -199,11 +142,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			read: func() ([]byte, error) { return file.Read(role) },
 		})
 	}
-	// Every declared variant's instructions, read as the deployment's are and refused the same
-	// way, in the order the project's file declares the experiments
-	// (config.Config.ExperimentsDeclared, the list that maps the `memory` block in as the
-	// experiment named memory). No mode decides it: a unit already drawn into an arm is given
-	// that arm's instructions whatever the mode is now, and only removing the key takes them away.
 	for _, experiment := range cfg.ExperimentsDeclared() {
 		for _, variant := range experiment.Variants {
 			if variant.InstructionsPath == "" {
@@ -216,14 +154,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.variantInstructions = append(r.variantInstructions, variantInstructions{experiment: experiment.Name, variant: variant, contents: contents})
 		}
 	}
-	// Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the
-	// token it trades at the secrets broker, so a daemon that writes Dispatch is on
-	// dispatch_token_broker; this refusal is where a loaded configuration and a test's own struct
-	// meet it (run, `legion config check` and probe-image all read here). The loader takes the
-	// transition file only beside the broker under kubernetes: a launch into a pod built before the
-	// setting carries that shared token, and the daemon's own calls never present it. Under tmux a
-	// pane has no identity to trade, so dispatch_token_file stays the panes' bearer, which the loader
-	// requires there, and the daemon's own calls never present it.
 	if cfg.DispatchURL != "" && !cfg.DispatchTokenBroker {
 		return bootReads{}, errors.New(sharedBearerRefusal)
 	}
@@ -243,8 +173,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, log)
 	case "kubernetes":
 		r.sandbox, err = readSandbox(cfg, r.project, credential, r.paneNatsUser, lookup, log)
-		// The git origin's CA bundle is the launch secret's bytes, read once (launchSecrets), so a
-		// pod's workspace-init, a repository cache and every role trust the one bundle boot read.
 		if ca := r.secrets[workspace.GitOriginCASecret]; ca != "" {
 			r.sandbox.opts.GitCA = []byte(ca)
 		}
@@ -255,10 +183,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	if err != nil {
 		return bootReads{}, err
 	}
-	// A boot probe of the pane user that proved nothing, because it ended before it answered or
-	// finished or this daemon could not read its self-test helper's /proc entry, is the one
-	// warning of the runtime's reads: logged here as the boot reads it, and printed by `legion
-	// config check`.
 	if r.tmux.unproven != nil {
 		warning := r.tmux.unproven.warning()
 		log.Warn(warning)
@@ -267,23 +191,13 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	return r, nil
 }
 
-// natsConnection is the NATS credential the daemon's own connection presents, as
-// natsauth.DaemonCredential resolved it, and whom it authenticates as: its service token
-// (nats_daemon_service_token_file, else NATS_DAEMON_SERVICE_TOKEN_FILE) when it has one,
-// presenting no seed, else its own seed (natsauth.DaemonSeed) when it has one, else the pane seed
-// every pane receives (launchSecrets), else no credential. No launch carries it.
 type natsConnection struct {
-	seed       string              // the seed the connection presents; "" for the service token or no credential
-	user       string              // seed's user's public key, or the account the service token names; "" with neither
-	paneUser   bool                // whether user is the pane seed's user, as when the daemon seed is the pane seed; false for the service token
-	credential natsauth.Credential // the credential resolved: where it came from, as the boot line names it (Credential.Source), the service token's file and setting (natsauth.ConnectService), and the start's wait decision (Credential.WaitsOut)
+	seed       string
+	user       string
+	paneUser   bool
+	credential natsauth.Credential
 }
 
-// chooseNATSConnection is the connection over credential, the daemon's own as
-// natsauth.DaemonCredential resolved it, where paneUser is the pane seed's user's public key,
-// already read ("" with no pane seed). For the service token, user is the account the token names,
-// never the pane user, and the connection presents no seed; for the daemon seed, its user by public
-// key, which may be the pane seed's user; for the pane seed, the pane user; else no credential.
 func chooseNATSConnection(credential natsauth.Credential, paneUser string) (natsConnection, error) {
 	switch credential.Source() {
 	case natsauth.SourceServiceToken:
@@ -302,95 +216,19 @@ func chooseNATSConnection(credential natsauth.Credential, paneUser string) (nats
 	}
 }
 
-// log logs, once, whom the connection authenticates as, never the credential: for a seed, its
-// user by public key, whether that is the pane user, and where the seed came from; for the service
-// token, the account the token names, paneUser=false, and seed=service-token.
 func (c natsConnection) log(log *slog.Logger) {
 	log.Info("legion daemon connects to NATS", "user", c.user, "paneUser", c.paneUser, "seed", string(c.credential.Source()))
 }
 
-// tmuxReads is what a daemon on this host needs that readBoot reads: a launch for each harness its
-// roles run on (resolveLaunchers), the tmux every pane runs in (resolveTmux), the host's git and
-// jj its own provisioning runs (daemonTools), which no pane is told, and the daemon's own
-// environment these were read from; and, where the deployment names a pane user, that user
-// whole.
 type tmuxReads struct {
-	launches map[runtime.Backend]launchReads // Oh My Pi's absent when boot does not run the host's Oh My Pi
-	tmuxPath string                          // the tmux this daemon's runtime runs (tmux.Options.TmuxPath)
-	tools    map[string]string               // nil without a repository
-	// environ is the daemon's own environment readTmux read (overrides.environment), which the
-	// runtime builds every pane's out of (tmux.Options.Environ).
-	environ []string
-	// pane is the pane user (paneuser.NewDeployment): the account boot looked up, the sudo every
-	// pane's command switches to it through, and the switch every act the daemon may no longer
-	// make in its own process runs through, built over the pane user's own environment and that
-	// sudo. Boot builds it once here and hands it to the runtime, the pane acts, the boot gate and
-	// the capability reads; nil where the deployment names no pane user.
-	pane *paneuser.Deployment
-	// unproven is the probe each launch under the pane user runs again before its pane starts,
-	// where the boot's own ended or was stopped before it answered or finished, or could not read
-	// its self-test helper's /proc entry (probedPaneUser); nil where it answered with no fault,
-	// finished and read that entry, and with no pane user.
+	launches map[runtime.Backend]launchReads
+	tmuxPath string
+	tools    map[string]string
+	environ  []string
+	pane     *paneuser.Deployment
 	unproven *launchProbe
 }
 
-// readTmux is tmux's share of readBoot: the daemon's own PATH and the PATH of
-// `runtime.tmux.pane_env` where the operator sets one, each led by the daemon's launcher
-// directory (tmux.CheckLauncherFirst), the pane user's account and the sudo its helpers run
-// through (paneuser.Lookup, resolveSudo), the names the operator gave the panes
-// (tmux.CheckOperatorNames), each backend's launch (resolveLaunchers), Oh My Pi's only
-// when boot runs the host's Oh My Pi (hostOMP), every overlay role_config_files names, which must
-// be a file a pane can read (checkRoleConfigFiles), and, for a configuration with a repository, the
-// host's git and jj Legion runs itself. environ is the daemon's own environment, the
-// `os.Environ()` form this process was started with (overrides.environment), which every pane
-// inherits less the names Legion owns (tmux.PaneEnvironment).
-//
-// The two PATHs are read first, before any tool is resolved: what the wrappers under the launcher
-// directory answer for — a pane's gh, git and jj — is decided by them, and a daemon whose PATH
-// does not lead with that directory is told so rather than told which tool it is missing. The
-// check runs whatever the configuration's projects are, since every pane of this runtime reads
-// one of those two PATHs.
-//
-// The pane user comes next, where the deployment names one: a pane that runs as a user of its
-// own carries that user's HOME, USER and LOGNAME, so the name rule below is run with the
-// account boot read, and a daemon that cannot act as that user — no sudo, or a daemon outside
-// the user's group — is refused here rather than at the first launch.
-//
-// The names come after that, still before any tool: they are the operator's own file read
-// against that environment, which `legion config check` answers with nothing started. The
-// runtime runs the same rule again when it is built, over the keys it reads from the
-// provider-env directory the daemon wrote; here they are the names `provider_keys` holds, so a
-// check that opens no secret store refuses what boot will.
-//
-// The tools come after the names: the tmux every pane of this runtime runs (resolveTmux),
-// whatever the configuration's projects are, and then, for a configuration with a repository,
-// the host's git, jj and gh (resolveTools). Both are the one rule LEGION_<TOOL>_PATH is read
-// by, so `legion config check` refuses the tmux a start would refuse rather than leaving it to
-// the runtime's first build.
-//
-// The probe comes after the tools, and only under a pane user: the switch is built over the
-// environment that user's helpers run under, and it then runs as that user once to prove the
-// operator's sudo rule works and once to prove the daemon's own keys are unreadable and the
-// panes' overlays readable (paneUserProbe). Under a pane user that second run replaces
-// checkRoleConfigFiles, whose read is the daemon user's own and so answers for the wrong user.
-// A probe a pane ended or stopped before it answered or finished, or whose self-test helper's
-// /proc entry the daemon could not read while that helper ran, refuses nothing: readTmux answers
-// the probe each launch then runs again (tmuxReads.unproven), and readBoot logs that end as one
-// warning (probedPaneUser).
-//
-// Whether there is a pane user is runtime.tmux.pane_user's alone: every step here that reads one,
-// the account the name rule runs with and the skip of checkRoleConfigFiles among them, reads it
-// from that setting. The four that ask this host about that user — its account, its sudo, the
-// daemon's membership of its group, and the pane user whole with its probe — go through host
-// (paneUserHost), which a boot's test stands in for, since they need a second Unix user and the
-// operator's sudo rule.
-//
-// The state directory comes last, under that pane user: a shared clone or an issue's workspace an
-// earlier daemon made as its own user is refused, naming the `chown -R` that puts it right
-// (refuseWhatThePaneUserDoesNotOwn). It writes nothing, so the check makes it
-// too, and it passes what a pane could have left there, logging on log each symlink, file or
-// directory of another user's it meets, which for the check is a logger that drops every line
-// (CheckStart).
 func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (tmuxReads, error) {
 	r := tmuxReads{environ: environ}
 	var err error
@@ -458,21 +296,11 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	return r, nil
 }
 
-// roleOverlay is one Oh My Pi settings overlay one of Legion's roles names in its
-// PI_CONFIG_FILES after the operator's own: the key the operator wrote it under with its path
-// (KeyFile), and who reads it, as a refusal of the file names the two (`<key> names <path>,
-// which <reader>: <why>`).
 type roleOverlay struct {
 	config.KeyFile
 	reader string
 }
 
-// roleOverlays is every overlay a role names after the operator's own: each role's own
-// (`role_config_files`) and every declared arm's, whatever its experiment's mode is, since a
-// unit already drawn into an arm names that arm's files under any mode. The block's own arm
-// (config.Variant.MemoryBlock) names its reader in the block's own words, which the
-// documentation quotes, and every arm of the `experiments` key, `experiments.memory` included,
-// in the experiments'.
 func roleOverlays(cfg config.Config) []roleOverlay {
 	var overlays []roleOverlay
 	for _, role := range config.RoleConfigRoles {
@@ -500,13 +328,6 @@ func roleOverlays(cfg config.Config) []roleOverlay {
 	return overlays
 }
 
-// checkRoleConfigFiles refuses an overlay of role_config_files, or of the project's `memory`
-// block, that is not a file a pane that names it could read, naming the key, the file and the
-// role that reads it (roleOverlays): a pane's Oh My Pi refuses to start on an overlay it cannot
-// read, and every pane of such a deployment runs on this host as this daemon's user. A
-// deployment whose panes run as a Unix user of their own asks that user instead, of these
-// overlays and of the operator's own (paneUserProbe.keys). Under kubernetes the files are the
-// pods' mounts', which only the image probe reads.
 func checkRoleConfigFiles(cfg config.Config) error {
 	for _, overlay := range roleOverlays(cfg) {
 		if err := podsafety.CheckOverlay(overlay.Path); err != nil {
@@ -550,10 +371,6 @@ func CheckStart(cfg config.Config, environ []string) (CheckedNATS, []string, err
 	return checkStartWith(cfg, environ, os.Getenv, thisHost())
 }
 
-// checkStartWith is CheckStart over getenv, the environment Oh My Pi is resolved from (readBoot),
-// and host, the steps readTmux asks this host about the pane user through (paneUserHost), which a
-// boot's test stands in for (overrides.paneUser). CheckStart passes os.Getenv and thisHost, which
-// read the process's own and this host's.
 func checkStartWith(cfg config.Config, environ []string, getenv func(string) string, host paneUserHost) (CheckedNATS, []string, error) {
 	r, err := readBoot(cfg, environ, getenv, true, host, slog.New(slog.DiscardHandler))
 	if err != nil {

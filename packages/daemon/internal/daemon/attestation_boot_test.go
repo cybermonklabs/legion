@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// queuedOpenAttestationsLine is the boot's line for the attestations of open runs it queued onto
-// Dispatch (workflowRuntime.openUncountedRuns).
 const queuedOpenAttestationsLine = "queued the attestations of open runs onto Dispatch"
 
 // The boot sends Dispatch again an attestation whose queued row has gone: the boot's step that
@@ -29,8 +27,6 @@ func TestTheBootQueuesAgainAnAttestationThatNamesItsRun(t *testing.T) {
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, attestationIssue)
 	key, generation := attestationIssue.Key, attestationIssue.Generation
-	// Two attestations on the issue's default plan, which putOutboxIssue stored, its task's steps 3
-	// and 4 attesting the task, and no outbox row of either: step 3's names its run, step 4's none.
 	if _, err := pool.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report, step_id)
 		values ($1, $2, 'default', 'default', 3, 2, 1, 'implementation-a', 'joined-a', 'pass', '', '0b5e5a3e-8a43-4d2c-9a4e-3f1d1d2a7b10'),
 			($1, $2, 'default', 'default', 4, 2, 1, 'implementation-a', 'joined-a', 'pass', '', '')`, key, int64(generation)); err != nil {

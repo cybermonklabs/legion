@@ -46,7 +46,6 @@ func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 		r := turn.rig
 		turn.repairAfterTheWindow(t)
 
-		// The root's next generation: its start task names what the root still keeps.
 		r.readmit()
 		var task string
 		err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -69,9 +68,6 @@ func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 		turn := toldInATurnWhoseConfirmationIsRefused(t)
 		r := turn.rig
 
-		// The root's next generation comes at once, inside the window. The task the refused
-		// confirmation left unconfirmed still holds the decision, so the generation's first start
-		// names nothing.
 		r.readmit()
 		first := r.enqueueStart()
 		kept := keptDecisions(t, r.pool, r.records, heldTaskRoot)
@@ -82,8 +78,6 @@ func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 			t.Fatalf("the starts queued inside the window = %+v, want one that does not name %s, which the unconfirmed task holds", starts, turn.ref)
 		}
 
-		// The repair retires the unconfirmed task, so nothing claims the decision any more, and the
-		// generation's next start names it.
 		turn.repairAfterTheWindow(t)
 		second := r.enqueueStart()
 		starts := startRequestsOf(t, r.pool, heldTaskRoot)
@@ -92,8 +86,6 @@ func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 				"(kept now: %s)", r.root.Generation, starts, turn.ref, keptRefs(keptDecisions(t, r.pool, r.records, heldTaskRoot)))
 		}
 
-		// Both starts run in the order they were queued. The first names nothing and prompts
-		// nothing, and the second tells the architect the decision again.
 		r.runRow(first)
 		r.runRow(second)
 		prompts := r.conn.Prompts()
@@ -103,9 +95,6 @@ func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 	})
 }
 
-// refusedConfirmationTurn is the root architect's turn on a start task naming ref, whose
-// confirmation the database refused: the rig, its held clock, the architect's machine, and the
-// task's delivery id.
 type refusedConfirmationTurn struct {
 	rig     *heldTaskRig
 	clock   *heldClock
@@ -114,9 +103,6 @@ type refusedConfirmationTurn struct {
 	sent    string
 }
 
-// toldInATurnWhoseConfirmationIsRefused sends a start task naming one kept decision to the root's
-// architect, and runs its turn while the database refuses the telling of that decision. The clock
-// stands still, so it ends inside the window the refusal opened.
 func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn {
 	t.Helper()
 	clock := &heldClock{at: time.Now()}
@@ -129,8 +115,6 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 		t.Fatalf("the architect was prompted %#v, want the start's task naming %s", prompts, ref)
 	}
 
-	// The confirmation's write is refused for as long as the turn lasts: the database refuses the
-	// telling of the row the delivery holds.
 	for _, statement := range []string{
 		`create function refuse_the_tell() returns trigger language plpgsql as $$
 			begin raise exception 'the confirmation''s write did not commit'; end $$`,
@@ -141,8 +125,6 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 		}
 	}
 	machine, _ := r.sup.Machine(r.token)
-	// The turn the prompt ran starts and ends, and Oh My Pi reports the prompt's result, which is
-	// what retires the delivery (supervise's promptResulted).
 	sent := machine.Claim().Pending.ID
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: r.token},
@@ -163,9 +145,6 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 	return refusedConfirmationTurn{rig: r, clock: clock, machine: machine, ref: ref, sent: sent}
 }
 
-// repairAfterTheWindow moves the clock past the window and makes the claim's first decision after
-// it, which makes the retirement the prompt's result owed: the sweep's observation of the
-// architect's process.
 func (turn refusedConfirmationTurn) repairAfterTheWindow(t *testing.T) {
 	t.Helper()
 	r := turn.rig

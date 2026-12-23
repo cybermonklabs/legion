@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// textPlan is a plan.md with one task block, id, whose steps attribute names steps (none for a
-// block that names no steps) and whose text is text.
 func textPlan(id, steps, text string) string {
 	if steps == "" {
 		return ":::plan_task{#" + id + "}\n" + text + "\n:::\n"
@@ -35,8 +33,6 @@ func textPlan(id, steps, text string) string {
 	return ":::plan_task{#" + id + " steps=\"" + steps + "\"}\n" + text + "\n:::\n"
 }
 
-// editPlan is a person writing a later version of the document artifact through Dispatch's edit
-// route with the one operation op, and fails unless Dispatch stored version want.
 func (r *ownerStepsRig) editPlan(artifact string, op map[string]any, want int) {
 	r.t.Helper()
 	var edited struct {
@@ -50,7 +46,6 @@ func (r *ownerStepsRig) editPlan(artifact string, op map[string]any, want int) {
 	}
 }
 
-// takeText is c taking the daemon's next task, as take does, and answers that task's text.
 func takeText(c *stepClaimant) string {
 	c.r.t.Helper()
 	prompt := c.receive()
@@ -60,7 +55,6 @@ func takeText(c *stepClaimant) string {
 	return prompt.Message
 }
 
-// holdsText fails the test unless task holds want and not was.
 func holdsText(t *testing.T, who, task, want, was string) {
 	t.Helper()
 	if !strings.Contains(task, "\n"+want+"\n") || strings.Contains(task, was) {
@@ -68,17 +62,12 @@ func holdsText(t *testing.T, who, task, want, was string) {
 	}
 }
 
-// runningAct is one step of a running task as register_plan's answer names it (`running`), decoded
-// here rather than as api.RunningStep, so this file builds on a daemon that answers none.
 type runningAct struct {
 	Kind  string `json:"kind"`
 	Place int    `json:"place"`
 	Role  string `json:"role"`
 }
 
-// registeredRunning is register_plan's answer of artifact at version, which must be 200, and the
-// `running` of each task of it, the act a running task stands at, by task: nil for a task that does
-// not run.
 func (r *ownerStepsRig) registeredRunning(artifact string, version int) map[string][]runningAct {
 	r.t.Helper()
 	status, body := r.registerPlan(artifact, version)
@@ -103,7 +92,6 @@ func (r *ownerStepsRig) registeredRunning(artifact string, version int) map[stri
 	return running
 }
 
-// taskRow is where task a of the walk's issue stands in the daemon's store, with its counts.
 func (r *ownerStepsRig) taskRow(task string) string {
 	r.t.Helper()
 	var state, kind, moves string
@@ -116,9 +104,6 @@ func (r *ownerStepsRig) taskRow(task string) string {
 	return fmt.Sprintf("%s at %s %d, pass %d, backward moves %s", state, kind, position, pass, moves)
 }
 
-// entryTask is the stored start task of role's entry on the walk's issue, on the run whose start
-// raised that entry (record.RunEntry.Task, roleEntryRun), which the send of an owed entry sends
-// again.
 func (r *ownerStepsRig) entryTask(role claim.Role) string {
 	r.t.Helper()
 	run := roleEntryRun(r.t, r.st.Pool(), r.key, role)
@@ -128,7 +113,6 @@ func (r *ownerStepsRig) entryTask(role claim.Role) string {
 	return run.Entry.Task
 }
 
-// launchCount is how many launches of method the runtime has made of token.
 func (r *ownerStepsRig) launchCount(token claim.Token, method string) int {
 	count := 0
 	for _, call := range r.rt.CallsOf(method) {
@@ -139,8 +123,6 @@ func (r *ownerStepsRig) launchCount(token claim.Token, method string) int {
 	return count
 }
 
-// processEnds is the end of c's process, which the runtime reports gone, and the wait for the
-// daemon's next launch of its claim of method (Spawn or Resume).
 func (r *ownerStepsRig) processEnds(c *stepClaimant, method string) {
 	r.t.Helper()
 	held := r.d.claim(c.token)
@@ -148,8 +130,6 @@ func (r *ownerStepsRig) processEnds(c *stepClaimant, method string) {
 		r.t.Fatalf("%s records no process", c.token)
 	}
 	before := r.launchCount(c.token, method)
-	// The pane's connection closes with its process, as reattach closes it; the rig's cleanup ends
-	// the shim it handed the claimant.
 	c.mu.Lock()
 	_ = c.sh.conn.Close()
 	c.mu.Unlock()
@@ -184,7 +164,6 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 	t.Run("two tasks through register_plan", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		const one, two = "Text one", "Text two"
-		// b needs a so this two-task plan has one sink and a's text can change while b waits.
 		markdown := textPlan("a", "implementer reviewer", one) +
 			":::plan_task{#b needs=\"dispatch://" + r.key + "/artifact/plan-md#b-a\" steps=\"tester\"}\nText of b.\n:::\n"
 		plan := r.document("plan.md", markdown)
@@ -261,12 +240,6 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 			t.Fatalf("the implementer at work was sent %q for version 2, want nothing", prompt.Message)
 		case <-time.After(liveSettle):
 		}
-		// Nothing is written for version 2: the stored start task of the implementer's entry is the one
-		// its start wrote, with "Text one", and every send of it carries "Text two", by the daemon's
-		// send-time read of a held task (Deps.TaskText, taskText), which the send of an owed entry passes
-		// through as every start does. This is where the check's second control fails: with the send's
-		// rewrite taken out, the send of the stored task, and the fresh session's start below, carry
-		// "Text one".
 		stored := r.entryTask(claim.RoleImplementer)
 		holdsText(t, "stored implementer", stored, one, two)
 		sender := &workflowRuntime{pool: r.st.Pool(), records: r.records}
@@ -277,7 +250,6 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		}
 		holdsText(t, "sent stored implementer", sent, two, one)
 
-		// The implementer's session is lost: no store holds it, so the relaunch spawns a fresh agent.
 		r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: the session table holds no such session",
 			implementer.token, runtime.ErrSessionFileMissing)})
 		r.processEnds(implementer, "Spawn")
@@ -288,7 +260,6 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		fresh := r.worker(claim.RoleImplementer)
 		holdsText(t, "fresh implementer", takeText(fresh), two, one)
 
-		// Its process ends again and resumes its own session: the task is sent to it again.
 		r.processEnds(fresh, "Resume")
 		r.reattach(fresh)
 		holdsText(t, "resumed implementer", takeText(fresh), two, one)
@@ -320,10 +291,6 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		r.waitPhase(phase.Merging)
 		holdsText(t, "retro", takeText(fresh), two, one)
 
-		// The step records in Dispatch count the starts and attempts of a run with no version 2: each
-		// step of a twice, its first attempt and the one after the review's return, and the merge and
-		// the retro once, which the approval starts together. The lost session and the resume start no
-		// attempt.
 		r.waitSteps("task a's step records", func(read stepRecordsRead) error {
 			want := []struct {
 				kind          string

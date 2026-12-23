@@ -31,13 +31,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rateLane is the github_rate lane, every subject the daemon's github_rate messages go on
-// (notifications.envoy.github_rate.<scope>.<id>).
 const rateLane = "notifications.envoy.github_rate.>"
 
-// createRateStream makes, as js's user, the notification stream (githubrateevents.Stream) carrying
-// the github_rate lane alone, at one replica and a 1 MiB byte limit, on a single server of the
-// test's own, with ClickHouse's durable reading the lane (readRateLane).
 func createRateStream(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	if _, err := js.AddStream(&nats.StreamConfig{Name: githubrateevents.Stream, Subjects: []string{rateLane}, Replicas: 1, MaxBytes: 1 << 20}); err != nil {
@@ -46,9 +41,6 @@ func createRateStream(t *testing.T, js nats.JetStreamContext) {
 	readRateLane(t, js)
 }
 
-// readRateLane declares, as js's user, ClickHouse's durable (githubrateevents.ClickHouseDurable) on
-// the notification stream with the github_rate lane's filter: the reader each pass of the daemon's
-// waits for (githubrateevents.DurableReads).
 func readRateLane(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	if _, err := js.AddConsumer(githubrateevents.Stream, &nats.ConsumerConfig{Durable: githubrateevents.ClickHouseDurable,
@@ -57,8 +49,6 @@ func readRateLane(t *testing.T, js nats.JetStreamContext) {
 	}
 }
 
-// storedRate is one message the notification stream stored: its subject, its Nats-Msg-Id, its
-// bytes as they were published, and the envelope and its github_rate payload decoded.
 type storedRate struct {
 	subject, msgID string
 	data           []byte
@@ -66,7 +56,6 @@ type storedRate struct {
 	payload        githubrateevents.Payload
 }
 
-// storedRates is every message the notification stream holds, in the order it stored them.
 func storedRates(t *testing.T, js nats.JetStreamContext) []storedRate {
 	t.Helper()
 	info, err := js.StreamInfo(githubrateevents.Stream)
@@ -93,7 +82,6 @@ func storedRates(t *testing.T, js nats.JetStreamContext) []storedRate {
 	return held
 }
 
-// onSubject is each of held stored on subject, in the order the stream stored them.
 func onSubject(held []storedRate, subject string) []storedRate {
 	var on []storedRate
 	for _, stored := range held {
@@ -104,12 +92,8 @@ func onSubject(held []storedRate, subject string) []storedRate {
 	return on
 }
 
-// rateGitHubToken is the installation token these tests' stand-in GitHub is called with.
 const rateGitHubToken = "ghs_rateEventsTestTokenNotASecret0000000000"
 
-// rateAnswers is a stand-in GitHub for the counter's transport: /ok answers 200 with a core window
-// of 5,000 whose used count is 10 and whose reset is an hour ahead, and /limited answers GitHub's
-// secondary limit, a 403 naming it with Retry-After 60.
 func rateAnswers(t *testing.T) *httptest.Server {
 	t.Helper()
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
@@ -136,8 +120,6 @@ func rateAnswers(t *testing.T) *httptest.Server {
 	return server
 }
 
-// callGitHub sends a GET of url with rateGitHubToken through client under the caller kind caller,
-// and reads the answer whole.
 func callGitHub(t *testing.T, client *http.Client, caller, url string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(githubrate.WithCaller(t.Context(), caller), http.MethodGet, url, nil)
@@ -153,9 +135,6 @@ func callGitHub(t *testing.T, client *http.Client, caller, url string) {
 	_ = response.Body.Close()
 }
 
-// rateNotificationSubjects are the notification stream's subjects on the hub of the daemon's
-// github_rate grant test: every family the daemon's intake reads and the listener writes, the
-// github_rate lane among them (notifications.envoy.>).
 var rateNotificationSubjects = []string{
 	"notifications.dispatch.>", "notifications.github.>", "notifications.legion.>",
 	"notifications.role.>", "notifications.envoy.>", "notifications.agent.>",
@@ -292,8 +271,6 @@ func TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant(t *testing.T) {
 	}
 }
 
-// rateReleaseCommand is a token_command that releases installation 42 on acme, with a token that
-// expires at 01:00 on 2026-12-01 (UTC).
 const rateReleaseCommand = `printf '%s\n' '{"installations":{"acme":{"installation_id":42,"token":"ghs_rateEventsReleaseTokenNotASecret00000","expires_at":"2026-12-01T01:00:00Z"}}}'`
 
 // A daemon whose App is on token_command publishes for the installations its tokens were released
@@ -470,8 +447,6 @@ func TestADaemonThatCannotPublishTakesTheAccumulatorOffItsCounter(t *testing.T) 
 	}
 }
 
-// rateNotifications is a server of the in-process pool whose notification stream carries the
-// github_rate lane (createRateStream), a connection to it, and that connection's JetStream.
 func rateNotifications(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.InProcessURL(t))
@@ -514,8 +489,6 @@ func TestTheDaemonPublishesOnceClickHousesDurableReadsTheLane(t *testing.T) {
 	}
 }
 
-// heldOn waits until the notification stream holds n messages on each of subjects, and answers
-// every message it holds.
 func heldOn(t *testing.T, streams nats.JetStreamContext, n int, subjects ...string) []storedRate {
 	t.Helper()
 	var held []storedRate
@@ -531,7 +504,6 @@ func heldOn(t *testing.T, streams nats.JetStreamContext, n int, subjects ...stri
 	return held
 }
 
-// callsBy is each caller kind's calls in payload, summed over its resources and status classes.
 func callsBy(payload githubrateevents.Payload) map[string]int {
 	calls := map[string]int{}
 	for _, caller := range payload.Callers {
@@ -643,10 +615,6 @@ func TestTheDaemonsRatePassStopsAfterServingNotWithIt(t *testing.T) {
 	}
 }
 
-// watchedContext is serve's context as startRateEvents takes it, recording each read of its Done
-// channel. A context made to end with it reads that channel as it is made (context.WithCancel
-// registers with its parent), so a pass that ends with serving shows here at once, with no wait on
-// the real clock, while one made from context.WithoutCancel never reads it.
 type watchedContext struct {
 	context.Context
 	watched atomic.Bool
@@ -684,8 +652,6 @@ func TestABootedDaemonStoresItsGithubRateMessages(t *testing.T) {
 		Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
 		Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
 	}
-	// Registered before the boot helper's cleanup: its cleanup cancels and joins the real daemon
-	// first, while this test's NATS connection remains open for the final-message check.
 	t.Cleanup(func() {
 		const subject = "notifications.envoy.github_rate._none.legion-daemon"
 		messages := onSubject(storedRates(t, streams), subject)

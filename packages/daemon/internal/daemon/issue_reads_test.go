@@ -45,10 +45,6 @@ func TestThePerIssueReadFollowsAStaleRecordedHead(t *testing.T) {
 	if got := headReads(t, pool, "head-read"); got != 1 {
 		t.Fatalf("the read applied %d head facts, want 1", got)
 	}
-	// A second read of the same pull request finds the head it already applied and moves it no
-	// further: the read is safe to run twice. What that second read does apply is the
-	// mergeability fact every answering read applies, whose read time is what moved
-	// (applyMergeability).
 	if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 		t.Fatalf("read the issue's pull request again: %v", err)
 	}
@@ -166,8 +162,6 @@ func TestAHandoffCompletionReadsThatIssuesPullRequestAlone(t *testing.T) {
 	}
 }
 
-// seedSecondIssue records CAPTURE-2 in testing with its own pull request 87 open on its own branch
-// at head code, so a read of another issue that reaches for it is seen.
 func seedSecondIssue(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	records := record.NewStore()
@@ -187,10 +181,6 @@ func seedSecondIssue(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// issueReadStandIn is GitHub's REST API for acme/widgets with a pull request for each of two
-// issues - 86 on legion/CAPTURE-1 and 87 on legion/CAPTURE-2, both open at head pushed, where both
-// records stand at code - counting every path it answers, so a test can see which pull request a
-// read asked for and which it left alone.
 type issueReadStandIn struct {
 	*httptest.Server
 	mu   sync.Mutex
@@ -228,7 +218,6 @@ func newIssueReadStandIn(t *testing.T, updated time.Time) *issueReadStandIn {
 	return stand
 }
 
-// count is how often the stand-in answered path, and counts every path it answered.
 func (s *issueReadStandIn) count(path string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -309,19 +298,13 @@ func TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded(t *testing.T)
 	}
 }
 
-// startAnswer is one pull request as GitHub's GET /pulls/{number} answers the start read: its
-// state, whether that close was a merge, its head and base, and its `mergeable` and
-// `mergeable_state`.
 type startAnswer struct {
 	state, head, base, mergeable, mergeState string
 	merged                                   bool
 }
 
-// currentAnswer is how GitHub answers a pull request whose record the stand-ins here seed: open at
-// head code on base main, mergeable and clean.
 var currentAnswer = startAnswer{state: "open", head: "code", base: "main", mergeable: "true", mergeState: "clean"}
 
-// json is a as GitHub answers it for pull request number of issue, changed at updated.
 func (a startAnswer) json(number int, issue string, updated time.Time) string {
 	at := updated.Format(time.RFC3339)
 	closed := ""
@@ -524,9 +507,6 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 	}
 }
 
-// issueUnreadable is an engine's records whose first read of issue key, once armed, runs a
-// statement the database refuses, which aborts the transaction it runs in, and fails as that
-// statement does; every other read is the records' own.
 type issueUnreadable struct {
 	record.Store
 	key   string

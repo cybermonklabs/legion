@@ -173,7 +173,6 @@ func TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds(t *testing.T) {
 			if err := records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{{Repo: "acme/widgets", Number: 14}}); err != nil {
 				return err
 			}
-			// An earlier numbered pull request on the same branch is not the task's own merge.
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 13, Branch: branch,
 				Base: "release", HeadSHA: hm, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
 				return err
@@ -209,7 +208,6 @@ func TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds(t *testing.T) {
 	})
 }
 
-// reversedTaskPulls answers the task pull requests in the reverse of the store's order.
 type reversedTaskPulls struct{ record.Store }
 
 func (s reversedTaskPulls) TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {

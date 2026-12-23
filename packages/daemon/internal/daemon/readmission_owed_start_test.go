@@ -29,8 +29,6 @@ func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAga
 	}
 	before := readIssue(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, record.DoneStatus)
-	// The root closed with no merge in its record: a person's confirmation that its work never
-	// merged is what lets the todo take today's re-admission.
 	confirmOutboxNeverMerged(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, "todo")
 	if root := readIssue(t, r.pool, pathRoot); root.Generation != before.Generation+1 || root.Lingers() {
@@ -53,15 +51,11 @@ func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAga
 	}
 }
 
-// reviewerStartRow is one supervise start of the reviewer of the rig's child the outbox holds: its
-// row, and the issue whose re-admission it names ("" for none).
 type reviewerStartRow struct {
 	id           int64
 	readmittedBy string
 }
 
-// reviewerStartRows is every supervise start of the reviewer of the rig's child the outbox holds,
-// oldest first.
 func reviewerStartRows(t *testing.T, r *newsPathRig) []reviewerStartRow {
 	t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise'

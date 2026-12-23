@@ -39,8 +39,6 @@ func (w *replayIdentityWait) waiting(t *testing.T, pool *store.Pool) (bool, erro
 	return queued, err
 }
 
-// replayIdentityWait is armed just before the one request under test continues.
-// When githubEventID is set, the trace also confirms who inserted its processed mark.
 type replayIdentityWait struct {
 	number        int
 	githubEventID string
@@ -118,11 +116,6 @@ func (w *replayIdentityWait) requireMarkBackend(t *testing.T) {
 	}
 }
 
-// replayNamedSubtests are the eight subtests of TestAnUnrecordedPullRequestsFactsApplyInStreamOrder
-// beside its matrix (Verification v42), each a subtest of that test by its own name, run in one
-// booted daemon, one row each, the link read their recorder unless they say otherwise. The last two
-// boot the daemon again: no-sequence for the start's read of each open pull request, which is the
-// daemon's own read that follows a head, and epoch to make the stream again while it is stopped.
 func replayNamedSubtests(t *testing.T) {
 	b := newReplayBoot(t)
 	from, to := "acme/u1named9065", "ACME/U1Named9065To"
@@ -140,23 +133,6 @@ func replayNamedSubtests(t *testing.T) {
 	var lockTrace replayIdentityTrace
 	b.boot(func(o *overrides) { o.storeTracer = &lockTrace })
 
-	// order: three kept facts of one pull request, a synchronize, a check settlement of its new
-	// head and a person's review of it, stored after the link read's point while the read is held,
-	// and a newer live synchronize stored after them, held at the start of its apply. The apply hook
-	// releases it once the recorder's handlers have recorded the pull request, inside the recorder's
-	// transaction, before it applies its kept facts and commits. The row's facts take no project
-	// barrier and no fact gate (testpg.TransactUnserialized), so the test can see the live
-	// synchronize's backend queue on the pull request's identity lock. The kept facts apply first,
-	// and the final record holds the live synchronize's head.
-	// Further GitHub reads of this pull request by number are held until after the
-	// assertions, so a background merge-state write cannot interfere with this order.
-	//
-	// A replay of the kept facts in a transaction of its own after the recorder commits takes the
-	// identity lock behind the live synchronize, which waits on it from before the commit, and so
-	// applies after it.
-	//
-	// Control: apply the kept facts in a transaction of their own after the recorder commits, or the
-	// kept review after the live synchronize, and the live synchronize applies first.
 	t.Run("order", func(t *testing.T) {
 		r := rows["order"]
 		r.runs(t)
@@ -174,8 +150,6 @@ func replayNamedSubtests(t *testing.T) {
 		live := r.hold("before", replayIsEvent(liveID))
 		r.publishKind("live", "")
 		live.awaitReached(t, "the live synchronize")
-		// Hold follow-up GitHub reads of this pull request by number through the assertions.
-		// With the fact lock bypassed, a merge-state read could write a stale copy of the row.
 		resumePullReads := r.pull.holdPullReads()
 		defer resumePullReads()
 		var released atomic.Bool
@@ -189,7 +163,6 @@ func replayNamedSubtests(t *testing.T) {
 			lockWait <- orderLock.awaitWait(t, r.b.pool)
 		})
 		read.free()
-		// The recorder cannot commit until the probe reports, so read its result before either mark.
 		if err := testwait.ReceiveWithin(t, bootedReplayWait, "the identity-lock wait result",
 			"the recorder did not report whether the live synchronize waited", lockWait); err != nil {
 			t.Fatal(err)
@@ -197,8 +170,6 @@ func replayNamedSubtests(t *testing.T) {
 		end()
 		r.awaitMark("github", liveID)
 		orderLock.requireMarkBackend(t)
-		// The apply hook runs before commit, so a rolled-back attempt and its retry can
-		// report the same synchronize.
 		want := []string{"link read", "synchronize to " + r.moved[:7], "settlement of " + r.moved[:7], "review", "synchronize to " + r.live[:7]}
 		if got := slices.Compact(r.applies()); !slices.Equal(got, want) {
 			t.Fatalf("the facts applied in order %q, want %q: the kept facts apply before any later fact", got, want)
@@ -210,18 +181,6 @@ func replayNamedSubtests(t *testing.T) {
 		r.settle()
 	})
 
-	// review-read-fails: a person's review is kept; the stand-in for GitHub fails the read of its
-	// author's permission (resolveKeptReview) when the link read would record the pull request, and
-	// a synchronize stored after the read's point comes in. The recorder
-	// commits nothing while the read fails: the pull request's row stays absent, the review stays
-	// kept, and the synchronize is kept behind it, not applied. Once the stand-in answers the read,
-	// the outbox runs the read again, at a point the synchronize is stored before, and GitHub shows
-	// the synchronize's head: the recording commits at that head, the review applies, and the
-	// synchronize, older than that recording, does nothing (R6), so no fact applies before the review.
-	//
-	// Control: drop a kept review whose read fails, or let later facts pass it, and the review is lost
-	// or a synchronize applies before it; commit the recording while the read fails, and the row
-	// appears while the review is kept.
 	t.Run("review-read-fails", func(t *testing.T) {
 		r := rows["review-read-fails"]
 		r.runs(t)
@@ -263,20 +222,6 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 
-	// review-gone: a person's review is kept, and the recorder is the opened fact from the stream.
-	// While the stand-in for GitHub answers the read of the kept review's author's permission with a
-	// 500, the opened records nothing at each delivery: the pull request's row stays absent and the
-	// review stays kept. Once the stand-in answers that read 410, the review is gone
-	// (resolveKeptReview; a 404 there is no write access, which decides nothing and applies): the
-	// opened's next delivery gives it up into the intake's give-up records, whole (the subject and
-	// the payload the stream stored) and replayable (its fact's mark forgotten, as on main a review
-	// given up was never marked), with the give-up line naming its event id and the answer, and
-	// records the pull request. The replay of that give-up reads GitHub again: a second 410 fails the
-	// replay and records nothing new, and once GitHub answers the read, a replay applies the review.
-	//
-	// Control: treat a 410 as any other failed read, and no recording commits: the opened is naked
-	// until it is given up and the pull request stays unrecorded. Keep the review's mark at the
-	// give-up, and the last replay answers the review already applied and applies nothing.
 	t.Run("review-gone", func(t *testing.T) {
 		r := rows["review-gone"]
 		r.runs(t)
@@ -347,13 +292,6 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 
-	// unlink: the read of a link records the linked pull request, on a branch of no task, and
-	// applies a kept dequeue; the link is removed, which deletes the pull request's row
-	// (linkRemoved), and added again, and its read records the pull request again. The issue holds
-	// one merge-queue read.
-	//
-	// Control: leave the kept facts in place at a recording, and the second recording applies the
-	// kept dequeue again: two merge-queue reads.
 	t.Run("unlink", func(t *testing.T) {
 		r := rows["unlink"]
 		r.runs(t)
@@ -381,13 +319,6 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 
-	// rename: under the boot's configured rename pair, the facts name the repository by the name it
-	// moved to, in another letter case than the record's, and the link read records the pull request
-	// under the name it moved from: the kept dequeue (older than the recording) and synchronize
-	// (newer) are found and apply as R6 says.
-	//
-	// Control: key the identity on the repository as the fact spells it, and the recorder finds no
-	// kept fact: the dequeue is lost.
 	t.Run("rename", func(t *testing.T) {
 		r := rows["rename"]
 		r.runs(t)
@@ -408,16 +339,6 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 
-	// reopened: the recorder is the opened of the reopened pull request from the stream, and the
-	// close stored before it is older than the recording: it does nothing, so the pull request ends
-	// open, only the opened applies, and no read of the issue's branches is queued, which a close of
-	// the issue's last open pull request queues (workflow's queueBranchRead).
-	//
-	// Control: let a synchronize, a close or a merge older than its recording apply. The close then
-	// applies after the opened and queues the read of the issue's branches. In a booted daemon that
-	// read finds the pull request open on GitHub, as the reopened, last in stream order, left it, and
-	// records it open again, so the final state alone does not show the fault; the facts applied and
-	// the read queued do.
 	t.Run("reopened", func(t *testing.T) {
 		r := rows["reopened"]
 		r.runs(t)
@@ -438,14 +359,6 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 
-	// no-sequence: the link read records the pull request at its head, and GitHub then moves the
-	// head with no event. The daemon boots again, and the start's read of each open pull request it
-	// records (readIssuesAtStart, readNumberedPullRequest), the daemon's own read, follows the newer
-	// head (followHead) and applies its synchronize, which has no stream sequence: it is neither kept
-	// nor judged older, and applies as on main.
-	//
-	// Control: keep a fact with no stream sequence, or judge it older, and the record keeps the old
-	// head.
 	t.Run("no-sequence", func(t *testing.T) {
 		r := rows["no-sequence"]
 		r.runs(t)
@@ -469,14 +382,6 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 
-	// epoch: a synchronize is kept at a high sequence of the stream; the daemon stops, the stream is
-	// made again (R1's new epoch), and the daemon booted again records the pull request by the link
-	// read at a low sequence of the new stream. GitHub shows the pull request as the new stream's
-	// messages describe it, at its opened head. The kept synchronize is older than the recording and
-	// does nothing.
-	//
-	// Control: compare stream sequences alone, with no epoch, and the kept synchronize, at a higher
-	// sequence than the recording's, moves the head.
 	t.Run("epoch", func(t *testing.T) {
 		r := rows["epoch"]
 		r.runs(t)
@@ -507,8 +412,6 @@ func replayNamedSubtests(t *testing.T) {
 	t.Logf("the named boot: boot %s, boots again %s: %s", b.bootTook.Round(time.Millisecond), b.secondBoot.Round(time.Millisecond), replayRowTimes(b.rows))
 }
 
-// replayGivenUp is the give-up record of one of a row's messages as the test reads it: its id, its
-// reason and last error, whether it is open (given up and not closed), and the message it holds.
 type replayGivenUp struct {
 	id        int64
 	reason    string
@@ -519,7 +422,6 @@ type replayGivenUp struct {
 	seq       uint64
 }
 
-// giveUpOf is the give-up record of the row's message eventID, failing the run where there is none.
 func (r *replayRow) giveUpOf(eventID string) replayGivenUp {
 	t := r.t()
 	t.Helper()
@@ -535,7 +437,6 @@ func (r *replayRow) giveUpOf(eventID string) replayGivenUp {
 	return g
 }
 
-// storedMessage is the message the notification stream stored for the row's envelope eventID.
 func (r *replayRow) storedMessage(eventID string) *jetstream.RawStreamMsg {
 	t := r.t()
 	t.Helper()
@@ -560,7 +461,6 @@ func (r *replayRow) storedMessage(eventID string) *jetstream.RawStreamMsg {
 	return stored
 }
 
-// giveUpLines is each give-up line the daemon logged of eventID, as JSON.
 func (b *replayBoot) giveUpLines(eventID string) []map[string]any {
 	var lines []map[string]any
 	for _, line := range strings.Split(b.logs.String(), "\n") {
@@ -573,8 +473,6 @@ func (b *replayBoot) giveUpLines(eventID string) []map[string]any {
 	return lines
 }
 
-// replayGiveUp replays give-up id through the operator's route, the one replay path, and answers
-// how its replay ended.
 func (b *replayBoot) replayGiveUp(t *testing.T, id int64) api.ReplayedGiveUpView {
 	t.Helper()
 	status, body := b.d.request(http.MethodPost, "/legion/v1/operator/intake/replay",

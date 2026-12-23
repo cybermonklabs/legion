@@ -21,10 +21,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// startInTerminal starts argv with env in dir at a pseudo-terminal of its own, as an operator's
-// terminal runs a command: its standard streams the terminal's, in a session of its own whose
-// controlling terminal that is. What it writes to the terminal goes to log. The test's end kills
-// its process group. It answers the command and a channel closed once the command has exited.
 func startInTerminal(t *testing.T, argv, env []string, dir, log string) (*exec.Cmd, <-chan struct{}) {
 	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)

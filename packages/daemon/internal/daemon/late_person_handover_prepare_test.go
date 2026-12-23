@@ -39,9 +39,6 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 	}
 	approval := intake.DispatchArtifact{Key: key, ArtifactID: "art-1", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: person,
 		Mark: record.EventMark{Seq: 9, At: approved}}
-	// logEvent is an event of the root's Dispatch event log as EventsAfter serves it, by the
-	// person, and issueEvent an issue event of it that leaves the labelled root in status under
-	// title.
 	logEvent := func(seq int64, typ, payload string) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"type":%q,"actor":{"kind":%q,"id":%q},"payload":%s}`,
 			seq, key, seq, typ, person.Kind, person.ID, payload))
@@ -58,8 +55,6 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 		log   []json.RawMessage
 		want  int
 	}{
-		// The control: with no change of the root's status after the approval, the same
-		// preparation and apply queue the person's handover once.
 		{name: "no change of status after the approval queues the handover",
 			order: []intake.Fact{event(5, "icebox"), approval}, want: 1,
 			log: []json.RawMessage{issueEvent(1, "issue.created", "triage", key), issueEvent(5, "issue.updated", "icebox", key), approvalEvent,

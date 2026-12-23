@@ -207,8 +207,6 @@ func TestTheUnownedSweepKeepsThePodWhileTheProjectIsPaused(t *testing.T) {
 	}
 }
 
-// pausedOwedLackedPod puts the rig's issue in the state left by a resume whose pause owed a launch
-// only to role, a role the issue's live pod was built without, and runs the resume's endLiveHolds.
 func pausedOwedLackedPod(t *testing.T, rig *idleRig, role claim.Role) (int64, time.Time) {
 	t.Helper()
 	ctx := context.Background()

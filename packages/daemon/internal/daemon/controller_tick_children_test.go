@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The issue in implementing these tests start from, and the child its architect files under it
-// in triage and never releases, which sends this daemon no event.
 const (
 	startedParent = "CAPTURE-60"
 	filedChild    = "CAPTURE-61"
@@ -48,9 +46,6 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 
 	t.Run("below the single-read bound", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		// The listing shows the parent at a sequence past its mirror row, which the turn must not
-		// take: it waits on nothing, and the listing is taken for the keys the turn waits on and
-		// the children alone.
 		listedParent := dispatch.IssueSummary{Key: startedParent, Status: "testing", LastSeq: 5}
 		client := &tickDispatch{summaries: []dispatch.IssueSummary{listedParent, filed}}
 		w := tickRuntime(t, pool, client)
@@ -72,9 +67,6 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 			t.Fatalf("%s after the turn = %s, want awaiting_children: the turn's own pass read its filed child", startedParent, got.Phase)
 		}
 
-		// The child moves to icebox. It still sends no event; the next turn takes it from its one
-		// listing, now as a key the turn waits on, since the waiting parent's open child is one,
-		// and reads it singly no more than it did the first time.
 		iceboxed := filed
 		iceboxed.Status, iceboxed.LastSeq = "icebox", 2
 		client.summaries = []dispatch.IssueSummary{listedParent, iceboxed}
@@ -115,9 +107,6 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 		}
 	})
 
-	// A listing that fails leaves out the children it would have read, and the turn reads this
-	// project's waited-on keys one at a time instead, as it does where no issue has started a
-	// phase: a blocker whose close the daemon missed is still caught on this turn.
 	t.Run("below the single-read bound, a failed listing", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		client := &tickDispatch{summaries: []dispatch.IssueSummary{filed}, issues: map[string]dispatch.Issue{
@@ -191,7 +180,6 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 		if _, err := seedIssueAt(ctx, tx, records, *held, phase.Held); err != nil {
 			return err
 		}
-		// The child as the copy last read it: filed under the parent in triage, never released.
 		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: filedChild, Project: "CAPTURE", Seq: 1,
 			Status: record.Carry("triage"), Parent: record.Carry(startedParent), Blockers: record.Carry[[]string](nil)}); err != nil {
 			return err
@@ -218,8 +206,6 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 	}
 }
 
-// failingListing is Dispatch whose project listing fails while its single reads answer: the
-// listing still counts as asked (tickDispatch.listings).
 type failingListing struct{ *tickDispatch }
 
 func (d failingListing) ListIssues(ctx context.Context, project string, statuses []string) ([]dispatch.IssueSummary, error) {
@@ -227,9 +213,6 @@ func (d failingListing) ListIssues(ctx context.Context, project string, statuses
 	return nil, errors.New("the listing is unreachable")
 }
 
-// seedStartedParent records key as a root of this project at work in implementing: its record,
-// its mirror row, its tree lifecycle open under the workflow and the one admission slot, as
-// promotion leaves a root whose first phase it started. No child of it is in the mirror.
 func seedStartedParent(t *testing.T, pool *store.Pool, key string) {
 	t.Helper()
 	seedTickIssue(t, pool, record.Issue{

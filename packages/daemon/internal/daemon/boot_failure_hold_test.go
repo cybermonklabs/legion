@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim whose launches failed launch_failure_limit times within the
-// hour takes no turn of either queue of the wake pacing. The boot hands its relaunches their places
-// before any machine reaches its hold (placeRelaunches, supervise's launchAfter), and a place
-// joined in a fresh pacer takes the turn it lets out at once, which leaving the place does not give
-// back. So the boot gives a held claim no place, and the claim beside it takes that first turn.
-// The rig's launch_failure_limit is 2.
-
-// wantHeldForFailures fails unless claims[i]'s machine holds its launch for its failed launches.
 func (r *bootRig) wantHeldForFailures(i int) {
 	r.t.Helper()
 	m, _ := r.sup.Machine(r.claims[i].Token)

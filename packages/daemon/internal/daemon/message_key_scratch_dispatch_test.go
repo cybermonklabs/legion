@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// messageKeyTransport hides the message event until a retry reaches Dispatch. It drops the first
-// committed post's reply when drop is set, while retaining the real server's replay header.
 type messageKeyTransport struct {
 	base            http.RoundTripper
 	mu              sync.Mutex
@@ -144,7 +142,6 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	if got := outboxRows(t, pool); got != 1 {
 		t.Fatalf("after lost reply: %d rows, want one", got)
 	}
-	// The real server committed before the proxy hid its event from the retry.
 	bodies, err := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
 		t.Fatalf("direct read after dropped reply: %q, %v", bodies, err)

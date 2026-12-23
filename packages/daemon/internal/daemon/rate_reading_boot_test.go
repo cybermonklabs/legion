@@ -40,8 +40,6 @@ import (
 //nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, in the boot's countingTokens). The boot puts the process's REST client on its counter's transport; the next test of the binary starts from the default.
 func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing.T) {
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
-	// Each core counter resets an hour ahead: a boot on a loaded machine that outlasted a nearer
-	// reset would find the counts of its own calls gone with it, as GitHub's counter is.
 	github := rateStandInFor(t, map[string][]rateInstallation{
 		"1": {{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}, {id: "79", owner: "globex", repository: "globex/gizmos", coreAhead: time.Hour}},
 		"2": {{id: "87", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}},
@@ -51,7 +49,6 @@ func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing
 		Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
 		Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
 	}
-	// Only acme has a live record. Globex must still be read on the first pass.
 	held := func(n, repo string) record.Issue {
 		issue := runningRoot(cfg.Project+"-"+n, phase.Held)
 		issue.Repo, issue.GitHubRepo = repo, repo
@@ -286,7 +283,6 @@ func newTokenModeBoot(t *testing.T, appOps bool, fail func(http.ResponseWriter, 
 		}
 	}})
 	expires := start.Add(time.Hour).UTC().Format(time.RFC3339)
-	// The all-owner release omits globex; discovery must come from Cipher, not this release.
 	command := fmt.Sprintf(`case "$%s" in
 		globex) printf '%%s' '{"installations":{"globex":{"installation_id":79,"token":"ghs_fake_globex","expires_at":%q}}}' ;;
 		*) printf '%%s' '{"installations":{"acme":{"installation_id":77,"token":"ghs_fake_acme","expires_at":%q}}}' ;;

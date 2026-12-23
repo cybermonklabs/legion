@@ -29,8 +29,6 @@ func TestTheDaemonReadsAStepsAgentFromItsClaimsMachine(t *testing.T) {
 		t.Fatalf("the agent read before attach = %+v, want nothing", got)
 	}
 	w.attach(&supervision{supervisor: sup, log: quietLogger()})
-	// Each claim works at a launch of its own, as a working claim always does, and the stream
-	// stamps each answer with the generation of the launch that read it (stream.Answered).
 	supervised := func(token claim.Token, role claim.Role, session string, generation uint64) *supervise.Machine {
 		t.Helper()
 		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
@@ -56,8 +54,6 @@ func TestTheDaemonReadsAStepsAgentFromItsClaimsMachine(t *testing.T) {
 	reviewerMachine := supervised(reviewer, claim.RoleReviewer, "ses_reviewer", 5)
 	answered(testerMachine, tester, "second/tester-model", 3)
 	answered(reviewerMachine, reviewer, "second/reviewer-model", 5)
-	// An answer read at a launch the tester's claim has not reached (the reviewer's generation) is
-	// not the tester's model.
 	answered(testerMachine, tester, "second/not-the-testers-launch", 5)
 	for token, want := range map[claim.Token]workflow.StepAgent{
 		tester:   {Session: "ses_tester", Model: "second/tester-model"},
@@ -72,9 +68,6 @@ func TestTheDaemonReadsAStepsAgentFromItsClaimsMachine(t *testing.T) {
 	}
 }
 
-// admitted is machine with every name of the session it records held to its claim and the
-// machine's answer kept (supervise.Machine.HoldsItsSession), as a registration leaves a claim, so
-// a read of its step's agent needs no transaction.
 func admitted(t *testing.T, machine *supervise.Machine) *supervise.Machine {
 	t.Helper()
 	if err := machine.HoldsItsSession(context.Background()); err != nil {
@@ -137,8 +130,6 @@ func TestAStepsAgentLeavesOutTextOutsideTheForm(t *testing.T) {
 		name, session, model string
 		want                 workflow.StepAgent
 	}{
-		// Each row's claim records a session of its own: a session another claim recorded first is
-		// held to that claim, and its step's record names none (TestAStepsAgentNamesNoSessionItsClaimDoesNotHold).
 		{"both inside the form", "ses_planner_1", "first/first-model", workflow.StepAgent{Session: "ses_planner_1", Model: "first/first-model"}},
 		{"a model with a newline", "ses_planner_2", "first/model\ndefault 9 step forged", workflow.StepAgent{Session: "ses_planner_2"}},
 		{"a model with spaces", "ses_planner_3", "first/model with spaces", workflow.StepAgent{Session: "ses_planner_3"}},

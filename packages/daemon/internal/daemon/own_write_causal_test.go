@@ -31,17 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The tests of two status requests a caller makes, one after the other, on a closed child whose
-// work merged, through the real set_status and rerun_child routes against a real Dispatch. Each
-// schedule makes the two remote writes in their causal order and then applies what each actually
-// left, its route's own fact and its Dispatch event, in one legal order. The request the first
-// committed write made must survive with its asker whichever representation applies first, and
-// a later committed todo on the change it opened asks for the work that change is doing already,
-// so it only reasserts the status.
-
-// causalWriteOutcome is what happens to one status request on its way to Dispatch and back, which
-// decides what it leaves: only a committed write has a Dispatch event, and only a writer that had
-// Dispatch's answer applies its own fact.
 type causalWriteOutcome string
 
 const (
@@ -52,13 +41,8 @@ const (
 	causalRetriedUnsent causalWriteOutcome = "uncommitted-then-same-reading-retry"
 )
 
-// causalWriteOutcomes is every outcome, in the order the matrix names them.
 var causalWriteOutcomes = []causalWriteOutcome{causalLanded, causalRefused, causalLostCommitted, causalLostUnsent, causalRetriedUnsent}
 
-// causalWriteDispatch is the real Dispatch client, but for the transport of the route's status
-// request. Every commit, event, sequence fence and keyed replay is the real scratch Dispatch's: a
-// refused request loses its reading to a real message first, an unsent one never reaches
-// Dispatch, and a lost answer is the real answer, kept here, that the route never gets.
 type causalWriteDispatch struct {
 	dispatch.Client
 	outcome causalWriteOutcome
@@ -84,17 +68,11 @@ func (d *causalWriteDispatch) SetStatusAtKeyed(ctx context.Context, reading disp
 	return d.written, d.err
 }
 
-// causalRouteStop is either the route held at its own fact's preparation, once its write had
-// Dispatch's answer and kept it, or the route's whole HTTP answer. The fact is the one the route
-// itself made (intake.OwnStatusWrite), never one the test builds.
 type causalRouteStop struct {
 	fact   *intake.DispatchIssue
 	answer *httptest.ResponseRecorder
 }
 
-// causalRouteCall is one route request of a schedule and what it left: its own fact, held until
-// the schedule applies it, its write's Dispatch event, and the request it makes where it is new
-// work.
 type causalRouteCall struct {
 	remote       *causalWriteDispatch
 	milestones   chan causalRouteStop
@@ -110,16 +88,10 @@ type causalRouteCall struct {
 	readingSeq   int64
 	closedAtCall bool
 
-	// stopMu is held by the route's own preparation while it runs, and by its schedule's cleanup
-	// while that marks the call stopped: once stopped, the route prepares nothing on the rig, which
-	// the next schedule resets even where the cleanup gave up waiting for the route.
 	stopMu  sync.Mutex
 	stopped bool
 }
 
-// causalRig is one schedule's daemon: the merged-new-work rig over a store, its child closed with
-// its merge known, so a todo on it starts a change at once, and the root's architect, which owns
-// the child, supervised so that its grant redeems.
 type causalRig struct {
 	*mnwRig
 	d         *mnwDispatch
@@ -200,9 +172,6 @@ func (r *causalRig) seed(t *testing.T) {
 	seedSessionClaim(t, r.pool, string(r.owner), mnwToken, mnwRoot, mnwRoot, "ses-causal-owner")
 }
 
-// consumerApply applies fact as the Dispatch consumer does: the daemon's preparation of it
-// (prepareRepository, which first applies an earlier caller's write the fact would pass over),
-// then the fact path with the daemon's handlers.
 func (r *causalRig) consumerApply(t *testing.T, fact intake.DispatchIssue) {
 	t.Helper()
 	prepared, err := r.w.prepareRepository(r.ctx, fact)
@@ -215,12 +184,6 @@ func (r *causalRig) consumerApply(t *testing.T, fact intake.DispatchIssue) {
 	}
 }
 
-// beginCausalRoute starts the route request role makes, set_status for the operator's grant and a
-// controller session's, rerun_child for the owning architect, and returns once its write has
-// Dispatch's answer or its route has answered: a route held at its own fact's preparation waits
-// for the schedule, which then runs the daemon's own preparation of it (prepareObserved). A write
-// sent again after it was never sent is the same request at the same reading, which sends the
-// standing row's key again: one operation, never a second request.
 func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome causalWriteOutcome) *causalRouteCall {
 	t.Helper()
 	reading, err := r.client.IssueRow(r.ctx, mnwChild)
@@ -240,7 +203,6 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 		grant, err = r.grants.MintController("ses-causal-controller", 1)
 	case claim.RoleArchitect:
 		grant, err = r.grants.Mint(r.architect)
-		// rerun_child reads the child from Dispatch itself and takes only the grant and the issue.
 		path = "/legion/v1/children/rerun"
 		fields = map[string]any{"issue": mnwChild}
 	default:
@@ -280,8 +242,6 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 			call.done <- answer
 		}()
 	}
-	// The route's request ends with the schedule (t.Context), and the cleanup marks it stopped before
-	// it lets a held route go, so a route still running when the wait below gives up prepares nothing.
 	t.Cleanup(func() {
 		call.stopMu.Lock()
 		call.stopped = true
@@ -355,15 +315,10 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 	return call
 }
 
-// errCausalScheduleEnded is a route's preparation once the schedule that started it has ended.
 var errCausalScheduleEnded = errors.New("the schedule that started this route has ended, and its rig prepares nothing more")
 
-// operatorPersonOfRoute is the person a write through the operator's grant names (api's
-// operatorPerson).
 const operatorPersonOfRoute = "operator"
 
-// causalRouteAction is one step of a schedule: the remote write of a request, its route's own
-// fact, or its Dispatch event as the consumer delivers it.
 type causalRouteAction struct {
 	write int
 	kind  string
@@ -371,11 +326,6 @@ type causalRouteAction struct {
 
 func (a causalRouteAction) String() string { return fmt.Sprintf("%s%d", a.kind, a.write+1) }
 
-// causalEnabled is every step the requests' actual outcomes leave legal next: the first write, the
-// second only once the first has its outcome, and each committed write's event and each own fact
-// its route kept, in any order. A refused or unsent request leaves neither, and a lost answer of a
-// committed write only its event. The consumer's delayed nak of an event lets a later event apply
-// before it, so the two events apply in either order.
 func causalEnabled(calls [2]*causalRouteCall) []causalRouteAction {
 	var actions []causalRouteAction
 	for i, call := range calls {
@@ -395,19 +345,12 @@ func causalEnabled(calls [2]*causalRouteCall) []causalRouteAction {
 	return actions
 }
 
-// causalEchoRetry is a handling of an event that fails, after its fact took its rows and before
-// its handlers wrote anything, as a delivery the consumer naks does: ApplyFact rolls back its
-// processed mark and its taking of the rows with it.
 type causalEchoRetry struct{}
 
 func (causalEchoRetry) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
 	return intake.Result{}, &intake.RetryLater{After: time.Second, Waiting: true, Err: errors.New("the first echo waits before its retry")}
 }
 
-// runCausalSchedule runs one schedule on r: prefix's steps, then the first legal step at each
-// point, adding to pending each schedule that takes another legal step there instead, so the
-// caller's loop over pending explores every legal order once. It answers the requests and the
-// steps the schedule took.
 func (r *causalRig) runCausalSchedule(t *testing.T, askers [2]claim.Role, outcomes [2]causalWriteOutcome, prefix []causalRouteAction,
 	pending *[][]causalRouteAction) ([2]*causalRouteCall, []causalRouteAction) {
 	t.Helper()
@@ -444,8 +387,6 @@ func (r *causalRig) runCausalSchedule(t *testing.T, askers [2]claim.Role, outcom
 			}
 		case "echo":
 			if earlier := calls[0]; action.write == 1 && earlier.echo != nil && !earlier.echoApplied {
-				// The consumer naks a delivery whose handling fails and pulls the next one, so the
-				// later event can apply before the earlier one's retry. The failed handling first.
 				before := ownWriteRowsIn(t, r.pool, mnwChild)
 				_, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("causal-failed-%d", earlier.echo.Seq), *earlier.echo, causalEchoRetry{})
 				if !waitsForAnEarlierWrite(err) {
@@ -461,13 +402,6 @@ func (r *causalRig) runCausalSchedule(t *testing.T, askers [2]claim.Role, outcom
 	}
 }
 
-// assertCausalRequests holds the record to the request the schedule's writes made, by their causal
-// order: the first write Dispatch committed made a request, a person's (the operator's grant,
-// naming no Dispatch user), the controller's or an architect's; a later committed todo on the
-// change it opened reasserts its status and adds none; a write Dispatch did not commit makes none.
-// The request stands exactly once with its asker. The owner's withdrawal with evidence ends a
-// request of the controller or of an architect and is refused for a person's, which a session's
-// done leaves open and a person's own done ends, both as Dispatch's events.
 func (r *causalRig) assertCausalRequests(t *testing.T, calls [2]*causalRouteCall, trace []causalRouteAction) {
 	t.Helper()
 	var requests []record.Defect
@@ -549,9 +483,6 @@ func (r *causalRig) assertCausalRequests(t *testing.T, calls [2]*causalRouteCall
 	}
 }
 
-// causalDispatch is a scratch Dispatch that the schedules run on one store share, one at a time:
-// project ACME on acme/widgets, its root ACME-1 running under the legion label, and the child
-// ACME-2 the schedules write, with the root's sequence.
 func causalDispatch(t *testing.T) (*mnwDispatch, *dispatch.HTTPClient, int64) {
 	t.Helper()
 	d := newMNWDispatch(t)
@@ -595,13 +526,6 @@ func TestAscendingStatusWritesKeepTheEarlierPersonsRequest(t *testing.T) {
 	}
 }
 
-// causalStore is a store a matrix's schedules run on in turn: the tables a fresh migration leaves
-// empty, which each schedule's reset empties again, and every other table's rows, which no
-// schedule may change. held is one query that names (by its place in empty) each empty table a
-// schedule wrote: one that holds a row now, or whose own sequence (sequences, of the table at the
-// same place in owners) a row drew from, though the row may be gone. No schedule writes two empty
-// tables one of which names the other by a foreign key, so reset deletes in empty's order; one that
-// did would fail its reset on that key, by name.
 type causalStore struct {
 	pool      *store.Pool
 	empty     []string
@@ -651,8 +575,6 @@ func newCausalStore(t *testing.T) *causalStore {
 		held = append(held, fmt.Sprintf("(%d, exists (select from %s))", len(s.empty), pgx.Identifier{table}.Sanitize()))
 		s.empty = append(s.empty, pgx.Identifier{table}.Sanitize())
 	}
-	// A table's own sequence is a serial column's (an auto dependency) or an identity column's (an
-	// internal one): the sequences truncate's restart identity restarts.
 	rows, err = s.pool.Query(t.Context(), `select seq.relname, tbl.relname from pg_class seq
 		join pg_depend d on d.classid = 'pg_class'::regclass and d.objid = seq.oid and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i')
 		join pg_class tbl on tbl.oid = d.refobjid
@@ -669,7 +591,6 @@ func newCausalStore(t *testing.T) *causalStore {
 			s.sequences, s.owners = append(s.sequences, sequence.Sequence), append(s.owners, at)
 		}
 	}
-	// A sequence's last value is null until a row draws from it, and again once reset restarts it.
 	s.held = `select n from (values ` + strings.Join(held, ", ") + `) as held(n, wrote) where wrote
 		union select own.n from unnest($1::text[], $2::int[]) as own(seq, n)
 		join pg_sequences s on s.schemaname = current_schema() and s.sequencename = own.seq where s.last_value is not null`
@@ -685,16 +606,6 @@ func (s *causalStore) count(t *testing.T, table string) int64 {
 	return count
 }
 
-// reset empties every table the migration left empty, with its sequences, once the schedule before
-// has ended and its cleanups have run, and fails where a schedule changed a table the migration
-// filled. Only the empty tables the schedule wrote (held) hold a row or a drawn sequence: reset
-// deletes their rows, in empty's order and in one transaction, and restarts each drawn sequence at
-// its start. The restart is what lets held see only the tables the next schedule writes (a drawn
-// sequence marks its table as written until it restarts), and gives each schedule's rows the ids a
-// fresh store gives them; no assertion reads an id. Every other empty table holds no row and its
-// sequence stands where the migration left it. It truncates nothing: a truncate gives each table,
-// its indexes and every table whose foreign key names it new files, which every connection of the
-// pool then reads again, and that cost each schedule more than its own steps.
 func (s *causalStore) reset(t *testing.T) {
 	t.Helper()
 	rows, err := s.pool.Query(t.Context(), s.held, s.sequences, s.owners)
@@ -711,7 +622,6 @@ func (s *causalStore) reset(t *testing.T) {
 		for _, at := range written {
 			deletes.WriteString("delete from " + s.empty[at] + ";\n")
 		}
-		// With no arguments, Exec sends the deletes as one simple query, which runs in one transaction.
 		if _, err := s.pool.Exec(t.Context(), deletes.String()); err != nil {
 			t.Fatalf("empty the store's tables between schedules: %v", err)
 		}

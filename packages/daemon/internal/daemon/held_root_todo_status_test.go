@@ -36,16 +36,12 @@ import (
 func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-208", "LEGION-209"
-	// heldSentence is the why of the root's hold that a person reads beside the board's move,
-	// naming the issue beneath it.
 	const heldSentence = "LEGION-208 waits before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
 		"Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 	for _, tc := range []struct {
-		name string
-		// moved is the status the board is moved to before the last issue leaves, "" for none, and
-		// session the session that moves it, "" for a person.
+		name           string
 		moved, session string
 	}{
 		{name: "a person's todo on the held root, then the last issue beneath it leaves", moved: "todo"},
@@ -80,8 +76,6 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 					_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
 					return err
 				}
-				// The root's own plan is written first, so the seed places its task in it, held at
-				// the retro for the issue beneath it.
 				for _, put := range []error{
 					records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 					seed(root),
@@ -109,8 +103,6 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 				}
 				settleOwedPasses(t, pool, engine, admission)
 			}
-			// writeRootStatuses runs each status row of the root the outbox holds, oldest first, under
-			// a lease, and finishes it, as the outbox's status lane does.
 			writeRootStatuses := func() {
 				t.Helper()
 				var rows []record.OutboxRow

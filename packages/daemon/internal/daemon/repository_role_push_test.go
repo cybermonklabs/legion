@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// readsRoleFile is a launch's read of role's file of acme/widgets at branch through files, held to
-// the text want.
 func readsRoleFile(t *testing.T, files *repositoryRoles, branch string, role claim.Role, want string) {
 	t.Helper()
 	if got, err := files.read(context.Background(), ghrepo.MustParse("acme/widgets"), branch, role); err != nil || got.Text != want {
@@ -27,8 +25,6 @@ func readsRoleFile(t *testing.T, files *repositoryRoles, branch string, role cla
 	}
 }
 
-// assertReads holds what GitHub was asked by step to heads reads of a branch's head and one read of
-// a role file at each of refs, in order.
 func (g *roleFileGitHub) assertReads(t *testing.T, step string, heads int, refs ...string) {
 	t.Helper()
 	var asked []string
@@ -40,15 +36,12 @@ func (g *roleFileGitHub) assertReads(t *testing.T, step string, heads int, refs 
 	}
 }
 
-// whileReadingHead has fn run during the next head read GitHub answers (duringHeadRead).
 func (g *roleFileGitHub) whileReadingHead(fn func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.duringHeadRead = fn
 }
 
-// serveLater has GitHub answer the next times contents reads at commit 404, as it may for a commit
-// it has not stored yet (unserved).
 func (g *roleFileGitHub) serveLater(commit string, times int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -236,8 +229,6 @@ func TestTheDaemonsWorkflowTellsItsRoleFilesThePushesItApplies(t *testing.T) {
 	}
 }
 
-// pushedRolePath is acme/widgets' implementer file, which holds textBeforePush at mainHead and
-// textAfterPush at movedHead where a test's GitHub holds both, and reviewerRolePath its reviewer's.
 const (
 	pushedRolePath   = "/repos/acme/widgets/contents/.legion/roles/implementer.md"
 	reviewerRolePath = "/repos/acme/widgets/contents/.legion/roles/reviewer.md"
@@ -245,8 +236,6 @@ const (
 	textAfterPush    = "Rules after the push.\n"
 )
 
-// recordingRoleFiles is a reader of role files over github whose logs it returns, and each wait
-// of which before it asks GitHub again is recorded in waits and ends at once.
 func recordingRoleFiles(github *roleFileGitHub) (files *repositoryRoles, logs *bytes.Buffer, waits *[]time.Duration) {
 	logs, waits = &bytes.Buffer{}, &[]time.Duration{}
 	files = newTestRoleFiles(github, nil, logs)
@@ -259,11 +248,6 @@ func recordingRoleFiles(github *roleFileGitHub) (files *repositoryRoles, logs *b
 	return files, logs, waits
 }
 
-// pushedPastMain is a reader of acme/widgets' role files, over a GitHub holding held, whose
-// launches of the implementer learned that main stands at mainHead and hold the copy read there,
-// after which a push moved main on to movedHead, where GitHub's head of main stands too, so the
-// next launch reads only the file at movedHead. GitHub has been asked main's head twice and the
-// implementer's file at mainHead twice. Its waits are recordingRoleFiles'.
 func pushedPastMain(t *testing.T, held map[string]string) (github *roleFileGitHub, files *repositoryRoles, logs *bytes.Buffer, waits *[]time.Duration) {
 	t.Helper()
 	github = newRoleFileGitHub(t, held)
@@ -276,13 +260,10 @@ func pushedPastMain(t *testing.T, held map[string]string) (github *roleFileGitHu
 	return github, files, logs, waits
 }
 
-// atBothHeads is a GitHub's implementer file at mainHead and at movedHead.
 func atBothHeads() map[string]string {
 	return map[string]string{pushedRolePath + "@" + mainHead: textBeforePush, pushedRolePath + "@" + movedHead: textAfterPush}
 }
 
-// assertNoWaitNorWarning fails where the reads by step waited before asking GitHub again or logged
-// a WARN.
 func assertNoWaitNorWarning(t *testing.T, step string, logs *bytes.Buffer, waits *[]time.Duration) {
 	t.Helper()
 	if len(*waits) != 0 {
@@ -426,7 +407,7 @@ func TestRegisterPlanRoleReadsForgetOnlyTheRejectedHead(t *testing.T) {
 			if err != nil || len(refused) != 0 || len(roles) != 1 || roles[0].Prompt != "# Current head\n" {
 				t.Fatalf("caller retry = %+v, %+v, %v; want only the current head's role", roles, refused, err)
 			}
-			wantHeadReads := 2 // A ref read and its recheck while the rejected push is recent.
+			wantHeadReads := 2
 			if tc.pushed {
 				wantHeadReads = 0
 			}

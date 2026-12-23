@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// releaseCheckFaults is the real release store with two faults a test arms by setting a field.
-// declineErr refuses every DeclineIssueRelease while it is set; checkErr refuses the first
-// IssueReleaseCheck and no later one. declineTried records that the check asked to decline the
-// release, and checkRefused that the check's one refusal was given. Every other call reaches the
-// real store.
 type releaseCheckFaults struct {
 	outboxTrees
 	declineErr   error
@@ -41,8 +36,6 @@ func (s *releaseCheckFaults) DeclineIssueRelease(ctx context.Context, project, i
 	return s.outboxTrees.DeclineIssueRelease(ctx, project, issue, decline, woken, outOfWorkflow, paused)
 }
 
-// pendingCheck is the release's workspace check as the drain left it after one failed attempt:
-// still queued, its attempt counted and its lease released, so the next drain runs it again.
 func (r *idleRig) pendingCheck(t *testing.T) {
 	t.Helper()
 	var attempts int
@@ -66,17 +59,12 @@ func (r *idleRig) pendingCheck(t *testing.T) {
 func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// One drain over what the release queued: the check fails first, and the stop and teardown
-	// listed beside it run in the same pass.
 	runOnce := func(t *testing.T, rig *idleRig) {
 		t.Helper()
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the release once: %v", err)
 		}
 	}
-	// The loss is a teardown, so that is read first. The pod stays because the teardown waits,
-	// not because the release was cancelled: the mark stands and the teardown row is queued
-	// again with the check as its reason.
 	pendingCheckKeepsPod := func(t *testing.T, rig *idleRig, wantReads int) {
 		t.Helper()
 		read, teardowns := rig.rt.reads()
@@ -104,8 +92,6 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 				attempts, lease, lastErr)
 		}
 	}
-	// The next pass, with the rows the first one retried made due in SQL, so no clock decides it:
-	// the check runs first, by id, and the teardown it held back runs after it in the same pass.
 	nextPass := func(t *testing.T, rig *idleRig) {
 		t.Helper()
 		if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now() - interval '1 minute' where issue = $1`,
@@ -114,7 +100,6 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 		}
 		runOnce(t, rig)
 	}
-	// releaseRowsLeft is how many of the release's check and teardown are still in the outbox.
 	releaseRowsLeft := func(t *testing.T, rig *idleRig) int {
 		t.Helper()
 		var left int
@@ -141,9 +126,6 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 		}
 		pendingCheckKeepsPod(t, rig, 1)
 
-		// The decline answers again. The check's retry reads the same work and now declines the
-		// release, so the teardown it held back reads the release as over and finishes without a
-		// teardown, and the implementer's resume is queued.
 		faults.declineErr = nil
 		nextPass(t, rig)
 		if left := releaseRowsLeft(t, rig); left != 0 {
@@ -181,9 +163,6 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 		}
 		pendingCheckKeepsPod(t, rig, 0)
 
-		// The check's authorization answers again: the check reads a workspace with nothing origin
-		// lacks and leaves the outbox, and the teardown it held back tears the pod down once in the
-		// same pass.
 		nextPass(t, rig)
 		if left := releaseRowsLeft(t, rig); left != 0 {
 			t.Fatalf("%d of the check and the teardown are left, want both finished once the check found nothing", left)

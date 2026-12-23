@@ -28,8 +28,6 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	seedHistory(t, pool, true)
-	// The deployment ships the plugin of contract 24, below the daemon's own: a claim registered on
-	// it is one the plugin refresh relaunches (staleForTheLane).
 	sup, _ := newPluginSupervisor(t, 24, true)
 	trace := &claimsTrace{}
 	sup.store = tracedStore(t, pool.Config().ConnString(), trace)
@@ -65,8 +63,6 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		t.Fatalf("the sweep's list %v holds no entry of the retired claim's machine", claims)
 	}
 
-	// The retry the operator makes while the sweep's reconciliation runs: the claim's machine
-	// launches it again, and its agent registers on a stale contract.
 	machine, _ := sup.Machine(token)
 	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: token}); err != nil {
 		t.Fatalf("retry: %v", err)

@@ -20,14 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// seedTasks records CAPTURE-1 in implementing with a plan of the tasks ids, each of an
-// implementer's step and a reviewer's, started in id order, so the first takes the issue's branch
-// legion/CAPTURE-1 and the second legion/CAPTURE-1.b (record.Store.AssignTaskBranch). The task
-// reviewing stands at its review and each other task at its implementer's step, with a stored
-// run under that step's claim. The last implementing task's own phases row completed at
-// handoff-<task>. Each of prs is recorded. A plan of several tasks ends with z, needing each of
-// them and never started, its one task that no task needs, as intake requires
-// (record.HoldPlanSinks).
 func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, prs ...record.PullRequest) {
 	t.Helper()
 	ctx := context.Background()
@@ -74,8 +66,6 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 				return err
 			}
 		}
-		// The issue stands in implementing over the tasks just placed (seedIssueAt): a task at an
-		// implementer's step runs the least finished work.
 		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
 			Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing); err != nil {
 			return err
@@ -127,13 +117,10 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 	}
 }
 
-// openOn is pull request number of CAPTURE-1, recorded open on branch at head.
 func openOn(number int, branch, head string) record.PullRequest {
 	return record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets", Number: number, Branch: branch, HeadSHA: head, Failing: []string{}}
 }
 
-// listingStandIn is GitHub's REST API answering every list of acme/widgets' open pull requests
-// with none, and recording the head branch each list asked for; any other read fails.
 func listingStandIn(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -407,10 +394,7 @@ func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 		name, branch, commit string
 		ids                  []string
 		reviewing            string
-		// prs is each pull request recorded open: task a's #86 where a stands at its review, so the
-		// start reads #86 by its number and looks up no branch of a, as in
-		// TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff.
-		prs []record.PullRequest
+		prs                  []record.PullRequest
 	}{
 		{name: "one task", ids: []string{"a"}, branch: "legion/CAPTURE-1", commit: "handoff-a"},
 		{name: "upgraded default task", branch: "legion/CAPTURE-1", commit: "handoff"},

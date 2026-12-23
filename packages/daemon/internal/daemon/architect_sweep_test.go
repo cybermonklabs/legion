@@ -69,8 +69,6 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		// The raise of entry 2 stored a task the derivation wrote, for a generation the root does
-		// not stand at, so the sweep derives it again and the send is told apart from that text.
 		stored := workflow.ArchitectStartTask(workflow.ArchitectStart{
 			Root: record.Issue{Key: root.Key, Tree: root.Key, Phase: phase.Admitted, Generation: 99}})
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect, Claim: token,
@@ -98,21 +96,15 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 		return n
 	}
 
-	// Each sweep runs on a hold mark of its own, as workflowRuntime.run starts the sweep
-	// (pg.Worker(running, pg.ClassSupervise)), so the pool's guard sees it as it does in production
-	// rather than refusing nothing on an unmarked context (INFRA-3169).
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
 	testwait.Eventually(t, "the sweep to send the architect its entry's work", func() bool { return len(sweptStarts(t, pool, root.Key)) == 1 })
 	first := sweptStarts(t, pool, root.Key)[0]
-	// With the start queued the gate answers that nothing is owed, which is what holds every
-	// later tick back.
 	if owed, err := w.owesEntryWork(pg.Worker(ctx, pg.ClassSupervise)); err != nil || owed {
 		t.Fatalf("the sweep's gate over %s with its start queued answers owed = %t, %v; want nothing owed: a start already on its way is not owed twice",
 			root.Key, owed, err)
 	}
-	// Twenty more periods of the sweep.
 	time.Sleep(20 * w.entrySweep)
 	stop()
 	testwait.Receive(t, "the entry sweep to stop", done)
@@ -174,7 +166,6 @@ func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.
 		return n
 	}
 
-	// On a hold mark of its own, as the sweep runs in production (tickEntrySweep's caller).
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
 	if n := swept(); n != 1 {
 		t.Fatalf("the sweep over a quiet project whose one root's architect took nothing applied %d facts, want the one that wakes the controller", n)
@@ -196,15 +187,8 @@ func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.
 	}
 }
 
-// quietStallProject is the Dispatch project key of the quiet project whose one root's architect
-// took nothing (seedQuietArchitectStall).
 const quietStallProject = "ARCHSTALL"
 
-// seedQuietArchitectStall records the one root of quietStallProject and answers it: at admitted,
-// holding its slot, its architect's phases row at entry 2, and an architect claim given that
-// entry that holds its task, queued twenty minutes ago and confirmed by no turn. That is the
-// first arm of the architect-stalled reading, past its ten minutes, and no role of the project is
-// owed anything the pass sends: the daemon writes no second start while that task stands.
 func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 	t.Helper()
 	ctx := context.Background()
@@ -234,7 +218,6 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 			Entry: entry, EntryTask: "Take the tree up.", EntryRaisedAt: queued}); err != nil {
 			return err
 		}
-		// The architect's claim was given that entry and holds its task, unconfirmed.
 		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
 			values ($1, $2, $3, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', 'idle', 1, 0, 0, 0, 0, $4)`,
@@ -307,8 +290,6 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 			"anybody was told of it", root.Key, arms, tookNothing)
 	}
 
-	// The daemon queues no wake while no controller is registered, so the state's reading is held
-	// to sending nothing once one is: a read before that could never see a wake.
 	registerProjectController(t, pool, quietStallProject)
 	if arms := served(); !slices.Equal(arms, tookNothing) {
 		t.Fatalf("the state serves %s the arms %v once a controller is registered, want %v", root.Key, arms, tookNothing)

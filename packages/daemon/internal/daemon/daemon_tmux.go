@@ -27,13 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// prepareTmux is what panes on this host need beyond readBoot's: the plugin gate on the OMP
-// invocation readBoot resolved, the panes' Dispatch bearer (bootReads.paneDispatchToken, never the
-// daemon's traded token) written where every pane reads it, and the provider keys resolved from
-// secretsd into the files every pane's shim reads. The worker stream is a unix socket under the
-// state directory (decision 2 — no configuration key). The runtime gets a Launcher for each backend
-// readBoot resolved (tmuxReads.launches); the gate and the model-fallback read are Oh My Pi's,
-// since the architect runs on it alone (runtime.Backends).
 func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchToken string, reads tmuxReads, p *plan) error {
 	path, _ := environLookup(o.environment())("PATH")
 	p.paneActs = newPaneActs(reads.pane, p.tools, path)
@@ -58,8 +51,6 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			return fmt.Errorf("write the pane Dispatch token file: %w", err)
 		}
 	}
-	// Last of the refusals: resolving a human-tier key may cost a YubiKey tap, which a
-	// configuration refused a line earlier should never have asked for.
 	providerEnvDir, err := config.MaterializeProviderKeys(cfg.ProviderKeys, cfg.StateDir, o.environment(), p.paneModes, log)
 	if err != nil {
 		return err
@@ -69,11 +60,6 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 		if err != nil {
 			return err
 		}
-		// Every Oh My Pi below is a pane's own, so under a pane user it runs as that user, in a
-		// helper of its own (the gate whole, the capability reads one run each), and it runs in
-		// `<state_dir>/panes` rather than the state directory: that is the one directory below
-		// the state directory the pane user writes, and the state directory itself it may pass
-		// through and not list (paneuser.Modes.Root).
 		probesIn := cfg.StateDir
 		if reads.pane != nil {
 			probesIn = paneuser.PaneStateDir(cfg.StateDir)
@@ -92,19 +78,10 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 		}
 		image := capabilities.Image{Launch: omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), Shown: omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation),
 			Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: probesIn, PaneUser: reads.pane}
-		// Under a pane user every run of the gate, the boot's as each launch's, makes one attempt
-		// of the load probe under a deadline of its own (verifyBeforeLaunch): the profile it
-		// reads is one a pane writes, so the boot logs a refusal and goes on (below), and a pane
-		// whose probe hangs, or that stops the gate's helper, holds the boot no longer than that
-		// one attempt. With no pane user the boot's gate waits a transient failure out
-		// (bootprobe.Daemon) and its refusal stops the boot.
 		verify := gate.verify
 		if reads.pane != nil {
 			verify = gate.verifyBeforeLaunch
 		}
-		// The role overlays first: a cheap read whose refusal names the operator's file, before the
-		// plugin gate's slower load probes. Then whether the pane's Oh My Pi takes the
-		// --resume-in-cwd every resume carries, once the plugin gate has seen it load.
 		p.gate = func(ctx context.Context) error {
 			if err := checkPaneRoleOverlays(ctx, cfg, image, log); err != nil {
 				return err
@@ -115,21 +92,6 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			return checkPaneResumeInCWD(ctx, cfg, image)
 		}
 		if reads.pane != nil {
-			// Under a pane user the boot goes on past a gate that refuses (below), so each launch
-			// runs the whole gate again as that user before its pane starts: the overlays' check,
-			// each of its runs under the run op's own bound, then the one attempt of the load
-			// probe, then the read of whether its Oh My Pi takes --resume-in-cwd. Launches that ask
-			// while a run is in flight share the next run (sharedGate), so the boot that relaunches
-			// every claim does not run the gate once per claim at once. A launch whose pane would
-			// not load Legion's plugins, or whose Oh My Pi would stop at --resume-in-cwd, fails with
-			// the gate's reason, and one after the profile or the install is put right starts, with
-			// no restart.
-			//
-			// Where the boot's probe of the pane user proved nothing, because it ended before it
-			// answered or finished or the daemon could not read its self-test helper's /proc
-			// entry (readTmux), the launch first runs that probe again, and is refused with its
-			// reason until a run of it answers with no fault, finishes and reads that entry
-			// (launchProbe), so no pane starts on a setup no probe has proven.
 			launches, unproven := &sharedGate{gate: p.gate}, reads.unproven
 			p.launchGate = func(ctx context.Context) error {
 				if unproven != nil {
@@ -154,13 +116,6 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 	}
 	if reads.pane != nil && p.gate != nil {
-		// Under a pane user the gate reads that user's Oh My Pi profile, which every pane loads
-		// and can write, and a pane cannot stop a boot: the gate made one attempt under a
-		// deadline of its own (verifyBeforeLaunch), its refusal or its end is one line, and each
-		// launch runs the gate again before its pane starts, failing with the same reason until
-		// the profile is put right (launchGate, which runs the gate as it was built above). The
-		// refusal is the helper's, cut where the act read it (PaneAct), with the bytes it cut
-		// named. A gate that a stop of the boot ended answers that end, which run reads.
 		gate := p.gate
 		p.gate = func(ctx context.Context) error {
 			err := gate(ctx)
@@ -175,16 +130,6 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 	return nil
 }
 
-// checkPaneResumeInCWD is the boot gate's read of whether the host's Oh My Pi, run as a pane runs
-// it (image: the configured invocation behind omp_launch_prefix, under the pane's environment),
-// takes --resume-in-cwd, which every Oh My Pi resume a pane makes carries (tmux's innerCommand), so
-// the resumed session runs in the pane's launch directory and not in the directory it was saved
-// in. One `--help` read answers it (capabilities.ReadOmpSessionFlags). Help that lists no such
-// flag refuses the boot, and so does help that could not be read, since an Oh My Pi that does not
-// take the flag stops at it and no resumed role would start: the refusal names the invocation as
-// Image.Shown has it, never a launch-prefix argument, and its version, or that the version could
-// not be read. A deployment that runs no role on Oh My Pi resumes none (config.Backends) and
-// reads nothing; the architect runs on Oh My Pi alone, so every deployment reads it today.
 func checkPaneResumeInCWD(ctx context.Context, cfg config.Config, image capabilities.Image) error {
 	if !slices.Contains(cfg.Backends(), runtime.BackendOmp) {
 		return nil
@@ -212,27 +157,6 @@ func checkPaneResumeInCWD(ctx context.Context, cfg config.Config, image capabili
 	return fmt.Errorf("boot gate: the configured Oh My Pi invocation %s, %s, does not take --resume-in-cwd (its help lists no such flag); %s", shown, version, why)
 }
 
-// checkPaneRoleOverlays is the boot gate's read of the overlays each role names beyond the
-// operator's own (config.RoleConfigRoles, the roles role_config_files can name),
-// as that role's pane will start Oh My Pi: its PI_CONFIG_FILES,
-// runtime.tmux.pi_config_files then the role's own files (role_config_files) and, for a workflow
-// role of a project that declares an arm naming overlays, that arm's files after them
-// (runtime.RoleOverlayValues, which the image probe's manifest builds its values with too), each
-// file read and each read alone by image's Oh My Pi (capabilities.CheckOverlays), so a file a
-// pane's Oh My Pi would refuse refuses the boot, naming the key and the file, rather than every
-// launch that names it; under a pane user, whose Oh My Pi profile a pane writes, the boot logs
-// that refusal and goes on, and each launch runs this read again and fails with it (prepareTmux's
-// gate and launchGate). Legion names no overlay of its own, so those lists are the whole of a
-// pane's PI_CONFIG_FILES.
-//
-// Each distinct file is read alone once and each distinct whole value is read once, over every
-// role and every arm (capabilities.OverlayReads, which the image probe's own read holds too).
-// The refusal still names the first role and the first value that holds what Oh My Pi refuses,
-// since the loops reach them before any other.
-//
-// No mode is read here, since a unit already drawn into an arm names that arm's overlays
-// whatever the mode is now. A run that never reached an exit of its own is logged, not refused,
-// as the model-fallback read is.
 func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabilities.Image, log *slog.Logger) error {
 	var every []string
 	if block := cfg.Runtime.Tmux; block != nil {
@@ -267,32 +191,6 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 	return nil
 }
 
-// tmuxRuntime builds the tmux runtime over the worker stream: the listener is its connection
-// directory, and the listener's address is the `--connect` every pane's shim is started with;
-// providerEnvDir, when set, is the `--provider-env-dir` beside it. The workflow's App tokens, when
-// the daemon has them, are every tree pane's gh bundle (appauth.GitHubBundles, minted as the App
-// the pane's role acts as on its issue, as the boot's one reader of a claim's App answers it,
-// roleApps: a role the plan in force of the issue defines as the App of its type) and the
-// controller pane's own (appauth.ControllerCredential), which its refresh asks by the default
-// owner its launch recorded, both built over the owner accounts each App is installed on, which
-// the bundle reads at every build (appauth.Manager.InstalledOwners: from GitHub each time under
-// the App's JWT; in token mode the App's token_command's release of every installation, which may
-// be that of a run that finished up to appauth's finishedRunKeep before) and no repository list
-// bounds, and over the rename rule's answer of whether a repository is served
-// (p.repositories.servesRepository), with gh, the real gh boot resolved
-// (daemonTools, reads.tools), the one each pane's `legion gh` runs, and the repository each
-// claim's issue works (claimRepository over the workflow's repository), which an adopted pane's
-// gh bundle is built for, whose directory (ghconfig.RouteDir) is the bundle's default; a daemon
-// with no GitHub Apps hands the runtime none, and its panes hold no gh files. The records the
-// credentials write are p's (plan.installed, plan.left). p.launchGate, nil for none, is what the
-// runtime runs first of every launch (tmux.Options.LaunchGate). Each of p's fields is read when
-// tmuxRuntime is called, not when the factory runs. The private server's environment is
-// scrubbed before anything is launched on it.
-//
-// reads is what boot read of this host for the runtime (readTmux): the daemon's own
-// environment, the tmux every command of the runtime runs and every pane's marker command names
-// (resolveTmux), and the pane user whole, nil for a deployment that names none. tmuxOptions
-// hands all of them over in one place.
 func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger) runtimeFactory {
 	project, served, installed, left, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.launchGate
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source, roleApps appauth.RoleApps,
@@ -301,14 +199,6 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
 		if tokens != nil {
-			// The two records the credentials write, shared by both as the Kubernetes runtime's
-			// three share them (appauth.Installed and appauth.LeftOut, kubernetes.go's
-			// sandboxRuntime). Both are the daemon's own (plan.installed, plan.left), since
-			// every launch's addressing reads the owners its App reaches out of them. A pane
-			// projects nothing and nothing compares one against left — a directory left out
-			// of one pane's bundle is left out of the next pane's by the mint, not by a
-			// record — so the addressing is this runtime's one reader of it. Each memo reads
-			// the role's App over roleApps, the boot's claim-App reader.
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
@@ -329,13 +219,6 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 	}
 }
 
-// claimRepository is the repository a claim's issue works: the claim's issue (issueOf, the
-// daemon's own claims; a token spells its issue lowercased), then the repository it works
-// (repository, the workflow's issueRepository: its record's, or, for an issue the workflow does
-// not record, the one kept for it at its first launch). It is the repository the gh bundle of a
-// tmux pane adopted after a restart is built for (tmux.Options.ClaimRepository), whose directory
-// (ghconfig.RouteDir) is the bundle's default as at its launch, read from the daemon's own state
-// and nothing a pane can write.
 func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 	repository func(context.Context, string) (ghrepo.Repository, string, error)) func(context.Context, claim.Token) (ghrepo.Repository, error) {
 	return func(ctx context.Context, token claim.Token) (ghrepo.Repository, error) {
@@ -351,21 +234,6 @@ func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 	}
 }
 
-// tmuxOptions translates the configuration and what boot read of this host into the tmux
-// runtime's Options, all but the worker stream and the GitHub credential function, which boot
-// hands the factory: the `runtime.tmux` block's pane variables, Oh My Pi overlays and take_over
-// among them, each role's own overlays (role_config_files), every declared experiment's arms
-// (experiment.DeclaredVariants), and the checker of the deployment's shared leak check
-// (leak_check), which every pane is told.
-//
-// reads is what readTmux read, handed over whole here: the pane user (tmuxReads.pane, nil where
-// the deployment names none), whose group and modes every file a launch writes is given and
-// whose switch every act the daemon may no longer make in its own process runs through; the tmux
-// the runtime runs, which boot resolved from the daemon's environment (resolveTmux); and that
-// environment itself (overrides.environment()), which every pane inherits less the names Legion
-// owns and, under a pane user, less the names of the daemon's own account
-// (tmux.PaneUserEnvironment): the runtime reads the environment readBoot checked, never this
-// process's own, so a test and a daemon are told the same thing.
 func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger) tmux.Options {
 	opts := tmux.Options{
 		Project:                 project,
@@ -393,39 +261,6 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 	return opts
 }
 
-// reconfigureCloneCredential brings every shared clone an earlier daemon provisioned under the state
-// directory, one per repository, to the helper every clone gets now
-// (workspace.ConfigureRepositoryCredential): a clone provisioned before each pane read GitHub from
-// its own gh files names that daemon's `legion credential` by the pane launcher's path, which
-// answers no pane now, so its first push would fail. It runs the git boot resolved (tools), as the
-// outbox's provisioning does, and logs each clone it rewrote. A state directory with no clone yet
-// is nothing to do: provisioning writes the helper into a clone it makes, and a configuration with
-// no repository resolved no git to run. It runs under its own bound, cloneCredentialFixUpBound,
-// whose end names the configure-credential op and that bound (paneuser.BoundError) in either mode:
-// under a pane user the switch answers the bound's end itself, and with no pane user, whose git
-// runs in the daemon's own process and says of that end only that its command timed out, the
-// bound's end is said before the fix-up's error here.
-//
-// Under a pane user the whole of it runs in that user's own helper (acts): the clones belong to
-// it, and git answers nothing of a clone the daemon cannot enter. The daemon logs each clone the
-// helper names, as it logs each one it rewrote itself, and each entry the helper passed over with
-// why (ConfigurePaneUsersCloneCredentials). That user writes every directory the clones stand
-// in, and owns the helper, so nothing of the fix-up stops such a boot: an act that fails whole —
-// its helper refused, ended at its bound, or a line of its refused as untrusted — is one line
-// with the reason, which names the clones the helper said it had not configured where it said so,
-// and the boot goes on (paneUserActs.ConfigureCloneCredential). A clone left unconfigured keeps
-// the helper it had until its repository's next provision writes it again (workspace.Provision),
-// which fails that provision alone where git still cannot. With no pane user every clone is the
-// daemon's own, and the fix-up's error stops the boot, as it always has
-// (ownActs.ConfigureCloneCredential).
-//
-// The helper is the pane user's, so how many clones and entries it names, and how long each name
-// and reason is, are that user's to choose: the clones rewritten and the entries passed are each
-// one step's entries (paneuser.Entries), which the act names within that bound itself
-// (paneuser.StepLog), the first paneuser.EntriesLogged of each named and the rest counted in one
-// line, and every path and reason the helper wrote cut to paneuser.LineKept. The error the act
-// answers was cut where the act read it (PaneAct), and names the bytes it cut itself, so its line
-// logs it as it is.
 func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, acts paneActs, log *slog.Logger) error {
 	if tools == nil {
 		return nil
@@ -448,10 +283,6 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 	return err
 }
 
-// sharedClones is every shared clone a daemon provisioned under stateDir, one per repository,
-// with the repository as the clone's path spells it, in path order. A directory of the layout that
-// holds no git checkout is not one. Directory links are followed, and a directory that cannot be
-// listed contributes no clone.
 func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 	root := workspace.CloneRoot(stateDir)
 	owners, _ := os.ReadDir(root)
@@ -477,12 +308,6 @@ func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 	return clones, nil
 }
 
-// paneUsersSharedClones is every shared clone under stateDir as a deployment with a pane user
-// reads them, in path order: each that paneuser.SharedClones finds, reached through no symlink
-// and holding a `.git` directory, whose `<owner>/<repo>` names a repository (ghrepo.Parse), with
-// the repository as its path spells it. The pane user writes every directory the clones stand in,
-// so anything else there may be a pane's own: each such entry is handed to passed with its path
-// and why, and the read goes on past it, so nothing a pane left there stops a boot.
 func paneUsersSharedClones(stateDir string, passed func(path, why string)) []workspace.Workspace {
 	var clones []workspace.Workspace
 	for _, path := range paneuser.SharedClones(workspace.CloneRoot(stateDir), passed) {
@@ -496,42 +321,6 @@ func paneUsersSharedClones(stateDir string, passed func(path, why string)) []wor
 	return clones
 }
 
-// refuseWhatThePaneUserDoesNotOwn refuses a deployment whose state directory holds a shared
-// clone or an issue's workspace that an earlier daemon made as its own user, naming the one
-// command that puts it right. Under a pane user every one of them is made by that user's helper
-// and belongs to it; one an earlier daemon made belongs to the daemon's own user, which that
-// helper may not write, so its first provision would fail halfway through a repository's clone. A
-// deployment that names no pane user is told nothing here: every clone is the daemon's own, as it
-// always was. A retired review clone an earlier build kept under `reviews` is no part of it: the
-// daemon removes it in its own process under either mode (outbox.removeWorkspace), and the pane
-// user writes nothing there.
-//
-// readTmux makes it, so the boot and `legion config check` refuse the same state from the same
-// read. The pane user writes the directories these stand in, so a pane may put a symlink, a file
-// or a directory of its own, or one of the daemon's it moved, at any name there, and none of them
-// may stop a boot. paneuser.EarlierClone walks each row with no symlink followed and takes for an
-// earlier daemon's clone only what no pane can make: a directory of the daemon's user with no
-// setgid bit, reached from its row through such directories alone, whose `.jj` or `.git` is a
-// directory of the daemon's user. Every other entry is passed and the boot goes on; a symlink, a
-// file or a directory of another user's that the walk meets is logged on log, one line each.
-// Nothing is renamed aside, since the daemon itself writes at none of these names, so the check,
-// whose logger drops every line (CheckStart), passes the same entries with no word and writes
-// nothing either.
-//
-// The walk stops at a clone's own directory, and nothing is re-owned: the ownership of what is
-// below it is the operator's `chown -R` to change while the daemon is stopped. A walk of every
-// clone at each boot would cost a whole-tree walk of the volume, and one stopped partway would
-// leave a tree half of each user's.
-//
-// The command names what lies below `repos/github.com` and `workspaces` and never one of those
-// two itself. Each is a row of the state directory's own table, which the daemon makes and gives
-// its mode and its group at every boot (paneuser.PrepareStateDir): a row handed to the pane user
-// takes neither from a daemon that no longer owns it — fchown and fchmod answer EPERM — and a
-// `repos/github.com` of that user's is an entry the next boot renames aside, stranding every
-// clone under it. One level below each row is where the helper's own directories start: the
-// owner of a shared clone (workspace.CloneRoot) and of an issue's workspace
-// (workspace.WorkspaceRoot, workspace.Location). Each walk's depth is where those stand below
-// their row: a shared clone at `<owner>/<repo>`, and a workspace at `<owner>/<repo>/<issue>`.
 func refuseWhatThePaneUserDoesNotOwn(stateDir string, pane *paneuser.Deployment, log *slog.Logger) error {
 	if pane == nil {
 		return nil

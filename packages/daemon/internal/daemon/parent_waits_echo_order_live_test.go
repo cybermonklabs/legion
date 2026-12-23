@@ -101,9 +101,6 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	r.parentKeeps(before, mark, "moving the closed child that is a tree of its own to in_progress interrupted its parent after the event")
 }
 
-// newClosedRootChildLive boots the daemon over the parent seed implements, implementing in its
-// slot, with a closed Dispatch child of it that ran as the root of a tree of its own: recorded
-// done under its own key, and done in Dispatch at the first sequence.
 func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	t.Helper()
 	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent of a closed child that ran as a tree of its own")}
@@ -155,8 +152,6 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 		t.Fatal(err)
 	}
 	r.restart(func() {
-		// Seed the closed child's last applied observation as todo, with the legion label still
-		// present. This is a fixture snapshot, not a simulated status-change event or move proof.
 		r.write("the closed own-tree child whose last applied observation is still todo", func(tx pgx.Tx) error {
 			child, err := r.records.Issue(context.Background(), tx, r.child)
 			if err != nil {

@@ -13,15 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// renameDeleteMatch is the statement of the rename write whose new name would make its pull request
-// row a second row of a pull request another issue's row holds under that name (the same number):
-// the clear that deletes its pull request row (record.RenameIssueRepository, clearPullRequests).
 const renameDeleteMatch = "delete from pull_requests where issue ="
 
-// renameRig is the rename pass of INFRA's pair over two done issues on one branch, LEGION-1 on the
-// pair's `from` and LEGION-2 on its `to`, through a faulted pool, keeping no issue: LEGION-1's
-// write moves its record and deletes its pull request row, which LEGION-2's holds under the new
-// name.
 type renameRig struct {
 	w      *workflowRuntime
 	pass   renamePass
@@ -40,7 +33,6 @@ func newRenameRig(t *testing.T) *renameRig {
 	return &renameRig{w: w, pass: w.renamePass(func(string, []string) string { return "" }), direct: direct, fault: fault, logs: logs}
 }
 
-// run is one rename pass and its failure: the line it logs for a write that failed.
 func (r *renameRig) run() error {
 	before := count(r.logs, renameFailedLine)
 	r.pass.run(context.Background(), nil)
@@ -54,9 +46,6 @@ func (r *renameRig) work() map[string]int {
 	return map[string]int{"deletion lines": count(r.logs, renameDeletedLine), "live record reads asked": len(r.w.liveWake)}
 }
 
-// renameWriteOwner is the rename pass's write of one issue, whose line naming the pull request row
-// it deleted, and whose ask for a read of the live records, are hooks of its commit
-// (renamePass.write).
 func renameWriteOwner(t *testing.T) *ownerRig {
 	r := newRenameRig(t)
 	return &ownerRig{
@@ -68,9 +57,6 @@ func renameWriteOwner(t *testing.T) *ownerRig {
 	}
 }
 
-// A rename write whose outcome the store cannot say logs no deletion and asks for no read yet. Once
-// the store says it committed, its deletion line and its ask follow, once; the next pass finds no
-// row on the old name and adds neither.
 func renameWriteUnknown(t *testing.T) {
 	r := newRenameRig(t)
 	fired := r.fault.Cut(renameDeleteMatch, testdb.CutAfterCommitRefusing)

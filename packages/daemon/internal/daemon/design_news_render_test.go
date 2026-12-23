@@ -54,8 +54,6 @@ func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 	alone := start(child, childToken, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer,
 		Phase: phase.Implementing, Generation: 1, News: true})
 
-	// The root architect's entry start names two of the tree's kept decisions; the second's row is
-	// no longer this delivery's (a newer decision replaced it), so the narrowing drops it.
 	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	kept := record.DecisionMark{Issue: reconcileRoot, Ref: "dispatch://LEGION-600/ask/ask-0001", Decision: record.DecisionAskAnswered,
 		Actor: "user:alice", At: at}
@@ -117,9 +115,6 @@ func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 	}
 }
 
-// wantTextNamesExactly fails the test unless text carries news and names exactly that news: the
-// start's own text first, each item told by its pair, the opened gate where an opening it carries
-// says the gate opened, and no item told that the news does not carry.
 func wantTextNamesExactly(t *testing.T, text string, encoded []byte) {
 	t.Helper()
 	if len(encoded) == 0 {

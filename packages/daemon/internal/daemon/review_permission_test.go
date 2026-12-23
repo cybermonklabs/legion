@@ -42,8 +42,6 @@ import (
 func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
-	// start is the runtime's clock in every subtest, read once to the second, so the reset epoch
-	// names a whole 90 s after it.
 	start := time.Now().Truncate(time.Second)
 	reset := strconv.FormatInt(start.Add(90*time.Second).Unix(), 10)
 	for _, tc := range []struct {
@@ -51,19 +49,16 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		login      string
 		number     int
 		permission string
-		// answered is the login GitHub's answer names; empty is the review's author.
-		answered string
-		status   int
-		header   map[string]string
-		// body is GitHub's refusal; empty is "refused".
-		body      string
-		want      bool
-		wantErr   string
-		wantWait  time.Duration
-		wantLog   string
-		wantCalls int
-		// exact checks wantWait with no tolerance: the wait is read from the reset at start.
-		exact bool
+		answered   string
+		status     int
+		header     map[string]string
+		body       string
+		want       bool
+		wantErr    string
+		wantWait   time.Duration
+		wantLog    string
+		wantCalls  int
+		exact      bool
 	}{
 		{name: "an admin", login: "an-admin", permission: "admin", want: true, wantCalls: 1},
 		{name: "a writer", login: "a-writer", permission: "write", want: true, wantCalls: 1},
@@ -243,8 +238,6 @@ func TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne(t *testing.T) {
 	}
 }
 
-// forgettingTokens are outboxTokens whose leases were minted at minted, recording the cached token
-// Forget drops.
 type forgettingTokens struct {
 	outboxTokens
 	minted time.Time
@@ -507,8 +500,6 @@ func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T
 	}
 }
 
-// notInstalledTokens is a review App not installed on any owner: every mint is refused as
-// appauth refuses one (appauth.ErrNotInstalled), counted.
 type notInstalledTokens struct{ calls int }
 
 func (t *notInstalledTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -521,8 +512,6 @@ func (t *notInstalledTokens) ReadToken(_ context.Context, role appauth.AppRole, 
 	return appauth.Lease{}, fmt.Errorf("%w: %s not installed on %s", appauth.ErrNotInstalled, role, owner)
 }
 
-// transientOnceTokens answers its first mint with appauth.TransientError and every one after with
-// a lease, so a test can tell a retried mint from one the hold should have skipped.
 type transientOnceTokens struct{ calls int }
 
 func (t *transientOnceTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
@@ -539,8 +528,6 @@ func (t *transientOnceTokens) ReadToken(ctx context.Context, role appauth.AppRol
 	return lease, err
 }
 
-// reviewPermissionPool is a store recording acme/widgets#42 for LEGION-208, and no other pull
-// request.
 func reviewPermissionPool(t *testing.T) *store.Pool {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -558,9 +545,6 @@ func reviewPermissionRuntime(pool *store.Pool, githubAPI string, log *slog.Logge
 	return reviewPermissionRuntimeRenamed(pool, githubAPI, log, ghrepo.Renames{})
 }
 
-// reviewPermissionRuntimeRenamed is reviewPermissionRuntime under the deployment's repository
-// equivalence renames (repositories.renames): the one line of the runtime a configured rename
-// changes.
 func reviewPermissionRuntimeRenamed(pool *store.Pool, githubAPI string, log *slog.Logger, renames ghrepo.Renames) *workflowRuntime {
 	tokens := &forgettingTokens{}
 	return &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, tokens: tokens, forget: tokens,
@@ -579,9 +563,8 @@ func TestAReviewNamingARenamedRepositoryReadsThePermissionOfTheRecordedPullReque
 	for _, tc := range []struct {
 		name    string
 		renames ghrepo.Renames
-		// asked is the GitHub path the permission read asks for, none when no read is made.
-		asked []string
-		want  bool
+		asked   []string
+		want    bool
 	}{
 		{name: "the pair configured", renames: ghrepo.MustRenames(renamedWidgets), want: true,
 			asked: []string{"/repos/cybermonklabs/widgets/collaborators/a-writer/permission"}},
@@ -615,10 +598,6 @@ func TestAReviewNamingARenamedRepositoryReadsThePermissionOfTheRecordedPullReque
 	}
 }
 
-// reviewPermissionTransferredPool is a store recording sjawhar/legion#42 for LEGION-209, the tree
-// whose pull request was open when its repository was transferred, and no other pull request:
-// both the issue and the pull request keep the name they were recorded under for their whole
-// life, which after the transfer is the name the repository moved away from.
 func reviewPermissionTransferredPool(t *testing.T) *store.Pool {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -647,17 +626,12 @@ func reviewPermissionTransferredPool(t *testing.T) *store.Pool {
 func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderNow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionTransferredPool(t)
-	// review is the review as it reaches the daemon: published under the name the repository
-	// moved away from, which is the name the pull request is recorded under too.
 	review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 7, State: "approved", CommitID: "head"}
 	for _, caller := range []struct {
-		name string
-		// asked is the path the read asks for when it is made on the repository GitHub serves.
-		asked string
-		// answers is what that path answers.
+		name    string
+		asked   string
 		answers string
-		// read drives the caller, asserting what it answered, and returns what it refused with.
-		read func(t *testing.T, w *workflowRuntime) error
+		read    func(t *testing.T, w *workflowRuntime) error
 	}{
 		{
 			name:    "a person's review, whose permission decides the round",
@@ -682,9 +656,7 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 			for _, tc := range []struct {
 				name    string
 				renames ghrepo.Renames
-				// asked is every path GitHub was asked for, none when the mint was refused first.
-				asked []string
-				// refused is what the read answered, empty when it was made.
+				asked   []string
 				refused string
 			}{
 				{name: "the pair configured", renames: transferredLegion, asked: []string{caller.asked}},
@@ -699,8 +671,6 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 						asked = append(asked, r.URL.Path)
 						mu.Unlock()
 						if r.URL.Path != caller.asked {
-							// GitHub's own refusal of a read addressed at a repository the
-							// token's installation does not cover.
 							w.WriteHeader(http.StatusNotFound)
 							fmt.Fprint(w, `{"message":"Not Found"}`)
 							return
@@ -709,8 +679,6 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 					}))
 					defer server.Close()
 					w := reviewPermissionRuntimeRenamed(pool, server.URL, quietLogger(), tc.renames)
-					// Both role Apps answered installed on the name the repository moved to, which
-					// is what makes cybermonklabs the owner whose installation holds it.
 					w.repositories.fill(ghrepo.MustParse("cybermonklabs/legion"))
 					w.tokens = servedOwnerTokens{owner: "cybermonklabs"}
 					err := caller.read(t, w)

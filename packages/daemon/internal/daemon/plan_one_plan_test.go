@@ -26,18 +26,13 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// defaultText is Legion's text of the task default, where its owner gave none.
 const defaultText = "The project's default steps."
 
-// stored is a document version Dispatch stored: the document's id and the version's number.
 type stored struct {
 	id      string
 	version int
 }
 
-// upload is a write of markdown as the document name on the walk's issue, as `dispatch artifact`
-// writes it. A first upload of a name stores version 1. A later one replaces the document and
-// names token, the token of the text it replaces (none for a first upload).
 func (r *ownerStepsRig) upload(name, markdown, token string) stored {
 	r.t.Helper()
 	body := map[string]any{"name": name, "content": markdown}
@@ -59,8 +54,6 @@ func (r *ownerStepsRig) upload(name, markdown, token string) stored {
 	return stored{id: answer.Artifact.ID, version: answer.Version.Number}
 }
 
-// liveBlock is one block of a live document as Dispatch lists it: its id, its type, the byte
-// range of its rendering in the markdown, its token and the comments anchored in it.
 type liveBlock struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
@@ -72,8 +65,6 @@ type liveBlock struct {
 	} `json:"references"`
 }
 
-// liveDocument is a document as it stands now: its markdown, its token, its version and its
-// blocks, from one read of Dispatch's text route.
 type liveDocument struct {
 	Markdown string      `json:"markdown"`
 	Token    string      `json:"token"`
@@ -81,7 +72,6 @@ type liveDocument struct {
 	Blocks   []liveBlock `json:"blocks"`
 }
 
-// live reads the document artifact as it stands now, with its blocks.
 func (r *ownerStepsRig) live(artifact string) liveDocument {
 	r.t.Helper()
 	var read liveDocument
@@ -92,8 +82,6 @@ func (r *ownerStepsRig) live(artifact string) liveDocument {
 	return read
 }
 
-// taskRenderings is each plan_task block of document by id, in the document's order, and the
-// markdown of each, its opening line through its closing fence.
 func taskRenderings(t *testing.T, document liveDocument) ([]string, map[string]string) {
 	t.Helper()
 	var ids []string
@@ -115,14 +103,11 @@ func taskRenderings(t *testing.T, document liveDocument) ([]string, map[string]s
 	return ids, renderings
 }
 
-// review is the review state of a document as `dispatch read` prints it on its Approval line:
-// the state, the version the review approved, and the document's newest version.
 type review struct {
 	state           string
 	version, latest int
 }
 
-// approval is the review state of the document artifact, the zero review where it has none.
 func (r *ownerStepsRig) approval(artifact string) review {
 	r.t.Helper()
 	var read struct {
@@ -139,18 +124,11 @@ func (r *ownerStepsRig) approval(artifact string) review {
 	return review{state: read.Approval.State, version: *read.Approval.Version, latest: read.Approval.LatestVersion}
 }
 
-// planReview is the plan review approving version of the plan artifact, as `dispatch
-// plan-approve` records it.
 func (r *ownerStepsRig) planReview(artifact string, version int) {
 	r.t.Helper()
 	r.person(http.MethodPost, "/api/v1/artifacts/"+artifact+"/plan-reviews", map[string]any{"version": version}, http.StatusCreated, nil)
 }
 
-// plannersPlan is what the later steps read of the planner's part of a plan.md. It holds the
-// planner's task blocks by id, in the document's order. It holds each block of the planner's with
-// its type, its token, its count of anchored comments and, for a task block, its markdown. It
-// holds each comment on the document with whether its anchor still holds, the version the plan
-// review approved, and how many plan tasks of the issue serve each requirement of its spec.
 type plannersPlan struct {
 	tasks    []string
 	blocks   map[string]string
@@ -159,8 +137,6 @@ type plannersPlan struct {
 	served   map[string]int
 }
 
-// readPlan is the walk's issue's plan.md, the document artifact, as the later steps read the
-// planner's part of it: every block but the owner's task block owner and the blocks inside it.
 func (r *ownerStepsRig) readPlan(artifact, owner string) plannersPlan {
 	r.t.Helper()
 	read := plannersPlan{blocks: map[string]string{}, approved: r.approval(artifact).version, served: map[string]int{}}
@@ -209,8 +185,6 @@ func (r *ownerStepsRig) readPlan(artifact, owner string) plannersPlan {
 	return read
 }
 
-// holdsPlan fails the test unless the planner's part of plan.md, the document artifact, reads as
-// want at the moment after names. owner is the owner's task block.
 func (r *ownerStepsRig) holdsPlan(after, artifact, owner string, want plannersPlan) {
 	r.t.Helper()
 	if len(want.tasks) == 0 {
@@ -221,9 +195,6 @@ func (r *ownerStepsRig) holdsPlan(after, artifact, owner string, want plannersPl
 	}
 }
 
-// openGateAt is a person approving the walk's issue's spec at version and its architect
-// registering that version (register_gate), which opens the issue's gate. The issue's first step
-// must then be first.
 func (r *ownerStepsRig) openGateAt(version int, first phase.Phase) {
 	r.t.Helper()
 	spec := r.specs[r.key]
@@ -236,16 +207,10 @@ func (r *ownerStepsRig) openGateAt(version int, first phase.Phase) {
 	r.waitPhase(first)
 }
 
-// threeRequirements is a spec part marking three requirements, r1, r2 and r3.
 const threeRequirements = "\n:::requirement{#r1}\nThe reader reads the input.\n:::\n\n" +
 	":::requirement{#r2}\nThe writer writes the output.\n:::\n\n" +
 	":::requirement{#r3}\nThe reader and the writer run as one.\n:::\n"
 
-// plannerTasks is a planner's plan.md on issue key of the default steps: a heading and three task
-// blocks t1, t2 and t3. Each serves one requirement of the spec (threeRequirements), and the
-// second needs the first and the third the second. Where text is not empty, the plan opens with
-// the block default, whose text is text, and each block that under names stands under default by
-// parent. Where text is empty, the plan holds no default and each block stands at the top.
 func plannerTasks(key, text string, under ...string) string {
 	spec := "dispatch://" + key + "/spec#b-"
 	document := "dispatch://" + key + "/artifact/plan-md#b-"
@@ -268,16 +233,12 @@ func plannerTasks(key, text string, under ...string) string {
 		block("t3", "t2", "r3", "Join the two.")
 }
 
-// plannerUnder is a planner's two task blocks of issue key's plan.md, p1 and p2, each under the
-// task block task by parent. p2 needs p1.
 func plannerUnder(key, task string) string {
 	document := "dispatch://" + key + "/artifact/plan-md#b-"
 	return ":::plan_task{#p1 parent=\"" + document + task + "\"}\nRead the input first.\n:::\n\n" +
 		":::plan_task{#p2 parent=\"" + document + task + "\" needs=\"" + document + "p1\"}\nWrite the output after.\n:::\n"
 }
 
-// holdsOwnersText fails the test unless task, the start task of who, holds want on a line of its
-// own and none of not.
 func holdsOwnersText(t *testing.T, who, task, want string, not ...string) {
 	t.Helper()
 	if !strings.Contains(task, "\n"+want+"\n") {
@@ -290,13 +251,10 @@ func holdsOwnersText(t *testing.T, who, task, want string, not ...string) {
 	}
 }
 
-// stepAt is the act of the step at place of a task, which role's agent works.
 func stepAt(place int, role claim.Role) runningAct {
 	return runningAct{Kind: "step", Place: place, Role: string(role)}
 }
 
-// takesOne fails the test unless register_plan takes version of the document artifact with task
-// as the plan's one task, which runs at act.
 func (r *ownerStepsRig) takesOne(artifact string, version int, task string, act runningAct) {
 	r.t.Helper()
 	running := r.registeredRunning(artifact, version)
@@ -315,8 +273,6 @@ func (r *ownerStepsRig) takesOne(artifact string, version int, task string, act 
 	r.t.Fatalf("register_plan of %s's version %d names %q, want the one task %s running at %+v", r.key, version, named, task, act)
 }
 
-// refused fails the test unless register_plan refuses version of the document artifact with
-// 409 PLAN_REFUSED, and answers the refusal.
 func (r *ownerStepsRig) refused(artifact string, version int) api.PlanRefusal {
 	r.t.Helper()
 	status, body := r.registerPlan(artifact, version)
@@ -327,9 +283,6 @@ func (r *ownerStepsRig) refused(artifact string, version int) api.PlanRefusal {
 	return refusal
 }
 
-// standsAsItWas fails the test unless task of the walk's issue stands where it stood before
-// (taskRow) after the moment after. task must be the one task the daemon stores for the issue,
-// and each step start of the issue must be one of task's (stepStarts).
 func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 	r.t.Helper()
 	if got := r.taskRow(task); got != before {
@@ -394,7 +347,6 @@ func TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks(t *testing.T) {
 	})
 }
 
-// ownersPlanOverThePlannersBlocks is issue D (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).
 func (r *ownerStepsRig) ownersPlanOverThePlannersBlocks() {
 	t := r.t
 	t.Helper()
@@ -422,9 +374,6 @@ func (r *ownerStepsRig) ownersPlanOverThePlannersBlocks() {
 	r.holdsPlan("the owner's text-only version", doc, "a", approved)
 }
 
-// plannerAtTheTop walks the walk's issue on the default steps to its implementer. Its spec marks
-// three requirements, and its planner writes plan.md with its three task blocks at the top and no
-// block default (plannerTasks), which the plan review approves. It answers the plan's id.
 func (r *ownerStepsRig) plannerAtTheTop() string {
 	r.t.Helper()
 	r.editPlan(r.specs[r.key], map[string]any{"op": "insert", "after": "end", "markdown": threeRequirements}, 2)
@@ -438,7 +387,6 @@ func (r *ownerStepsRig) plannerAtTheTop() string {
 	return written.id
 }
 
-// ownerPlacesThePlannersBlocks is issue E (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).
 func (r *ownerStepsRig) ownerPlacesThePlannersBlocks() {
 	t := r.t
 	t.Helper()
@@ -461,7 +409,6 @@ func (r *ownerStepsRig) ownerPlacesThePlannersBlocks() {
 	}
 }
 
-// ownerLeavesABlockAtTheTop is issue F (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).
 func (r *ownerStepsRig) ownerLeavesABlockAtTheTop() {
 	t := r.t
 	t.Helper()
@@ -469,9 +416,6 @@ func (r *ownerStepsRig) ownerLeavesABlockAtTheTop() {
 	before := r.taskRow("default")
 	given := r.upload("plan.md", plannerTasks(r.key, "Owner text six", "t2", "t3"), r.live(doc).Token)
 	refusal := r.refused(given.id, given.version)
-	// Each reason names the block at the top: how many kinds of cause the version gives (a plan of
-	// two tasks, and of two tasks that no task needs) is the plan package's, so the test holds what
-	// every reason says, not how many there are.
 	if len(refusal.Reasons) == 0 {
 		t.Fatalf("Legion refuses the version that leaves t1 at the top with no reason, want each reason to name default and t1")
 	}
@@ -484,7 +428,6 @@ func (r *ownerStepsRig) ownerLeavesABlockAtTheTop() {
 	r.standsAsItWas("the refused version", "default", before)
 }
 
-// ownerWritesThePlan is issue G (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).
 func (r *ownerStepsRig) ownerWritesThePlan() {
 	t := r.t
 	t.Helper()

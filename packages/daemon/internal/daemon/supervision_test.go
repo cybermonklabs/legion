@@ -134,14 +134,6 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		}, "omp_invocation is not set"},
 		{"a provider key that cannot be resolved", func(c *config.Config, o *overrides) {
 			c.ProviderKeys = []config.ProviderKey{{Env: "ABSENT_ENV", Secret: "ABSENT_KEY"}}
-			// The launcher directory first, as every daemon PATH has it, and then a directory of
-			// the row's own holding a tmux and no `secrets` command: the refusal under test is the
-			// one a PATH with no `secrets` command makes. The boot resolves tmux on this PATH
-			// before it reaches the provider keys (readTmux), and this configuration names no
-			// project, so tmux is the one tool it resolves. The tmux is a stand-in, not the
-			// machine's named by LEGION_TMUX_PATH: the boot only finds it and nothing before the
-			// refusal runs it, so the row needs no tmux of the machine's and runs wherever the
-			// other rows do.
 			bin := t.TempDir()
 			executable(t, bin, "tmux")
 			o.environ = []string{"PATH=" + workerbin.LauncherDir(c.StateDir) + string(filepath.ListSeparator) + bin}
@@ -154,14 +146,9 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 			cfg := testConfig(t)
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			testCase.change(&cfg, &o)
-			// The boot's own PATH comes first and each row's entries after it, so a row that
-			// sets none still boots past the launcher-directory test (tmuxBootEnviron).
 			o.environ = tmuxBootEnviron(cfg.StateDir, o.environ...)
 			want := strings.NewReplacer("{state}", cfg.StateDir, "{seed}", cfg.NatsNkeySeedFile).Replace(testCase.want)
 
-			// A refusal returns before boot. A row whose refusal is missing would otherwise run
-			// the daemon until the package's own timeout, so the deadline ends it and the row
-			// fails here, naming the refusal it did not get.
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			err := run(ctx, cfg, quietLogger(), o)
@@ -366,8 +353,6 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	token := d.spawn(spawn)
 	launch := lastLaunch(t, rt, token)
 
-	// State is now a durable issue record joined to live claims; the claim alone does not create an
-	// issue in the projection.
 	admitIssue(t, cfg, spawn.Issue, claim.RoleArchitect, token)
 
 	sh := dialShim(t, record.address, launch.BootToken)
@@ -392,7 +377,6 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		t.Fatalf("ready = %d; body %s", status, body)
 	}
 
-	// The task queued before ready goes once the agent is ready, over the claim's connection.
 	prompt := sh.prompt()
 	if prompt.Message != "Say hello." || prompt.DeliveryID == "" {
 		t.Fatalf("the daemon prompted %+v, want the queued task with its delivery id", prompt)
@@ -401,7 +385,6 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	sh.send(shimwire.AgentStart{})
 	testwait.Eventually(t, "the turn to start", func() bool { return d.claim(token).State == string(supervise.StateWorking) })
 	sh.send(shimwire.AgentEnd{})
-	// The prompt's result, which Oh My Pi writes behind that agent_end and the task retires on.
 	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 	testwait.Eventually(t, "the turn to end", func() bool {
 		c := d.claim(token)
@@ -414,8 +397,6 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		t.Fatalf("the state shows the architect as %+v, want the idle claim with its nested locator", architectView)
 	}
 
-	// OMP taking back a prompt it acknowledged is a stream event of its own: the task returns to
-	// waiting under its id, unread, and nothing is charged — the agent is in a turn of its own.
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
 		api.DeliverRequest{Task: "Say it again."}, true); status != http.StatusOK {
 		t.Fatalf("deliver = %d; body %s", status, body)
@@ -435,7 +416,6 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		return c.Pending != nil && c.Pending.ID == acknowledged && c.Pending.DeliveredAt == nil && c.Budgets.PromptFailures == 0
 	})
 
-	// The sweep finding the process gone relaunches the recorded session.
 	loc := d.claim(token).Locator
 	rt.Emit(runtime.Observation{Locator: *loc, Kind: runtime.Gone, Detail: "pane gone"})
 	testwait.Eventually(t, "the relaunch", func() bool {
@@ -448,13 +428,6 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	}
 }
 
-// heldClock is the machines' and the outbox's time held still until the test fires the timers
-// armed for one wait, so a daemon test sees the deadline it fires and nothing else. Its time is the
-// wall clock, or at when set, so a deadline the daemon names as a time is armed as an exact wait
-// from at; advance moves at, so a lease or a backoff the daemon measured from it lapses. A timer
-// armed for a moment (At) keeps that moment, which fireAt fires it by; fire matches it by the wait
-// from the clock's time at the arm. A machine tells it each timer's kind (supervise.KindClock),
-// which fireKind fires it by: two kinds can be armed for one wait or one moment.
 type heldClock struct {
 	mu     sync.Mutex
 	at     time.Time
@@ -462,14 +435,12 @@ type heldClock struct {
 }
 
 type heldTimer struct {
-	clock *heldClock
-	after time.Duration
-	// moment is the time an At timer was armed for, zero for an AfterFunc one.
+	clock  *heldClock
+	after  time.Duration
 	moment time.Time
-	// kind is the kind of a machine's timer (supervise.KindClock), "" for any other timer.
-	kind supervise.TimerKind
-	f    func()
-	done bool
+	kind   supervise.TimerKind
+	f      func()
+	done   bool
 }
 
 func (c *heldClock) Now() time.Time {
@@ -478,7 +449,6 @@ func (c *heldClock) Now() time.Time {
 	return c.nowLocked()
 }
 
-// nowLocked is Now for a caller that holds mu.
 func (c *heldClock) nowLocked() time.Time {
 	if !c.at.IsZero() {
 		return c.at
@@ -486,7 +456,6 @@ func (c *heldClock) nowLocked() time.Time {
 	return time.Now()
 }
 
-// advance moves the held time forward by d; a clock still on the wall clock holds it first.
 func (c *heldClock) advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -496,8 +465,6 @@ func (c *heldClock) advance(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// armed counts the timers armed for after: those still armed, and every one armed so far, the
-// fired and the stopped included, so a test can tell a timer re-armed from one left alone.
 func (c *heldClock) armed(after time.Duration) (live, total int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -549,19 +516,14 @@ func (t *heldTimer) Stop() bool {
 	return true
 }
 
-// fire runs, once each, every timer armed for after that has neither fired nor been stopped, and
-// reports how many it ran. A timer one of them arms waits for the next fire.
 func (c *heldClock) fire(after time.Duration) int {
 	return c.run(func(timer *heldTimer) bool { return timer.after == after })
 }
 
-// fireAt is fire for the timers armed for the moment at (At), whatever wait the clock's time at
-// the arm made of it.
 func (c *heldClock) fireAt(at time.Time) int {
 	return c.run(func(timer *heldTimer) bool { return !timer.moment.IsZero() && timer.moment.Equal(at) })
 }
 
-// liveOfKind counts the timers of kind that have neither fired nor been stopped.
 func (c *heldClock) liveOfKind(kind supervise.TimerKind) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -574,13 +536,10 @@ func (c *heldClock) liveOfKind(kind supervise.TimerKind) int {
 	return live
 }
 
-// fireKind is fire for the timers of kind, whatever wait or moment they were armed for.
 func (c *heldClock) fireKind(kind supervise.TimerKind) int {
 	return c.run(func(timer *heldTimer) bool { return timer.kind == kind })
 }
 
-// run runs, once each, every timer due matches that has neither fired nor been stopped, and
-// reports how many it ran.
 func (c *heldClock) run(due func(*heldTimer) bool) int {
 	c.mu.Lock()
 	var ran []*heldTimer
@@ -774,8 +733,6 @@ func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 	}
 }
 
-// refuseRelease has the store refuse every write of token's claim as queued, as a store that does
-// not answer refuses the release of an uncertain launch, until the returned function lets it through.
 func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	t.Helper()
 	ctx := context.Background()
@@ -810,13 +767,6 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	return let
 }
 
-// refusedWriteWindow is the probe interval a test that refuses a release (refuseRelease) runs its
-// daemon on. A claim write the store refused opens a window of one probe interval in which no
-// claim write of that claim reaches the store (supervise's reread, Machine.writesWaitUntil), and
-// the release the orphan sweep tries again waits for its end, which the machine reads on its clock.
-// The daemon tests' clock (stillClock) reads the wall clock and fires no timer, so the probe
-// interval sets nothing else, and testConfig's 30 s would hold the retried release for 30 s of the
-// wall clock after the store takes it.
 const refusedWriteWindow = 100 * time.Millisecond
 
 // A release of an uncertain launch the store does not take, outside the daemon's stop, leaves the
@@ -872,9 +822,6 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	bootToken := "interrupted-" + randomSuffix(t)
 	oldSecret := "old-secret"
 	oldCapability := sha256.Sum256([]byte(oldSecret))
-	// A launching claim holds no capability in reality (supervise.HoldsCapability). The hash here
-	// proves restore's normalization clears state left by a prior daemon before the old shim reaches
-	// the ready route.
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken(bootToken), CapabilityHash: oldCapability[:],
@@ -953,10 +900,6 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	thirdOverrides := fakeRuntime(third, &built{})
 	thirdOverrides.orphanSweep = 20 * time.Millisecond
 	final := startDaemon(t, cfg, thirdOverrides)
-	// The fake records Spawn as the call begins, and the machine records the process Spawn answers
-	// after the call returns, publishing the claim at the end of that decision (Machine.unlock): a
-	// read made once the call is recorded can come before the locator. So the wait is for the
-	// claim to hold its process, and the Spawn is read after it.
 	c := testwait.Until(t, "the third boot's launch after reconciliation succeeds to record its process", func() (api.OperatorClaim, bool) {
 		read := final.claim(token)
 		return read, read.Locator != nil
@@ -1002,12 +945,6 @@ func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 	}
 }
 
-// reconcileHold is the fake runtime whose boot orphan reconciliations — the ones at grace 0 —
-// refuse, as a Sandbox listing that times out does, until the test releases it, and then refuse
-// once more. A boot attempt reads the daemon's claims before it calls the runtime, so an attempt
-// already in flight when the release lands carries a claim list read before it; refusing that one
-// makes the attempt that succeeds the first whose read follows the release. The sweep's own
-// reconciliation, at the orphan grace, is the fake's.
 type reconcileHold struct {
 	*fake.Runtime
 	released atomic.Bool
@@ -1024,7 +961,6 @@ func (r *reconcileHold) ReconcileOrphans(ctx context.Context, known []runtime.Kn
 	return errors.New("sandboxes list timed out")
 }
 
-// release lets the boot reconciliation after the next one succeed.
 func (r *reconcileHold) release() { r.released.Store(true) }
 
 // A boot reconciliation retried after boot reads the claims as they are at the retry, never as
@@ -1066,8 +1002,6 @@ func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) 
 	rt.release()
 
 	testwait.Eventually(t, "the unfinished launch to be released by a successful retry", func() bool { return len(rt.CallsOf("Spawn")) == 2 })
-	// The attempt that succeeded is the last boot reconciliation (grace 0; the sweep's is two
-	// minutes) before the unfinished launch's Spawn, which waited on it.
 	var retry *fake.Call
 	spawns := 0
 	for _, call := range rt.Calls() {
@@ -1099,8 +1033,6 @@ func TestRunPrunesTheSecretFilesOfClaimsWithNoProcess(t *testing.T) {
 	project, _ := claim.ProjectToken(cfg.Project)
 	live, _ := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
 	suspended, _ := claim.NewToken(project, "LEGION-2", claim.RoleArchitect)
-	// The live claim's process speaks this daemon's contract: a boot would otherwise relaunch it
-	// onto the current plugin first (refreshStalePlugins), which is not what this test is about.
 	putClaim(t, cfg, supervise.Claim{
 		Token: live, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: 1,
 		State: supervise.StateReady, Session: "ses_live", SessionFile: "/sessions/live.jsonl", PluginContract: api.DaemonAPIVersion(),
@@ -1166,8 +1098,6 @@ func TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune(t *testing.T) 
 func TestPrepareWritesTheDispatchTokenFileAndBootPruneKeepsIt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	// The panes' bearer beside dispatch_token_broker, which every daemon that configures
-	// dispatch_url is on (readBoot).
 	cfg.DispatchURL, cfg.DispatchTokenBroker = "http://127.0.0.1:18766", true
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(" dispatch-test-token \n"), 0o600); err != nil {
@@ -1230,7 +1160,6 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
 	d := startDaemon(t, cfg, o)
-	// The tree's root first: its spawn opens the operator tree its workers bind to.
 	root := d.spawn(architect())
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("tmux refused")})
 	planner := architect()
@@ -1289,14 +1218,11 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 	})
 }
 
-// readyClaim registers the claim's latest launch and reports it ready, as its agent would, and
-// returns the secret the registration issued.
 func readyClaim(t *testing.T, d *daemon, rt *fake.Runtime, token claim.Token) string {
 	t.Helper()
 	return readyClaimReporting(t, d, rt, token, nil)
 }
 
-// readyClaimReporting is readyClaim with the capability report the ready carries; nil carries none.
 func readyClaimReporting(t *testing.T, d *daemon, rt *fake.Runtime, token claim.Token, report *claim.CapabilityReport) string {
 	t.Helper()
 	launch := lastLaunch(t, rt, token)
@@ -1320,9 +1246,6 @@ func readyClaimReporting(t *testing.T, d *daemon, rt *fake.Runtime, token claim.
 	return registered.Secret
 }
 
-// admitIssue writes the durable issue record the workflow writes at admission, in one transaction:
-// issue, admitted at generation 1, with token holding role's phase. A claim alone creates no issue
-// in the state's projection.
 func admitIssue(t *testing.T, cfg config.Config, issue string, role claim.Role, token claim.Token) {
 	t.Helper()
 	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
@@ -1386,24 +1309,16 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 				ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4}},
-		// The send id names the send a result or a refusal answers, which the worker lane records
-		// it under, and the launch names the process whose connection read the result.
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true, Generation: 3},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true, Generation: 3}},
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun}},
-		// Every member of the error object the machine decides on, Oh My Pi's class of the
-		// failure among them: a cyber_policy code dropped here is a refusal the ladder re-sends.
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Error: "503 cyber_policy: synthetic refusal text",
 			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Error: "503 cyber_policy: synthetic refusal text",
 				HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"}},
-		// The class and the outcome the stream minted from it travel together: a prompt that ran
-		// no turn because the agent was busy carries both, and neither is dropped for the other.
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}},
-		// The bridge's turn report number orders the result against the claim's reports; a result
-		// that loses it ends or counts the provider-error run as though it named none.
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7}},
 		{stream.LateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
@@ -1430,13 +1345,6 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 	}
 }
 
-// endTurn ends the turn a machine is in as the agent really ends one: the agent_end, and behind
-// it the prompt_result of the prompt whose turn it was (shimwire.PromptResult), which Oh My Pi
-// writes milliseconds later and which the Claude Code bridge writes too. The delivery retires on
-// that result rather than on the agent_end alone, because with background work on a role's own
-// background result starts turns the daemon never prompted and an agent_end names no prompt at
-// all. A turn no confirmed delivery of the daemon's was running in ends with no
-// result behind it, exactly as such a turn does on the wire.
 func endTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
 	pending := machine.Claim().Pending
@@ -1452,9 +1360,6 @@ func endTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, toke
 	}
 }
 
-// putClaim stores c as every claim the daemon stores is: a claim of an admitted tree, bound to the
-// tree's open lifecycle epoch. No workflow issue backs these trees, so their authority is the
-// operator's, as the lifecycle migration gives a tree it finds only claims of.
 func putClaim(t *testing.T, cfg config.Config, c supervise.Claim) {
 	t.Helper()
 	ctx := context.Background()
@@ -1701,8 +1606,6 @@ func TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled(t *testin
 	}
 }
 
-// heldStepStore is outboxClaimStore with its write of a claim's step held: the write says it has
-// begun on entered, and waits for open, so the machine deciding it decides nothing else.
 type heldStepStore struct {
 	*outboxClaimStore
 	entered chan struct{}
@@ -1717,5 +1620,4 @@ func (s *heldStepStore) PutClaimStep(ctx context.Context, token claim.Token, ste
 	return s.outboxClaimStore.PutClaimStep(ctx, token, step)
 }
 
-// open lets every held write go on.
 func (s *heldStepStore) open() { s.opened.Do(func() { close(s.release) }) }

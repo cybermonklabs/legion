@@ -1,13 +1,5 @@
 package daemon
 
-// A role the issue's plan names after a live issue pod was built is no drift of that pod: the pod
-// keeps working until its release. Only a start that waits on the pod, of that role (the outbox's
-// roleWaitsForItsPod), whose retry records the wait in the row's awaits_pod_since, opens the pod's
-// update round, at once, over a reason of runtime.DriftRoles, which drains (waitingStartDrift).
-// That round's reasons carry no runtime.BreakingDrift, so its read of the workspace keeps a pod
-// that holds work origin does not hold (roundKeeps), and the walk opens it again only once that
-// keep has ended (podKeepStands). A start's wait is dated by its row's awaits_pod_since alone.
-
 import (
 	"context"
 	"errors"
@@ -33,46 +25,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// checkerRole is a role the issue's plan named after the rig's issue pod was built.
 const checkerRole = claim.Role("checker")
 
-// checkerWaits is the last error of a start of the checker that waits for the rig's pod, as the
-// outbox's roleWaitsForItsPod writes it: the text people read, which the walk decides nothing on.
 var checkerWaits = pods.StartWaitsForPodPrefix + "checker of " + podUpdateIssue + ": the pod " + podUpdatePod +
 	" was built before the issue's plan named checker; its update round or its release replaces it"
 
-// implementerWaits is the last error of a start of the implementer that waits for the rig's pod,
-// built from pods.StartWaitsForPodPrefix as checkerWaits is.
 var implementerWaits = pods.StartWaitsForPodPrefix + "implementer of " + podUpdateIssue
 
-// podBuiltBeforeChecker is the pod-update rig over roles whose issue pod, podUpdatePod, the runtime
-// says was built without the checker (runtime.IssuePodRoles).
 func podBuiltBeforeChecker(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 	t.Helper()
 	return newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}}, roles...)
 }
 
-// startWaits queues a start of role on the rig's issue, naming no claim, and ends its first try
-// (startTried), as the outbox leaves a start on its backoff, and answers its row. It is
-// startWaitsOn with an empty claim, so the row waits on the role's own slot. Its
-// created_at is the rig's clock at the queueing, as the store's now() dates a row it queues, so a
-// row's age reads on the clock the walk reads a decline by.
 func (r *podUpdateRig) startWaits(role claim.Role, lastError string, waits bool) int64 {
 	r.t.Helper()
 	return r.startWaitsOn(role, "", lastError, waits)
 }
 
-// startWaitsClaim is startWaits for a start that names the claim it acts on
-// (record.SuperviseRequest.Claim), so its row waits on the slot of that claim rather than on the
-// role of its step: a second agent of one role, `…-implementer-2`, names its own token.
 func (r *podUpdateRig) startWaitsClaim(role claim.Role, named claim.Token, lastError string, waits bool) int64 {
 	r.t.Helper()
 	return r.startWaitsOn(role, named, lastError, waits)
 }
 
-// startWaitsOn is the one writer of the rows of startWaits and startWaitsClaim: a start of role
-// that names the claim named. An empty claim writes no key (nullif, jsonb_strip_nulls), as the
-// daemon does.
 func (r *podUpdateRig) startWaitsOn(role claim.Role, named claim.Token, lastError string, waits bool) int64 {
 	r.t.Helper()
 	var id int64
@@ -85,13 +59,6 @@ func (r *podUpdateRig) startWaitsOn(role claim.Role, named claim.Token, lastErro
 	return id
 }
 
-// startTried ends a try of the start row id as the outbox's retry ends one
-// (record.Store.RetryOutbox), due a day from now so no lane runs it meanwhile. lastError is the
-// text the try leaves for people to read, and waits whether the try ended in a wait for the pod,
-// which the retry records in the row's awaits_pod_since at the rig's clock, as the outbox's
-// retryAt hands it the daemon's, and keeps from an earlier wait of the row. A try that ended
-// another way clears it, and its row waits for nothing whatever its text says. That column is all
-// the walk reads a start's wait and its date by (startsWaitingForPod, waitBegan).
 func (r *podUpdateRig) startTried(id int64, lastError string, waits bool) {
 	r.t.Helper()
 	var awaitsPodAt *time.Time
@@ -251,9 +218,6 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 		member podUpdateRole
 		read   func(*podUpdateRig)
 	}{
-		// The operator's suspension holds the pod (roundPodEnds), so the sweep does not replace the
-		// pod by issue and end the round in the same tick after podlessBootReading writes its
-		// reasons again.
 		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator),
 			read: func(r *podUpdateRig) { r.tick() }},
 		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
@@ -436,8 +400,7 @@ func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 		name  string
 		pod   podFacts
 		start record.WaitingStart
-		// want is what the pod lacks of the start: zero where the start waits on nothing of it.
-		want runtime.PodLack
+		want  runtime.PodLack
 	}{
 		{name: "a role the pod lacks", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}},
 			start: record.WaitingStart{Role: checkerRole, Slot: claim.Agent(checkerRole)},
@@ -553,7 +516,6 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			planned := map[claim.Role]stepplan.Type{critic: tc.planned}
 			_, rig.s.planRole = planRolesFixture(podUpdateIssue, planned, nil)
 
-			// A remembered launch refusal no longer has a live drift reason.
 			rig.drifts(podUpdateExchangeDrift)
 			rig.refuseUntilReplaced(claim.RoleImplementer)
 			unrelatedSince := rig.clock.Now()
@@ -632,12 +594,6 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 	}
 }
 
-// liveReviewHoldRig is the pod-update rig with the implementer and a critic, a review role of the
-// issue's plan, both running in the rig's pod, made below the review-commits capability, and the
-// daemon's own record of held review deliveries: newSupervision's, on the plan's clock, wired as
-// openSupervision wires it (holdReviewDeliveries), so a delivery is held through the gate the
-// machines and the outbox read (supervise.Deps.DeliveryWaits). It answers the rig, the critic's
-// claim, and the reason the critic's wait carries.
 func liveReviewHoldRig(t *testing.T) (*podUpdateRig, supervise.Claim, runtime.DriftReason) {
 	t.Helper()
 	const critic = claim.Role("critic")
@@ -654,8 +610,6 @@ func liveReviewHoldRig(t *testing.T) (*podUpdateRig, supervise.Claim, runtime.Dr
 	return rig, live, reason
 }
 
-// heldDelivery holds a delivery to the critic through the supervisor's gate, as the critic's
-// machine or the outbox would.
 func heldDelivery(t *testing.T, rig *podUpdateRig, critic supervise.Claim, source, what string) {
 	t.Helper()
 	if err := rig.sup.deps.DeliveryWaits(critic, true, source); !errors.Is(err, wait.ErrWaiting) {
@@ -786,7 +740,6 @@ func TestEachReviewHoldEndsWithItsOwnDelivery(t *testing.T) {
 			opened.UpdateRound, opened.UpdateReasons, podUpdateRound, reason.Text)
 	}
 
-	// A claim the sweep's groups no longer hold live keeps no hold of any source.
 	rig.s.reviewRolePods.keepOnly(map[string][]supervise.Claim{podUpdateIssue: {{Token: critic.Token, State: supervise.StateRetired}}})
 	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
 		t.Fatalf("after the claim retired the holds are %+v, want none", holds)

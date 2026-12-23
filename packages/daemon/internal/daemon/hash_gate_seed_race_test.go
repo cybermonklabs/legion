@@ -21,8 +21,6 @@ func TestHashGateSeedReadDoesNotOutrankALaterApproval(t *testing.T) {
 	t.Parallel()
 	closedAt := time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC)
 	seedAt := closedAt.Add(time.Hour)
-	// The person's approval of version 8: its transaction began a millisecond before the seed
-	// read Dispatch and committed after it, as event 30 of the issue.
 	approval := intake.DispatchArtifact{Key: seedRoot, ArtifactID: seedDoc, Kind: intake.DispatchArtifactApproved, Version: 8,
 		Mark: record.EventMark{Seq: 30, At: seedAt.Add(-time.Millisecond)}, Actor: seedReviewer}
 	closedRow := func() record.DesignGate {

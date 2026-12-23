@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -22,16 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The agents of two steps in the identities a start names them by (plan.AgentID): the agent of
-// step 1 of task a, which has no key, whose session the claim holds, and the agent of the key b,
-// which a later version gives the same name.
 const (
 	earlierAgent stepplan.AgentID = "step:1:a"
 	laterAgent   stepplan.AgentID = "key:b"
 )
 
-// agentStartRig is one claim of LEGION-208's implementer whose session, ses-earlier, is the
-// session of earlierAgent, and the outbox runner that executes the starts of the claim.
 type agentStartRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -42,16 +37,11 @@ type agentStartRig struct {
 	runner  *outbox
 }
 
-// newAgentStartRig spawns the claim for earlierAgent, which records that agent as the agent of
-// the session the claim begins, and brings it up to ready in ses-earlier; suspended, the claim is
-// then suspended by the daemon, as the stop of its task suspends it.
 func newAgentStartRig(t *testing.T, suspended bool) *agentStartRig {
 	t.Helper()
 	return newAgentStartRigOf(t, suspended, earlierAgent)
 }
 
-// newAgentStartRigOf is newAgentStartRig with the claim spawned for agent, "" for a claim that
-// records no agent, as every claim a release before the record ran does.
 func newAgentStartRigOf(t *testing.T, suspended bool, agent stepplan.AgentID) *agentStartRig {
 	t.Helper()
 	ctx := context.Background()
@@ -61,14 +51,8 @@ func newAgentStartRigOf(t *testing.T, suspended bool, agent stepplan.AgentID) *a
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	// The implementer stands on entry 2, raised on the run of its step (seedEntryRun): a phase
-	// worker's entry is its run's.
 	seedEntryRun(t, pool, issue.Key, claim.RoleImplementer, record.RunEntry{Entry: 2}, time.Time{})
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	// The delivery judges the phase, run and entry its task was queued for, as the daemon wires it
-	// from the record (workflowRuntime.stepStands): a task of a run the issue has left, or of an
-	// entry its role has left, is dropped rather than sent and records no agent (supervise's acked).
-	// The rig wires the production answer, so the rule it exercises is the one the daemon runs.
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
@@ -98,8 +82,6 @@ func newAgentStartRigOf(t *testing.T, suspended bool, agent stepplan.AgentID) *a
 	return r
 }
 
-// comesUp is the process of the claim's launch registering in session and saying it is ready, as
-// the plugin does.
 func (r *agentStartRig) comesUp(session string) {
 	r.t.Helper()
 	launch := r.machine.Claim().Generation
@@ -111,8 +93,6 @@ func (r *agentStartRig) comesUp(session string) {
 	}
 }
 
-// start is the start row id of step 1 of the plan in force, for agent, at generation, as the
-// workflow's entry queues it.
 func (r *agentStartRig) start(id int64, agent stepplan.AgentID, generation uint64) record.OutboxRow {
 	r.t.Helper()
 	row := mustOutboxRow(r.t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer, Phase: phase.Implementing,
@@ -121,16 +101,10 @@ func (r *agentStartRig) start(id int64, agent stepplan.AgentID, generation uint6
 	return row
 }
 
-// launches is how many spawns and resumes the runtime has made so far.
 func (r *agentStartRig) launches() (spawns, resumes int) {
 	return len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume"))
 }
 
-// putTwoStepPlan writes a production-valid plan of the rig's issue — task p, an implementer step at
-// place 1 and a reviewer step at place 2, each with no key (plan.Supported) — so the steps give the
-// implementer claim the agent step:1:p and the reviewer step:2:p, the implementer another agent than
-// the session the rig records (step:1:a). It replaces the rig's default seed plan, ending its
-// runs but keeping their history, then seeds p at the issue's standing and entry 2.
 func putTwoStepPlan(t *testing.T, r *agentStartRig) {
 	t.Helper()
 	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
@@ -290,8 +264,6 @@ func TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent(t *testing.T) {
 		fresh bool
 	}{
 		{name: "a second start of another agent", agent: laterAgent, task: "Build the index.", fresh: true},
-		// The first agent's process still holds the first task, so its second start here carries
-		// none, as a re-admission's start of a stored claim does: it reaches the same claim.
 		{name: "control: a second start of the first agent", agent: earlierAgent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -449,8 +421,6 @@ func TestAStartForAnotherAgentWaitsForTheRunningClaimsTurnToEnd(t *testing.T) {
 	if err := r.machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: r.token}); err != nil {
 		t.Fatalf("end the turn: %v", err)
 	}
-	// The held suspension lands as the step preparation's: the claim is suspended for the step's own
-	// agent and marked (Claim.StepSuspended), so a no-agent resume would leave it.
 	if c := r.machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
 		t.Fatalf("after the turn ended the claim is %+v, want it suspended with StepSuspended set", c)
 	}
@@ -591,8 +561,6 @@ func TestANoAgentStartDoesNotDropAHeldStepSuspension(t *testing.T) {
 		t.Fatalf("the step suspension is not held after it was asked mid-turn")
 	}
 	spawns, resumes := r.launches()
-	// A pause's wake names no agent and carries the wake kind workflow's PauseWakeRow writes
-	// (resumeOrWake), so it finishes on the held step suspension too.
 	start := mustOutboxRow(t, r.issue.Key, workflow.PauseWakeRow(r.issue, claim.RoleImplementer, 7), time.Now())
 	start.ID = 81
 	if err := r.runner.execute(r.ctx, start); err != nil {
@@ -626,9 +594,6 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 			t.Fatalf("the claim is %+v, want it step-suspended", c)
 		}
 		spawns, resumes := r.launches()
-		// An owner step names no agent and carries no resume mark; the issue stands at the implementer's
-		// step, whose agent (step:1:p) is not the session's (step:1:a). The row — a phase and no agent —
-		// is a shape started never writes (it sets Agent from the step), built for this test.
 		start := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
 			Phase: phase.Implementing, Entry: 3, Task: "Build the manual.", Generation: 1, Agent: ""}, time.Now())
 		start.ID = 81
@@ -643,9 +608,6 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 		}
 	})
 
-	// Each case moves the issue off the suspended implementer step — one past it, one to another
-	// role's step — so a start that names no agent acts rather than waits, and shares the checks that
-	// the start launches the claim and clears the step mark.
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T, r *agentStartRig) record.OutboxRow
@@ -654,9 +616,6 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 			name: "a check look acts once the issue has moved past the step the suspension serves",
 			setup: func(t *testing.T, r *agentStartRig) record.OutboxRow {
 				putProductionCheck(t, r.runner.pool, r.runner.records, openCheck(r.issue, "a1b2c3d4"))
-				// The issue moves past the implementer's step — closed, its tree lingering — with its
-				// step_starts and plan_steps left as they are: only where the issue stands has changed, so
-				// the agent the steps name is still the suspended step's (step:1:p).
 				moved := r.issue
 				until := time.Now().Add(time.Hour)
 				moved.Phase, moved.Status, moved.LingerUntil = phase.Done, "done", &until
@@ -670,11 +629,6 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 		{
 			name: "an implementer start acts while the issue stands at another role's step",
 			setup: func(t *testing.T, r *agentStartRig) record.OutboxRow {
-				// The issue stands at the reviewer's step (step:2:p of putTwoStepPlan), another role's than
-				// the suspended implementer claim's: the step the claim was suspended for is no longer the
-				// one the issue stands at, so the implementer's start acts rather than waits. The control is
-				// the stepRole == payload.Role test removed, which would wait because the reviewer's step
-				// agent step:2:p is not the session's (step:1:a).
 				moved := r.issue
 				moved.Phase = phase.Reviewing
 				putOutboxIssue(t, r.runner.pool, r.runner.records, moved)
@@ -734,7 +688,6 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	if !retro.Claim().Unstarted() || !other.Claim().Unstarted() {
 		t.Fatalf("the claims are not both unstarted: retro=%s other=%s", retro.Claim().State, other.Claim().State)
 	}
-	// Open a retro after the close on the issue's run, naming the implementer's claim as its agent.
 	started := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.MarkRunStarted(ctx, tx, issue.Key, 1, issue.Tree, started.Add(-24*time.Hour), true); err != nil {
@@ -752,7 +705,6 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	// A workflow start of another role of the left issue runs retireUnstartedOfLeftIssue.
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleReviewer, Phase: phase.Reviewing,
 		Entry: 1, Task: "Review.", Generation: 1, Agent: earlierAgent}, time.Now())
 	row.ID = 90
@@ -780,7 +732,6 @@ func TestAStaleStepSuspensionIsUndoneByTheNextStepsStart(t *testing.T) {
 	if c := r.machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
 		t.Fatalf("the rig claim is %+v, want it step-suspended", c)
 	}
-	// The issue moves to a later entry: the step the suspension was for is left behind.
 	seedEntryRun(t, r.runner.pool, r.issue.Key, claim.RoleImplementer, record.RunEntry{Entry: 4}, time.Time{})
 	spawns, resumes := r.launches()
 	start := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,

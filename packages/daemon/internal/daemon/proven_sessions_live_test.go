@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// provenSessionsSettingEnv names the project's proven-sessions setting the run gives Dispatch: on
-// for the proof, off for its control, which fails at the forged writes.
 const provenSessionsSettingEnv = "LEGION_E2E_PROVEN_SESSIONS"
 
 const provenSessionsControlMatched = "PROVEN_SESSIONS_CONTROL_MATCHED"
@@ -29,8 +27,6 @@ const provenSessionsControlMatched = "PROVEN_SESSIONS_CONTROL_MATCHED"
 func TestProvenSessionsLive(t *testing.T) {
 	// Not parallel: fixtureenv.Live gives the process back the operator's own environment.
 	var controlMatched bool
-	// Report the control verdict after fixture cleanup so a cleanup failure cannot count as
-	// the control's deliberate exit 1.
 	t.Cleanup(func() {
 		if controlMatched && !t.Failed() {
 			fmt.Println(provenSessionsControlMatched)

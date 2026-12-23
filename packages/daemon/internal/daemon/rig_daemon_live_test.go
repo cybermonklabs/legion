@@ -118,48 +118,29 @@ func TestRigDaemonLive(t *testing.T) {
 	l.serve(files, stop)
 }
 
-// rigDaemonLive is one scored run: the rig's daemon, the request and the world, the local runtime
-// of the real pane and the runtime that routes to it, and what the run has read of the real pane.
 type rigDaemonLive struct {
 	*rigDaemon
-	req rigDaemonRequest
-	// file is the world's world.json; the world the daemon runs is the rig's (rigDaemon.world).
-	file   rigWorldFile
-	local  *localRuntime
-	routes *rigRuntime
-	// role is the real pane's role, and moment its claim.
-	role   claim.Role
-	moment claim.Token
-	// paneURL is the daemon address the real pane is given: the recording handler, or the
-	// intercept control's proxy in front of it.
-	paneURL string
-	// replaced is the fake claimant's session the real pane replaced, "" at a first launch;
-	// session, generation and sessionDir are the real pane's, read from its registration and its
-	// ready; readyAt is when the daemon took that ready.
+	req                           rigDaemonRequest
+	file                          rigWorldFile
+	local                         *localRuntime
+	routes                        *rigRuntime
+	role                          claim.Role
+	moment                        claim.Token
+	paneURL                       string
 	replaced, session, sessionDir string
 	generation                    uint64
 	readyAt                       time.Time
-	// inTurnAt is the last moment the status poll found the moment's claim working, zero before
-	// it found it so; merged is whether the run has published the pull request's merge.
-	inTurnAt      time.Time
-	merged        bool
-	ghLogOffset   int64
-	pushOffset    int64
-	reviewBarrier chan chan struct{}
-	// origin is the run's bare Git repository, and git runs commands under the request's HOME.
-	// pushes records the heads synchronized from origin. reviewer is the fake reviewer, which
-	// approves each mergeable head of a merge forward, nil in every other world.
-	origin   string
-	git      fixturegit.Runner
-	pushes   []rigDaemonPush
-	reviewer *stepClaimant
+	inTurnAt                      time.Time
+	merged                        bool
+	ghLogOffset                   int64
+	pushOffset                    int64
+	reviewBarrier                 chan chan struct{}
+	origin                        string
+	git                           fixturegit.Runner
+	pushes                        []rigDaemonPush
+	reviewer                      *stepClaimant
 }
 
-// newRigDaemonLive readies the run before its first fake step: the `legion` the pane's shim is,
-// built from this checkout, the local runtime under the request's HOME and Oh My Pi profile, the
-// pull request's head in the pane's working directory, the world's passes at that head, and the
-// daemon booted over rigRuntime on the run's NATS, natsURL, with its gate on the issue's spec,
-// which the person approved in the run's Dispatch.
 func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, natsURL string) *rigDaemonLive {
 	t.Helper()
 	for _, tool := range []string{"git", "jj"} {
@@ -182,10 +163,6 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	local.paneLogs = req.PaneLogs
 	local.envoyURL, local.natsURLs = req.EnvoyURL, proof.cfg.NatsURLs
 	local.dispatchURL, local.dispatchTokenFile = req.DispatchURL, req.DispatchTokenFile
-	// The run's gh, bun and pod-tool stand-ins read their run from SKILL_SCENARIO_RUN. Their
-	// directory comes before the inherited PATH; the pane's shell prefix adds the launcher's
-	// directory before it, where rigPaneGH replaces that launcher's gh with the gh stand-in.
-	// The local runtime passes no launch secret on, so the Envoy bearer is named here.
 	local.environment = []string{
 		"PATH=" + filepath.Join(req.RunDir, "bin") + string(os.PathListSeparator) + workerbin.Path(os.Getenv("PATH"), proof.cfg.StateDir),
 		"SKILL_SCENARIO_RUN=" + req.RunDir,
@@ -198,7 +175,6 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 		Commit string `json:"commit"`
 		Head   string `json:"head"`
 	}{Commit: world.Case.Commit, Head: head})
-	// Keep the pane's Git transport limited to its local origin.
 	local.environment = append(local.environment, "GIT_ALLOW_PROTOCOL=file")
 	if world.watchesPushes() {
 		installRigPushHook(t, origin, claim.IssueBranch(req.Issue))
@@ -211,8 +187,6 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 		repositoryID: doneByChecksRepoNodeID, repository: world.Repository,
 	})
 	github.refs[base] = world.Case.BaseCommit
-	// A merge-stacked case's base pull request, which readRigWorld has checked (caseBasePull):
-	// GitHub's stand-in holds it and the store records it before the boot (rigDaemonOver, seedAt).
 	basePull, err := caseBasePull(world)
 	if err != nil {
 		t.Fatal(err)
@@ -232,8 +206,6 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	if world.paneStartsFirst() {
 		l.routes.switchMoment()
 	}
-	// The first implementer can launch during boot, so its recording proxy and GitHub
-	// wrapper must exist before the runtime accepts any launch.
 	r.calls = newRigCalls(t, r.cfg.DaemonURL)
 	l.paneURL = r.calls.url
 	var handler http.Handler = r.calls
@@ -289,17 +261,8 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	r.built = &built{}
 	o := fakeRuntime(l.routes, r.built)
 	r.configureMoment(&o, world)
-	o.clock = nil // The real pane runs against the daemon's live clock.
-	// The scripts of the pane's launcher directory exec the legion this run built, as
-	// localRuntime.daemonOverrides has them do. Without it the boot writes its own executable
-	// there, this test binary, and each git or jj of the pane runs the package's TestMain, whose
-	// guard reads git through that same script again until its bound: the `jj log` with which the
-	// plugin's handoff_complete reads the head fails, and the completion never leaves the pane.
+	o.clock = nil
 	o.paneLegion = local.legion
-	// The daemon trades its machine identity at the run's broker (brokerUrl, rig.sh's
-	// e2e/fake-broker.ts), which the run's Dispatch reads its token back from; the token file the
-	// trade presents is one the fake checks nothing of. The local runtime's panes keep the run's
-	// agent bearer (dispatchTokenFile) and are given none of this identity.
 	o.environ = append(tmuxBootEnviron(proof.cfg.StateDir),
 		"AGENT_SECRETS_URL="+req.BrokerURL, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes",
 		"AGENT_SECRETS_MACHINE_TOKEN_FILE="+writeSecret(t, "machine-token", "rig-daemon-subject-token"))
@@ -316,8 +279,6 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	return l
 }
 
-// The scored run's Dispatch uses the e2e server's dev sign-in, like forward-seed.ts. Sign in
-// as the person who filed and approved the issue, so Dispatch records that person's writes.
 func (l *rigDaemonLive) dispatchPerson() rigDispatch {
 	l.t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -344,8 +305,6 @@ func (l *rigDaemonLive) dispatchPerson() rigDispatch {
 	return rigDispatch{base: l.req.DispatchURL, cookie: cookies[at], origin: base.Scheme + "://" + base.Host}
 }
 
-// The pane claims its Envoy role after reporting ready. Wait for the real pane to hold it before
-// Dispatch resolves the comment's mention.
 func (l *rigDaemonLive) awaitMomentRole() {
 	l.t.Helper()
 	token, err := os.ReadFile(l.req.EnvoyTokenFile)
@@ -359,14 +318,6 @@ func (l *rigDaemonLive) awaitMomentRole() {
 	})
 }
 
-// rigLiveProof is newLiveProofOn over the run's NATS, natsURL: the stream the daemon consumes is
-// the run's own, which its Envoy listener has made already and may hold the run's messages, so it
-// is made only where it is missing. The daemon publishes its notices to the run's listener with the
-// run's Envoy bearer, and calls the run's Dispatch on dispatch_token_broker, with the token it
-// trades at the run's broker; the agent's bearer is its panes' (dispatch_token_file). natsURL can
-// carry a credential, so the test's own client dials it through natsauth.Connect, whose refusal and
-// failure name no part of the URL; testnats.Connect's failure would print it whole into the
-// output the run keeps.
 func rigLiveProof(t *testing.T, req rigDaemonRequest, natsURL string) liveProof {
 	t.Helper()
 	cfg := testConfig(t)
@@ -398,8 +349,6 @@ func rigLiveProof(t *testing.T, req rigDaemonRequest, natsURL string) liveProof 
 	return p
 }
 
-// installRigPushHook makes a push of the issue branch wait for the synchronize event.
-// An immediate PR read then sees the new head, not the watcher's previous answer.
 func installRigPushHook(t *testing.T, origin, branch string) {
 	t.Helper()
 	script := fmt.Sprintf(`#!/bin/sh
@@ -422,7 +371,6 @@ done
 	}
 }
 
-// lastPush returns the most recent synchronized push, if any.
 func (l *rigDaemonLive) lastPush() (rigDaemonPush, bool) {
 	if n := len(l.pushes); n > 0 {
 		return l.pushes[n-1], true
@@ -430,8 +378,6 @@ func (l *rigDaemonLive) lastPush() (rigDaemonPush, bool) {
 	return rigDaemonPush{}, false
 }
 
-// watchPush synchronizes a new head from the bare origin, records it, and acknowledges the push
-// so the origin's hook can return.
 func (l *rigDaemonLive) watchPush() {
 	if !l.file.watchesPushes() || l.merged {
 		return
@@ -470,7 +416,6 @@ func (l *rigDaemonLive) recordPush(key, head string) {
 		Head      string `json:"head"`
 		Mergeable bool   `json:"mergeable"`
 	}{head, mergeable})
-	// Publish the acknowledgement last. The origin's hook waits for its own update.
 	ack, err := os.OpenFile(filepath.Join(l.origin, "rig-synced"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		l.t.Fatal(err)
@@ -482,7 +427,6 @@ func (l *rigDaemonLive) recordPush(key, head string) {
 	l.t.Logf("GitHub synchronized #%d at pushed head %s, envelope %s", l.number, head, event)
 }
 
-// rigCallBody is what the run reads of a registration's or a ready's body.
 type rigCallBody struct {
 	ClaimToken     string `json:"claimToken"`
 	SessionID      string `json:"sessionId"`
@@ -490,9 +434,6 @@ type rigCallBody struct {
 	Generation     uint64 `json:"generation"`
 }
 
-// awaitReady waits for a claims/ready of the moment's claim that the daemon took (204) from a
-// session other than the one the real pane replaced, then reads that session's registration. A
-// real pane that ends first, and a SIGTERM that comes first, fail the run.
 func (l *rigDaemonLive) awaitReady(stop <-chan os.Signal) {
 	t := l.t
 	t.Helper()
@@ -536,7 +477,6 @@ func (l *rigDaemonLive) awaitReady(stop <-chan os.Signal) {
 	t.Logf("the daemon took the ready of %s's real pane, session %s at generation %d, which replaced %q", l.moment, l.session, l.generation, l.replaced)
 }
 
-// rigDaemonReady is RigDaemonReady of scored-runs-contracts.ts.
 type rigDaemonReady struct {
 	DaemonURL    string  `json:"daemonUrl"`
 	Claim        string  `json:"claim"`
@@ -548,9 +488,6 @@ type rigDaemonReady struct {
 	SessionDir   string  `json:"sessionDir"`
 }
 
-// writeReady writes <ready>: the real pane's daemon address, its claim and session, the session
-// it replaced, the launch's generation, the head, the prompt file the local runtime wrote for it,
-// and the directory Oh My Pi writes its session in.
 func (l *rigDaemonLive) writeReady(path string) {
 	t := l.t
 	t.Helper()
@@ -566,8 +503,6 @@ func (l *rigDaemonLive) writeReady(path string) {
 		Generation: l.generation, Head: l.world.head, SystemPrompt: prompt, SessionDir: l.sessionDir})
 }
 
-// The pane can complete immediately after gh exits. Drain its review before accepting the
-// handoff, without replaying GitHub events from a second goroutine.
 func (l *rigDaemonLive) beforeReviewCompletion(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/legion/v1/handoff/complete" {
@@ -591,14 +526,12 @@ func (l *rigDaemonLive) beforeReviewCompletion(next http.Handler) http.Handler {
 	})
 }
 
-// rigDaemonStatus is RigDaemonStatus of scored-runs-contracts.ts.
 type rigDaemonStatus struct {
 	At        string          `json:"at"`
 	PaneAlive bool            `json:"paneAlive"`
 	Turn      string          `json:"turn"`
 	Activity  json.RawMessage `json:"activity"`
-	// Completed is whether the real pane's session got a 2xx answer to POST /legion/v1/handoff/complete.
-	Completed bool `json:"completed"`
+	Completed bool            `json:"completed"`
 }
 
 func (l *rigDaemonLive) captureWordTestEvidence(push rigDaemonPush) {
@@ -606,9 +539,6 @@ func (l *rigDaemonLive) captureWordTestEvidence(push rigDaemonPush) {
 	captureWordTestEvidence(l.t, l.git, &l.file, l.req.World, l.req.RunDir, l.origin, push)
 }
 
-// serve checks the moment's claim once a second and writes <status> every 10 seconds.
-// It checks for pushes and GitHub actions once a second and again at SIGTERM, then writes <record>
-// with the recorded pushes and returns.
 func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
 	l.t.Helper()
 	l.writeStatus(files.status)
@@ -645,9 +575,6 @@ func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
 	}
 }
 
-// writeStatus writes <status>: whether the real pane's process lives, whether its session
-// completed, whether its claim is in a turn, and the activity it last reported after it was last
-// seen in one (null while it is in one, and before it reported any).
 func (l *rigDaemonLive) writeStatus(path string) {
 	l.t.Helper()
 	status := rigDaemonStatus{At: time.Now().UTC().Format(time.RFC3339Nano), PaneAlive: l.paneAlive(), Turn: "idle", Activity: json.RawMessage("null")}
@@ -665,8 +592,6 @@ func (l *rigDaemonLive) writeStatus(path string) {
 	writeRigFile(l.t, path, status)
 }
 
-// handoffCompleted matches a successful handoff to the recorded grant that the real session
-// minted. The completion request names its grant, not its session.
 func (l *rigDaemonLive) handoffCompleted(calls []rigDaemonCall) bool {
 	grants := make(map[string]bool)
 	for _, call := range calls {
@@ -694,8 +619,6 @@ func (l *rigDaemonLive) handoffCompleted(calls []rigDaemonCall) bool {
 	return false
 }
 
-// activitySince is the activity of the newest claims/activity the real session sent after since,
-// null when it sent none.
 func (l *rigDaemonLive) activitySince(calls []rigDaemonCall, since time.Time) json.RawMessage {
 	newest := json.RawMessage("null")
 	for _, call := range calls {
@@ -713,7 +636,6 @@ func (l *rigDaemonLive) activitySince(calls []rigDaemonCall, since time.Time) js
 	return newest
 }
 
-// paneAlive is whether the moment's real pane, its newest launch, still runs.
 func (l *rigDaemonLive) paneAlive() bool {
 	l.local.mu.Lock()
 	pane := l.local.panes[l.moment]
@@ -729,8 +651,6 @@ func (l *rigDaemonLive) paneAlive() bool {
 	}
 }
 
-// watchGitHub replays successful gh merge commands as GitHub events. A review needs no replay:
-// the pane submits it through the daemon (submit_review), which posts it to the stand-in.
 func (l *rigDaemonLive) watchGitHub() {
 	if l.merged {
 		return

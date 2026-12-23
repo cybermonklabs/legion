@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// leftInReviewing is the issue of check p9-upgrade-tasks as the release before left it: one task, a,
-// `implementer reviewer`, standing at its review, its owner's plan at version 1. tasks.sh's joined
-// case continues the same issue on its run (joined-old-one-task, tasks_joined_live_test.go).
 var leftInReviewing = leftIssue{source: record.PlanSourceOwner, task: "a", steps: []string{"implementer", "reviewer"}, place: 2}
 
 // Check p9-upgrade-tasks (v-upgrade-tasks). This release boots on a store the release before the
@@ -79,9 +76,6 @@ func TestAnIssueOfTheReleaseBeforeKeepsItsBranchAndItsCopy(t *testing.T) {
 	r.resumedInItsSession(claim.RoleReviewer)
 }
 
-// branchOfTheTaskIsTheIssues fails the test unless the left task's row, as the store holds it
-// after the migration, holds no branch of its own and so works on the issue's, legion/<KEY>
-// (record.PlanTask.BranchOf).
 func (r *leftIssueRig) branchOfTheTaskIsTheIssues() {
 	r.t.Helper()
 	var stored *record.StoredPlan

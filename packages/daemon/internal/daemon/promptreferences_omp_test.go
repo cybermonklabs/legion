@@ -44,9 +44,8 @@ func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 	for _, testCase := range []struct {
 		name                 string
 		agent, rubric, onPod bool
-		// settings is appended to the profile's config.yml, the settings the launch reads.
-		settings string
-		refusal  string
+		settings             string
+		refusal              string
 	}{
 		{name: "a pod, the plugin shipping the agent and its rubric", agent: true, rubric: true, onPod: true},
 		{name: "a pod, the plugin without the agent", rubric: true, onPod: true, refusal: noAgent},
@@ -100,8 +99,6 @@ func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: 3, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot, RoleReferences: promptrefs.New(), Log: log, probeTempDir: dir})
 			} else {
 				installPlugins(t, omp, environ, envoyRoot, root)
-				// A pane loads the plugins through discovery, as the daemon's boot gate on tmux
-				// probes it.
 				err = pluginGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
 					contract: 3, log: log}.verify(context.Background())
 			}
@@ -120,8 +117,6 @@ func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 	}
 }
 
-// installPlugins installs each of roots into the profile environ names, as an operator installs a
-// release: `omp plugin install <dir>` links the directory into the profile's plugins.
 func installPlugins(t *testing.T, omp string, environ []string, roots ...string) {
 	t.Helper()
 	for _, root := range roots {
@@ -147,9 +142,8 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 	for _, testCase := range []struct {
 		name      string
 		installed []string
-		// answer is on the probe's own output; refusal, on the gate's, or "" for a pass.
-		answer  []string
-		refusal string
+		answer    []string
+		refusal   string
 	}{
 		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=11\n"},
 			"pi-legion manifest at @MANIFEST could not be read"},
@@ -174,8 +168,6 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 				env[name] = value
 			}
 
-			// The probe's own answer, read as the gate reads it: `omp models` with the probe as an
-			// extension beside the installed plugins, under the pane's environment.
 			probe := filepath.Join(dir, "probe.mjs")
 			if err := os.WriteFile(probe, pluginLoadProbe, 0o600); err != nil {
 				t.Fatal(err)
@@ -184,7 +176,6 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 			models.Env, models.Dir = environ, dir
 			var stderr bytes.Buffer
 			models.Stderr = &stderr
-			// A child of Oh My Pi left holding the standard error pipe would hold Run past the kill.
 			models.WaitDelay = time.Second
 			if err := models.Run(); err != nil {
 				t.Fatalf("omp models with the probe: %v\n%s", err, stderr.String())
@@ -195,9 +186,6 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 				}
 			}
 
-			// The gate, in a pane's lane, against the contract the packed pi-legion declares: this
-			// daemon's. The image build's probe skips the agents' models, and so does this, since
-			// the profile configures none of the roles the shipped agents name.
 			gate := pluginGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
 				contract: api.DaemonAPIVersion(), skipAgentModels: true, log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
 			err := gate.verify(context.Background())
@@ -214,12 +202,6 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 	}
 }
 
-// outsideCheckout answers why dir will not do for a module that must resolve nothing from
-// checkout's node_modules: it is the checkout or below it, or one of the two has no real absolute
-// path to compare by, which refuses it as well. Each is resolved as the kernel resolves it, its
-// symlinks first and then what is left of a relative path against the real working directory, so
-// a relative TMPDIR passed as dir, a symlink into the checkout, or a checkout reached through one,
-// counts.
 func outsideCheckout(checkout, dir string) error {
 	wd, err := os.Getwd()
 	if err == nil {
@@ -228,10 +210,6 @@ func outsideCheckout(checkout, dir string) error {
 	if err != nil {
 		return fmt.Errorf("the working directory, which a relative path is resolved against, has no real path: %w", err)
 	}
-	// The symlinks resolve before the working directory joins: filepath.Join cancels a ".." after
-	// a symlink against the link's own name, where the kernel climbs from the link's target. What
-	// EvalSymlinks leaves of a relative path holds no symlink and no ".." but its leading ones, so
-	// it joins the real working directory by text.
 	realPath := func(path string) (string, error) {
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil || filepath.IsAbs(resolved) {
@@ -257,22 +235,12 @@ func outsideCheckout(checkout, dir string) error {
 	return nil
 }
 
-// pluginDir is a fresh directory of the test's own for a packed plugin, removed when the test
-// ends: testtmp.WithoutAccepting's, off a path that holds a '?' or a '\' and outside the checkout
-// (outsideCheckout).
 func pluginDir(t *testing.T) string {
 	t.Helper()
 	checkout := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
 	return testtmp.WithoutAccepting(t, "", "?\\", func(dir string) error { return outsideCheckout(checkout, dir) })
 }
 
-// packedPlugin is the plugin under packages/<name>, packed as the release packs it
-// (packedRelease) and unpacked into a directory of the test's own, which it answers. Every caller
-// gets its own unpack, so a test may take a file out of the release it was handed and reach no
-// other test's copy of it. The unpack (pluginDir) sits outside the checkout as well as off a path
-// that holds a '?' or a '\' (Bun loads no module from the one and reads the other as a separator,
-// testbin.OMPDirForChild), so Oh My Pi resolves none of the plugin's imports from the repository's
-// node_modules: a bundle missing a dependency fails here as it would where it is installed.
 func packedPlugin(t *testing.T, name string) string {
 	t.Helper()
 	tarball := packedRelease(t, name)
@@ -284,20 +252,9 @@ func packedPlugin(t *testing.T, name string) string {
 	return unpacked
 }
 
-// packedRelease is the tarball of packages/<name>, packed as the release packs it:
-// scripts/e2e/lib/pack-plugin.sh, the one pack step every branch-built install shares — the
-// committed manifest's `omp.extensions` rewritten to the one built bundle, pi-legion's
-// `legion.daemonApiVersion` written to this tree's contract, then `bun pm pack`, whose prepack
-// builds the bundle, writes the notices and stages the skills, and whose tarball carries whole
-// the community packages the manifest bundles. That script packs in a staged copy of the
-// checkout, so parallel pack calls never modify the source manifest.
-//
-// A pack is shared while at least one test holds it, since packing builds Bun bundles and
-// tarballs. The last holder removes the pack's directory.
 func packedRelease(t *testing.T, name string) string {
 	t.Helper()
 	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
-	// packs is unlocked by a defer, which runs even when pluginDir ends the test with t.Fatal.
 	held := func() *packedTarball {
 		t.Helper()
 		packs.Lock()
@@ -337,15 +294,11 @@ func packedRelease(t *testing.T, name string) string {
 	return held.tarball
 }
 
-// packs are the packs this test process has made, by package name (packedRelease).
 var packs = struct {
 	sync.Mutex
 	byName map[string]*packedTarball
 }{byName: map[string]*packedTarball{}}
 
-// packedTarball is one package's pack: the directory it was packed into, the tarball in it, and
-// how many tests still hold it. done is closed once the pack has answered, so a second test
-// waits for the first test's pack rather than making one of its own.
 type packedTarball struct {
 	done         chan struct{}
 	dir, tarball string
@@ -353,16 +306,10 @@ type packedTarball struct {
 	holders      int
 }
 
-// packRelease packs packages/<name> into dir, which lies outside the checkout, as the script
-// requires: a tarball inside the checkout is one jj would snapshot. It answers the tarball in dir.
-// It takes no *testing.T, since it runs on a goroutine of its own, where a t.Fatal would end a
-// test that is not waiting on it.
 func packRelease(name, repository, dir string) (tarball string, err error) {
 	pack := exec.Command("bash", filepath.Join(repository, "scripts", "e2e", "lib", "pack-plugin.sh"), name, dir)
 	var stderr bytes.Buffer
 	pack.Stderr = &stderr
-	// The script's one line of standard output is the tarball's path; every step's own output is
-	// on its standard error, which a failed pack is reported with.
 	out, err := pack.Output()
 	if err != nil {
 		return "", fmt.Errorf("%s: %w\n%s", strings.Join(pack.Args, " "), err, stderr.String())

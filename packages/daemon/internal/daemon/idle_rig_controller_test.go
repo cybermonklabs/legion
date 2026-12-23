@@ -33,30 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The controller notices of an outage (dispatch://INFRA-1585, R2 (a) to (c)): the idle rig, its
-// real NATS and its real Envoy listener, with a controller stand-in beside the pods
-// (idleRigController), and the listener's session windows shortened so that a controller session
-// the listener stops hearing from is unresponsive, then gone, and its role claim freed within the
-// test. In each case the daemon holds the rig's issue, and the issue's architect escalates the
-// hold, while the controller session is away (holdIssue); the daemon publishes the escalated hold
-// to the controller's role topic (notifications.role.legion-<project>-controller) once the
-// registered controller session holds that role live, and the controller is given "held on
-// <issue>" exactly once after it comes back and claims its role.
-//
-// The controls are the code before this change (the pull request records the runs): there the
-// daemon publishes the hold to the controller topic (notifications.legion.<project>.controller),
-// and each case is given the notice zero times. In (a) and (b) the session that comes back
-// registers its agent subject alone, and the controller topic it registers again once it holds the
-// role is added to its consumer at the consumer's position, past the stored notice; in (c) the new
-// session's consumer reads that topic from the stream's end.
-
-// idleRigControllerListenerEnv is the listener's session windows for the controller cases: a
-// session is live for ten seconds after its last registration and gone two seconds after that,
-// and both reapers run every second, so a session that stops registering has its role claim freed
-// about 13 s later. The rig's implementer is the issue's pod, which registers again every
-// idleRigRegistrationRefresh (ExitsAsReleasedInProduction), inside the live window, so only the
-// controller stand-in goes away. The cases wait for that claim to be freed, so the horizon sits
-// just past the live window.
 var idleRigControllerListenerEnv = []string{
 	"ENVOY_SESSION_LIVE_WINDOW=10s",
 	"ENVOY_SESSION_GONE_HORIZON=12s",
@@ -65,18 +41,10 @@ var idleRigControllerListenerEnv = []string{
 }
 
 const (
-	// idleRigControllerHeartbeat is how often the controller stand-in registers again while it
-	// beats, five times inside the shortened live window, as pi-envoy's 90 s heartbeat is inside
-	// the five-minute one.
-	idleRigControllerHeartbeat = 2 * time.Second
-	// idleRigControllerNoticeWait bounds a controller notice reaching the controller once its
-	// session holds the role: the outbox's sweep finds a row the rig's own engine wrote within
-	// outboxLease (30 s), and a row that has waited retries at most 64 s later (fault.Backoff),
-	// so three minutes is twice the longest wait the daemon's own clock gives it.
+	idleRigControllerHeartbeat  = 2 * time.Second
 	idleRigControllerNoticeWait = 3 * time.Minute
 )
 
-// idleRigHeld is the name the controller cases give the rig's one issue.
 const idleRigHeld = "held by the controller rig"
 
 // R2 (a): the controller session registers, claims the role and registers its topics, then stops
@@ -166,9 +134,6 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 	}
 }
 
-// newIdleRigControllerRig is the idle rig with the controller cases' listener windows and one
-// issue, whose implementer registers again inside the shortened live window, as it does in
-// production, so its pod stays live while the controller goes away.
 func newIdleRigControllerRig(t *testing.T) *idleWakeRig {
 	t.Helper()
 	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv}, map[string]idleRigPlan{
@@ -176,20 +141,12 @@ func newIdleRigControllerRig(t *testing.T) *idleWakeRig {
 	}, idleRigHeld)
 }
 
-// controllerRole is the project's controller role token, the role a controller session claims.
 func (r *idleWakeRig) controllerRole() string { return string(claim.ControllerToken(r.project)) }
 
-// controllerNoticeTopic is the project's controller topic (legionControllerNoticeSubject,
-// packages/contracts/src/subject.ts), which pi-legion's controller registers once it holds its
-// role and keeps registering for as long as it holds it.
 func (r *idleWakeRig) controllerNoticeTopic() string {
 	return "notifications.legion." + r.project + ".controller"
 }
 
-// holdIssue seeds a stored failure hold with recordtest.SeedAt because a failed claim does not
-// create one. The architect's escalation (retry_or_escalate, decision escalate) records the
-// reason `escalated` and queues "held on <issue>" for the controller (workflow's retryOrEscalate
-// and noticeWithController). The daemon delivers it on its next outbox sweep.
 func (r *idleWakeRig) holdIssue(issue idleRigIssue) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -222,18 +179,11 @@ func (r *idleWakeRig) holdIssue(issue idleRigIssue) {
 	}
 }
 
-// controllerNoticeRows is how many controller notice rows of the issue the daemon's outbox still
-// holds: a row is deleted once its publish is answered 200.
 func (r *idleWakeRig) controllerNoticeRows(issue idleRigIssue) int {
 	r.t.Helper()
 	return outboxRowsOfKind(r.t, r.pool, issue.key, record.OutboxKindControllerNotice)
 }
 
-// awaitControllerNoticeTried waits until the daemon's outbox has run the issue's controller
-// notice row at least once: the row is finished, its publish answered 200, or it is still there
-// after an attempt that waited. The rig's own engine writes the row (holdIssue), so the daemon
-// finds it at its next sweep, up to outboxLease later; a controller that came back before that
-// attempt would meet a notice published after it returned, which is not the outage a case drives.
 func (r *idleWakeRig) awaitControllerNoticeTried(issue idleRigIssue) {
 	r.t.Helper()
 	var rows, attempts int
@@ -247,8 +197,6 @@ func (r *idleWakeRig) awaitControllerNoticeTried(issue idleRigIssue) {
 	r.t.Logf("the daemon tried the hold's controller notice: %d rows left, %d attempts", rows, attempts)
 }
 
-// awaitControllerRoleFree waits until the listener names no holder of the controller role: the
-// role claim reaper freed the claim of a session the listener no longer hears from.
 func (r *idleWakeRig) awaitControllerRoleFree() {
 	r.t.Helper()
 	lookup := notify.New(r.listener.url, "")
@@ -261,29 +209,14 @@ func (r *idleWakeRig) awaitControllerRoleFree() {
 	r.t.Logf("the controller role is free (%s)", last)
 }
 
-// idleRigController is the controller stand-in: a session that does at the listener what
-// pi-legion's controller does under `legion controller start` (packages/pi-legion's
-// controller-session.ts) and records what its own consumer relays to it. It registers with the
-// daemon on the capability the operator's start mints, registers with the listener on its own
-// consumer, claims the controller role, and then registers again with the controller topic, as the
-// plugin claims the role first and follows the topic after it. Its heartbeats are pi-envoy's
-// registrations, sent again every idleRigControllerHeartbeat while it beats.
-//
-// It reads its relay frames as the role processes of the rig do (idleRigRoleProcess.relayed):
-// each stored message once by its stream sequence. What it was given is counted by event id, as
-// pi-envoy's delivery dedupe counts what it shows (extensions/envoy.ts): a kept-lane or takeover
-// copy of a message keeps the event id of the message it copies.
 type idleRigController struct {
 	t       *testing.T
 	rig     *idleWakeRig
 	session string
 	client  *http.Client
 	bus     *nats.Conn
-	// epoch is this process's one NATS connection, as a plugin's registration names it.
-	epoch string
-	// reads is whether the session answers its relay frames; one that answers none is a session
-	// that registers and takes no frame, whose consumer keeps every message unacknowledged.
-	reads bool
+	epoch   string
+	reads   bool
 
 	mu       sync.Mutex
 	recorded map[uint64]bool
@@ -292,8 +225,6 @@ type idleRigController struct {
 	beating  sync.WaitGroup
 }
 
-// startController starts a controller process of session: its own NATS connection, taken on the
-// session's relay subject before anything registers, as openDelivery takes it for a role process.
 func (r *idleWakeRig) startController(session string, reads bool) *idleRigController {
 	r.t.Helper()
 	c := &idleRigController{t: r.t, rig: r, session: session, reads: reads, recorded: map[uint64]bool{},
@@ -313,9 +244,6 @@ func (r *idleWakeRig) startController(session string, reads bool) *idleRigContro
 	return c
 }
 
-// registerWithDaemon is `legion controller start` and the plugin's registration: the operator's
-// mint of a controller capability, then the session's registration on the claim route with that
-// capability, which records the session as the project's registered controller.
 func (c *idleRigController) registerWithDaemon() {
 	c.t.Helper()
 	status, body := c.rig.api.request(http.MethodPost, "/legion/v1/controller/secret",
@@ -336,9 +264,6 @@ func (c *idleRigController) registerWithDaemon() {
 	}
 }
 
-// holdRole is the plugin's claim: the registration that starts the session's heartbeat, the role
-// claim, and the registration again with the controller topic, which the session follows for as
-// long as it holds the role.
 func (c *idleRigController) holdRole() {
 	c.t.Helper()
 	if !c.isBeating() {
@@ -350,8 +275,6 @@ func (c *idleRigController) holdRole() {
 	c.beat([]string{c.rig.controllerNoticeTopic()})
 }
 
-// beat registers the session with topics beside its agent subject at once, and again every
-// idleRigControllerHeartbeat until silence or end.
 func (c *idleRigController) beat(topics []string) {
 	c.t.Helper()
 	c.silence()
@@ -386,8 +309,6 @@ func (c *idleRigController) isBeating() bool {
 	return c.stop != nil
 }
 
-// silence stops the heartbeats and waits for one in flight: from here the listener hears nothing
-// of the session.
 func (c *idleRigController) silence() {
 	c.mu.Lock()
 	stop := c.stop
@@ -399,7 +320,6 @@ func (c *idleRigController) silence() {
 	c.beating.Wait()
 }
 
-// end is the process ending: no heartbeat, and its NATS connection closed.
 func (c *idleRigController) end() {
 	c.silence()
 	c.mu.Lock()
@@ -411,8 +331,6 @@ func (c *idleRigController) end() {
 	}
 }
 
-// register is one registration with the listener, as idleRigRoleProcess.subscribe makes it: the
-// session's own consumer, relayed to this process's connection under its epoch.
 func (c *idleRigController) register(topics []string) error {
 	if topics == nil {
 		topics = []string{}
@@ -463,9 +381,6 @@ func (c *idleRigController) postAnswer(path string, body, answer any) error {
 	return json.Unmarshal(read, answer)
 }
 
-// relayed takes one frame of the session's consumer as idleRigRoleProcess.relayed does: the
-// listener's connection probe is answered done, a frame is answered received, recorded once by
-// its stream sequence and answered done. A session that reads no frame answers the probe alone.
 func (c *idleRigController) relayed(msg *nats.Msg) {
 	if msg.Header.Get(idleRigProbeHeader) == "1" {
 		if msg.Reply != "" {
@@ -508,8 +423,6 @@ func (c *idleRigController) reply(msg *nats.Msg, word string) {
 	}
 }
 
-// given is how many distinct events the session was given whose summary is summary, as pi-envoy
-// shows them: one per event id.
 func (c *idleRigController) given(summary string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -522,7 +435,6 @@ func (c *idleRigController) given(summary string) int {
 	return len(events)
 }
 
-// framesOf is every frame the session recorded whose summary is summary, by stream sequence.
 func (c *idleRigController) framesOf(summary string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -535,7 +447,6 @@ func (c *idleRigController) framesOf(summary string) int {
 	return n
 }
 
-// summaries is every frame's summary, for a failure to name what the session was given.
 func (c *idleRigController) summaries() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -546,8 +457,6 @@ func (c *idleRigController) summaries() string {
 	return strings.Join(all, "; ")
 }
 
-// awaitGivenOnce counts the notices after the outbox, kept lane and receiving session have
-// all passed the hold.
 func (c *idleRigController) awaitGivenOnce(issue idleRigIssue) {
 	c.t.Helper()
 	summary := "held on " + issue.key

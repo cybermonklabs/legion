@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// tickRig is the state rig with a workflow runtime whose worker lane ticks at the moments a test
-// delivers (workflowRuntime.workerTicks).
 type tickRig struct {
 	*stateRig
 	w     *workflowRuntime
@@ -44,7 +42,6 @@ func newTickRig(t *testing.T) *tickRig {
 	return r
 }
 
-// commitState commits one state row, answering its sequence.
 func (r *tickRig) commitState(t *testing.T) int64 {
 	t.Helper()
 	ids := r.commit(t, r.records, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
@@ -61,8 +58,6 @@ func (r *tickRig) commitState(t *testing.T) int64 {
 	return seq
 }
 
-// tick delivers one tick to the lane's loop and waits until a tick waits in the outbox: the caller
-// drains the lane between ticks, so the waiting tick is the one this tick queued.
 func (r *tickRig) tick(t *testing.T) {
 	t.Helper()
 	r.ticks <- time.Now()
@@ -76,7 +71,6 @@ func (r *tickRig) tick(t *testing.T) {
 	})
 }
 
-// queueTick queues one tick as the loop does at a tick, and returns once it committed.
 func (r *tickRig) queueTick(t *testing.T) {
 	t.Helper()
 	if err := r.w.queueWorkerTick(context.Background()); err != nil {
@@ -84,13 +78,11 @@ func (r *tickRig) queueTick(t *testing.T) {
 	}
 }
 
-// drainWorkers runs the worker lane's due rows, answering whether it drained.
 func (r *tickRig) drainWorkers() bool {
 	drained, _ := r.runner.drain(pg.ForConcurrentWorker(context.Background()), "LEGION", []record.OutboxKind{record.OutboxKindWorkerEvent})
 	return drained
 }
 
-// dueNow makes every row of the outbox due now, as its backoff would once it passed.
 func (r *tickRig) dueNow(t *testing.T) {
 	t.Helper()
 	if _, err := r.pool.Exec(context.Background(), `update outbox set next_at = now() - interval '1 second'`); err != nil {
@@ -98,9 +90,6 @@ func (r *tickRig) dueNow(t *testing.T) {
 	}
 }
 
-// ticksSent is the state sequence of each tick the listener took, from the publishes from index
-// from on: the fake records a publish whether it answers it or not, so the caller names where
-// the publishes it took begin.
 func (r *tickRig) ticksSent(t *testing.T, from int) []int64 {
 	t.Helper()
 	var seqs []int64
@@ -178,15 +167,12 @@ func TestEachTickNamesTheHighestStateSequenceThePublishedLaneHolds(t *testing.T)
 	}
 }
 
-// sentTick is one tick the listener was sent: the sequence it names, the time its message names,
-// and its message's bytes.
 type sentTick struct {
 	seq   int64
 	at    time.Time
 	bytes string
 }
 
-// ticksSentWhole is ticksSent with each tick's time and its message's bytes.
 func (r *tickRig) ticksSentWhole(t *testing.T, from int) []sentTick {
 	t.Helper()
 	var sent []sentTick
@@ -249,7 +235,6 @@ func TestATickWaitsOutAnOutageAndTheTickBehindItNamesTheCurrentSequence(t *testi
 	}
 }
 
-// publishedSeq is the state sequence the outbox has published for LEGION (state_published).
 func (r *tickRig) publishedSeq(t *testing.T) int64 {
 	t.Helper()
 	var seq int64
@@ -259,8 +244,6 @@ func (r *tickRig) publishedSeq(t *testing.T) int64 {
 	return seq
 }
 
-// tickRows reads every tick row of the outbox, in id order: its id, its lease token, its counted
-// attempts, the sequence it names and its payload's bytes.
 func (r *tickRig) tickRows(t *testing.T) []tickRow {
 	t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select id, lease_token, attempts, (payload->'events'->0->>'state_seq')::bigint, payload::text
@@ -292,8 +275,6 @@ func (r *tickRig) tickRows(t *testing.T) []tickRow {
 	return ticks
 }
 
-// tickRow is one tick row of the outbox (tickRig.tickRows); payload is its message as the worker
-// executor encodes it to publish.
 type tickRow struct {
 	id       int64
 	lease    string
@@ -302,8 +283,6 @@ type tickRow struct {
 	payload  string
 }
 
-// claimTick claims tick row id in tx, as a worker lane's run claims it (record.Store.ClaimRow), at
-// now, and answers the claimed row.
 func (r *tickRig) claimTick(t *testing.T, tx pgx.Tx, id int64, now time.Time) record.OutboxRow {
 	t.Helper()
 	claimed, ok, err := r.records.ClaimRow(context.Background(), tx, id, now, time.Minute)
@@ -313,7 +292,6 @@ func (r *tickRig) claimTick(t *testing.T, tx pgx.Tx, id int64, now time.Time) re
 	return claimed
 }
 
-// onlyTick is the id of the one tick row of the outbox.
 func (r *tickRig) onlyTick(t *testing.T) int64 {
 	t.Helper()
 	ticks := r.tickRows(t)
@@ -323,9 +301,6 @@ func (r *tickRig) onlyTick(t *testing.T) int64 {
 	return ticks[0].id
 }
 
-// queueTickBeside runs the tick that comes due (queueWorkerTick) while tx, another transaction,
-// holds what it wrote, and commits tx once that tick has either committed or waits on tx's lock,
-// as a run's claim or finish racing the scheduler does; it answers once the tick has committed.
 func (r *tickRig) queueTickBeside(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -458,8 +433,6 @@ func TestALateAttemptOfATickSendsTheBytesEveryAttemptOfItsRowSends(t *testing.T)
 	}
 }
 
-// stallingPublisher holds the first publish made through it until release closes, having closed
-// entered: a run stalled at its publish.
 type stallingPublisher struct {
 	outboxNotices
 	once    sync.Once

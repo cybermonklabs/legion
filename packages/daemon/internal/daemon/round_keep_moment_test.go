@@ -1,15 +1,5 @@
 package daemon
 
-// The Legion reviewer's point 1 on #5285 at 0259f8af (R7 of #5285): the moment a
-// keep of a pod records is the moment after which a turn of the issue owes a read, once that turn
-// has ended. A turn that started before the read, and that the reading the keep was decided on did
-// not show, must not fall before that moment: its work may not be in the read. So a round's keep
-// takes its moment from its read, reads the claims again once the read is made, and moves the
-// moment before the start of any turn that runs then (keptMoment). The idle release reads the
-// keep's row as its own decline (pods.IdleDecline), and a turn that started after the row's moment
-// owes it a read (pods.IdleDecline.TurnedSince). Since dispatch://INFRA-4754 the sweep makes no
-// read of a kept pod of its own.
-
 import (
 	"context"
 	"errors"
@@ -20,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// keptRoles are the two roles of the kept pod in each case here.
 var keptRoles = []claim.Role{claim.RoleImplementer, claim.RoleTester}
 
 // The implementer's turn starts while the round's own read runs, at the moment the read was taken.

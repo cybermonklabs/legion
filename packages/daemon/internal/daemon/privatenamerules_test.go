@@ -21,25 +21,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// privateNameRulesNamers are the two settings that name the deployment's rule file, as a refusal
-// of the file names them (config.Config.PrivateNameRulesNamedBy).
 var privateNameRulesNamers = []string{"private_name_rules_file", leakguard.RulesFileVar}
 
-// namedRulesPrefix is how the boot's line for a deployment that names a rule file starts, whatever
-// file it names.
 const namedRulesPrefix = "daemon: the deployment's private-name rules are "
 
-// namedRulesLine is the boot's line for a deployment that names the rule file at path holding
-// content, worked out here from the content itself: its sha256 and its count of rules.
 func namedRulesLine(path, content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return fmt.Sprintf(namedRulesPrefix+"%s (sha256 %s, %d rules), handed to every launch",
 		path, hex.EncodeToString(sum[:]), strings.Count(content, "[[rules]]"))
 }
 
-// rulesLines reads log, one JSON object a line, and answers how many lines say the deployment
-// names no rule file, how many say it names one, whichever, and how many say it names exactly
-// named (namedRulesLine).
 func rulesLines(t *testing.T, log, named string) (none, anyNamed, exactly int) {
 	t.Helper()
 	for line := range strings.Lines(log) {
@@ -72,8 +63,7 @@ func rulesLines(t *testing.T, log, named string) (none, anyNamed, exactly int) {
 func TestBootRefusesAPrivateNameRuleFileItCannotUse(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// content is the file's, and "" writes no file at all.
+		name    string
 		content string
 		want    string
 	}{

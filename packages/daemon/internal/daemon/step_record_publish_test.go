@@ -26,21 +26,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The issue every step record here belongs to, and the record's own id, a version 5 id of the form
-// the workflow names a record by.
 const (
 	stepIssue    = "LEGION-1"
 	stepRecordID = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
 )
 
-// stepRefusedLine is the one line that says Dispatch refused a write of a step record for good:
-// the record's own, so the record ended unwritten, or its variant's, so the record stays as
-// Dispatch took it and names no variant.
 const stepRefusedLine = "outbox step record refused by Dispatch and dropped"
 
-// stepPut is one step write as Dispatch received it, the rating it carried on the record's rating
-// route (nil for a write of any other route), and the experiment and the variant it carried on the
-// record's experiment route (nil for a write of any other route).
 type stepPut struct {
 	Issue      string
 	ID         string
@@ -49,16 +41,9 @@ type stepPut struct {
 	Experiment *dispatch.StepExperiment
 }
 
-// stepRecordDispatch is Dispatch as the record lane meets it (record.LaneRecord): what each PUT of
-// a step record or a plan gets back, each PUT received, and the status writes the issue's board
-// lane made. A hold that is not nil keeps every PUT of a record waiting until it closes, as a
-// Dispatch that hangs on the route. It is read while a lane runs, which outboxDispatch, whose other
-// methods it keeps, is not made for.
 type stepRecordDispatch struct {
 	*outboxDispatch
-	mu sync.Mutex
-	// answer is what the PUT numbered n, counting from zero over every route, gets back; nil is
-	// the record Dispatch stored.
+	mu       sync.Mutex
 	answer   func(n int) error
 	hold     chan struct{}
 	puts     []stepPut
@@ -78,7 +63,6 @@ func (d *stepRecordDispatch) PutStepExperiment(ctx context.Context, key, id stri
 	return d.putStep(ctx, stepPut{Issue: key, ID: id, Write: write, Experiment: &experiment})
 }
 
-// putStep records put, a write of any of the step's routes, and answers it.
 func (d *stepRecordDispatch) putStep(ctx context.Context, put stepPut) error {
 	d.mu.Lock()
 	d.puts = append(d.puts, put)
@@ -95,7 +79,6 @@ func (d *stepRecordDispatch) PutPlan(ctx context.Context, key, id string, plan d
 	return recordPutAnswer(ctx, n, answer, hold)
 }
 
-// recordPutAnswer is what the PUT numbered n gets back from answer, once hold, if not nil, closes.
 func recordPutAnswer(ctx context.Context, n int, answer func(int) error, hold chan struct{}) error {
 	if hold != nil {
 		select {
@@ -152,11 +135,6 @@ func (d *stepRecordDispatch) statusWrites() []string {
 	return slices.Clone(d.statuses)
 }
 
-// stepRecordOf is the end of a review that asked for changes, with every field the end of a step
-// carries set: all but the rating and its reason, which only the retro's rating carries
-// (ratingRecordOf). Its role was set to one model, and another answered it last. It names the
-// commits its run started and ended at, so that one fixture sets every field of the record's
-// commits.
 func stepRecordOf() record.StepRecord {
 	started := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC)
 	ended := started.Add(time.Hour)
@@ -171,8 +149,6 @@ func stepRecordOf() record.StepRecord {
 		StartCommit: &startCommit, EndCommit: &endCommit}
 }
 
-// stepRecordRig is one issue's row on the record lane, a step record or a plan, drained by hand
-// (RunOnce) on a clock the test holds, with the runner's log captured.
 type stepRecordRig struct {
 	t      *testing.T
 	pool   *store.Pool
@@ -187,7 +163,6 @@ func newStepRecordRig(t *testing.T, answer func(int) error) *stepRecordRig {
 	return newStepRecordRigOf(t, stepRecordOf(), answer)
 }
 
-// newStepRecordRigOf is the rig with rec queued as the issue's row on the record lane.
 func newStepRecordRigOf(t *testing.T, rec record.OutboxPayload, answer func(int) error) *stepRecordRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -200,8 +175,6 @@ func newStepRecordRigOf(t *testing.T, rec record.OutboxPayload, answer func(int)
 	return rig
 }
 
-// run drains every row due now, then moves the clock past the longest backoff, so a row the run
-// retried is due at the next run.
 func (r *stepRecordRig) run() {
 	r.t.Helper()
 	if err := r.runner.RunOnce(context.Background()); err != nil {
@@ -210,12 +183,8 @@ func (r *stepRecordRig) run() {
 	r.clock.advance(2 * fault.BackoffMost)
 }
 
-// left is how many rows the issue has left.
 func (r *stepRecordRig) left() int { return outboxRowsOf(r.t, r.pool, stepIssue) }
 
-// endedWithOneWarning holds that the rig's row ended with one Warn line, line, naming its issue,
-// its record under idKey (step for a step record, plan for a plan) and the status and code
-// Dispatch refused it with, and that its failure is not logged as a failed attempt besides.
 func (r *stepRecordRig) endedWithOneWarning(line, idKey, id string, refusal *dispatch.Error) {
 	t := r.t
 	t.Helper()
@@ -234,8 +203,6 @@ func (r *stepRecordRig) endedWithOneWarning(line, idKey, id string, refusal *dis
 	}
 }
 
-// waitedNeverFailed holds that the rig's runs logged no ERROR line and never dropped, the line
-// that says the write was dropped, and that each wait was logged at levels, in order.
 func (r *stepRecordRig) waitedNeverFailed(dropped string, levels []string) {
 	t := r.t
 	t.Helper()
@@ -256,9 +223,6 @@ func (r *stepRecordRig) waitedNeverFailed(dropped string, levels []string) {
 	}
 }
 
-// retriedThenLanded drains the rig's one row refused times, each run keeping it for its retry,
-// then once more, which lands it: refused+1 PUTs of the same record under the same id, one failed
-// attempt logged for each refusal and no warning, since nothing was dropped. It answers the PUTs.
 func (r *stepRecordRig) retriedThenLanded(refused int) []stepPut {
 	t := r.t
 	t.Helper()
@@ -325,8 +289,6 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 			})
 			return
 		}
-		// The record names its commits, which the record's commits route takes after the record;
-		// a Dispatch that serves the step route here serves that one too.
 		if req.URL.Path == route+"/commit-set" {
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": stepRecordID})
 			return
@@ -404,7 +366,6 @@ func TestAStepRecordSendsItsVariantAfterItsRecord(t *testing.T) {
 	named.StepExperiment = pair
 	rated := ratingRecordOf()
 	rated.StepExperiment = pair
-	// routeOf names the route a write was sent to.
 	routeOf := func(put stepPut) string {
 		switch {
 		case put.Rating != nil:
@@ -416,11 +377,9 @@ func TestAStepRecordSendsItsVariantAfterItsRecord(t *testing.T) {
 	}
 	outage := &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "maintenance"}
 	for _, tc := range []struct {
-		name string
-		rec  record.StepRecord
-		// answers is what Dispatch answers each write in turn, nil past its end.
-		answers []error
-		// first and all are the routes written after the first run and after the last.
+		name       string
+		rec        record.StepRecord
+		answers    []error
 		first, all []string
 	}{
 		{name: "a start that names the pair", rec: named, first: []string{"step", "experiment"}, all: []string{"step", "experiment"}},
@@ -625,8 +584,6 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		t.Errorf("record.StepRecord has %d fields beside its ID, its rating, its commits and its experiment, dispatch.StepWrite %d: a field of one is not a field of the other",
 			len(recordFields), writeType.NumField())
 	}
-	// The record's answers and its pull request reach the write as dispatch's mirror of them,
-	// which the copy converts.
 	answersType, writeAnswersType := reflect.TypeFor[*[]record.ModelCalls](), reflect.TypeFor[*[]dispatch.ModelCalls]()
 	pullType, writePullType := reflect.TypeFor[*record.StepPullRequest](), reflect.TypeFor[*dispatch.StepPullRequest]()
 	for i := range writeType.NumField() {
@@ -657,8 +614,6 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 			}
 		}
 	}
-	// The end of a step with no call states an empty list of answers, which Dispatch keeps apart
-	// from not knowing them: the write must carry the empty list, never nil.
 	end, noCall, rating := stepRecordOf(), stepRecordOf(), ratingRecordOf()
 	noCall.Answers = &[]record.ModelCalls{}
 	end.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
@@ -686,7 +641,6 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		t.FailNow()
 	}
 
-	// shown reads a pointer through, so a failure prints the value rather than an address.
 	shown := func(v reflect.Value) any {
 		if v.Kind() == reflect.Pointer && !v.IsNil() {
 			return v.Elem().Interface()
@@ -785,8 +739,6 @@ func TestAMergeStepEndPublishesItsPullRequest(t *testing.T) {
 	publish(`"acme/widgets"`, "12")
 }
 
-// dispatchAnswersOf is answers as dispatch's mirror of them, entry by entry: nil for nil, and an
-// empty list for an empty list.
 func dispatchAnswersOf(answers *[]record.ModelCalls) *[]dispatch.ModelCalls {
 	if answers == nil {
 		return nil
@@ -798,7 +750,6 @@ func dispatchAnswersOf(answers *[]record.ModelCalls) *[]dispatch.ModelCalls {
 	return &converted
 }
 
-// dispatchPullRequestOf is pull as dispatch's mirror of it: nil for nil.
 func dispatchPullRequestOf(pull *record.StepPullRequest) *dispatch.StepPullRequest {
 	if pull == nil {
 		return nil

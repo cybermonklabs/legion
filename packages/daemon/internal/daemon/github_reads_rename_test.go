@@ -71,8 +71,6 @@ func TestThePullRequestReadsOfATreeRecordedBeforeItsTransferAddressTheRepository
 					repos := newRepositories("CAPTURE", tc.renames)
 					repos.fill(ghrepo.MustParse(tc.served))
 					w.repositories = repos
-					// roleTokens names the owner each lease was minted for, which is half of what
-					// this case reads: the other half is the repository the path addresses.
 					w.tokens = roleTokens{}
 
 					read.run(t, w, pr)
@@ -84,12 +82,8 @@ func TestThePullRequestReadsOfATreeRecordedBeforeItsTransferAddressTheRepository
 	}
 }
 
-// transferredCapture is the pair a deployment configures over the CAPTURE project's own transfer:
-// its records keep acme/widgets, and GitHub holds the repository as cybermonklabs/widgets.
 var transferredCapture = ghrepo.MustRenames(ghrepo.MustRename("acme/widgets", "cybermonklabs/widgets"))
 
-// readRenameGitHub answers both reads for one repository and records how each was addressed: the
-// `<owner>/<name>` of the path, the `head=` filter of a listing, and the bearer the call carried.
 type readRenameGitHub struct {
 	url   string
 	repo  string
@@ -125,8 +119,6 @@ func newReadRenameGitHub(t *testing.T, repo string) *readRenameGitHub {
 	return g
 }
 
-// assertAddressed holds every call to the repository GitHub serves: the path names it, the token
-// is minted for its owner, and a listing's head filter names that owner too.
 func (g *readRenameGitHub) assertAddressed(t *testing.T, repo, branch string) {
 	t.Helper()
 	g.mu.Lock()
@@ -152,8 +144,6 @@ func (g *readRenameGitHub) assertAddressed(t *testing.T, repo, branch string) {
 	}
 }
 
-// seedRenamedCapture records the issue and its pull request under the name the record was written
-// with, which is the name GitHub no longer serves.
 func seedRenamedCapture(t *testing.T, pool *store.Pool, pr record.PullRequest) {
 	t.Helper()
 	records := record.NewStore()

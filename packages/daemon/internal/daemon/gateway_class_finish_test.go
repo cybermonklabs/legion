@@ -1,10 +1,5 @@
 package daemon
 
-// A gateway_class row whose write landed and whose finish did not commit runs again once its lease
-// lapses, with the daemon still running, and writes what the record needs then: the whole daemon
-// over the real Sandbox runtime and the package's Kubernetes stand-in, with the daemon's database
-// connection under the row's finish ended as broken_connection_test.go ends one.
-
 import (
 	"context"
 	"errors"
@@ -32,12 +27,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// applicationDSN names the daemon's backends without changing its pool configuration.
 func applicationDSN(t *testing.T, dsn, application string) string {
 	t.Helper()
 	parsed, err := url.Parse(dsn)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database's DSN does not parse")
 	}
 	query := parsed.Query()
@@ -58,9 +51,7 @@ func applicationDSN(t *testing.T, dsn, application string) string {
 func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// before is the record of the key committed before the boot, none where nil; after the
-		// record committed once the row's finish failed.
+		name          string
 		before, after *record.Priority
 		wantLabel     string
 	}{
@@ -93,8 +84,6 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 			}
 			proof.board.lists = true
 			proof.board.place(key, "done", "", false)
-			// The Sandbox is an operator's spawn of the key, whose tree's lifecycle stands open, so
-			// the boot's sweep of orphaned Sandboxes keeps it, as it keeps every Sandbox of a live tree.
 			if _, err := proof.st.OpenTreeLifecycle(context.Background(), proof.project, key, treelifecycle.AuthorityOperator); err != nil {
 				t.Fatalf("open the lifecycle of %s: %v", key, err)
 			}
@@ -102,11 +91,7 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 				commit(*tc.before)
 			}
 
-			// The first patch of the mark lands and its answer is held until the test holds the
-			// row, so the finish that follows waits on the test's lock.
 			patched, answer := make(chan struct{}), make(chan struct{})
-			// The held patch's answer goes out at the end of the test whatever way it ends: a test that
-			// fails first would leave the handler blocked, and the server's close would wait on it.
 			var answerOnce, once sync.Once
 			answerHeld := func() { answerOnce.Do(func() { close(answer) }) }
 			t.Cleanup(answerHeld)
@@ -149,12 +134,7 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 				t.Fatalf("hold the boot's row of %s: %v", key, err)
 			}
 			answerHeld()
-			// Other daemon transactions can be waiting on locks at the same time. End only
-			// the outbox delete waiting on the row this test holds, before releasing the row.
 			blocker := int32(holder.Conn().PgConn().PID())
-			// pg_terminate_backend only signals the backend, whose exit on a loaded machine can take
-			// longer than any wait given to that call: the poll signals the backend once, then waits for
-			// that backend, named by its pid and start, to leave pg_stat_activity.
 			var signalled int32
 			var started time.Time
 			testwait.WithinPolling(t, gatewayClassFinishBudget, 10*time.Millisecond, "the blocked outbox delete's backend to end", func() bool {
@@ -204,8 +184,6 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 				commit(*tc.after)
 			}
 
-			// The failed finish left a live lease. Shorten that lease without releasing it,
-			// so the running daemon's sweep must still wait for it and reclaim the same row.
 			var leaseUntil time.Time
 			if err := pool.QueryRow(t.Context(), `update outbox
 				set lease_until = least(lease_until, statement_timestamp() + interval '2 seconds')
@@ -236,7 +214,6 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 	}
 }
 
-// mustProjectToken is the claim token of key's implementer under project.
 func mustProjectToken(t *testing.T, project, key string) claim.Token {
 	t.Helper()
 	token, err := claim.NewToken(project, key, claim.RoleImplementer)
@@ -246,8 +223,6 @@ func mustProjectToken(t *testing.T, project, key string) claim.Token {
 	return token
 }
 
-// recordOutOfWorkflow is a first record of key at its own priority, out of the workflow (done), so
-// nothing of the daemon launches a role of it: what the test reads is its gateway class alone.
 func recordOutOfWorkflow(project, key string, priority record.Priority) record.Issue {
 	return record.Issue{Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: project, Tree: key,
 		Title: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", Priority: priority,

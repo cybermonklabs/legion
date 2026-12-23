@@ -28,12 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The runtime-level runs of c-unrecorded-replay's R6 behaviours that no startDaemon test covers yet.
-// Each fails when its behaviour breaks while every remaining test passes, so it stays until it is
-// ported to the startDaemon rig.
-
-// linkRead applies the read of #86 linked from CAPTURE-1 at point, under event id read, as the
-// outbox's link read applies it, #86 open at head on branch.
 func (r *replayRig) linkRead(read, branch, head string, point intake.StreamPoint) error {
 	if _, err := r.pool.Exec(context.Background(), `insert into pull_request_links (issue, repo, number) values ('CAPTURE-1', 'acme/widgets', 86)
 		on conflict do nothing`); err != nil {
@@ -46,8 +40,6 @@ func (r *replayRig) linkRead(read, branch, head string, point intake.StreamPoint
 	return err
 }
 
-// recorded86 says whether the record holds #86, read by its repository and number: a linked pull
-// request on a branch of no task included, which capturePhase, reading the issue's own, does not see.
 func (r *replayRig) recorded86() bool {
 	r.t.Helper()
 	var found bool
@@ -57,8 +49,6 @@ func (r *replayRig) recorded86() bool {
 	return found
 }
 
-// heldReadsRig is a replayRig of CAPTURE-1 in reviewing, its pull request 86 forgotten, whose
-// stand-in for GitHub answers a-writer's permission write unless fails is set, when it answers 502.
 func heldReadsRig(t *testing.T, fails *atomic.Bool) *replayRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -81,7 +71,6 @@ func heldReadsRig(t *testing.T, fails *atomic.Bool) *replayRig {
 	return r
 }
 
-// queuedLinkReads is the pull request number of each link read queued for CAPTURE-1.
 func queuedLinkReads(t *testing.T, pool *store.Pool) []int {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select (payload->>'number')::int from outbox where issue = 'CAPTURE-1' and kind = $1 order by 1`,
@@ -210,9 +199,6 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 			if !r.recorded86() || keptOf(t, pool, 86) != 0 {
 				t.Fatalf("after the queued read #86 recorded %v with %d kept facts, want it recorded with none", r.recorded86(), keptOf(t, pool, 86))
 			}
-			// The boot itself ends CAPTURE-1's round on this fixture (its reviewer completed), with or
-			// without a kept review, so the reviews are read off #86's row: the newest deciding one
-			// applied.
 			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != next-1 {
 				t.Fatalf("#86 after the queued read = %+v, want its newest applied review %d", pr, next-1)
 			}
@@ -231,8 +217,6 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 	}
 }
 
-// boundRig is the intake consumers of a stream of its own whose MaxAge is maxAge, for CAPTURE on
-// pool, with the daemon's clock under the test's control (set) and the consumers' log (log).
 type boundRig struct {
 	consumers *intake.Consumers
 	log       syncBuffer
@@ -264,7 +248,6 @@ func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.
 
 func (b *boundRig) set(at time.Time) { b.clock.Set(at) }
 
-// pass runs one deletion pass at the daemon's clock at, and answers what it deleted.
 func (b *boundRig) pass(t *testing.T, at time.Time) int64 {
 	t.Helper()
 	b.set(at)
@@ -275,7 +258,6 @@ func (b *boundRig) pass(t *testing.T, at time.Time) int64 {
 	return deleted
 }
 
-// deletedLine is the last line of the deletion passes, "" for none.
 func (b *boundRig) deletedLine() string {
 	var line string
 	for _, l := range strings.Split(b.log.String(), "\n") {

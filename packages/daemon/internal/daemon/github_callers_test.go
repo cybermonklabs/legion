@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// seenKinds is the caller kind of each context a fake handed GitHub's work was given
-// (githubrate.CallerOf).
 type seenKinds struct {
 	mu    sync.Mutex
 	kinds []string
@@ -38,13 +36,11 @@ func (s *seenKinds) all() []string {
 	return append([]string(nil), s.kinds...)
 }
 
-// wantOnly fails t unless seen holds at least one kind and every one is want.
 func (s *seenKinds) wantOnly(t *testing.T, what, want string) {
 	t.Helper()
 	wantOnlyKind(t, what, s.all(), want)
 }
 
-// wantOnlyKind fails t unless got holds at least one kind and every one is want.
 func wantOnlyKind(t *testing.T, what string, got []string, want string) {
 	t.Helper()
 	if len(got) == 0 {
@@ -57,7 +53,6 @@ func wantOnlyKind(t *testing.T, what string, got []string, want string) {
 	}
 }
 
-// callerKinds is the caller kind of each installation read so far.
 func (i *installations) callerKinds() []string {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -107,7 +102,6 @@ func TestAnIntakePreparationCountsUnderItsOwnKind(t *testing.T) {
 	wantOnlyKind(t, "the preparation's installation reads", installs.callerKinds(), "intake_prepare")
 }
 
-// kindLogins answers each App's login and its installations, noting the caller kind of each read.
 type kindLogins struct {
 	seen seenKinds
 }

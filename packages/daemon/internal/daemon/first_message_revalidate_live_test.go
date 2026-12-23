@@ -22,7 +22,6 @@ import (
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-revalidate.sh", "First-message revalidation proof", nil)
-	// The operator pause is available under Kubernetes; the rig still runs local worker processes.
 	firstMessagePauseRuntime(t, r)
 	stopped, live := firstMessageIssue(t, r, "stop after wake", false), firstMessageIssue(t, r, "stay live after wake", false)
 	r.seed(rigSeed{issue: stopped, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the stopped issue."},
@@ -85,8 +84,6 @@ func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 	assertOneFirstMessageProcess(t, r, liveTester)
 }
 
-// firstMessageQueuedStart waits until issue's first-message start of token's role
-// (record.SuperviseRequest.FirstMessage) is queued, and answers its row's id.
 func firstMessageQueuedStart(t *testing.T, r *rig, issue string, token claim.Token) int64 {
 	t.Helper()
 	var id int64

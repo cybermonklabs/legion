@@ -52,7 +52,6 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 		t.Fatalf("apply the merge: %v", err)
 	}
 
-	// The owning architect writes done on the child in Dispatch, and the daemon applies its event.
 	setDispatchStatus(t, baseURL, child, "done")
 	shown, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).IssueRow(ctx, child)
 	if err != nil {
@@ -67,16 +66,11 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 		t.Fatalf("after the architect's done %s stands in %s, want verifying", child, got.Phase)
 	}
 
-	// A comment lands on the child while the first status row is between its read and its request.
 	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+child+"/messages", map[string]any{"body": "close-wait.md, version 1"}, nil)
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
 		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	// The child's status rows and close-wait.md uploads run as the outbox's lanes run them: oldest
-	// first among those due (record's outboxInOrder holds a status row behind an older unfinished
-	// one and behind an older unfinished upload), each finished before the next is read; a row that
-	// answers an error is due again, as its backoff makes it.
 	ran := 0
 	for range 8 {
 		var due []record.OutboxRow
@@ -121,9 +115,6 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 	}
 }
 
-// seedHeldMergedChildRecord records root as a tree in implementing and child under it, held from
-// admitted with its one task stopped before its first step, the task holding child's own branch,
-// whose pull request number is open on it, and the root's architect claim as session-architect.
 func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.Store, root, child, repo string, number int) {
 	t.Helper()
 	ctx := context.Background()

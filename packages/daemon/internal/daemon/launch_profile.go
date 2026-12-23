@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// launchStarted records a process that Runtime.Spawn/Resume actually started. It runs inside the
-// machine's decision, before the locator write and before registration or ready can be handled.
-// The fact inserts the immutable launch row and splits any changed-profile step run together.
-// A failed fact stops the workflow, as a failed terminal fact does; boot replays recorded launches.
 func (w *workflowRuntime) launchStarted(c supervise.Claim) bool {
 	if c.Role == claim.RoleController || c.Issue == "" {
 		return false
@@ -38,24 +34,11 @@ func launchEventID(token claim.Token, generation uint64) string {
 	return fmt.Sprintf("launch-started:%s:%d", token, generation)
 }
 
-// applyLaunch applies an actual launch's fact. The fact can end the step the claim's last launch
-// ran in (workflow's splitAtProfile), and it waits for no write of that launch's final totals: an
-// end that finds them not yet kept keeps a late count, which the write counts once it lands
-// (supervision.countLateFinal).
 func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaunched) error {
 	_, err := intake.ApplyFact(ctx, w.pool, terminalSource, launchEventID(fact.Claim, fact.Generation), fact, w.handlers...)
 	return err
 }
 
-// replayLaunches recovers a stop between a launch row's first insert and its process-start fact.
-// Final totals or the locator write can insert that row first. It reads the rows of this daemon's
-// claims, whose project is projectID (the project token the claims table holds, not the Dispatch
-// project key), with no applied launch fact, whose fact can still act (store.UnappliedLaunchesTx:
-// a live claim's, and a retired claim's that an open run of this project names), in generation
-// order, and uses each row's own profile, including unknown. Boot runs it before it launches any
-// claim again (supervision.start), and after the open of the uncounted runs (openUncountedRuns), so
-// a launch row the stop left unapplied splits its run before the relaunch's own fact applies.
-// Replaying an old launch cannot split a later run: its start generation fences splitAtProfile.
 func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Duration) error {
 	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	facts, err := store.ReadOnly(read, w.pool, "read unapplied actual launches", func(ctx context.Context, tx pgx.Tx) ([]intake.ClaimLaunched, error) {

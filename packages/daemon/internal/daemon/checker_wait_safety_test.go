@@ -48,8 +48,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			wake := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 			checkerWaitReport(t, rig, issue, check, "pending", &wake)
 			if standing == "verifying" {
-				// The verifying hold comes before every hold below, so the release reaches
-				// neither the other role's turn nor the checker's workspace.
 				checkerWaitHeld(t, rig, issue, "verifying")
 				if !rig.kube.pod(issue.pod) || rig.kube.sandbox(issue.pod) == nil {
 					t.Fatal("the checker's wait freed a verifying issue's pod")
@@ -68,21 +66,13 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			idleRigEventually(t, "the independent architect turn to finish", func() bool {
 				return rig.api.claim(rig.token(architect)).State == string(supervise.StateIdle)
 			})
-			// Stop the independent role so the next protection must be the checker's disk, not
-			// another role's workspace response.
 			checkerWaitHolderAsks(t, rig, architect, holder, "suspend")
 			checkerWaitState(t, rig, architect, supervise.StateSuspended, holder)
-			// Only the open check makes this pod the release's, and a suspension that holds keeps
-			// it, as the close of a left pod keeps it, though the checker's workspace holds nothing
-			// unpushed yet.
 			checkerWaitHeld(t, rig, issue, "unowned_operator_suspended")
 			if !rig.kube.pod(issue.pod) || rig.kube.sandbox(issue.pod) == nil {
 				t.Fatalf("the waiting checker's release took a pod the %s's suspension holds", holder)
 			}
 			rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, WorkspaceChanged: true, ExitsAsReleasedInProduction: true})
-			// The holder lifts its hold by resuming the architect into the pod that is still
-			// there. The architect's read of the workspace every role of the pod shares finds the
-			// checker's unpushed work too.
 			rig.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{TakeTurn: true, WorkspaceChanged: true})
 			checkerWaitHolderAsks(t, rig, architect, holder, "resume")
 			idleRigEventually(t, "the architect its holder resumed to run again", func() bool {
@@ -103,8 +93,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			})
 			rig.awaitReleased(issue)
 			checkerWaitUnchanged(t, rig, snapshot, stored)
-			// The holder's resume lifted that suspension, and the release then took the architect
-			// with the pod.
 			got := rig.api.claim(rig.token(architect))
 			if got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByReleased) {
 				t.Fatalf("after the release the independent architect is %s by %q, want suspended by %s", got.State, got.SuspendedBy, supervise.SuspendedByReleased)
@@ -115,9 +103,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 	rig.kube.requireServed(t)
 }
 
-// checkerWaitHolderAsks asks op, "suspend" or "resume", of role's claim as holder asks it: the
-// operator through its claim route, or the controller through its agent door with a controller
-// grant the operator's bearer mints, as the controller case of the independent-hold proof asks.
 func checkerWaitHolderAsks(t *testing.T, r *idleWakeRig, role idleRigIssue, holder supervise.SuspendSource, op string) {
 	t.Helper()
 	if holder == supervise.SuspendedByOperator {

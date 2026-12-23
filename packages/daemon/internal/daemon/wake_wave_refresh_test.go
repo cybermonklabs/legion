@@ -1,25 +1,5 @@
 package daemon
 
-// The stale-plugin lane's own wave, over a fleet larger than the gate: the before-merge proof of
-// checks c-bound and c-pace of dispatch://INFRA-2712/artifact/verification-md, driven through the
-// daemon itself on the wave rig beside this file (wake_wave_test.go) and read from what an
-// operator of a running wave reads — the schedule the state serves (api.State.WakesWaiting), the
-// count the state serves beside it (api.State.ClaimsToRefresh), the moments the launches reach
-// the runtime, and the one line each wake writes where it runs (supervise's wakeRan).
-//
-// What the rig next door drives is one admitted wave end to end; what these two drive is a fleet:
-// a hundred and twenty live claims on an earlier plugin contract, which at the shipped rate of
-// eight wakes a minute is fifteen minutes of refresh, with the launches of twelve roots the same
-// boot raises queued in the same pacing. The gate (supervise.RefreshGate) is what holds the lane
-// to one minute of that pacing at a time, and these cases are what say the operator can see it.
-//
-// Three things of the rig are this file's own, because only a fleet needs them: the worker shim
-// that puts a seeded claim in a turn and takes it out of one during the wave (waveTurn), the
-// settled readings the gate's bound is asserted on (settledRefreshes, decision P8 of
-// dispatch://INFRA-2712/artifact/plan-md), and the pairing of each wake's line to the moment its
-// launch ran (pacedWakeMoments), which is how the 60-second windows of check c-pace are counted
-// from the lines the daemon writes rather than from the runtime's record alone.
-
 import (
 	"bufio"
 	"encoding/json"
@@ -42,70 +22,17 @@ import (
 )
 
 const (
-	// refreshWaveStale is how many live claims the wave starts with on an earlier plugin
-	// contract: check c-bound asks for at least 120, which at rate 8 is fifteen minutes of
-	// refresh and the shape of the INFRA fleet of 2026-11-10, where one reading counted 395 live
-	// processes on the old contract.
-	refreshWaveStale = 120
-	// refreshWaveRoots is how many roots the same boot raises a first architect launch for: the
-	// wakes that start a tree's work, which are what the gate exists to keep out of the fleet's
-	// queue. Check c-bound asks for at least 12.
-	refreshWaveRoots = 12
-	// refreshWaveTurns is how many of the stale claims are in a turn when the boot reads them,
-	// and so take no admission at all until that turn ends (supervise's holdStaleRelaunch). Check
-	// c-bound asks for at least 8.
-	refreshWaveTurns = 8
-	// refreshWaveRounded is the stale claim seeded in a pod update round, which the lane passes
-	// over for as long as the round stands (refreshStalePlugins, InPodRound) and which the count
-	// of claims left to refresh leaves out (claimsToRefresh).
-	refreshWaveRounded = refreshWaveTurns + 1
-	// refreshWaveSweep is the orphan sweep of these cases, on the wall clock as the daemon's own
-	// ticker is: the sweep is what re-fills the gate, so a wave of fifteen minutes' refresh would
-	// otherwise take fifteen minutes of the test's own time.
-	//
-	// It is half a second rather than the tenth the rig next door uses. It was set when the gate's
-	// correction floored its count at the admissions granted since the previous correction, so a
-	// wake still unparked two corrections after its admission was counted by neither, and at a
-	// tenth of a second the lane was measured holding the rate and one (reading 6 and decision P2
-	// of dispatch://INFRA-2712/artifact/plan-md). The gate now keeps every credit it granted until
-	// that credit comes back (supervise.RefreshGate.Correct), so that reason no longer stands; the
-	// half second is kept as the pace this row's measured runs used. Assertion 5 reads one sweep the
-	// test lets through (rt.gateSweeps), and no assertion here counts sweeps on the wall clock.
-	refreshWaveSweep = 500 * time.Millisecond
-	// refreshWaveRounds is the most rounds of the gate the drain of the fleet may take, a round
-	// being one sweep's worth of admissions run to their turns. The lane's own number is the
-	// claims it has to refresh divided by the rate — 118 at 8 is 15 — and this allows two thirds
-	// again on top of it, for the three things a round can spend on no relaunch: an admission
-	// granted for a claim the pass read idle that has started a turn since, which that claim
-	// gives back after the pass has walked on (refreshPlugin's hold, the one window in which a
-	// claim in a turn holds a credit at all); the killed claim's own re-post; and a correction
-	// that keeps a credit one sweep longer because the claim views it reads lag a decision in
-	// flight (reading 6 and decision P2 of dispatch://INFRA-2712/artifact/plan-md). It is the
-	// drain assertion of check c-bound: a lane that admitted one claim a sweep would need 118
-	// of these rounds.
-	refreshWaveRounds = 25
-	// refreshNoInstallRole is the role whose launch installs no plugin on these daemons: a Claude
-	// Code role under Kubernetes, whose plugin is the worker image's own claude-envoy and which
-	// no install of this daemon's reaches (internal/daemon's noPluginInstall). The lane never
-	// posts such a claim and the count never names it, which is what check c-bound reads it for.
-	refreshNoInstallRole = claim.RoleReviewer
-	// refreshWaveCluster is the API server the daemon's kubeconfig names. Nothing dials it: the
-	// runtime these cases run on is the rig's own fake, so boot returns before it builds a
-	// Sandbox runtime or checks a cluster (prepareSandbox), and the kubeconfig is read and never
-	// used.
-	refreshWaveCluster = "https://127.0.0.1:1"
-	// observationUnderLaunchLine is the line a machine writes where it drops a report of the
-	// process a waiting launch is about to replace, whatever that report found (supervise's
-	// judge). It is how the case below reads what the daemon did with a killed process whose
-	// claim holds an admitted refresh wake: nothing, because the wake's own turn answers it.
+	refreshWaveStale           = 120
+	refreshWaveRoots           = 12
+	refreshWaveTurns           = 8
+	refreshWaveRounded         = refreshWaveTurns + 1
+	refreshWaveSweep           = 500 * time.Millisecond
+	refreshWaveRounds          = 25
+	refreshNoInstallRole       = claim.RoleReviewer
+	refreshWaveCluster         = "https://127.0.0.1:1"
 	observationUnderLaunchLine = "supervise: an observation of the process a waiting launch replaces decides nothing"
 )
 
-// refreshWaveConfig is waveConfig's daemon under Kubernetes, with the reviewer's launches on the
-// Claude Code backend: the one thing a wave of this lane needs that tmux cannot give it is a
-// claim whose launch installs no plugin, which the daemon reads from the runtime and the role's
-// backend together and from nothing else (noPluginInstall). Everything else is waveConfig's: the
-// shipped pace, and every other timer put out past the wave's own span.
 func refreshWaveConfig(t *testing.T) config.Config {
 	t.Helper()
 	cfg := kubernetesConfig(t, refreshWaveCluster)
@@ -116,11 +43,6 @@ func refreshWaveConfig(t *testing.T) config.Config {
 	return cfg
 }
 
-// startRefreshWaveDaemon is startWaveDaemon with the sweep these cases run on and with the plugin
-// source a Kubernetes daemon would read from runtime.kubernetes.plugins, which no test
-// configuration carries: without it this daemon reads itself as one that can relaunch onto no
-// plugin at all, and the lane posts nothing whatever the gate holds (prepare's pluginRelaunchable,
-// refreshStalePlugins).
 func startRefreshWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, rt *waveRuntime, logged *syncBuffer) *daemon {
 	t.Helper()
 	relaunchable := true
@@ -130,11 +52,6 @@ func startRefreshWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, r
 	})
 }
 
-// waveStreamAddress is the worker stream this daemon serves, read from the line it writes when it
-// starts: under Kubernetes the stream is a TCP address whose port the kernel chose at bind time
-// (prepareSandbox, worker_stream_port 0 in testConfig), so the daemon's own line is where a test
-// learns it. The daemon answers /healthz only after it has written that line, so a started daemon
-// always has one.
 func waveStreamAddress(t *testing.T, logged *syncBuffer) string {
 	t.Helper()
 	for line := range strings.Lines(logged.String()) {
@@ -155,32 +72,16 @@ func waveStreamAddress(t *testing.T, logged *syncBuffer) string {
 	return ""
 }
 
-// waveTurn is one seeded claim's own agent, on the daemon's worker stream: the turn driver a
-// fleet's wave needs, since the claims of this rig are driven through a whole daemon and a
-// machine of it is not a test's to post to (internal/daemon's podupdate_test.go rig posts
-// straight to the machine, which only a rig that builds its own supervisor can do).
-//
-// It is the shape of the live rigs' own claimants (daemon_test.go's dialShim,
-// handoff_records_live_test.go's handoffClaimant): it dials the stream, says hello with the boot
-// token the claim records, answers the protocol negotiation and the daemon's question about
-// whether the turn an earlier daemon saw begin is still running (askTurnOver), and ends that turn
-// when the test says so. Two frames are the whole of the turn: the daemon asks, this answers
-// "streaming", and the agent_end that follows is the end of the turn (turnEnded).
 type waveTurn struct {
-	t     *testing.T
-	token claim.Token
-	conn  net.Conn
-	lines *bufio.Reader
-	// mu orders the writes of the serving goroutine against the test's own endTurn.
-	mu     sync.Mutex
-	writer *shimwire.Writer
-	// running is whether the agent says it is in a turn, which the daemon's question is answered
-	// from and which the turn's end clears.
+	t       *testing.T
+	token   claim.Token
+	conn    net.Conn
+	lines   *bufio.Reader
+	mu      sync.Mutex
+	writer  *shimwire.Writer
 	running bool
 }
 
-// dialWaveTurn connects an agent to the claim's own process over the daemon's worker stream and
-// returns once the daemon has acknowledged its hello, with the turn running.
 func dialWaveTurn(t *testing.T, address, bootToken string, token claim.Token) *waveTurn {
 	t.Helper()
 	network, socket := "tcp", strings.TrimPrefix(address, "tcp://")
@@ -215,9 +116,6 @@ func dialWaveTurn(t *testing.T, address, bootToken string, token claim.Token) *w
 	return w
 }
 
-// serve answers the frames the daemon sends until the connection closes. A write that fails is
-// left to the assertions that follow it — a turn that never ended, or a claim that never came
-// back — since this runs on a goroutine of its own and the test may already be over.
 func (w *waveTurn) serve() {
 	for {
 		line, err := w.lines.ReadBytes('\n')
@@ -244,15 +142,12 @@ func (w *waveTurn) serve() {
 	}
 }
 
-// send writes one frame, from the test's goroutine or the serving one.
 func (w *waveTurn) send(frame shimwire.Frame) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_ = w.writer.WriteFrame(frame)
 }
 
-// endTurn is the agent's turn over: the frame Oh My Pi writes at the end of one, which is what
-// the daemon decides the held relaunch at (turnEnded, afterTurn).
 func (w *waveTurn) endTurn() {
 	w.mu.Lock()
 	w.running = false
@@ -260,16 +155,6 @@ func (w *waveTurn) endTurn() {
 	w.send(shimwire.AgentEnd{})
 }
 
-// settledRefreshes is a settled reading of the refreshes the pacing holds, by the lane's own wake
-// kind, with the gate's bound asserted on it: no reading of api.State.WakesWaiting holds more
-// wakes of that kind than worker_wakes_per_minute (check c-bound, supervise.RefreshGate).
-//
-// Settled means two readings alike in a row, which is the discipline awaitWave and awaitGate use
-// and which decision P8 of dispatch://INFRA-2712/artifact/plan-md asks of exactly this assertion:
-// the machines publish their views at the end of each decision (supervise's publish, read by the
-// daemon's waitingWakes), so a single reading taken while a decision is in flight can hold the
-// wake of a claim whose credit is already free and would read K+1 for a gate that never granted
-// more than K. what is the moment of the run this reading is of, named in the failure.
 func settledRefreshes(t *testing.T, d *daemon, what string) []api.WakeWaiting {
 	t.Helper()
 	var waiting, settled []api.WakeWaiting
@@ -286,31 +171,13 @@ func settledRefreshes(t *testing.T, d *daemon, what string) []api.WakeWaiting {
 	return waiting
 }
 
-// awaitFullGate waits a few sweeps for the lane to hold exactly the rate in the pacing, and says
-// whether it came to hold it. It fails nothing of its own: the two cases that must read a full
-// gate — a turn's end the gate refuses, and the credit a dropped wake takes away — say at the
-// end of the run whether they were read, and a lane that cannot fill its gate at a sweep has
-// the drain assertion to answer for, which is where that failure belongs rather than in a wait
-// that timed out.
 func awaitFullGate(t *testing.T, d *daemon) bool {
 	t.Helper()
-	// The bound is generous rather than a few sweeps, because what it waits on is a pass over
-	// every machine of the rig and then each admitted machine's own park, published through each
-	// machine's view: a run of this package whole, with the race detector on and every other
-	// test's goroutines beside it, takes that longer than a run of this test alone. A tight
-	// bound read a gate the pass had not finished filling and reported a run that never filled
-	// one, which left assertions 2 and 5 unread and failed the case at its end for a fault of
-	// the wait rather than of the lane.
 	return testwait.Holds(testwait.Bounded(t, 30*time.Second, time.Second), testwait.Poll, func() bool {
 		return len(refreshWakesWaiting(t, d)) == testWakeRate
 	})
 }
 
-// staleClaimsListed is how many claims the stale-plugin lane still has to refresh, counted from
-// the operator's own claim list rather than from the state body: the rule requirement R4 states —
-// a recorded session, a process that holds a capability, a recorded contract that is not this
-// daemon's, no pod update round, and a launch that installs a plugin — read off a surface of its
-// own, so that the count the state serves is checked against something other than itself.
 func staleClaimsListed(t *testing.T, d *daemon) int {
 	t.Helper()
 	left := 0
@@ -326,14 +193,6 @@ func staleClaimsListed(t *testing.T, d *daemon) int {
 	return left
 }
 
-// claimsLeftToRefresh is `claimsToRefresh` of the state body at this moment, with the claim list's
-// own count of the same set beside it: check c-bound's "equals the stale set at every reading".
-//
-// The two are read one after the other rather than together, so a relaunch decided between them
-// would show as a difference of one; the reading is taken again when they differ, up to five
-// times, and a set that is truly not the lane's own never agrees however often it is read. The
-// fleet is quiet between the moments this test advances the clock, so a settled pair is the
-// ordinary case and a disagreement that stands is the finding.
 func claimsLeftToRefresh(t *testing.T, d *daemon, what string) int {
 	t.Helper()
 	var served, listed int
@@ -348,11 +207,6 @@ func claimsLeftToRefresh(t *testing.T, d *daemon, what string) int {
 	return 0
 }
 
-// awaitLaunchAtItsTurn moves the clock on from timer to timer until the claim's next launch runs
-// (advanceUntil), and requires the launch no earlier than the pace allows from the turn of head,
-// the wake at the head of the same read of the queue (turnSpread). before is how many launches of
-// that claim the runtime had already been asked for, since a claim of a fleet's wave can be
-// launched more than once.
 func awaitLaunchAtItsTurn(t *testing.T, clock *waveClock, rt *waveRuntime, wake, head api.WakeWaiting, before int) {
 	t.Helper()
 	clock.advanceUntil(func() bool { return rt.launchesOf(wake.Claim) > before })
@@ -373,9 +227,6 @@ func awaitLaunchAtItsTurn(t *testing.T, clock *waveClock, rt *waveRuntime, wake,
 	}
 }
 
-// firstLaunchMoments is how long after origin each of these claims' first launch ran, earliest
-// first. A claim that never launched fails the read: a baseline of eleven launches read as twelve
-// would compare the wave against a moment nothing happened at.
 func firstLaunchMoments(t *testing.T, rt *waveRuntime, tokens []claim.Token, origin time.Time) []time.Duration {
 	t.Helper()
 	first := map[claim.Token]time.Time{}
@@ -396,10 +247,6 @@ func firstLaunchMoments(t *testing.T, rt *waveRuntime, tokens []claim.Token, ori
 	return moments
 }
 
-// baselineRootLaunches is when the same twelve roots' first architect launches run on a boot with
-// no stale claim in the rig at all: the moment check c-bound compares the wave's own roots
-// against, measured rather than written down, because what twelve launches cost in the pacing is
-// the limiter's to say and the daemon jitters every release.
 func baselineRootLaunches(t *testing.T) []time.Duration {
 	t.Helper()
 	cfg := refreshWaveConfig(t)
@@ -458,10 +305,6 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		c.State = supervise.StateIdle
 		switch {
 		case i <= refreshWaveTurns:
-			// In a turn from the boot: the pass posts each of these with no credit at all and
-			// the end of the turn is what asks the gate (refreshStalePlugins,
-			// holdStaleRelaunch, afterTurn). The boot token is what lets this test's own agent
-			// say the turn is running and, later, that it is over.
 			c.State = supervise.StateWorking
 			c.BootTokenHash = supervise.HashBootToken(bootTokenOf(i))
 		case i == refreshWaveRounded:
@@ -484,8 +327,6 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 
 	d := startRefreshWaveDaemon(t, cfg, clock, rt, logged)
 
-	// The eight agents in a turn, each on its own claim's process: the daemon asks each whether
-	// the turn an earlier daemon saw begin is still running, and each says it is.
 	address := waveStreamAddress(t, logged)
 	turns := make([]*waveTurn, 0, refreshWaveTurns)
 	for i := 1; i <= refreshWaveTurns; i++ {
@@ -497,41 +338,22 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		})
 	}
 
-	// Assertion 6, at the boot: the count is the lane's own set — every live claim on the earlier
-	// contract but the one in a round and the one no install reaches — less whatever the boot's
-	// own first round has already relaunched by the time it is read, since the burst lets one
-	// wake straight out and a claim whose process it replaced holds no capability any more. That
-	// those two claims are left out of the set, rather than merely late in it, is what the
-	// drained end of this test reads: the count stands at zero there with both of them still
-	// live, idle and on the contract the boot found.
 	staleAtBoot := claimsLeftToRefresh(t, d, "the boot")
 	if most := refreshWaveStale - 2; staleAtBoot > most || staleAtBoot < most-testWakeRate {
 		t.Fatalf("the state says the lane has %d claims to refresh at the boot, want between %d and %d: the %d live claims on the earlier contract less the one in a round (%s), the one no install reaches (%s) and at most the first round's own relaunches",
 			staleAtBoot, most-testWakeRate, most, refreshWaveStale, rounded, noInstall)
 	}
 
-	// The drain, round by round: each round is one sweep's admissions, read settled and then run
-	// to their turns. Assertion 1 stands at every one of them.
 	var (
 		rounds, admitted, turnsEnded, turnEndsRefused int
 		killed, drained                               claim.Token
 		refreshed                                     = map[claim.Token]bool{}
 	)
-	// A pass of this loop that finds the gate empty waits for the sweep that fills it and is no
-	// round of its own, so the loop is bounded by the rounds it counts and by its own passes
-	// apart: a lane that stalls altogether leaves the drain below to say so rather than running
-	// here for ever.
 	for pass := 1; rounds < refreshWaveRounds && pass <= 4*refreshWaveRounds; pass++ {
 		left := claimsLeftToRefresh(t, d, fmt.Sprintf("round %d", rounds+1))
 		if left == 0 {
 			break
 		}
-		// A round is a sweep's worth of admissions, so it waits for the gate to fill where the
-		// lane has more than the rate left: the pass posts its round over one goroutine per
-		// claim, and a reading taken inside that fan-out holds part of a round and would count
-		// the drain below in rounds of its own making rather than the lane's. The wait is
-		// bounded and its failure is no failure of its own: a lane that cannot fill the gate is
-		// what the drain assertion is there to report.
 		if left > testWakeRate {
 			testwait.Holds(3*refreshWaveSweep+time.Second, testwait.Poll, func() bool {
 				return len(refreshWakesWaiting(t, d)) >= testWakeRate
@@ -539,26 +361,12 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		}
 		waiting := settledRefreshes(t, d, fmt.Sprintf("round %d", rounds+1))
 		if len(waiting) == 0 {
-			// The lane has claims left and nothing of its own in the pacing: the sweep that
-			// follows posts the next round's worth, and every wake it raises is the gate's.
 			testwait.Eventually(t, "the sweep after an empty gate to admit the next round", func() bool {
 				return len(refreshWakesWaiting(t, d)) > 0 || claimsLeftToRefresh(t, d, "an empty gate") == 0
 			})
 			continue
 		}
 
-		// Assertion 2, once, at a full gate: the eight turns end together. A claim in a turn took
-		// no admission, so its turn's end asks the gate itself (afterTurn) — and the gate is
-		// full, so none of them is relaunched there and none of their wakes joins the pacing.
-		// They are refreshed at a later round, on credits of their own.
-		//
-		// The round is the second rather than the first, and the gate is waited for rather than
-		// read: the boot's own burst lets one refresh straight out, so the first round holds the
-		// rate less one, and a gate with a credit free would relaunch one of these turns where
-		// it ended and prove the opposite of what this reads. A lane that never fills its gate
-		// is a lane with a drain to answer for, and the drain below is what answers it, so the
-		// wait here reports rather than fails — and the end of this case requires the refusal to
-		// have been read for every one of the eight turns, so nothing is quietly skipped.
 		if turnsEnded == 0 && rounds > 0 {
 			full := awaitFullGate(t, d)
 			waiting = settledRefreshes(t, d, "the gate the turns end against")
@@ -578,8 +386,6 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 				}
 				turnEndsRefused++
 			}
-			// Assertion 2 itself: the pacing holds no more of the lane than it held before the
-			// turns ended, and every wake in it is one the gate admitted earlier.
 			held := settledRefreshes(t, d, "the eight turns ending")
 			if full {
 				for _, wake := range held {
@@ -592,28 +398,6 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 			waiting = held
 		}
 
-		// Assertion 5, once, at a full gate after those turns have ended. It is in two parts,
-		// because the daemon answers a killed process under a waiting launch in a way the check
-		// does not describe.
-		//
-		// The process of a claim that holds an admitted refresh wake is killed. Nothing is
-		// decided by it: an observation of the process a waiting launch replaces is dropped
-		// where it is judged, whatever it found, because that launch already answers it (judge's
-		// own guard, launchWaits). So no death relaunch is raised over that wake, the wake keeps
-		// its turn and its credit, and the process the wake's turn lets go is the dead one.
-		//
-		// What does take a credit out of the gate is every path that drops a waiting wake
-		// without running it (letGo), and an operator's suspension of such a claim is one of
-		// them: it ends the very process the refresh wake was parked over. The credit comes
-		// back inside that same decision, which ends with no refresh wake of this machine's own
-		// waiting (supervise's endRefreshLane, Machine.unlock), and the next sweep's pass is
-		// what spends it, posting another stale claim on it. The correction stays the backstop
-		// for a credit lost to a path that gives none back: it takes back a credit whose
-		// machine no longer holds it for a refresh wake (supervise.RefreshGate.Correct).
-		//
-		// It reads a full gate too, and waits for one in the same way, for the same reason: a
-		// lane that never fills one has the drain below to answer for, and the end of this case
-		// requires this part to have been read at all.
 		if killed == "" && turnsEnded > 0 && rounds <= 4 && awaitFullGate(t, d) {
 			waiting = settledRefreshes(t, d, "the gate the kill reads")
 			killed, drained = waiting[len(waiting)-1].Claim, waiting[0].Claim
@@ -636,20 +420,6 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 					len(after), killed, claimsOfWakes(after)[killed], len(waiting))
 			}
 
-			// The credit the dropped wake gives back, and the pass that spends it on another
-			// claim: the release inside the suspension's own decision, then one sweep's
-			// admission. The test holds the sweep (rt.gateSweeps) and lets exactly one through
-			// once the wake is seen gone, so what it reads is that one pass and nothing of the
-			// machine's load: the sweep's ticker is the wall clock's, and a count of sweeps
-			// between two readings of the state also counts how long the admitted claim's own
-			// decision ran and how long each reading took (dispatch://INFRA-3904).
-			//
-			// The sweep let through is the one that read its claims before the suspension, the
-			// hardest pass to get right: its snapshot still reads the suspended claim idle and
-			// stale, and the pass must read each claim as its machine holds it now
-			// (refreshStalePlugins), or it posts the credit to the suspended claim, whose machine
-			// gives it back only as it decides that post, and the pass refuses every claim after
-			// it.
 			sweeps := rt.gateSweeps()
 			sweeps.awaitSweep(t, "a sweep to read its claims and wait at its reconciliation")
 			status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(drained)+"/suspend", nil, true)
@@ -674,12 +444,6 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		rounds++
 		admitted += len(waiting)
 
-		// The turns of the round: every wake the pacing holds now, of whatever lane, each at its
-		// own turn, no earlier than the pace allows from the head's turn (turnSpread). The whole
-		// queue rather than this lane's own share of it, because what this test reads of the
-		// roots is when their launches ran, and a clock advanced straight from one refresh's turn
-		// to the next would run every launch between them at the moment of the jump rather than at
-		// its own.
 		queue := waitingWakes(t, d)
 		for _, wake := range queue {
 			before := rt.launchesOf(wake.Claim)
@@ -690,15 +454,11 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		}
 	}
 
-	// Assertion 4 and assertion 6's own end: the wave has drained, in rounds of the gate rather
-	// than one claim a sweep, and the count the state serves reads zero.
 	if left := claimsLeftToRefresh(t, d, "the drained wave"); left != 0 {
 		t.Fatalf("the lane still has %d claims to refresh after %d rounds of the gate, want none: %d claims at the rate of %d is %d rounds, and this case allows %d",
 			left, rounds, staleAtBoot, testWakeRate, (staleAtBoot+testWakeRate-1)/testWakeRate, refreshWaveRounds)
 	}
 
-	// The claim in a round and the claim no install reaches are where the boot found them: the
-	// lane posted neither, and the count named neither.
 	for _, each := range []struct {
 		token claim.Token
 		why   string
@@ -711,20 +471,6 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		}
 	}
 
-	// Assertion 3: every root's first architect launch, against the same boot with no stale claim
-	// in the rig. The two runs are compared turn by turn, earliest against earliest, because
-	// which root takes which turn is the order the boot's own fan-out gave it and what the check
-	// reads is the schedule.
-	//
-	// The margin is one minute of refresh wakes read as the clock pays for it, and it is stated
-	// here rather than assumed: a paced release is at least one interval and less than two after
-	// the one before it, because the daemon jitters every release by a part of an interval and
-	// the limiter charges that part forward (wakepace.Reserve, assertSpread's own gap bound). So
-	// the rate's worth of refresh wakes ahead of a launch costs between one and two minutes of
-	// the clock, and the roots ahead of the ith in each run — the same count in both, drawn
-	// afresh in each — can differ by up to one interval apiece. Two minutes plus the roots' own
-	// worth is the bound; what the fleet's wave measures is about ninety seconds, and what the
-	// gate taken off measures is the whole fleet's fifteen.
 	rootMoments := firstLaunchMoments(t, rt, roots, origin)
 	behind := 2*testWakeRate*testWakeInterval + refreshWaveRoots*testWakeInterval
 	worst := time.Duration(0)
@@ -738,9 +484,6 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		}
 	}
 
-	// The four counts, recorded, and a zero of any of them failing: the stale claims the lane read
-	// at the boot, the roots whose first launch was measured, the turns that ended during the
-	// wave, and the claims refreshed.
 	t.Logf("check c-bound: %d stale claims at the boot, %d roots measured, %d turns ended during the wave, %d claims refreshed in %d rounds of the gate (%d admissions); the credit the suspension of %s took away came back at the one sweep let through after it, and the latest root launch ran %s behind the same launch with no stale claim, within the %s this case allows",
 		staleAtBoot, len(rootMoments), turnsEnded, len(refreshed), rounds, admitted, drained, worst, behind)
 	for _, count := range []struct {
@@ -760,9 +503,6 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		t.Fatalf("%d turns ended and %d roots were measured, want the %d and the %d the surface of check c-bound names",
 			turnsEnded, len(rootMoments), refreshWaveTurns, refreshWaveRoots)
 	}
-	// The two cases that need a full gate are read against one or they are not read at all, so
-	// each says here that it was: a run where the lane never filled its gate would otherwise
-	// pass them over in silence, and the whole of assertions 2 and 5 with them.
 	if turnEndsRefused != refreshWaveTurns {
 		t.Fatalf("%d of the %d turns ended against a full gate, want every one: the refusal a full gate makes is what assertion 2 reads, and a run that never filled the gate read none of it",
 			turnEndsRefused, refreshWaveTurns)
@@ -772,24 +512,6 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 	}
 }
 
-// wakeMomentsOfRun is the moment each wake of a run ran, read from the lines the daemon writes
-// where a wake runs (supervise's wakeRan, wakeLines) and paired with the launch the runtime
-// recorded for it, which is where the moment on the test's own clock is: the line itself carries
-// the kind, the pace and how long the wake was held, and its timestamp is the wall clock's,
-// which a rig that holds the machines' time has moved nowhere. It answers the moments and the
-// claims of the lines that said no pacing could have held them.
-//
-// Every line counts towards the moments, whatever it says of itself, and that is the point:
-// requirement R3 exempts two kinds of wake by name — the project controller's claim, and a wake
-// a request marks exempt — and a wave that holds neither must therefore hold none. A lane that
-// declared itself exempt would otherwise walk out of the 60-second windows it is meant to be
-// counted in, which is exactly the negative control of check c-pace.
-//
-// The pairing is by claim and in order: the nth line of a claim is the nth launch of that claim,
-// because the line is written immediately before the launch it belongs to runs (runWake) and
-// both records are kept in the order they were made. A line with no launch left to pair with is
-// a failure rather than a skip: it would mean a wake wrote its line and launched nothing, and
-// the windows would then be counted over fewer wakes than the daemon says it ran.
 func wakeMomentsOfRun(t *testing.T, logged *syncBuffer, rt *waveRuntime) ([]time.Time, []claim.Token) {
 	t.Helper()
 	launches := rt.launches()
@@ -822,11 +544,6 @@ func wakeMomentsOfRun(t *testing.T, logged *syncBuffer, rt *waveRuntime) ([]time
 	return moments, unpaced
 }
 
-// assertMinutesHoldTheRate is requirement R3 over every wake a run ran, counting each lane
-// together with the rest: no 60-second window of the test clock holds more of them than the
-// rate plus the burst. Every window that begins at a wake is counted, which is every window
-// that can hold the most: one that begins between two wakes holds no more than the window
-// beginning at the wake after it.
 func assertMinutesHoldTheRate(t *testing.T, what string, moments []time.Time) {
 	t.Helper()
 	slices.SortFunc(moments, func(a, b time.Time) int { return a.Compare(b) })
@@ -894,13 +611,6 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 		}
 		return done
 	}
-	// The boot places the roots before their launches reach the gate (launchUnfinished,
-	// supervise.RequestSpawn.Place), so a root can park after the drive has read the queue while
-	// holding a place ahead of every wake that read held. Advancing the clock past that place's
-	// turn would fire it in the instant of a later wake, a pile-up the daemon never makes on a
-	// clock that moves on its own; every root is therefore parked or launched before the first
-	// advance. The stale claims join their places at their gates, in the order they park, so none
-	// of them can hold a place ahead of a wake the drive has read.
 	testwait.Eventually(t, "every root's relaunch to park at its turn or launch", func() bool {
 		parked := map[claim.Token]bool{}
 		for _, wake := range waitingWakes(t, d) {
@@ -934,9 +644,6 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 	assertMinutesHoldTheRate(t, "the fleet's refresh wave and the roots beside it", moments)
 	t.Logf("check c-pace: %d `supervise: wake ran` lines read over %d stale claims and %d roots, every one of them a wake the pacing held",
 		len(moments), paceStale, paceRoots)
-	// No claim of this wave is the project controller's and no request of it is exempt, so every
-	// wake of it is one the pacing held and one the windows above counted. A lane taken out of
-	// the pacing would say so on its own lines, which is what this reads.
 	if len(unpaced) > 0 {
 		t.Fatalf("%d of the run's wakes say no pacing could have held them, want none: this wave holds no controller's claim and no exempt request, so every wake of it is paced; the claims are %v",
 			len(unpaced), unpaced)

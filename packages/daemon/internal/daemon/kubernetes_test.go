@@ -48,9 +48,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// kubernetesConfig is testConfig under runtime: kubernetes, its client a kubeconfig whose current
-// context points at server, and every role's reservation at the loader's defaults, as a loaded
-// configuration holds them.
 func kubernetesConfig(t *testing.T, server string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
@@ -62,9 +59,6 @@ func kubernetesConfig(t *testing.T, server string) config.Config {
 	return cfg
 }
 
-// defaultReservations are both pods' container requirements at the daemon's defaults, translated as
-// sandboxOptions translates them: what sandbox.New requires of a test that builds Options by hand,
-// since it refuses a pod with no reservation.
 func defaultReservations(t *testing.T) sandbox.PodResources {
 	t.Helper()
 	defaults := config.DefaultResources()
@@ -79,8 +73,6 @@ func defaultReservations(t *testing.T) sandbox.PodResources {
 	return sandbox.PodResources{Issue: issue, Controller: controller}
 }
 
-// defaultRepositoryCache is the repository cache at the daemon's defaults, translated as
-// sandboxOptions translates it, for a test that builds Options by hand.
 func defaultRepositoryCache(t *testing.T) sandbox.RepositoryCache {
 	t.Helper()
 	cache, err := repositoryCache(config.DefaultRepositoryCache())
@@ -147,11 +139,8 @@ func TestSandboxOptionsReadProjectRulesRetirementOptIn(t *testing.T) {
 	}
 }
 
-// noRepositories is a cache set that names none, for a test whose runtime makes no cache.
 func noRepositories() []ghrepo.Repository { return nil }
 
-// writeKubeconfig is a kubeconfig of one cluster at server and one context, its current context
-// when current names it.
 func writeKubeconfig(t *testing.T, server, current string) string {
 	t.Helper()
 	body := "apiVersion: v1\nkind: Config\n" +
@@ -373,7 +362,6 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 				"metadata": map[string]any{"name": "agent-sandbox-controller", "namespace": "agent-sandbox-system"},
 				"status":   map[string]any{"availableReplicas": 1}}
 		case "/apis/agents.x-k8s.io/v1beta1/namespaces/legion/sandboxes":
-			// The census is the first read of the project's Sandboxes, and the only slow one.
 			census.Do(func() {
 				select {
 				case <-time.After(censusTakes):
@@ -411,10 +399,6 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 			clock: stillClock{}, listen: heldListen, clusterCheckBound: clusterBudget, storeOpenBound: openAttempt,
 		})
 	}()
-	// What follows the migration is not this test's: the runtime this configuration builds may
-	// refuse it (it names no session store), and the test stops the start once it reads the
-	// migration, so run may return before or after the stop, with anything but a refusal of the
-	// store it opened.
 	var version int
 	var ended error
 	returned := false
@@ -432,7 +416,6 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	})
 	took := time.Since(started)
 	if returned {
-		// run may have returned between the migration's end and the read before it.
 		version, _ = reader.SchemaVersion(context.Background())
 	} else {
 		cancel()
@@ -549,11 +532,6 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	} else {
 		conn.Close()
 	}
-	// Both sides here are the listener's own Addr(), so this pins what p.newRuntime was told, not
-	// the address itself: that the returned address names a real worker-stream socket is proved
-	// by internal/stream's dial-and-hello tests, not by the dial above (a bare TCP connect, which
-	// proves only that something is listening). A requested-rather-than-bound address fails the
-	// :0 check above.
 	if bound := bootField(t, logged.String(), "workerStream"); address != bound {
 		t.Errorf("the runtime was told to have shims dial %q, want %q, the address the stream listener bound", address, bound)
 	}
@@ -576,7 +554,6 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	}
 }
 
-// bootField is one field of the "legion daemon started" line in a daemon's JSON log.
 func bootField(t *testing.T, logged, field string) string {
 	t.Helper()
 	for _, line := range strings.Split(logged, "\n") {
@@ -1135,9 +1112,6 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 			want: "provider_keys names FOO from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the shim would export that secret into Oh My Pi's environment as FOO",
 		},
 		{
-			// The boot refuses this key with or without dispatch_token_broker, since the runtime
-			// owns its pointer, DISPATCH_TOKEN_FILE. Under the setting it gives the broker's own
-			// reason: each role trades its pod's identity for its own Dispatch token.
 			name: "a provider key for the Dispatch token under dispatch_token_broker",
 			change: func(cfg *config.Config) {
 				cfg.DispatchTokenBroker = true
@@ -1147,8 +1121,6 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 			want: "provider_keys names DISPATCH_TOKEN, a Dispatch credential, under dispatch_token_broker: each role trades its pod's identity for its own Dispatch token, so the providers Secret may hold no shared one; remove the key",
 		},
 		{
-			// Every agent reads it, and the dispatch command turns Dispatch off over a value that is
-			// not a URL, so the daemon refuses it here rather than leave each agent to find out.
 			name: "a public Dispatch dashboard that is not a URL",
 			change: func(cfg *config.Config) {
 				cfg.Runtime.Kubernetes.Pod = config.PodConfig{Env: map[string]string{"DISPATCH_PUBLIC_URL": "dispatch.example.org"}}
@@ -1320,10 +1292,6 @@ func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) 
 	}
 }
 
-// awaitHealthz returns once the daemon answers /healthz, and fails at once if it exits first. The
-// wait asks until testwait.Remaining's bound ends, so a daemon a loaded machine boots slowly is
-// waited for (one beside six busy loops on a two-CPU pod took 14 s to reach its intake stage), and
-// one that never answers fails naming the last error its poll read.
 func awaitHealthz(t *testing.T, cfg config.Config, done chan error) {
 	t.Helper()
 	var err error
@@ -1384,7 +1352,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 // always the tools path (Task 11 mounts it there whether or not the deployment enrolls).
 func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
 	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1") // the file's fixture (`:32-41`): testConfig under runtime: kubernetes
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 	cfg.Runtime.Kubernetes.AgentSecrets = &config.AgentSecretsConfig{
 		URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpirySeconds: 1800, ExchangeAudience: "legion-broker-exchange",
 	}
@@ -1574,7 +1542,6 @@ func TestTheBrokerEnrollerSendsTheClaim(t *testing.T) {
 	}
 }
 
-// lockedBuffer is a log a test reads while a goroutine writes it.
 type lockedBuffer = testlog.Buffer
 
 // A hello carrying an agent-secrets identity maps to the machine's StreamHello with it; a hello

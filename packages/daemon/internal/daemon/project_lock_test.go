@@ -1,10 +1,5 @@
 package daemon
 
-// The daemon's hold on its project (projectHold), through run in the test's process against the
-// PostgreSQL LEGION_TEST_PG_DSN names. Each row reads the hold from its database's pg_locks on a
-// bare session of its own (databaseSession), and a session that is no daemon's names itself
-// foreignHolder.
-
 import (
 	"context"
 	"encoding/json"
@@ -34,23 +29,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// foreignHolder is the application_name of a session that is no daemon's: the session on which a
-// row takes a project's key, or waits for it, in place of another daemon.
 const foreignHolder = "legion daemon test foreign holder"
 
-// tookHoldLine is the line a daemon logs once it took its project's hold.
 const tookHoldLine = "legion daemon took its project's hold"
 
-// holdTries is a wait for the project's hold of tries tries a millisecond apart, so a boot the hold
-// refuses returns at once.
 func holdTries(tries int) *bootprobe.Retry {
 	return &bootprobe.Retry{Initial: time.Millisecond, Max: time.Millisecond, Attempts: tries}
 }
 
-// withPoolMaxConns is dsn carrying pgxpool's pool_max_conns, as a deployment's postgres_dsn does,
-// which a server refuses as a startup parameter: a hold dialled from the raw DSN rather than the
-// pool's parsed configuration is refused by the server. A clone's DSN carries it already
-// (testpg.Clone).
 func withPoolMaxConns(dsn string) string {
 	if strings.Contains(dsn, "pool_max_conns=") {
 		return dsn
@@ -62,9 +48,6 @@ func withPoolMaxConns(dsn string) string {
 	return dsn + separator + "pool_max_conns=4"
 }
 
-// databaseSession is a bare pgx connection to dsn's database, outside any pool and any hold, named
-// name, closed when the test ends. dsn's pool keys are taken out as the daemon's pool takes them
-// out (pgxpool.ParseConfig), since the server refuses them as startup parameters.
 func databaseSession(t *testing.T, dsn, name string) *pgx.Conn {
 	t.Helper()
 	parsed, err := pgxpool.ParseConfig(dsn)
@@ -85,12 +68,8 @@ func databaseSession(t *testing.T, dsn, name string) *pgx.Conn {
 	return conn
 }
 
-// projectKey is the SQL of a project's key, $1 the project: the key every release's daemon takes
-// (store.ProjectLock).
 const projectKey = `hashtextextended('legion.daemon:' || $1::text, 0)`
 
-// projectKeyHolder is the backend pid and application_name of the session that holds project's
-// key on observer's database, 0 and "" for none.
 func projectKeyHolder(t *testing.T, observer *pgx.Conn, project string) (int32, string) {
 	t.Helper()
 	pid, name, err := readKeyHolder(observer, project)
@@ -100,7 +79,6 @@ func projectKeyHolder(t *testing.T, observer *pgx.Conn, project string) (int32, 
 	return pid, name
 }
 
-// readKeyHolder is projectKeyHolder for a goroutine that may not fail the test.
 func readKeyHolder(observer *pgx.Conn, project string) (int32, string, error) {
 	var pid int32
 	var name string
@@ -119,8 +97,6 @@ func readKeyHolder(observer *pgx.Conn, project string) (int32, string, error) {
 	return pid, name, nil
 }
 
-// tryProjectKey is a take of project's key on conn, the take an operator or another release's
-// daemon makes by hand: whether it took the key.
 func tryProjectKey(conn *pgx.Conn, project string) (bool, error) {
 	var took bool
 	if err := conn.QueryRow(context.Background(), `select pg_try_advisory_lock(`+projectKey+`)`, project).Scan(&took); err != nil {
@@ -129,9 +105,6 @@ func tryProjectKey(conn *pgx.Conn, project string) (bool, error) {
 	return took, nil
 }
 
-// awaitProjectKey starts a wait for project's key on conn, which answers on the channel once conn
-// holds it, and returns once the server shows conn waiting on it, so a hold that ends after it is
-// conn's. conn is the wait's until it answers; observer reads the wait.
 func awaitProjectKey(t *testing.T, observer, conn *pgx.Conn, project string) <-chan error {
 	t.Helper()
 	pid := conn.PgConn().PID()
@@ -151,8 +124,6 @@ func awaitProjectKey(t *testing.T, observer, conn *pgx.Conn, project string) <-c
 	return taken
 }
 
-// endBackend ends the backend pid through pg_terminate_backend and waits until it has ended, which
-// frees its locks, for at most ten seconds.
 func endBackend(observer *pgx.Conn, pid int32) error {
 	var ended bool
 	if err := observer.QueryRow(context.Background(), `select pg_terminate_backend($1, 10000)`, pid).Scan(&ended); err != nil {
@@ -164,7 +135,6 @@ func endBackend(observer *pgx.Conn, pid int32) error {
 	return nil
 }
 
-// projectBoots is the ids of project's daemon_boot rows, in order.
 func projectBoots(t *testing.T, observer *pgx.Conn, project string) []int64 {
 	t.Helper()
 	rows, err := observer.Query(context.Background(), `select id from daemon_boot where project = $1 order by id`, project)
@@ -178,8 +148,6 @@ func projectBoots(t *testing.T, observer *pgx.Conn, project string) []int64 {
 	return ids
 }
 
-// projectRows is what a boot that writes nothing leaves as it found: project's daemon_boot rows,
-// the schema's recorded versions, and the claims of the database, which is the test's own.
 func projectRows(t *testing.T, observer *pgx.Conn, project string) string {
 	t.Helper()
 	var boots, versions, claims string
@@ -194,21 +162,15 @@ func projectRows(t *testing.T, observer *pgx.Conn, project string) string {
 	return "daemon_boot: " + boots + "\nschema_version: " + versions + "\nclaims: " + claims
 }
 
-// errServed is what a separateBoot answers once its daemon serves.
 var errServed = errors.New("the daemon serves")
 
-// separateBoot is a daemon run of the test's own, for a row that reads the daemon's boot itself,
-// whatever it answers: one that serves, one that is refused, and one that waits.
 type separateBoot struct {
-	cancel context.CancelFunc
-	// answers is told errServed once the daemon serves, and run's error once it returns.
+	cancel  context.CancelFunc
 	answers chan error
 	done    chan struct{}
 	err     error
 }
 
-// startBoot runs a daemon of cfg until the test stops it (stop), or the test ends. A tmux daemon
-// is given the boot environment it needs where the test set none (bootEnviron).
 func startBoot(t *testing.T, cfg config.Config, o overrides, log *slog.Logger) *separateBoot {
 	t.Helper()
 	o = bootEnviron(cfg, o)
@@ -233,7 +195,6 @@ func startBoot(t *testing.T, cfg config.Config, o overrides, log *slog.Logger) *
 	return b
 }
 
-// returned reports whether the daemon's run has returned.
 func (b *separateBoot) returned() bool {
 	select {
 	case <-b.done:
@@ -243,7 +204,6 @@ func (b *separateBoot) returned() bool {
 	}
 }
 
-// stop cancels the daemon's run and answers what it returned.
 func (b *separateBoot) stop(t *testing.T) error {
 	t.Helper()
 	b.cancel()
@@ -251,8 +211,6 @@ func (b *separateBoot) stop(t *testing.T) error {
 	return b.err
 }
 
-// secondOf is cfg as a second daemon of its project runs it: on the same database, on a port and a
-// state directory of its own, so nothing but the project's hold can refuse it.
 func secondOf(t *testing.T, cfg config.Config) config.Config {
 	t.Helper()
 	second := cfg
@@ -277,11 +235,9 @@ func TestASecondDaemonOfAProjectIsRefusedNamingTheLiveOne(t *testing.T) {
 		return o
 	}
 	for _, row := range []struct {
-		name      string
-		config    func(t *testing.T) config.Config
-		overrides func(t *testing.T) overrides
-		// migrationHeld has a foreign session hold the migration lock (pg.KeyMigrate) once
-		// the live daemon serves.
+		name          string
+		config        func(t *testing.T) config.Config
+		overrides     func(t *testing.T) overrides
 		migrationHeld bool
 	}{
 		{name: "a daemon without the workflow", config: testConfig, overrides: plain},
@@ -365,8 +321,7 @@ func TestADaemonOfAnotherProjectBootsBesideALiveOne(t *testing.T) {
 func TestABootWaitsForTheDaemonBeforeItToLetGo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// liveStops stops the live daemon while the boot waits, and the boot is stopped otherwise.
+		name      string
 		liveStops bool
 	}{
 		{name: "the live daemon stops while the boot waits", liveStops: true},
@@ -384,7 +339,6 @@ func TestABootWaitsForTheDaemonBeforeItToLetGo(t *testing.T) {
 
 			logs := &testlog.Buffer{}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
-			// Tries 100 ms apart for 30 s.
 			o.projectLockWait = &bootprobe.Retry{Initial: 100 * time.Millisecond, Max: 100 * time.Millisecond, Attempts: 301}
 			second := secondOf(t, cfg)
 			waiting := startBoot(t, second, o, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -438,15 +392,11 @@ func TestABootWaitsForTheDaemonBeforeItToLetGo(t *testing.T) {
 func TestEveryReturnOfABootLetsItsProjectGo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// boot runs the daemon until it returns, logging to log, or to a log of its own.
-		boot func(t *testing.T, cfg config.Config, log *slog.Logger)
-		// logged is whether the boot's log is log, which then holds its take of the hold.
+		name   string
+		boot   func(t *testing.T, cfg config.Config, log *slog.Logger)
 		logged bool
 	}{
 		{name: "a boot refused at its port", logged: true, boot: func(t *testing.T, cfg config.Config, log *slog.Logger) {
-			// The listener testConfig holds for the port refuses the daemon's own bind
-			// (TestRunRecordsNoBootWhenItCannotTakeItsPort).
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.listen = nil
 			address := net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port))
@@ -487,8 +437,6 @@ func TestEveryReturnOfABootLetsItsProjectGo(t *testing.T) {
 	}
 }
 
-// exitCall is one call of a daemon's exitProcess, with what the row read at the call: the
-// daemon's boot's stopped_at and its log so far.
 type exitCall struct {
 	code    int
 	holder  string
@@ -604,16 +552,10 @@ func TestADaemonWhoseLockSessionEndsTakesItAgainAndServes(t *testing.T) {
 	}
 }
 
-// stopSteps is what a row read at each step of a daemon's stop around its hold (overrides.holdStep),
-// from the goroutine that ran the step.
 type stopSteps struct {
-	mu    sync.Mutex
-	steps []string
-	// failed is each read a step could not make, which the row reports.
-	failed []error
-	// heldAfterStop is the session holding the project's key three checks after the "stop" step
-	// ended the hold's session; tookAtRelease is whether a foreign take succeeded at "release";
-	// stampedAtRelease whether the boot was stamped by then.
+	mu               sync.Mutex
+	steps            []string
+	failed           []error
 	heldAfterStop    int32
 	tookAtRelease    bool
 	stampedAtRelease bool
@@ -636,15 +578,10 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 	t.Parallel()
 	const check = 50 * time.Millisecond
 	for _, row := range []struct {
-		name string
-		// atStop is the row's work at the stop's first step, on a session of its own (observer).
-		atStop func(project string, observer *pgx.Conn, taken <-chan error, holder int32, steps *stopSteps) error
-		// foreignWaits starts a foreign wait for the key before the stop.
-		foreignWaits bool
-		// servesEnd begins the stop by closing the daemon's API listener rather than by its
-		// context.
-		servesEnd bool
-		// heldAtRelease is whether the key is still the daemon's at the step before the release.
+		name          string
+		atStop        func(project string, observer *pgx.Conn, taken <-chan error, holder int32, steps *stopSteps) error
+		foreignWaits  bool
+		servesEnd     bool
 		heldAtRelease bool
 	}{
 		{name: "a hold another session takes at the stop's first step is not read", foreignWaits: true,
@@ -682,8 +619,6 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			cfg := testConfig(t)
 			observer := databaseSession(t, cfg.PostgresDSN, "legion daemon test observer")
 			foreign := databaseSession(t, cfg.PostgresDSN, foreignHolder)
-			// The steps read the store on sessions of their own, since they run on the daemon's
-			// goroutines while the row reads on its own.
 			stopReader := databaseSession(t, cfg.PostgresDSN, "legion daemon test stop reader")
 			releaseReader := databaseSession(t, cfg.PostgresDSN, "legion daemon test release reader")
 			releaseTaker := databaseSession(t, cfg.PostgresDSN, "legion daemon test release taker")
@@ -823,14 +758,10 @@ func TestABootLogsItsHoldBeforeItMigrates(t *testing.T) {
 // the claims check, so the claim is one the check counts.
 func TestABootTakesItsHoldBeforeItChecksItsClaims(t *testing.T) {
 	t.Parallel()
-	// The cluster's install check and census pass at once: Agent Sandbox is installed and the
-	// project has no Sandbox of an earlier layout (agentSandboxCluster).
 	var requests []string
 	var requestsMu sync.Mutex
 	cfg := kubernetesConfig(t, agentSandboxCluster(t, &requests, &requestsMu).URL)
 	observer := databaseSession(t, cfg.PostgresDSN, "legion daemon test observer")
-	// A per-claim Sandbox locator of the layout before issue pods, no podUid
-	// (store.HasLegacySandboxClaims), on a claim of the project's token, as the store files claims.
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -864,7 +795,6 @@ func TestABootTakesItsHoldBeforeItChecksItsClaims(t *testing.T) {
 	if err := boot(); !errors.Is(err, store.ErrProjectHeld) || strings.Contains(err.Error(), legacy) {
 		t.Fatalf("the boot = %v, want the project's hold refused (store.ErrProjectHeld) before the claims check", err)
 	}
-	// The unlock frees the key before it answers, as the daemon's own release does.
 	if _, err := foreign.Exec(context.Background(), `select pg_advisory_unlock(`+projectKey+`)`, cfg.Project); err != nil {
 		t.Fatalf("let project %s's key go: %v", cfg.Project, err)
 	}

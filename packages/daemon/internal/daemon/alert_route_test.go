@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pubsubStandin is a stand-in for Pub/Sub's REST API: it keeps the data of each message a publish
-// carries, decoded, and refuses each publish while refusing is set.
 type pubsubStandin struct {
 	mu       sync.Mutex
 	refusing bool
@@ -68,7 +66,6 @@ func (a *pubsubStandin) state() (int, []map[string]string) {
 	return a.attempts, append([]map[string]string(nil), a.messages...)
 }
 
-// alertRouteTo is LEGION's alert route publishing to topic's stand-in, logging to logged.
 func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *alertline.Route {
 	t.Helper()
 	server := httptest.NewServer(topic)

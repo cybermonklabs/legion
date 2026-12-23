@@ -1,14 +1,5 @@
 package daemon
 
-// R7 of #5285, GPT-6.1 Sol's point 1 on #5285 at fa9deb04 (the Legion reviewer's
-// minor point 2), which the spec's architect ruled a fix inside R7: a round's replacement writes
-// its record before its last word, so the last word is the last decision before the suspension. A
-// turn that starts while the store writes the record is a turn the last word reads: the last word
-// refuses the replacement, and the record goes. The control is the same replacement with no such
-// turn. The Legion reviewer's minor point 3: where the runtime finds the pod gone at the call, the
-// round ends as the replacement it made, and the issue's architect is told what the read before it
-// found, as the head before the record was.
-
 import (
 	"context"
 	"sync"
@@ -25,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// holdRecordWrites has the store hold every write of a replacement's record (pod_replacements)
-// until the func it answers lets them go: a transaction of the test's own holds a lock on the table
-// that each such write waits for, while reads of the table go on. The transaction runs on a context
-// of its own, outside the rig's hold mark, as a second client of the database would. The test's
-// cleanup lets the writes go too, so a test that fails while they wait leaves no write held.
 func (r *podUpdateRig) holdRecordWrites() (letGo func()) {
 	r.t.Helper()
 	tx, err := r.pool.BeginTx(context.Background(), pgx.TxOptions{})
@@ -45,8 +31,6 @@ func (r *podUpdateRig) holdRecordWrites() (letGo func()) {
 	return letGo
 }
 
-// awaitRecordWriteHeld waits until a write of a replacement's record waits for the lock that
-// holdRecordWrites holds.
 func (r *podUpdateRig) awaitRecordWriteHeld() {
 	r.t.Helper()
 	testwait.Eventually(r.t, "a write of the replacement's record to wait for the lock", func() bool {
@@ -57,7 +41,6 @@ func (r *podUpdateRig) awaitRecordWriteHeld() {
 	})
 }
 
-// replaceAsks is every ReplacePod call the runtime answered, made or refused by the last word.
 func (r *podUpdateRig) replaceAsks() int {
 	return len(r.rt.CallsOf("ReplacePod")) + len(r.rt.CallsOf("ReplacePodNotDue"))
 }
@@ -78,8 +61,6 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 			rig.answerRound(podUpdateDrift, claim.RoleImplementer, claim.RoleTester)
 
 			letGo := rig.holdRecordWrites()
-			// The sweep runs on a hold mark of its own, as the orphan sweep's goroutine does, so the
-			// connection its held write keeps is no connection of the test's own calls below.
 			sweepCtx := pg.Worker(context.Background(), pg.ClassSupervise)
 			swept := make(chan struct{})
 			go func() {

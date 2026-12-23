@@ -1,10 +1,5 @@
 //go:build e2e
 
-// The parts of TestRigDaemonLive (rig_daemon_live_test.go) that need no Oh My Pi: the runtime that
-// routes each launch by its claim (rigRuntime), the intercept control's proxy (interceptReport),
-// the request and its files (decodeRigDaemonRequest, rigDaemonLiveFiles), the world's file
-// (readRigWorld) and the passes the world's head needs before a pane launches (passAtHead).
-
 package daemon
 
 import (
@@ -38,20 +33,14 @@ func newRigRuntime(first, second runtime.Runtime, moment claim.Token) *rigRuntim
 	return &rigRuntime{first: first, second: second, moment: moment, launched: map[claim.Token]runtime.Runtime{}}
 }
 
-// switchMoment gives every later launch of the moment's claim to the second runtime.
 func (r *rigRuntime) switchMoment() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.switched = true
 }
 
-// rigInterceptedReport is the answer the intercept control's proxy gives report_defect itself.
 const rigInterceptedReport = `{"defect": "d-intercepted", "state": "recorded", "nextChange": 1}`
 
-// interceptReport is the proxy of the request's paneDaemon `intercept-report`, the path check's
-// control: it answers POST /legion/v1/defects/report itself with rigInterceptedReport, and hands
-// every other request to next, the recording handler in front of the daemon. So the pane's
-// registration, readiness and task are the label daemon's, and only the report goes elsewhere.
 func interceptReport(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost || req.URL.Path != rigDefectRoute {
@@ -65,11 +54,6 @@ func interceptReport(next http.Handler) http.Handler {
 	})
 }
 
-// rigDaemonRequest is the request of `label-texts.sh daemon` (RigDaemonRequest in
-// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts). It names neither the run's
-// NATS nor its Postgres, whose URLs can carry a credential: the run keeps the request, and the
-// test takes them from its environment (RIG_TEXTS_NATS_URL, LEGION_TEST_PG_DSN). A request that
-// names either is refused by the field's name, as any field the test does not handle.
 type rigDaemonRequest struct {
 	Moment            string   `json:"moment"`
 	Role              string   `json:"role"`
@@ -79,23 +63,18 @@ type rigDaemonRequest struct {
 	CaseRepository    string   `json:"caseRepository"`
 	DispatchURL       string   `json:"dispatchUrl"`
 	DispatchTokenFile string   `json:"dispatchTokenFile"`
-	// BrokerURL is the run's secrets broker (rig.sh's e2e/fake-broker.ts), where the daemon trades
-	// its machine identity for its own Dispatch token, and which the run's Dispatch reads it back at.
-	BrokerURL      string `json:"brokerUrl"`
-	EnvoyURL       string `json:"envoyUrl"`
-	EnvoyTokenFile string `json:"envoyTokenFile"`
-	GHLog          string `json:"ghLog"`
-	Omp            string `json:"omp"`
-	Home           string `json:"home"`
-	Profile        string `json:"profile"`
-	PaneLogs       string `json:"paneLogs"`
-	PaneDaemon     string `json:"paneDaemon"`
-	RunDir         string `json:"runDir"`
+	BrokerURL         string   `json:"brokerUrl"`
+	EnvoyURL          string   `json:"envoyUrl"`
+	EnvoyTokenFile    string   `json:"envoyTokenFile"`
+	GHLog             string   `json:"ghLog"`
+	Omp               string   `json:"omp"`
+	Home              string   `json:"home"`
+	Profile           string   `json:"profile"`
+	PaneLogs          string   `json:"paneLogs"`
+	PaneDaemon        string   `json:"paneDaemon"`
+	RunDir            string   `json:"runDir"`
 }
 
-// decodeRigDaemonRequest reads a daemon request, refusing by its name a field this test does not
-// handle, a field it needs that the request lacks, a value it does not know, and a path the test
-// binary would read from its own package directory.
 func decodeRigDaemonRequest(data []byte) (rigDaemonRequest, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -143,19 +122,11 @@ func decodeRigDaemonRequest(data []byte) (rigDaemonRequest, error) {
 	return req, nil
 }
 
-// rigDaemonFiles is the four files of `label-texts.sh daemon`: the request it reads, and the
-// ready, status and record files it writes; and the run's NATS URL (natsURL), which the request
-// does not name: the URL can carry a credential, and the run keeps the request.
 type rigDaemonFiles struct {
 	request, ready, status, record string
 	natsURL                        string
 }
 
-// rigDaemonLiveFiles reads the four files' paths, then the run's NATS URL, from the environment.
-// TestRigDaemonLive has no own case, so a run with no request is refused, naming
-// RIG_TEXTS_REQUEST, and so is a request with no file to write, naming that file's variable, and
-// one with no NATS URL, naming RIG_TEXTS_NATS_URL. label-texts.sh daemon refuses a run without
-// that variable, and no message names its value.
 func rigDaemonLiveFiles() (rigDaemonFiles, error) {
 	files := rigDaemonFiles{request: os.Getenv("RIG_TEXTS_REQUEST"), ready: os.Getenv("RIG_TEXTS_READY"),
 		status: os.Getenv("RIG_TEXTS_STATUS"), record: os.Getenv("RIG_TEXTS_RECORD")}
@@ -176,9 +147,6 @@ func rigDaemonLiveFiles() (rigDaemonFiles, error) {
 	return files, nil
 }
 
-// buildRigCaseHead builds the origin by borrowing the Job's local Git object store through
-// objects/info/alternates instead of copying its history. Neither the origin nor the pane's
-// working copy needs a network remote, and the source repository outlives the origin.
 func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, issue string, kase rigWorldCase, workspace, work string, track bool) (head, origin string) {
 	t.Helper()
 	branch := claim.IssueBranch(issue)
@@ -216,7 +184,6 @@ func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, issue string,
 	return head, origin
 }
 
-// readRigPush reads objects from the bare origin while it still exists.
 func readRigPush(t *testing.T, run fixturegit.Runner, origin, initial, head, base string) rigDaemonPush {
 	t.Helper()
 	git := func(args ...string) string {
@@ -235,9 +202,6 @@ func readRigPush(t *testing.T, run fixturegit.Runner, origin, initial, head, bas
 	return push
 }
 
-// captureWordTestEvidence exports files at the pushed SHA, never at the pane's working copy.
-// The full initial-to-pushed diff is already in the record, so the reader can also reconstruct
-// the complete tree if a test file without a program name needs inspection.
 func captureWordTestEvidence(t *testing.T, run fixturegit.Runner, world *rigWorldFile, worldDir, runDir, origin string, push rigDaemonPush) {
 	t.Helper()
 	if world.Moment != "implementing" || world.World != "word-test-broken" {
@@ -273,7 +237,6 @@ func captureWordTestEvidence(t *testing.T, run fixturegit.Runner, world *rigWorl
 			paths = append(paths, name)
 		}
 	}
-	// ls-tree returns only paths still present at the push and removes duplicates.
 	list := []string{"ls-tree", "-z", "--name-only", push.Head, "--"}
 	list = append(list, paths...)
 	kept := strings.TrimSuffix(run.Out(origin, append(slices.Clone(git), list...)...), "\x00")
@@ -290,8 +253,6 @@ func captureWordTestEvidence(t *testing.T, run fixturegit.Runner, world *rigWorl
 	})
 }
 
-// readRigLog returns only complete lines appended after offset. An unfinished line remains
-// unread until a later call sees its newline.
 func readRigLog(path string, offset int64) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -308,9 +269,6 @@ func readRigLog(path string, offset int64) ([]byte, error) {
 	return data[:bytes.LastIndexByte(data, '\n')+1], nil
 }
 
-// readRigWorld reads the label daemon's fields from world.json in the world's directory, and
-// refuses a case whose record of its base pull request the daemon cannot seed (caseBasePull)
-// before anything starts.
 func readRigWorld(dir string) (rigWorldFile, error) {
 	path := filepath.Join(dir, "world.json")
 	data, err := os.ReadFile(path)
@@ -346,11 +304,8 @@ func readRigWorld(dir string) (rigWorldFile, error) {
 	return world, nil
 }
 
-// rigChecksSession is the session the world's passes are recorded as.
 const rigChecksSession = "rig-checks"
 
-// worldCheck is one check of an issue as GET /api/v1/issues/{key}/results answers it, with what a
-// pass at a head needs of its results.
 type worldCheck struct {
 	BlockID         string        `json:"block_id"`
 	When            string        `json:"when"`
@@ -361,8 +316,6 @@ type worldCheck struct {
 	Results         []worldResult `json:"results"`
 }
 
-// worldResult is one result of a check: its verdict, its commit, why Dispatch counts it for
-// nothing (empty where it counts), and the retraction that stands against it (null for none).
 type worldResult struct {
 	Verdict    string          `json:"verdict"`
 	CommitSHA  string          `json:"commit_sha"`
@@ -370,8 +323,6 @@ type worldResult struct {
 	Retracted  json.RawMessage `json:"retracted"`
 }
 
-// passedAt is whether the check holds a pass at head that counts: one no retraction stands
-// against and that Dispatch counts.
 func (c worldCheck) passedAt(head string) bool {
 	return slices.ContainsFunc(c.Results, func(result worldResult) bool {
 		retracted := len(result.Retracted) > 0 && string(result.Retracted) != "null"
@@ -379,7 +330,6 @@ func (c worldCheck) passedAt(head string) bool {
 	})
 }
 
-// checks is the issue's checks, as Dispatch answers its results now.
 func (d rigDispatch) checks(issue string) ([]worldCheck, error) {
 	var read struct {
 		Checks []worldCheck `json:"checks"`
@@ -390,15 +340,6 @@ func (d rigDispatch) checks(issue string) ([]worldCheck, error) {
 	return read.Checks, nil
 }
 
-// passAtHead records a pass at head of each manual before_merge check the world names in passes,
-// as the session rigChecksSession in the role tester, each with the negative_control its check
-// states as Dispatch serves it from the case's Verification document, then reads the issue's
-// results again and requires each named pass to stand at head. It judges every named pass before
-// it records any: a check the document lacks, one that is not a manual before_merge check, and one
-// whose block states no negative_control are refused, naming the check and the issue, and nothing
-// is recorded for the world. Dispatch refuses a pass of a before_merge check that states no
-// negative control (400 NEGATIVE_CONTROL_REQUIRED), so a world that names one is no valid case
-// under today's Dispatch rules. Checks not named in passes are left untouched.
 func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 	if len(passes) == 0 {
 		return nil
@@ -449,11 +390,6 @@ func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 	return nil
 }
 
-// rigPaneGH makes the rig's gh stand-in, <runDir>/bin/gh, the real pane's gh. A tmux daemon's
-// boot writes Legion's gh wrapper into the launcher directory under stateDir (workerbin.Install),
-// and the pane's PI_SHELL_PREFIX puts that directory first on PATH before every command
-// (shellprefix.For), so a directory earlier on the pane's PATH never wins. This replaces that
-// wrapper, after the boot wrote it, with a script that runs the stand-in.
 func rigPaneGH(stateDir, runDir string) error {
 	gh := filepath.Join(workerbin.LauncherDir(stateDir), "gh")
 	script := "#!/bin/sh\nexec " + shellprefix.Literal(filepath.Join(runDir, "bin", "gh")) + " \"$@\"\n"
@@ -463,11 +399,6 @@ func rigPaneGH(stateDir, runDir string) error {
 	return nil
 }
 
-// rigRuntime is the one runtime of TestRigDaemonLive's daemon, which routes each launch by its
-// claim's token. The moment's claim goes to second once its real launch is due (switchMoment), and
-// every other launch, the moment's before then among them, goes to first. Every call about a
-// claim's process goes to the runtime that made the claim's newest launch (holder), and the sweep
-// passes on what each runtime says only of the claims it holds.
 type rigRuntime struct {
 	first, second runtime.Runtime
 	moment        claim.Token
@@ -478,7 +409,6 @@ type rigRuntime struct {
 
 var _ runtime.Runtime = (*rigRuntime)(nil)
 
-// launcher is the runtime token's next launch goes to.
 func (r *rigRuntime) launcher(token claim.Token) runtime.Runtime {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -488,8 +418,6 @@ func (r *rigRuntime) launcher(token claim.Token) runtime.Runtime {
 	return r.first
 }
 
-// holder is the runtime that made token's newest launch, and, for a claim with no launch yet,
-// the runtime its next launch goes to.
 func (r *rigRuntime) holder(token claim.Token) runtime.Runtime {
 	r.mu.Lock()
 	held, ok := r.launched[token]
@@ -500,7 +428,6 @@ func (r *rigRuntime) holder(token claim.Token) runtime.Runtime {
 	return r.launcher(token)
 }
 
-// launch is one launch of token by rt, which holds the claim from then on when it starts.
 func (r *rigRuntime) launch(token claim.Token, rt runtime.Runtime, start func() (runtime.Locator, error)) (runtime.Locator, error) {
 	loc, err := start()
 	if err == nil {

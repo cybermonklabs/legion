@@ -86,7 +86,6 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 	if strings.Contains(prompts[0].Message, onTheChild) {
 		t.Fatalf("the prompt %q names %s, which the hand-over gave to %s's own architect", prompts[0].Message, onTheChild, heldTaskChild)
 	}
-	// What was sent is what the store holds, so a restart sends no more than this one did.
 	sent := rig.storedDelivery()
 	if sent == nil || sent.Task != prompts[0].Message {
 		t.Fatalf("the stored task = %#v, want the text the prompt carried", sent)
@@ -280,11 +279,6 @@ func TestTheHeldTaskOfAnEarlierReleaseNamesNoApprovalOfTheDecisionsStepWhenItIsN
 	}
 }
 
-// heldTaskRig is one root whose architect is up, with a child of its tree, over the real parts the
-// daemon wires: the record store on a database of its own, the workflow engine, admission, the
-// outbox runner, and a claim supervisor whose Deps.RootHears and Deps.RootTask are the production
-// answers (workflowRuntime) and whose claim store is the daemon's own, so the task pending on the
-// claim stands in `pending_task_deliveries` where a hand-over reads it.
 type heldTaskRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -303,9 +297,6 @@ type heldTaskRig struct {
 	decided   int
 }
 
-// heldTaskOption sets a part of a heldTaskRig up before newHeldTaskRig launches its architect,
-// which is the last moment it can: each claim's machine copies the supervisor's deps when it is
-// made (supervise.NewMachine), so a dep changed after the launch reaches no machine of the rig.
 type heldTaskOption func(*heldTaskRig)
 
 func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
@@ -332,8 +323,6 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 		root: record.Issue{Key: heldTaskRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: heldTaskProject, Tree: heldTaskRoot, Title: "Root", Phase: phase.Admitted, Generation: 1,
 			Status: "in_progress", Rank: "A", LastDispatchSeq: 1},
-		// The child stands in the root's tree in a phase of its own, which is what makes it work
-		// the linger's end hands to Legion with its run (record.Issue.CarriesRun).
 		child: record.Issue{Key: heldTaskChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: heldTaskProject, Tree: heldTaskRoot, Parent: &parent, Title: "Child", Phase: phase.Planning,
 			Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
@@ -361,8 +350,6 @@ func (r *heldTaskRig) put(issue record.Issue) {
 	putOutboxIssue(r.t, r.pool, r.records, issue)
 }
 
-// launchArchitect creates the root architect's claim, launches it and brings its agent up: the one
-// session that goes on running across the root's park and its next run.
 func (r *heldTaskRig) launchArchitect() {
 	r.t.Helper()
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldTaskRoot,
@@ -379,9 +366,6 @@ func (r *heldTaskRig) launchArchitect() {
 	}
 }
 
-// bootArchitect brings the agent of the architect's current launch up: the shim's hello, the
-// agent's registration and its ready, as the architect's pod does. who names the architect in a
-// failure.
 func (r *heldTaskRig) bootArchitect(machine *supervise.Machine, who string) {
 	r.t.Helper()
 	launch := machine.Claim().Generation
@@ -397,9 +381,6 @@ func (r *heldTaskRig) bootArchitect(machine *supervise.Machine, who string) {
 	testwait.Returns(r.t, who+"'s machine's decisions in flight to end", machine.Wait)
 }
 
-// decide is a person deciding on an ask of issue while nobody in the root's tree hears it, kept
-// under the root by the one rule both paths that find such a decision follow
-// (record.RelayParkedDecision). It returns the reference a start task of the root must name.
 func (r *heldTaskRig) decide(issue string) string {
 	r.t.Helper()
 	r.decided++
@@ -424,30 +405,19 @@ func (r *heldTaskRig) decide(issue string) string {
 	return ref
 }
 
-// waitForSlot is the root handed to Legion and waiting in `todo` for an admission slot, with no
-// slot of its own: a root with no architect to hear a person's decision (record.WaitsForSlot,
-// workflow.ArchitectHears), which is the reading Deps.RootHears holds a start task to. Its tree is
-// not lingering, so the start row of that task runs against the claim rather than finishing
-// without acting.
 func (r *heldTaskRig) waitForSlot() {
 	r.t.Helper()
 	r.root.Status, r.root.HandedOver, r.root.LingerUntil = "todo", true, nil
 	r.put(r.root)
 }
 
-// linger is the root closed and its tree's linger ended, which is where the end of a linger hands
-// a child still in the workflow to Legion (workflow's unfinishedHandOvers).
 func (r *heldTaskRig) linger() {
 	r.t.Helper()
-	// The hand-over row (handOver) stands only once the root's linger has ended (workflow's
-	// lingerExpired), so the deadline is now, not after it.
 	until := time.Now()
 	r.root.Phase, r.root.Status, r.root.LingerUntil = phase.Done, "done", &until
 	r.put(r.root)
 }
 
-// readmit is the root's next generation, as admission records one: running again, so its architect
-// has a tree to hear for, and its tree's run raised with it (readmitOutboxRoot).
 func (r *heldTaskRig) readmit() {
 	r.t.Helper()
 	r.root.Generation++
@@ -456,9 +426,6 @@ func (r *heldTaskRig) readmit() {
 	readmitOutboxRoot(r.t, r.pool, r.records, r.root)
 }
 
-// enqueueStart queues the architect start of the root's generation, naming what the root keeps and
-// claiming those rows for that row in one transaction, exactly as admission writes it, and returns
-// the row's id.
 func (r *heldTaskRig) enqueueStart() int64 {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -479,7 +446,6 @@ func (r *heldTaskRig) enqueueStart() int64 {
 	return id
 }
 
-// runRow runs one outbox row as its lane runs it: leased, executed, and finished when it acted.
 func (r *heldTaskRig) runRow(id int64) {
 	r.t.Helper()
 	var row record.OutboxRow
@@ -501,9 +467,6 @@ func (r *heldTaskRig) runRow(id int64) {
 	}
 }
 
-// handOver is the linger's end for the child: the durable fence the workflow writes and the
-// labelled todo Dispatch then shows for it, which admission re-admits as an orphan carrying its
-// run and promotes into a tree of its own.
 func (r *heldTaskRig) handOver() {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -524,7 +487,6 @@ func (r *heldTaskRig) handOver() {
 	r.child = *carried
 }
 
-// pending is the task the architect's machine holds now, nil for none.
 func (r *heldTaskRig) pending() *supervise.Delivery {
 	r.t.Helper()
 	machine, found := r.sup.Machine(r.token)
@@ -534,8 +496,6 @@ func (r *heldTaskRig) pending() *supervise.Delivery {
 	return machine.Claim().Pending
 }
 
-// storedDelivery is the task the claim store holds for the architect, nil for none: what a restart
-// would find.
 func (r *heldTaskRig) storedDelivery() *supervise.Delivery {
 	r.t.Helper()
 	c, found, err := r.trees.ReadClaim(r.ctx, r.token)
@@ -548,8 +508,6 @@ func (r *heldTaskRig) storedDelivery() *supervise.Delivery {
 	return c.Pending
 }
 
-// restoredPending is the task a daemon that died and booted holds, rebuilt from the stored claims
-// alone, which is the restart path this rewrite has to say the same thing after.
 func (r *heldTaskRig) restoredPending() *supervise.Delivery {
 	r.t.Helper()
 	stored, err := snapshotClaims(r.ctx, r.trees, "legion")
@@ -568,7 +526,6 @@ func (r *heldTaskRig) restoredPending() *supervise.Delivery {
 	return machine.Claim().Pending
 }
 
-// named is what a delivery says it names of what its root keeps (supervise.Delivery.Kept).
 func (r *heldTaskRig) named(d supervise.Delivery) record.KeptDecisions {
 	r.t.Helper()
 	var kept record.KeptDecisions

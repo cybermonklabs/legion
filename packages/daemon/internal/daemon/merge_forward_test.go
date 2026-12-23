@@ -20,41 +20,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The log lines of the merge-forward executor (mergeForwardMessage) these tests read.
 const (
 	mergeForwardDelivered = "outbox merge-forward message delivered"
 	mergeForwardLeftLine  = "outbox merge-forward message finished undelivered: the workflow no longer delivers it"
 	mergeForwardEnded     = "outbox merge-forward message finished undelivered: the role's claim has failed or retired"
 )
 
-// mergeForwardRunner is an outbox runner over an isolated database holding LEGION-208 in testing
-// (mergeForwardRunnerAt), its pull request #86 open at head sha-1 on main with asked as the merge
-// forward the record holds, and a supervisor with no claim on it yet. It drains on the caller's
-// goroutine (RunOnce), as hookRunner's does, and logs to the buffer it answers.
 func mergeForwardRunner(t *testing.T, publisher outboxNotices, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	return mergeForwardRunnerIn(t, publisher, record.PullRequestOpen, asked)
 }
 
-// mergeForwardRunnerIn is mergeForwardRunner with the pull request recorded in state.
 func mergeForwardRunnerIn(t *testing.T, publisher outboxNotices, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	return mergeForwardRunnerAt(t, publisher, phase.Testing, "testing", state, asked)
 }
 
-// mergeForwardRunnerAt is mergeForwardRunnerIn with the issue standing in at with status, a phase
-// after implementing. #86 is recorded while the issue stands in implementing, so the implementer's
-// open run names it, and the seed at at then ends that run, which keeps it, and starts each later
-// run naming it, as newOwedAskRig's move into testing does.
 func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase, status string, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	return mergeForwardRunnerOn(t, isolatedOutboxPool(t), record.NewStore(), publisher, at, status, state, asked)
 }
 
-// mergeForwardRunnerAtStep is mergeForwardRunnerAt with the issue in step, at the step of role, of
-// the type typ, its pull request open. An issue stands at a step only on a plan that names that
-// step, so the issue's plan at generation 1 is `implementer role`, its task waiting: the seed in
-// implementing places the task at the implementer's step 1, and the seed at step at role's step 2.
 func mergeForwardRunnerAtStep(t *testing.T, publisher outboxNotices, role claim.Role, typ planwords.Type, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
@@ -69,8 +55,6 @@ func mergeForwardRunnerAtStep(t *testing.T, publisher outboxNotices, role claim.
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil || claim.IsBuiltin(role) {
 			return err
 		}
-		// A role outside Legion's is a role the plan defines, kept with the plan as register_plan
-		// keeps it, whose type the runner reads from the store.
 		return records.PutPlanRoles(ctx, tx, "LEGION-208", 1, 1, []record.PlanRole{{Issue: "LEGION-208", Generation: 1, PlanVersion: 1,
 			Role: string(role), Type: typ, Prompt: "# " + string(role)}})
 	}); err != nil {
@@ -79,8 +63,6 @@ func mergeForwardRunnerAtStep(t *testing.T, publisher outboxNotices, role claim.
 	return mergeForwardRunnerOn(t, pool, records, publisher, phase.Step, "in_progress", record.PullRequestOpen, asked)
 }
 
-// mergeForwardRunnerOn is mergeForwardRunnerAt over pool and records, which hold the issue's plan
-// at generation 1 where its caller wrote one first.
 func mergeForwardRunnerOn(t *testing.T, pool *store.Pool, records record.Store, publisher outboxNotices, at phase.Phase, status string, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	ctx := context.Background()
@@ -132,9 +114,6 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 			t.Fatalf("the implementer is %s by %s after the first attempt, want the wake to have resumed it", held.State, held.SuspendedBy)
 		}
 
-		// The woken launch comes up and registers the session the claim records, which holds
-		// nothing yet: the publish finds no holder, and the row waits. A message to the role's
-		// launch is published only once that launch registered its session (deliverHeld).
 		sup.deps.Conns.(*fake.Conns).Register(mustClaimToken(t, "LEGION-208", claim.RoleImplementer), fake.NewConn())
 		comesUp(t, machine, false)
 		drainAt(t, runner, 2*time.Minute, "the row's second attempt")
@@ -174,8 +153,6 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		{name: "an ask of another head ends undelivered", asked: &record.MergeForward{Head: "sha-2", Base: "main", Phase: phase.Testing,
 			Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}, message: ask, why: "of head sha-2"},
 		{name: "an ask the workflow dropped ends undelivered", message: ask, why: "no merge forward"},
-		// Role-message rows run in no order of the issue's: a hold that reached the tester after
-		// its landed would tell it to wait for a head that already came.
 		{name: "a hold queued behind the merge's landing ends undelivered", asked: landed, message: hold, why: "landed at head sha-2"},
 		{name: "an ask queued behind the merge's landing ends undelivered", asked: landed, message: ask, why: "landed at head sha-2"},
 		{name: "an ask of a closed pull request ends undelivered", state: record.PullRequestClosed, asked: asked, message: ask,
@@ -225,8 +202,6 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// A stored review row is delivered as written: its paired merger task waits for that review's
-	// approval, though nothing queues a review (record.MergeForwardReview).
 	t.Run("a queued review is told to the reviewer", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, _ := mergeForwardRunner(t, publisher, landed)
@@ -246,14 +221,10 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// The merger's landed in merging is delivered once to the merger's own role topic, as the
-	// message composes it.
 	t.Run("a landed to the merger in merging reaches the merger", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		asked := *landed
 		asked.Phase = phase.Merging
-		// The issue stands in merging, since a message to the merger once the issue left merging
-		// ends with nothing published (cybermonklabs/legion#4979).
 		runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Merging, "retro", record.PullRequestOpen, &asked)
 		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
 		told := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
@@ -303,7 +274,6 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// The issue stands at the role's step, of the type the role has on the issue.
 			planned, typ := map[claim.Role]planwords.Type{tc.role: tc.planned}, tc.planned
 			for _, step := range []record.MergeForwardStep{record.MergeForwardHold, record.MergeForwardLanded} {
 				t.Run(string(step), func(t *testing.T) {

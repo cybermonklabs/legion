@@ -42,7 +42,6 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 	markedStart := func(r *priorityWakeRig, key string) record.OutboxRow {
 		r.t.Helper()
 		row := r.superviseRowOf(key, "the marked merger start", `payload->>'role' = 'merger' and payload->>'afterSignOff' = 'true'`)
-		// The row's mark and the launch's ready must use the same clock.
 		row.CreatedAt = r.clock.Now()
 		stampCreated(r.t, r.pool, row.ID, row.CreatedAt)
 		return row
@@ -103,8 +102,6 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 	}
 	leaveEntry := func(r *priorityWakeRig, key string, start record.OutboxRow, enterAgain bool) {
 		r.t.Helper()
-		// A live lane lease keeps EnqueueStart from replacing the old marked row during
-		// the move. Release it afterward so the old row can finish without acting.
 		if tag, err := r.pool.Exec(r.t.Context(), `update outbox set lease_token = 'a-lane-that-holds-the-row',
 			lease_until = $2 where id = $1`, start.ID, r.clock.Now().Add(outboxLease)); err != nil || tag.RowsAffected() != 1 {
 			r.t.Fatalf("lease the marked start row %d: %d rows, %v", start.ID, tag.RowsAffected(), err)
@@ -217,8 +214,6 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			if !m.Claim().Released() || m.Claim().LastStartRow != 0 {
 				t.Fatal("the waiting wake mutated the released merger")
 			}
-			// Use the lane's real due-list, lease, retry and finish for both rows. In particular,
-			// the older wake must release its lease and leave the later marked row claimable.
 			runListed := func(row record.OutboxRow) {
 				t.Helper()
 				due, err := r.runner.listDue(t.Context(), key, []record.OutboxKind{record.OutboxKindSupervise}, r.clock.Now())
@@ -254,7 +249,6 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			if m.Claim().SignOffMarked() {
 				t.Fatal("the sign-off mark still stands after ready")
 			}
-			// The ordinary wake's task follows the marked start's task, not its ready alone.
 			awaitSent(t, m)
 			takeHeldTask(t.Context(), t, m, token)
 			endTurn(t.Context(), t, m, token)
@@ -300,8 +294,6 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				t.Fatalf("the marked start left rows %+v, want only its newer wake %d after start %d", got, wake.ID, start.ID)
 			}
 
-			// Stop and read the stored claims as bootOwing does, but let the wake run between
-			// restoration and the boot's release or placement of the merger's unfinished launch.
 			r.sup.stop()
 			if err := r.st.PutDelivery(t.Context(), older.Token, supervise.Delivery{
 				ID: "owed-0", Task: "Owed work", QueuedAt: wakeOrigin.Add(-time.Hour),
@@ -316,7 +308,6 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			r.open()
 			var admits *admitFailsOnce
 			if boot.fails {
-				// A machine reads its deps where it is built, so the store goes in before restore.
 				admits = &admitFailsOnce{Store: r.sup.deps.Store, token: token}
 				r.sup.deps.Store = admits
 			}
@@ -364,8 +355,6 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			}
 
 			if released {
-				// The pass would settle the merger's already released launch. Replay the other
-				// claim first, then place and post the merger as the pass does after release.
 				others := slices.DeleteFunc(unfinished, func(c claim.Token) bool { return c == token })
 				if refused := s.launchUnfinished(t.Context(), waitingLaunches(others), recordedDeaths(claims)...); len(refused) != 0 {
 					t.Fatalf("boot relaunches refused: %v", refused)
@@ -382,11 +371,6 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				t.Fatalf("boot relaunches refused: %v", refused)
 			}
 			if boot.fails {
-				// The admission failed with an error the rule owes, which leaves the claim queued
-				// with its mark, and nothing relaunches it before the next boot. So the wake runs:
-				// it ends the mark and brings the merger back in the queue every other start takes.
-				// Its own task waits behind the marked start's task the claim still holds, so its row
-				// stays to run again.
 				if !admits.failed.Load() {
 					t.Fatal("the store failed no admission of the merger")
 				}
@@ -634,7 +618,6 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 	})
 }
 
-// admitFailsOnce is a claim store whose first admission of token fails with an error the rule owes.
 type admitFailsOnce struct {
 	supervise.Store
 	token  claim.Token

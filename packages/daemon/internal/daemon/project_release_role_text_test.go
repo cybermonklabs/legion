@@ -34,14 +34,10 @@ func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 			t.Fatalf("the %s was asked %d times, want once; its messages: %+v", role, len(asks),
 				rig.agents.role(pair.key, string(role)).Messages)
 		}
-		// The daemon publishes the text as a JSON string (notify's publish), and the listener
-		// relays that payload as it came, so the ask is the text once it is decoded.
 		var text string
 		if err := json.Unmarshal([]byte(asks[0].Text), &text); err != nil {
 			t.Fatalf("decode the release's ask to the %s, %q: %v", role, asks[0].Text, err)
 		}
-		// release.BoundAt is the bound the daemon built the asks with: the run's bound and the
-		// release's GET both read the release's stored row, and the view's JSON keeps every digit.
 		if want := supervise.ReleaseTask(projectReleaseRound(release.ID), pair.key, release.BoundAt); text != want {
 			t.Errorf("the release's ask to the %s is:\n%s\nwant the release's text:\n%s", role, text, want)
 		}

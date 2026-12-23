@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// attemptAt claims row id as a lane claims a due row at at, runs it, and settles what it answered
-// as the lane does (outbox.settle): a failure returns the row to the outbox on its backoff, with the
-// failure as its last error, and a row that ran is finished. It answers what the row answered.
 func (rig *taskBranchRig) attemptAt(t *testing.T, id int64, at time.Time) error {
 	t.Helper()
 	ctx := context.Background()
@@ -38,8 +35,6 @@ func (rig *taskBranchRig) attemptAt(t *testing.T, id int64, at time.Time) error 
 	return err
 }
 
-// joinFailedNotices is the reason of each task-join-failed notice the outbox holds, each with the
-// role it reaches before it.
 func (rig *taskBranchRig) joinFailedNotices(t *testing.T) []string {
 	t.Helper()
 	rows, err := rig.pool.Query(context.Background(), `select payload->>'role' || ': ' || (payload->>'reason') from outbox

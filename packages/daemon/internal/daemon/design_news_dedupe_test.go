@@ -17,20 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The cases here put the shim's own delivery dedupe (shimwire.Dedupe) between the daemon and the
-// agent, as every real worker connection has it: a send under a delivery id the shim already
-// carried is answered from the shim's record and never reaches Oh My Pi. So what a turn's
-// confirmation records as told must be the news of the send under that id that reached the agent,
-// never a rendering the daemon made later and sent under the same id. A task keeps its id across
-// every rendering of its news (supervise's Delivery), so the daemon credits what the shim's record
-// of the id carries, or nothing where it cannot say (supervise's Machine.shimCopy).
-
-// shimConn is a worker connection through the shim's delivery dedupe: a send reaches the agent —
-// the embedded fake connection, which stands for Oh My Pi — only where the dedupe forwards it, and
-// the agent's answer to it advances the dedupe's record, as the shim's pump does
-// (shimwire.Dedupe.AgentFrame). A send the dedupe answers itself returns that answer and reaches
-// nobody. The dedupe is the shim's and outlives a daemon restart, as the shim process does. Where
-// lose is set, the agent takes the prompt and its answer is lost on the way back to the daemon.
 type shimConn struct {
 	*fake.Conn
 	dedupe shimwire.Dedupe
@@ -55,11 +41,8 @@ func (s *shimConn) Prompt(ctx context.Context, send runtime.Send, message string
 	return err
 }
 
-// sentToTheAgent is each prompt the shim forwarded to the agent, in order.
 func (s *shimConn) sentToTheAgent() []fake.Prompt { return s.Prompts() }
 
-// The earlier prompt's turn, which Oh My Pi starts with no delivery id, and that prompt's result,
-// which says the turn ran: what each of the two paths below ends on.
 func earlierPromptsTurn(t *testing.T, r *newsPathRig, machine *supervise.Machine, earlier string) {
 	t.Helper()
 	token := machine.Claim().Token
@@ -72,10 +55,6 @@ func earlierPromptsTurn(t *testing.T, r *newsPathRig, machine *supervise.Machine
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 }
 
-// theReopeningIsToldByTheNextNewsTask ends the earlier prompt's turn, whose result settled the
-// task, so the reviewer holds nothing; the sweep's news then queues a task of its own, which the
-// shim forwards under that task's own id and which leads with the opening the reopening owes, and
-// that task's confirmation clears the opening.
 func theReopeningIsToldByTheNextNewsTask(t *testing.T, r *newsPathRig, machine *supervise.Machine, shim *shimConn) {
 	t.Helper()
 	shim.FailPrompt(nil)
@@ -130,8 +109,6 @@ func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRea
 	if !found {
 		t.Fatalf("the booted daemon restored no claim of %s", token)
 	}
-	// Oh My Pi is preparing X's turn: it answers the question that it is not streaming, and answers
-	// any prompt that reaches it now busy.
 	shim.FailPrompt(keptBusy)
 	r.conns.Register(token, shim)
 	r.hello(restored)
@@ -169,7 +146,6 @@ func TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgent
 
 	r.closeAndReopen()
 	r.wantTold("at the reopening", pathRoot, record.AudienceHolder, 3, true)
-	// Oh My Pi is preparing X's turn, and answers any prompt that reaches it now busy.
 	shim.lose.Store(false)
 	shim.FailPrompt(keptBusy)
 	r.hello(reviewer)

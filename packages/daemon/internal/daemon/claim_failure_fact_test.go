@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// claimFailures is a workflow handler that keeps every failure fact applied through it, so a test
-// reads the fact the daemon built rather than the notice the engine writes from it.
 type claimFailures struct {
 	mu   sync.Mutex
 	seen []intake.ClaimFailed
@@ -74,9 +72,6 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
-	// The first stale registration is relaunched uncharged, the second charges one launch
-	// failure, and the third reaches the limit of two and fails the claim. Each is refused, which
-	// is what the agent is told and no part of what the daemon applies.
 	for range 3 {
 		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: planner, Generation: machine.Claim().Generation,
 			Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability"), PluginContract: 1}); err == nil {
@@ -145,7 +140,6 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	}
 	testwait.Eventually(t, "the planner's failure to reach the workflow", func() bool { return len(facts.applied()) > 0 })
 
-	// The workflow's start of the entry it owes again: its own retry, which no person asked.
 	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: planner}); err != nil {
 		t.Fatalf("the workflow's retry of the failed planner: %v", err)
 	}

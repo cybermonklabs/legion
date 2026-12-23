@@ -59,9 +59,6 @@ func createInGoroutine(ctx context.Context, s *supervisor, c supervise.Claim, pr
 	return done
 }
 
-// requireUnrelatedCreateAndLookup fails the test unless a Create of a claim of another issue, and
-// a lookup of existing, a claim of the held Create's issue, each finish while the held Create
-// waits.
 func requireUnrelatedCreateAndLookup(t *testing.T, r *issueRig, existing claim.Token) {
 	t.Helper()
 	done := make(chan error, 1)

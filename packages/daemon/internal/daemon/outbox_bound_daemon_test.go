@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sweepTrace counts the beginnings of the outbox's sweep reads. A subsequent read cannot
-// begin until the previous sweep has finished waking every lane it found.
 type boundDaemonSweepTrace struct {
 	reads      atomic.Int64
 	pause      atomic.Bool
@@ -155,7 +153,6 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 				postsMu.Lock()
 				posts[issue] = append(posts[issue], body.Body)
 				postsMu.Unlock()
-				// Dispatch's keyed layer names the key back on an answer it took (dispatch.callKeyed).
 				if key := r.Header.Get(dispatch.IdempotencyKeyHeader); key != "" {
 					w.Header().Set(dispatch.IdempotencyKeyHeader, key)
 				}
@@ -239,8 +236,6 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 		t.Helper()
 		testwait.Eventually(t, "two outbox sweep reads", func() bool { return trace.reads.Load() >= before+2 })
 	}
-	// One occupied permit makes each subsequent sweep enqueue a known next lane. The
-	// following sweep starts only after that lane's wake was issued.
 	const queued = 20
 	for i := range queued {
 		issue := fmt.Sprintf("%s-%d", cfg.Project, i+1)
@@ -289,8 +284,6 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 		return true
 	})
 
-	// Set a high attempt count to make the real failed HTTP post back off long enough
-	// for another issue's row to run with the one available permit.
 	insert(retryIssue, 6)
 	var retryAt time.Time
 	testwait.Eventually(t, "failed message entered its backoff", func() bool {
@@ -329,8 +322,6 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 		t.Fatalf("the one-permit phase ran %d lanes at once, want one", got)
 	}
 
-	// FIFO wake order and retry need exactly one permit. The bulk phase checks the bound
-	// and per-lane order over 1,000 issues, so use four permits for those independent lanes.
 	const bulkPoolSize, bulkBound = 8, 4
 	d.stop()
 	params.Set("pool_max_conns", fmt.Sprint(bulkPoolSize))
@@ -339,8 +330,6 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 	rebindHeldPorts(t, &cfg)
 	startDaemon(t, cfg, o)
 
-	// Seed two rows on each of three lanes per issue, deliberately inserting the later
-	// row first. The per-lane expected order is independent of insertion order.
 	const issues = 1000
 	expected := make(map[string][]int64, issues*3)
 	tx, err := pool.Begin(ctx)

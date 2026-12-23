@@ -160,9 +160,6 @@ func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIs
 	return progress, outcomes, runErr
 }
 
-// takeCensusSlot takes the database's one merge read slot, trying again each second while another
-// holds it, until ctx ends: the census's requests take the slot one at a time with every other
-// reader of it.
 func takeCensusSlot(ctx context.Context, pool *store.Pool) (*store.MergeReadSlot, error) {
 	for {
 		slot, taken, err := pool.TakeMergeReadSlot(ctx)

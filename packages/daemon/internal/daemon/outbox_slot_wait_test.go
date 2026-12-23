@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// agentClaimToken is the claim token of agent on issue of the rig's project, legion.
 func agentClaimToken(t *testing.T, issue string, agent claim.Agent) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken("legion", issue, agent)

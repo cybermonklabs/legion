@@ -30,35 +30,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The tree of TestHashGateStartsConfirmWithDispatch: a root gated on its spec, which the record
-// holds approved at its latest version 4, and a child of it.
 const (
 	startsRoot  = "LEGION-720"
 	startsChild = "LEGION-721"
 	startsDoc   = "artifact-720"
 )
 
-// startsStanding is Dispatch's approval of the root's spec standing for its latest version with a
-// Dispatch that sends the hash gate's fields: a person's approval of version 3, current for
-// version 4.
 func startsStanding() dispatch.Approval {
 	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 4, DigestOwed: new(false),
 		CurrentSHA256: new(fixtureDigest), By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
-// startsNotStanding is that approval once a version 5 is written whose digest Dispatch still owes:
-// Dispatch shows the approval, but it does not stand for the latest version (Stands).
 func startsNotStanding() dispatch.Approval {
 	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 5, DigestOwed: new(true),
 		By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
-// standingDispatch is a Dispatch that shows every document's approval standing for its latest
-// version (dispatch.Approval.Stands), serves no stored Dispatch event, so a read-back through it
-// fails t (IssueEvent), which a rig that hands the fake to a consumer sets, and reaches the nil
-// Client it embeds for every other call: the read before each start the design gate holds
-// (designGateStandsInDispatch), for a test whose gate is the record's alone. It is no gate seed's
-// answer: it names no version.
 type standingDispatch struct {
 	dispatch.Client
 	t testing.TB
@@ -72,10 +59,6 @@ func (d standingDispatch) IssueEvent(_ context.Context, key string, id int64) (j
 	return dispatchtest.NoStoredEvents(d.t, "standingDispatch", key, id)
 }
 
-// startsDispatch is a Dispatch that answers each document's approval with answer and counts the
-// reads. It serves no stored Dispatch event, so a read-back through it fails t (IssueEvent), which a
-// rig that hands the fake to a consumer sets. Every other call reaches the nil Client it embeds: a
-// start reads nothing else of it.
 type startsDispatch struct {
 	dispatch.Client
 	mu     sync.Mutex
@@ -96,7 +79,6 @@ func (d *startsDispatch) IssueEvent(_ context.Context, key string, id int64) (js
 	return dispatchtest.NoStoredEvents(d.t, "startsDispatch", key, id)
 }
 
-// reads is how many approval reads the fake has answered.
 func (d *startsDispatch) reads() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -151,7 +133,6 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 	if gate != nil {
 		putOutboxGate(t, pool, records, *gate)
 	}
-	// The holders took version 4, so a merger's start is owed no news.
 	putOutboxTold(t, pool, records, startsRoot, map[record.DesignStep]int{record.DesignStepSpec: 4})
 	return r
 }
@@ -228,12 +209,6 @@ func (r *startsRig) released(role claim.Role) *supervise.Machine {
 	return machine
 }
 
-// releasedMergerOf creates the merger's claim on issue as an idle release left it: suspended with
-// the source `released`, its session intact, and nothing but a wake to bring its pod back. The
-// claim's row goes into trees too, the store the runner reads, as a daemon's supervisor writes the
-// row of every claim it holds (supervisor.Create, store.Store.AdmitClaim): a delivery wake takes
-// nothing for a claim the record holds no row of (store.Store.TakeDeliveryWake), and the rig's
-// supervisor writes its claims to a store of its own (outboxClaimStore).
 func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue string) *supervise.Machine {
 	t.Helper()
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleMerger),
@@ -287,10 +262,8 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	t.Parallel()
 	steps := config.DesignGateRootIssues.Steps()
 	type kind struct {
-		name string
-		// run makes the start of the kind ready on r and runs it once.
-		run func(r *startsRig) error
-		// acted says whether the start acted once it was let through.
+		name  string
+		run   func(r *startsRig) error
 		acted func(r *startsRig) bool
 	}
 	spawned := func(r *startsRig) bool { return r.spawns() == 1 }
@@ -309,8 +282,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			return !machine.Claim().Released()
 		}},
 	}
-	// A held message waits for the pod it woke whether or not the gate let it through, so whether a
-	// kind was held or let through is told by acted.
 	for _, k := range kinds {
 		t.Run(k.name+" acts once Dispatch shows the approval standing", func(t *testing.T) {
 			t.Parallel()
@@ -461,8 +432,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		})
 	}
 
-	// A copy a daemon from before the carried column carried (Departure D3): Dispatch names its
-	// document on the old root, so the step is logged and passed over, neither held nor seeded.
 	t.Run("an unflagged carried copy is passed over", func(t *testing.T) {
 		t.Parallel()
 		r := newStartsRig(t, steps, startsGate())
@@ -553,8 +522,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		}
 	})
 
-	// A tree with no gate row, and a deployment that gates no step (whose registration writes its
-	// row approved), read nothing.
 	for _, tc := range []struct {
 		name  string
 		steps []record.DesignStep

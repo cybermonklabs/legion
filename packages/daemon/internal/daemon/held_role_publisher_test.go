@@ -142,10 +142,6 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("execute role message %d: %v", id, err)
 		}
-		// The runner finishes a row whose run returned nil (settle), and a role message waits while
-		// an older role message of its issue to its role is still in the outbox
-		// (OlderRoleMessageQueued), so the row is finished here as the runner finishes it, or the
-		// next row of the claim would wait on it. A finished row run again finishes nothing.
 		runner.settle(ctx, row, nil)
 	}
 
@@ -239,10 +235,6 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 	})
 }
 
-// fakeRoleListener is the Envoy listener's role lookup (GET /v1/roles/<role>), as a forget asks it
-// (supervise.Deps.RoleHolder) and as the outbox asks it before a controller notice
-// (outboxNotices.RoleHolder): the session each role a test named (holds) is held by, live, and no
-// holder for any other role. A test publisher embeds it for its role read.
 type fakeRoleListener struct {
 	mu      sync.Mutex
 	holders map[string]string
@@ -258,7 +250,6 @@ func (l *fakeRoleListener) RoleHolder(_ context.Context, role string) (string, s
 	return "", "", nil
 }
 
-// holds makes session the live holder of role, as its claim on the listener does.
 func (l *fakeRoleListener) holds(role, session string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -268,17 +259,12 @@ func (l *fakeRoleListener) holds(role, session string) {
 	l.holders[role] = session
 }
 
-// free is the role claim reaper taking role's claim: the listener names no holder of it.
 func (l *fakeRoleListener) free(role string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.holders, role)
 }
 
-// heldTopicsOptions is how heldTopicsRig builds its daemon: launched is `controller: daemon`,
-// roleHolder the supervisor's listener lookup (nil asks none), log the outbox's (nil is quiet),
-// and controllerSession the project's registered controller session, which the rig records in the
-// outbox's store and names the controller role's live holder at its publisher ("" records none).
 type heldTopicsOptions struct {
 	launched          bool
 	roleHolder        func(ctx context.Context, role string) (string, string, error)
@@ -286,9 +272,6 @@ type heldTopicsOptions struct {
 	controllerSession string
 }
 
-// heldTopicsRig is a supervisor with a machine for each of claims, in project legion at generation
-// 1, and an outbox built as newOutbox builds it, as opts says. Each of taken is a session another
-// claim, legion-943's implementer, recorded first.
 func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Claim, taken ...string) (*supervisor, *outboxPublisher, *outbox) {
 	t.Helper()
 	ctx := context.Background()
@@ -308,10 +291,6 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 		}
 	}
 	publisher := &outboxPublisher{}
-	// The runner always has a store and a tree store, as the daemon's outbox does: every executor
-	// these tests run keeps its row's first publish in the store (firstPublish), and the controller
-	// notice reads the registered controller from it (controllerHolds). A role message the listener
-	// answers with no holder reads the claim's open resume from the tree store (wokenMessageOwed).
 	pool, records := isolatedOutboxPool(t), record.Store(record.NewStore())
 	if opts.controllerSession != "" {
 		registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", opts.controllerSession)

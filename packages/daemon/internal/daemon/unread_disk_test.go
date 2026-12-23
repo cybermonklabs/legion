@@ -24,21 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// R6 of #5285: no release deletes a disk that no read has shown clean. The release
-// of a pod no claim owns and the close of a left pod with no live claim take a pod in which no role
-// process runs, so no role's shim can read its workspace. The pod's launcher, which runs in the pod
-// whatever its roles do, makes the read instead, with R5's count (runtime.PodWorkspaceReader). A
-// read that finds work that origin does not hold, or that cannot be made, keeps the pod, and the
-// issue's architect is told once for the pod, with the state of each claim and what the read found.
-
-// noRoleRig is newLeftPodRig's child with no role process in its pod: its planner failed and
-// records no process, and its implementer is suspended by an earlier idle release, with no
-// process either. With parked false the child stands in the workflow at implementing, which is the
-// pod the release of a pod no claim owns decides (workflow.UnownedPodRelease); with parked true it
-// stands where a park leaves it under its running tree, which is the left pod's close
-// (workflow.LeftPodClose). The tree root's architect holds its role, so a notice of the child
-// reaches that architect's role topic, which publisher records. No decline of the child's release
-// stands, so nothing on record says what the child's disk holds.
 func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
 	t.Helper()
 	ctx := context.Background()
@@ -68,14 +53,10 @@ func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
 	return rig, publisher
 }
 
-// launcherReads is how many workspace reads of the rig's issue the runtime was asked to make
-// through the pod's launcher, and roleReads how many through a role's shim.
 func launcherReads(rig *idleRig) int { return len(rig.rt.CallsOf("PodWorkspaceWork")) }
 
 func roleReads(rig *idleRig) int { return len(rig.rt.CallsOf("WorkspaceWork")) }
 
-// keptNotices is every notice of the kind record.WorkspaceKeptNotice published to the role topic of
-// the rig's tree root's architect, in order.
 func keptNotices(t *testing.T, rig *idleRig, publisher *outboxPublisher) []record.Notice {
 	t.Helper()
 	topic := architectTopic(t, rig.issue.Tree)
@@ -89,7 +70,6 @@ func keptNotices(t *testing.T, rig *idleRig, publisher *outboxPublisher) []recor
 	return notices
 }
 
-// holdsNamed is every hold record of the rig's project under the recorded name reason.
 func holdsNamed(t *testing.T, rig *idleRig, reason string) []store.PodHold {
 	t.Helper()
 	var held []store.PodHold
@@ -101,11 +81,6 @@ func holdsNamed(t *testing.T, rig *idleRig, reason string) []store.PodHold {
 	return held
 }
 
-// keptOverPasses runs pass and a drain of the outbox idleRigPasses times, and holds that the pod
-// was kept through all of them: no teardown asked, the issue's Sandbox still held, the workspace
-// read once through the pod's launcher and never through a role, one hold streak of hold that the
-// passes counted on, and one notice to the issue's architect, which names each claim's state and
-// holds every string of found. It answers that notice.
 func keptOverPasses(t *testing.T, rig *idleRig, publisher *outboxPublisher, pass func(), hold string, found ...string) record.Notice {
 	t.Helper()
 	for range idleRigPasses {
@@ -239,9 +214,6 @@ func TestTheReleaseOfAPodNoClaimOwnsReadsItsDiskFirst(t *testing.T) {
 		}
 	})
 
-	// Sol's point 4 on R6: a clean read, then a turn of a claim of the issue that has already ended
-	// on the planner, which records no process. The turn can have made work the read did not see,
-	// so it voids the read, and the release's teardown takes nothing (store's releaseOvertaken).
 	t.Run("a_turn_after_the_clean_read_voids_it", func(t *testing.T) {
 		rig, _ := noRoleRig(t, false)
 		rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})
@@ -304,10 +276,6 @@ func TestTheCloseOfALeftPodWithNoLiveClaimReadsItsDiskFirst(t *testing.T) {
 		}
 	})
 
-	// Sol's point 4 on R6: a clean read, then a turn that has already ended on the planner, which
-	// records no process, after the check queued the Sandbox suspension and before that suspension
-	// is authorized. The suspension carries the check's turn start (record.IssueSuspend.TurnStart),
-	// so it finishes without acting and takes nothing.
 	t.Run("a_turn_after_the_clean_read_voids_it", func(t *testing.T) {
 		rig, _ := noRoleRig(t, true)
 		rig.rt.mu.Lock()
@@ -324,8 +292,6 @@ func TestTheCloseOfALeftPodWithNoLiveClaimReadsItsDiskFirst(t *testing.T) {
 	})
 }
 
-// turnSinceTheRead records a turn of the rig's planner that started after the launcher's read and
-// has ended: the planner's claim stays failed and records no process.
 func turnSinceTheRead(t *testing.T, rig *idleRig) {
 	t.Helper()
 	if _, err := rig.pool.Exec(context.Background(), `update claims set last_turn_start = now() where token = $1`, string(rig.token)); err != nil {
@@ -333,7 +299,6 @@ func turnSinceTheRead(t *testing.T, rig *idleRig) {
 	}
 }
 
-// declinedPod is the pod the issue's decline row names, and whether a row stands.
 func declinedPod(t *testing.T, rig *idleRig) (string, bool) {
 	t.Helper()
 	var pod string
@@ -347,11 +312,6 @@ func declinedPod(t *testing.T, rig *idleRig) (string, bool) {
 	return pod, true
 }
 
-// commitWatch is the release's store with each commit of a release counted: each answer of the
-// runtime's read under its pod lock (CommitIssueRelease) that carries Committed, which that read
-// wrote (issue_releases.committed) or found written. Every call reaches the real store. before,
-// where it is set, runs once, on the first such read, just before the read reaches the store: after
-// the teardown's reading of the claims' views and before the transaction that commits the release.
 type commitWatch struct {
 	outboxTrees
 	commits atomic.Int32
@@ -552,8 +512,6 @@ func TestAKeptPodIsReadAgainAfterARoleOfItRanAgain(t *testing.T) {
 		ran  string
 	}{
 		{"a_start_since_the_read", `update claims set last_start_row = last_start_row + 100 where token = $1`},
-		// The turn starts a second after the decline's read began, by the daemon's clock, which the
-		// rig does not hold to the database's.
 		{"a_turn_since_the_read", `update claims set last_turn_start = (select checked_at + interval '1 second'
 			from idle_release_declines d where d.issue = claims.issue) where token = $1`},
 	} {

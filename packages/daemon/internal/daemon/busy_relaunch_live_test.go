@@ -88,49 +88,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// busyRecallHold is how long the Hindsight stand-in holds the recall of a prompt a step armed it
-// for. It must outlast the daemon's own wait for the prompt's turn (`worker_rpc_timeout_seconds`,
-// the machine's Timeouts.RPC: supervise's noTurn) by more than one observation of the local
-// runtime (localObserveInterval), so that wait runs out, the task is taken back, and the next
-// sweep sends it again into the recall, which is the measured loop; and it must stay under Oh My
-// Pi's own bound on a recall (busyRecallClientBound), past which the client gives the recall up
-// by itself. The setup refuses a configuration this no longer sits between.
 const busyRecallHold = 20 * time.Second
 
-// busyRecallClientBound is `hindsight.recallTimeoutMs` at the pin (30 s), which no overlay of
-// this proof changes.
 const busyRecallClientBound = 30 * time.Second
 
-// busyConfirmedWithin is how long a step reads the operator's claim listing, with the late turn's
-// model request held, for the task confirmed: the turn's agent_start reaches the daemon before its
-// model request reaches the stand-in, and the confirmation is written as that start is handled.
 const busyConfirmedWithin = 10 * time.Second
 
-// busyOwnJobSeconds is how long the `async` bash job of busy-own-turn sleeps: long enough that the
-// turn which started it has ended before the job's result starts a turn of Oh My Pi's own.
 const busyOwnJobSeconds = 20
 
-// busyOwnTurnWatch is how long busy-own-turn holds that turn of the agent's own open with a task
-// waiting: two observations of the local runtime, each of which sends what a ready or idle claim
-// holds (supervise's observe), and the settle every proof watches for what must not happen.
 const busyOwnTurnWatch = 2*localObserveInterval + liveSettle
 
-// relaunchFirstPromptWithin is how long a relaunch step waits, from the relaunched process's
-// ready, for the first prompt that process is sent. At this head the prompt goes at the ready
-// (supervise's queueRelaunch, or the held task itself); the bound is what lets the base, which
-// sends a root architect holding nothing no prompt at all, fail the step rather than the run.
 const relaunchFirstPromptWithin = 90 * time.Second
 
-// relaunchReportWithin bounds the wait for the pane's activity report to reach the store. The
-// pane reads its host's jobs and reports what changed every five seconds
-// (pi-legion/extensions/legion.ts, SESSION_ACTIVITY_PERIOD_MS).
 const relaunchReportWithin = time.Minute
 
-// deepWorkerSystemLine is the first line of packages/pi-legion/agents/deep-worker.md's body, below
-// its frontmatter, which Oh My Pi puts in the system prompt of a `task` subagent of that agent,
-// and nowhere else: it is how the stand-in tells the subagent's own request from a turn of the
-// role's, as the plugins' own pin tests do (isRequestOf, packages/pi-shared/test/omp-harness.ts).
-// It is read from the file the pane loads, so this proof holds no word of the definition.
 func deepWorkerSystemLine(t *testing.T, root string) string {
 	t.Helper()
 	file := filepath.Join(root, "packages", "pi-legion", "agents", "deep-worker.md")
@@ -152,35 +123,17 @@ func deepWorkerSystemLine(t *testing.T, root string) string {
 	return ""
 }
 
-// The words of the relaunch sentence a step reads, as supervise's relaunchSentence
-// (supervise/relaunch.go) writes them at this head for a death (endDied, supervise/endedwork.go).
-// They are literals rather than calls of supervise.RelaunchSentence because this driver is also
-// built over the base commit, which has no such function, and a sentence whose words change fails
-// this proof here, naming the words it looked for.
 const (
-	// relaunchDiedWords is the cause, in either sentence: "Your previous process ended because
-	// the process died: …" alone, and "Your process ended because the process died: …" in front
-	// of a task whose turn the death cut off.
-	relaunchDiedWords = "ended because the process died: "
-	// relaunchCatchUpOpens is how the sentence alone opens, which is how a root architect's
-	// catch-up reason opens (workflow's QueueCatchUp).
-	relaunchCatchUpOpens = "Your previous process ended because the process died: "
-	// relaunchSubagentWords and relaunchJobWords name each kind of background work the process's
-	// own last report named (backgroundKinds).
-	relaunchSubagentWords = "Each subagent that you started stopped with that process."
-	relaunchJobWords      = "Each background job that you started stopped with that process."
-	// relaunchCutTaskWords opens the sentence in front of a task the death cut off in its turn.
-	relaunchCutTaskWords = "Your previous turn on this task was interrupted."
-	// relaunchNoTurnReportWords and relaunchTurnGoneWords are what the sentence of a turn cut off
-	// says when no report covers that turn: the daemon has none, so its subagents and background
-	// jobs are gone (supervise's relaunchSentence).
+	relaunchDiedWords         = "ended because the process died: "
+	relaunchCatchUpOpens      = "Your previous process ended because the process died: "
+	relaunchSubagentWords     = "Each subagent that you started stopped with that process."
+	relaunchJobWords          = "Each background job that you started stopped with that process."
+	relaunchCutTaskWords      = "Your previous turn on this task was interrupted."
 	relaunchNoTurnReportWords = "The daemon has no report of the background work of that turn."
 	relaunchTurnGoneWords     = "So the subagents and background jobs of that turn are gone."
-	// endedWorkDiedCause opens the cause the claim row records for a death (endDied).
-	endedWorkDiedCause = "the process died: "
+	endedWorkDiedCause        = "the process died: "
 )
 
-// The five panes, by the provider name each one's stand-in is given in the run's models.yml.
 const (
 	busyLateProvider       = "latepane"
 	busyOwnProvider        = "ownpane"
@@ -189,27 +142,16 @@ const (
 	relaunchTaskProvider   = "taskpane"
 )
 
-// busyRelaunchLive is one run of the proof: the booted daemon, its five panes, and the Hindsight
-// stand-in one of them recalls from.
 type busyRelaunchLive struct {
 	liveAgentProof
-	// panes is the five live claims, in the order they are seeded.
-	panes []*busyPane
-	// late, own, worker, root and task are the five issues, one pane each and each its own tree.
+	panes                         []*busyPane
 	late, own, worker, root, task string
-	// home and profile are the Oh My Pi home and profile every pane runs under.
-	home, profile string
-	// overlays is each claim's PI_CONFIG_FILES, in order.
-	overlays map[claim.Token][]string
-	// hindsight is the memory backend the late pane's overlay names.
-	hindsight *hindsightStandin
-	// failedAt is the assertion the running step failed at (fails), which run prints.
-	failedAt string
+	home, profile                 string
+	overlays                      map[claim.Token][]string
+	hindsight                     *hindsightStandin
+	failedAt                      string
 }
 
-// busyPane is one live claim of the proof: the issue it works, the phase that issue stands in,
-// the role that works it, the stand-in its Oh My Pi talks to, and whether its overlay turns the
-// memory backend on.
 type busyPane struct {
 	issue    string
 	title    string
@@ -239,10 +181,6 @@ func TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive(t *testing.T
 	r.run("relaunch-task", r.relaunchTask)
 }
 
-// newBusyRelaunchLive readies everything a pane needs before the daemon boots — the `legion`
-// binary and the two plugins built from the checkout, an Oh My Pi profile of the run's own routed
-// to the five stand-ins, the issues seeded with their worker mid-launch — boots the daemon over
-// the local runtime, and waits for every pane to answer what its seed left pending.
 func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
@@ -278,8 +216,6 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 		t.Fatalf("the held recall (%s) must outlast the daemon's wait for a turn (%s) and one observation (%s), and stay under Oh My Pi's own bound on a recall (%s)",
 			busyRecallHold, r.cfg.WorkerRPCTimeout, localObserveInterval, busyRecallClientBound)
 	}
-	// Five trees hold a slot each, which is one over the fixture's cap (testConfig): admission
-	// reads the cap over the slots it repairs, and every tree here must be one it holds.
 	r.cfg.AdmissionCap = len(r.panes)
 	version, err := exec.Command(omp, "--version").Output()
 	if err != nil {
@@ -323,27 +259,12 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 	return r
 }
 
-// overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), and
-// the workflow's App tokens stood in for. The clock is the real one: the daemon's wait for a turn
-// is what a held recall outlasts, and it is measured where it is real.
 func (r *busyRelaunchLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens = &workflowTokenRecorder{}
 	return o
 }
 
-// seed records the five issues as the daemon would hold them at the moment each one's worker
-// began, as claim_compaction_live_test.go's seed does and for its reasons: each a root handed to
-// Legion, in the phase its worker works, with its lifecycle open, an admission slot the seed
-// writes (liveProof.admit), and that worker's claim mid-launch, which this boot relaunches. Each
-// phase worker's claim holds the task its phase's start left pending, which is what keeps
-// admission's repair of a slotted worker holding no task off it (internal/admit/admit.go's
-// resumeSlottedWorkers) — that repair would give the claim its phase's resume task, and every
-// deliver of this driver would be refused `a delivery is already pending` — and every pane
-// answers it before the first step. The root architect's issue stands in accepting, where no
-// phase worker runs, so the repair passes it over as it passes over every architect; its claim
-// holds nothing, as an architect's start leaves it. The issue has no live binding, so
-// admission takes back its seeded slot (record.KeepsSlot, admit's releaseSlots).
 func (r *busyRelaunchLive) seed() {
 	t := r.t
 	t.Helper()
@@ -382,8 +303,6 @@ func (r *busyRelaunchLive) seed() {
 		if pane.role == claim.RoleArchitect {
 			continue
 		}
-		// Unconfirmed and unread: the launch this seed interrupts never put the task in front of
-		// an agent, so the relaunched pane is sent it once it reports ready.
 		if err := r.st.PutDelivery(ctx, pane.token, supervise.Delivery{
 			ID: "seeded-start-" + randomSuffix(t), Task: startTask(pane.role), Generation: 1,
 			Phase: pane.at, QueuedAt: time.Now(),
@@ -396,13 +315,6 @@ func (r *busyRelaunchLive) seed() {
 	}
 }
 
-// ---- how a step runs and fails ------------------------------------------------------------------
-
-// run runs one step as a subtest of its own, between its `== name` and `ok name (<s>s)` lines,
-// with the proof's reads failing that subtest rather than the whole run: every read of
-// liveAgentProof goes through r.t, which is the step's own testing.T while the step runs. A step
-// that fails prints `FAIL name at <assertion> (<s>s)`, naming the assertion it failed at (fails),
-// and the next step runs.
 func (r *busyRelaunchLive) run(name string, body func()) {
 	parent := r.t
 	parent.Run(name, func(t *testing.T) {
@@ -424,24 +336,12 @@ func (r *busyRelaunchLive) run(name string, body func()) {
 	})
 }
 
-// fails ends the running step at its named assertion, which run prints and the script's negative
-// control reads back.
 func (r *busyRelaunchLive) fails(assertion, format string, args ...any) {
 	r.t.Helper()
 	r.failedAt = assertion
 	r.t.Fatalf(assertion+": "+format, args...)
 }
 
-// ---- the steps ----------------------------------------------------------------------------------
-
-// busyLateTurn is R4's measured case: a phase worker's task whose turn waits on a held recall,
-// past the daemon's own wait for it. That wait runs out and takes the task back, and the next
-// sweep sends it again under its one delivery id, which the worker shim answers from its record
-// of the first prompt (a release before the stable delivery id sent it under a new id into the
-// recall, and Oh My Pi answered that send busy); the turn of the first prompt starts late. At this
-// head that late turn is the task's own: at most one busy answer, the turn confirms the task while
-// it runs and its prompt's result retires it, and nothing is sent after it. The base drops that
-// result at the fence and sends the task again at the turn's end (stale-result).
 func (r *busyRelaunchLive) busyLateTurn() {
 	pane := r.pane(r.late)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -459,8 +359,6 @@ func (r *busyRelaunchLive) busyLateTurn() {
 	ended := r.daemon.count()
 	late.let()
 	turnEnd := r.awaitLogFrom("the late turn's end", ended, 2*time.Minute, streamTurnEnded(pane.token))
-	// Whether the claim settles is judged with the rest below (retired), so a claim still holding
-	// the task fails there by name rather than here.
 	quiet := r.quietWithin(pane.token, 3*time.Minute)
 
 	recall, held := r.hindsight.recallCarrying(marker)
@@ -477,9 +375,6 @@ func (r *busyRelaunchLive) busyLateTurn() {
 	}
 	r.note("the daemon's own wait for the turn ran out at +%s and charged the prompt: %q",
 		waited.at.Sub(sent).Round(100*time.Millisecond), waited.Attrs["why"])
-	// What the step read of the busy answers and the turns is noted before any of it is judged, so
-	// a run that fails at the first assertion below — the base's, at stale-result — still prints
-	// the loop it measured.
 	busy := r.busyDeliveries(pane.token, from)
 	turns := pane.stand.promptsCarrying(marker)
 	r.note("the agent answered %d sends of the task busy; %d turns carried the task, at %v; the late turn ended at +%s",
@@ -508,17 +403,6 @@ func (r *busyRelaunchLive) busyLateTurn() {
 		turnEnd.at.Sub(sent).Round(100*time.Millisecond))
 }
 
-// busyOwnTurn is a turn of the agent's own that the daemon did not prompt: the task before it
-// starts an `async` bash job and its turn ends, and the job's result starts a turn of Oh My Pi's
-// own, which the stand-in holds open. A task queued in that turn is answered busy at most once and
-// sent only after the turn ends.
-//
-// The turn is held at its model request rather than at a recall: at the pin the turn a job's
-// result starts runs no recall — a run of the pin made for this proof saw the job's result start
-// that turn with no recall asked, where every prompt before it asked one — and its agent_start
-// reaches the daemon at once, so the daemon has seen the turn begin and sends the task nothing
-// while it runs. This step reads one busy answer at most, for a send that reached the agent before
-// that agent_start did.
 func (r *busyRelaunchLive) busyOwnTurn() {
 	pane := r.pane(r.own)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -565,11 +449,6 @@ func (r *busyRelaunchLive) busyOwnTurn() {
 		len(busy), busy, busyOwnTurnWatch, turns[0].at.Sub(queued).Round(100*time.Millisecond), turnEnd.at.Sub(queued).Round(100*time.Millisecond))
 }
 
-// newerTask queues an operator's task (`legion claims deliver`) while a late turn of the claim's
-// task runs — a second held recall, on the pane busy-late-turn drove — and holds that it is taken,
-// and sent after that turn ends. At this head the late turn confirmed its task, so the newer task
-// takes its place (supervise's queue, "the pending task was taken by a turn"); the base confirms
-// nothing in a late turn and refuses it `a delivery is already pending` (accepted).
 func (r *busyRelaunchLive) newerTask() {
 	pane := r.pane(r.late)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -611,9 +490,6 @@ func (r *busyRelaunchLive) newerTask() {
 		turnEnd.at.Sub(sent).Round(100*time.Millisecond), turns[0].at.Sub(sent).Round(100*time.Millisecond))
 }
 
-// idleControl is the control of the busy steps: a worker in no turn is sent its task at once —
-// its turn begins before the daemon's own wait for it runs out — with no busy answer and no
-// prompt charged.
 func (r *busyRelaunchLive) idleControl() {
 	pane := r.pane(r.worker)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -644,9 +520,6 @@ func (r *busyRelaunchLive) idleControl() {
 		turns[0].at.Sub(sent).Round(10*time.Millisecond), r.cfg.WorkerRPCTimeout)
 }
 
-// relaunchSubagentWorker is a phase worker holding no delivery whose process dies while a `task`
-// subagent it started runs. The first prompt its relaunched process is sent carries the sentence
-// naming the subagent and the death (sentence), and the claim row holds the record (claim-row).
 func (r *busyRelaunchLive) relaunchSubagentWorker() {
 	pane := r.pane(r.worker)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -662,15 +535,6 @@ func (r *busyRelaunchLive) relaunchSubagentWorker() {
 	r.note("the claim row records %s", ended.describe())
 }
 
-// relaunchSubagentArchitect is the same death at a root architect, twice: once holding no
-// delivery, and once holding a task in its turn when the process dies. Each time the first prompt
-// the relaunched process is sent carries the sentence (sentence), the catch-up notice the daemon
-// publishes at that process's ready opens with it (catch-up), and the claim row holds the record
-// (claim-row). The second time the subagent was started in the turn before the task's, and Oh My
-// Pi reports only when what runs changes and at a turn's end (pi-legion's legion.ts), so the
-// newest report, which names the subagent, is older than the task's turn: the row keeps the
-// subagent and records no report of that turn (supervise's recordEnd), and the sentence says that
-// the daemon has no report of that turn and that its subagents and background jobs are gone.
 func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	pane := r.pane(r.root)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -710,9 +574,6 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	r.note("the claim row records %s", ended.describe())
 }
 
-// relaunchTask is a worker whose process dies in its task's turn with an `async` bash job
-// running. The claim row holds the record of the turn and the job (claim-row), and the task is
-// sent again behind the sentence naming the turn, the job and the death (sentence).
 func (r *busyRelaunchLive) relaunchTask() {
 	pane := r.pane(r.task)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -733,9 +594,6 @@ func (r *busyRelaunchLive) relaunchTask() {
 		prompt.at.Sub(killed).Round(100*time.Millisecond), indentOutput(prompt.last))
 }
 
-// ---- what a step drives --------------------------------------------------------------------------
-
-// pane is the live claim of issue, and fails the step when issue names none.
 func (r *busyRelaunchLive) pane(issue string) *busyPane {
 	r.t.Helper()
 	for _, pane := range r.panes {
@@ -747,8 +605,6 @@ func (r *busyRelaunchLive) pane(issue string) *busyPane {
 	return nil
 }
 
-// deliver gives the claim one task of the operator's own, through the route `legion claims
-// deliver` posts to.
 func (r *busyRelaunchLive) deliver(token claim.Token, task string) {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
@@ -758,9 +614,6 @@ func (r *busyRelaunchLive) deliver(token claim.Token, task string) {
 	}
 }
 
-// awaitQuiet waits until the claim holds no task and is ready or idle, and has stayed so for
-// liveSettle: an Oh My Pi phase worker's turn can run on past its prompt's result (the plugin's
-// phase reminder continues the run once), so a claim read idle once may be read working again.
 func (r *busyRelaunchLive) awaitQuiet(token claim.Token, within time.Duration) {
 	r.t.Helper()
 	if !r.quietWithin(token, within) {
@@ -768,8 +621,6 @@ func (r *busyRelaunchLive) awaitQuiet(token claim.Token, within time.Duration) {
 	}
 }
 
-// quietWithin is awaitQuiet's wait, answering whether the claim settled within the bound rather
-// than failing, for a step that judges it by an assertion of its own name.
 func (r *busyRelaunchLive) quietWithin(token claim.Token, within time.Duration) bool {
 	r.t.Helper()
 	deadline := time.Now().Add(within)
@@ -794,10 +645,6 @@ func (r *busyRelaunchLive) quietWithin(token claim.Token, within time.Duration) 
 	}
 }
 
-// startsASubagent gives the claim a task whose turn starts a `task` subagent, whose own model
-// request the stand-in holds, and lets the turn end, so the claim holds no delivery while the
-// subagent runs; it returns once the pane's report of the subagent has reached the store, which
-// is what a relaunch reads the record of its background work from.
 func (r *busyRelaunchLive) startsASubagent(pane *busyPane, marker string) {
 	r.t.Helper()
 	pane.stand.callTool(promptCarrying(marker), "task", subagentCall(marker))
@@ -810,9 +657,6 @@ func (r *busyRelaunchLive) startsASubagent(pane *busyPane, marker string) {
 		pane.token)
 }
 
-// awaitReported waits for the claim row's activity report — the one the pane posts to
-// `/legion/v1/claims/activity` for its current launch — to name kind, which is what the
-// relaunch's record is read from (supervise's launchActivity).
 func (r *busyRelaunchLive) awaitReported(token claim.Token, kind string) {
 	r.t.Helper()
 	var kinds string
@@ -826,10 +670,6 @@ func (r *busyRelaunchLive) awaitReported(token claim.Token, kind string) {
 	r.note("the claim row's activity report of this launch names %q", kinds)
 }
 
-// killAndRelaunch SIGKILLs the claim's process group — the shim, Oh My Pi and every job and
-// subagent Oh My Pi started, as a process killed under it dies — and waits for the daemon to
-// relaunch it and the new process to report ready. It answers when the process was killed and
-// when the relaunched one was read ready.
 func (r *busyRelaunchLive) killAndRelaunch(pane *busyPane) (killed, ready time.Time) {
 	r.t.Helper()
 	was := r.claim(pane.token)
@@ -861,10 +701,6 @@ func (r *busyRelaunchLive) killAndRelaunch(pane *busyPane) (killed, ready time.T
 	return killed, ready
 }
 
-// firstPromptAfter is the first prompt the stand-in received after killed — a role turn's request
-// whose last message is the prompt itself — waited for from ready for
-// relaunchFirstPromptWithin. A relaunched process that is sent no prompt in that time fails the
-// step's sentence assertion: the sentence is what the first prompt was to carry.
 func (r *busyRelaunchLive) firstPromptAfter(pane *busyPane, killed, ready time.Time) seenRequest {
 	r.t.Helper()
 	deadline := ready.Add(relaunchFirstPromptWithin)
@@ -879,7 +715,6 @@ func (r *busyRelaunchLive) firstPromptAfter(pane *busyPane, killed, ready time.T
 	}
 }
 
-// holdsTheSentence holds that the prompt carries every one of words.
 func (r *busyRelaunchLive) holdsTheSentence(prompt seenRequest, words ...string) {
 	r.t.Helper()
 	for _, said := range words {
@@ -889,9 +724,6 @@ func (r *busyRelaunchLive) holdsTheSentence(prompt seenRequest, words ...string)
 	}
 }
 
-// catchUpOpensWithTheSentence waits for the catch-up the daemon publishes to the root architect at
-// the relaunched process's ready — read at the run's Envoy listener stand-in, which records every
-// notice the daemon publishes — and holds that its reason opens with the sentence.
 func (r *busyRelaunchLive) catchUpOpensWithTheSentence(pane *busyPane, told int) {
 	r.t.Helper()
 	var notices []listenerPublish
@@ -907,10 +739,6 @@ func (r *busyRelaunchLive) catchUpOpensWithTheSentence(pane *busyPane, told int)
 	r.note("the catch-up published at the relaunched process's ready opens with the sentence:\n%s", indentOutput(firstParagraph(reason)))
 }
 
-// claimRowHolds reads the claim row's `ended_work` and holds that it records a death and that want
-// holds of it, which says whether a report covers the process's last turn (Reported). The read is
-// SQL, so over the base commit — whose schema has no such column — the read's own error is this
-// assertion's failure.
 func (r *busyRelaunchLive) claimRowHolds(token claim.Token, want func(endedWorkRow) bool) endedWorkRow {
 	r.t.Helper()
 	ended, err := readEndedWork(r.st, token)
@@ -923,10 +751,6 @@ func (r *busyRelaunchLive) claimRowHolds(token claim.Token, want func(endedWorkR
 	return ended
 }
 
-// awaitListedConfirmed reads the claim through `legion claims list --json`, the built binary
-// against the daemon, until the task carrying marker reads confirmed or busyConfirmedWithin runs
-// out, and answers the last reading: the step judges it after the turn, so an unconfirmed reading
-// fails the assertion that names it rather than this read.
 func (r *busyRelaunchLive) awaitListedConfirmed(token claim.Token, marker string) api.OperatorClaim {
 	r.t.Helper()
 	deadline := time.Now().Add(busyConfirmedWithin)
@@ -949,9 +773,6 @@ func (r *busyRelaunchLive) awaitListedConfirmed(token claim.Token, marker string
 	}
 }
 
-// ---- reads of the daemon's own log ----------------------------------------------------------------
-
-// logsFrom is every record the daemon wrote from the mark from on that matches want.
 func (r *busyRelaunchLive) logsFrom(from int, want func(loggedRecord) bool) []loggedRecord {
 	r.daemon.mu.Lock()
 	defer r.daemon.mu.Unlock()
@@ -964,10 +785,6 @@ func (r *busyRelaunchLive) logsFrom(from int, want func(loggedRecord) bool) []lo
 	return matched
 }
 
-// busyDeliveries is each delivery id the agent answered a send of busy from the mark from on,
-// oldest first. One busy answer can be read twice — Oh My Pi answers a prompt it refuses busy
-// with a refusal and then a prompt result that ran no turn, and the daemon writes a line for
-// each — so the answers are counted by the delivery they name.
 func (r *busyRelaunchLive) busyDeliveries(token claim.Token, from int) []string {
 	var deliveries []string
 	for _, busy := range r.logsFrom(from, busyRefusal(token)) {
@@ -978,9 +795,6 @@ func (r *busyRelaunchLive) busyDeliveries(token claim.Token, from int) []string 
 	return deliveries
 }
 
-// busyRefusal matches the daemon's lines for Oh My Pi's busy answer to a send of the claim's task:
-// supervise's refused, lateRefused and promptResulted, at the base and at this head alike, and
-// this head's waitedOutAnswer, which logs the typed outcome when an answer follows a wait timeout.
 func busyRefusal(token claim.Token) func(loggedRecord) bool {
 	return func(record loggedRecord) bool {
 		if record.Attrs["claim"] != string(token) || !strings.HasPrefix(record.Message, "supervise: ") {
@@ -993,8 +807,6 @@ func busyRefusal(token claim.Token) func(loggedRecord) bool {
 	}
 }
 
-// staleResult matches a prompt result of the claim the daemon dropped at its fence (the
-// machine's dropStale): the result of a delivery the claim no longer holds.
 func staleResult(token claim.Token) func(loggedRecord) bool {
 	return func(record loggedRecord) bool {
 		return record.Message == "supervise: dropped a stale event" && record.Attrs["claim"] == string(token) &&
@@ -1002,9 +814,6 @@ func staleResult(token claim.Token) func(loggedRecord) bool {
 	}
 }
 
-// streamTurnEnded matches the end of a turn of the claim as the worker stream showed it
-// (supervise's turnEndedLine). The turn-outcome report the plugin posts is logged under the same
-// message with a sequence of its own, and is not this line.
 func streamTurnEnded(token claim.Token) func(loggedRecord) bool {
 	return func(record loggedRecord) bool {
 		_, reported := record.Attrs["sequence"]
@@ -1012,23 +821,18 @@ func streamTurnEnded(token claim.Token) func(loggedRecord) bool {
 	}
 }
 
-// promptCharged matches a prompt failure the claim was charged (supervise's chargePrompt).
 func promptCharged(token claim.Token) func(loggedRecord) bool {
 	return func(record loggedRecord) bool {
 		return record.Message == "supervise: prompt failure" && record.Attrs["claim"] == string(token)
 	}
 }
 
-// promptWaitRanOut matches the charge of the daemon's wait for a prompt's turn running out
-// (supervise's noTurn).
 func promptWaitRanOut(token claim.Token) func(loggedRecord) bool {
 	return func(record loggedRecord) bool {
 		return promptCharged(token)(record) && loggedOutcome(record, "no_turn_started", "acknowledged, and no turn started within")
 	}
 }
 
-// The negative-control binary predates the outcome field. Read its old reason only when the
-// field is absent. A typed answer at this head must not match on its words.
 func loggedOutcome(record loggedRecord, outcome, oldReason string) bool {
 	if got, present := record.Attrs["outcome"]; present {
 		return got == outcome
@@ -1036,7 +840,6 @@ func loggedOutcome(record loggedRecord, outcome, oldReason string) bool {
 	return strings.Contains(fmt.Sprint(record.Attrs["why"]), oldReason)
 }
 
-// recordAttrs is each record's attributes, for a failure that names what the daemon wrote.
 func recordAttrs(records []loggedRecord) []map[string]any {
 	attrs := make([]map[string]any, 0, len(records))
 	for _, kept := range records {
@@ -1045,8 +848,6 @@ func recordAttrs(records []loggedRecord) []map[string]any {
 	return attrs
 }
 
-// describePending is a pending task as a step reports it: whether it is the task carrying marker,
-// and whether a turn has confirmed it.
 func describePending(p *api.DeliveryView, marker string) string {
 	switch {
 	case p == nil:
@@ -1059,7 +860,6 @@ func describePending(p *api.DeliveryView, marker string) string {
 	return fmt.Sprintf("%s confirmed at %s", p.ID, p.ConfirmedAt.Format(time.RFC3339Nano))
 }
 
-// requestTimes is when each request came, from start, for a failure that counts turns.
 func requestTimes(requests []seenRequest, start time.Time) []string {
 	times := make([]string, 0, len(requests))
 	for _, seen := range requests {
@@ -1068,17 +868,11 @@ func requestTimes(requests []seenRequest, start time.Time) []string {
 	return times
 }
 
-// firstParagraph is text up to its first blank line: the sentence a catch-up opens with.
 func firstParagraph(text string) string {
 	paragraph, _, _ := strings.Cut(text, "\n\n")
 	return paragraph
 }
 
-// ---- the claim row's record of a relaunch ----------------------------------------------------------
-
-// endedWorkRow is the claim row's `ended_work` as this driver reads it: the JSON supervise's
-// EndedWork is stored as (supervise/endedwork.go), decoded here field by field so the driver
-// names no symbol the base commit lacks.
 type endedWorkRow struct {
 	At         time.Time `json:"at"`
 	Cause      string    `json:"cause"`
@@ -1096,8 +890,6 @@ func (e endedWorkRow) describe() string {
 		e.Cause, e.Generation, e.Turn, e.TaskTurn, e.Background, e.Kinds, e.Reported, e.Told)
 }
 
-// readEndedWork reads the claim row's `ended_work`. A row that records nothing reads as the zero
-// record, which no assertion of a relaunch holds.
 func readEndedWork(st *store.Store, token claim.Token) (endedWorkRow, error) {
 	var raw *string
 	if err := st.Pool().QueryRow(context.Background(),
@@ -1114,10 +906,6 @@ func readEndedWork(st *store.Store, token claim.Token) (endedWorkRow, error) {
 	return ended, nil
 }
 
-// ---- the Oh My Pi profile and the overlays -----------------------------------------------------------
-
-// writeOmpProfile writes the profile every pane of this proof shares: the five stand-in
-// providers, one model each, and the settings a pane needs to run unattended.
 func (r *busyRelaunchLive) writeOmpProfile() {
 	t := r.t
 	t.Helper()
@@ -1137,20 +925,9 @@ func (r *busyRelaunchLive) writeOmpProfile() {
 	writeProofFile(t, filepath.Join(agent, "config.yml"),
 		"# Written by packages/daemon/internal/daemon/busy_relaunch_live_test.go.\n"+
 			"enabledModels:\n"+enabled.String()+
-			// A fresh profile opens Oh My Pi's setup wizard, and a pane waiting on it never starts.
 			"startup:\n  setupWizard: false\n")
 }
 
-// writeOverlays writes the Oh My Pi overlays each pane is told through PI_CONFIG_FILES, in the
-// order a deployment composes them (runtime/tmux's PaneVariables): the operator's own, which turns
-// `retry.enabled` off so the host walks no chain of its own; the claim's own (writeRoleOverlay),
-// the one model its stand-in serves for every model role, `deep` — the model of the deep-worker
-// agent a step's subagent runs — among them; and for the late pane, the memory overlay a
-// deployment renders when Hindsight is on (dispatch://INFRA-3328): the backend, the run's
-// stand-in as its API, and the two features that would call it beside the recall — the mental
-// models read at the session's start and the retain after a turn — off, so the recall is the one
-// call it is asked, and the pause after a failed recall off too (hindsight.recallCooldownMs 0), so
-// every prompt after a 503 is asked again.
 func (r *busyRelaunchLive) writeOverlays(work string) map[claim.Token][]string {
 	t := r.t
 	t.Helper()
@@ -1177,10 +954,6 @@ func (r *busyRelaunchLive) writeOverlays(work string) map[claim.Token][]string {
 	return overlays
 }
 
-// subagentCall is the `task` tool call a turn answers to start one deep-worker subagent, in the
-// shape the plugins' own pin test calls it (packages/pi-legion/extensions/
-// legion-session-activity-omp.test.ts), with marker in its context so the subagent's own request
-// names the step that started it.
 func subagentCall(marker string) map[string]any {
 	return map[string]any{
 		"context": "The scratch check of this proof, " + marker + ".",
@@ -1192,16 +965,9 @@ func subagentCall(marker string) map[string]any {
 	}
 }
 
-// ---- the scripted model stand-in ---------------------------------------------------------------------
-
-// scriptedStandin is one pane's provider endpoint: paneStandin, which answers every turn alike and
-// answers the plugin's side question and a compaction's summary apart, behind the answers a step
-// scripts in front of it — a `tool_use` answer, or a request held until the step lets it go. It
-// keeps every Messages request it was sent, scripted or not, which is what a step reads back.
 type scriptedStandin struct {
 	*paneStandin
 
-	// subagentMark is what only a `task` subagent's own system prompt holds (deepWorkerSystemLine).
 	subagentMark string
 
 	mu      sync.Mutex
@@ -1210,36 +976,23 @@ type scriptedStandin struct {
 	stopped chan struct{}
 }
 
-// standinRule is one scripted answer: the request it takes — the first one it matches, and no
-// other — and what it does with it.
 type standinRule struct {
 	match func(seenRequest) bool
 	spent bool
-	// call, when set, is the tool the request is answered with a call of.
-	call *toolCall
-	// hold, when set, holds the request until the step lets it go.
-	hold *heldRequest
+	call  *toolCall
+	hold  *heldRequest
 }
 
-// toolCall is one `tool_use` block: the tool and its input.
 type toolCall struct {
 	name  string
 	input map[string]any
 }
 
-// seenRequest is one Messages request as a step reads it back.
 type seenRequest struct {
-	at time.Time
-	// last is the text of the request's last message, a tool result's included, and prompt
-	// whether that message is a user's text — the prompt of a turn, or what a turn of Oh My Pi's
-	// own was started on — rather than a tool's result alone.
-	last   string
-	prompt bool
-	// conversation is the text of every message of the request. Only the rules read it, as the
-	// request arrives (ruleFor), so the request kept in seen drops it.
-	conversation string
-	// side is the plugin's own side question (isSideQuestion), and subagent a `task` subagent's
-	// own request (deepWorkerSystemLine): neither is a turn of the role's.
+	at             time.Time
+	last           string
+	prompt         bool
+	conversation   string
 	side, subagent bool
 }
 
@@ -1247,8 +1000,6 @@ func newScriptedStandin(t *testing.T, name, subagentMark string) *scriptedStandi
 	t.Helper()
 	s := &scriptedStandin{paneStandin: &paneStandin{modelStandin: &modelStandin{name: name}}, subagentMark: subagentMark, stopped: make(chan struct{})}
 	s.serve(t, s)
-	// Registered after the server's own close, so it runs first: a request still held when the
-	// run ends is let go, and the server's close does not wait on it.
 	t.Cleanup(func() { close(s.stopped) })
 	return s
 }
@@ -1281,8 +1032,6 @@ func (s *scriptedStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	s.paneStandin.ServeHTTP(w, req)
 }
 
-// ruleFor is the first rule that takes seen, which is spent by it. A side question is never
-// scripted: paneStandin answers it as the plugins' pane harness does.
 func (s *scriptedStandin) ruleFor(seen seenRequest) *standinRule {
 	if seen.side {
 		return nil
@@ -1297,8 +1046,6 @@ func (s *scriptedStandin) ruleFor(seen seenRequest) *standinRule {
 	return nil
 }
 
-// callTool answers the first request match takes with a call of the tool name, input with the
-// one-line intent every Oh My Pi tool requires.
 func (s *scriptedStandin) callTool(match func(seenRequest) bool, name string, input map[string]any) {
 	called := map[string]any{"i": "Running the proof's step"}
 	maps.Copy(called, input)
@@ -1307,8 +1054,6 @@ func (s *scriptedStandin) callTool(match func(seenRequest) bool, name string, in
 	s.rules = append(s.rules, &standinRule{match: match, call: &toolCall{name: name, input: called}})
 }
 
-// hold holds the first request match takes until the step lets it go, or until the process that
-// asked dies, which is how a subagent is kept alive until its process is killed.
 func (s *scriptedStandin) hold(match func(seenRequest) bool) *heldRequest {
 	held := &heldRequest{arrived: make(chan struct{}), release: make(chan struct{})}
 	s.mu.Lock()
@@ -1317,9 +1062,6 @@ func (s *scriptedStandin) hold(match func(seenRequest) bool) *heldRequest {
 	return held
 }
 
-// promptsCarrying is every request whose prompt carries marker: each one a turn the prompt began,
-// since a later request of the same turn ends in a tool's result and one of a later turn ends in
-// that turn's own prompt.
 func (s *scriptedStandin) promptsCarrying(marker string) []seenRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1332,7 +1074,6 @@ func (s *scriptedStandin) promptsCarrying(marker string) []seenRequest {
 	return carrying
 }
 
-// firstPromptAfter is the first role turn's prompt the stand-in received after at.
 func (s *scriptedStandin) firstPromptAfter(at time.Time) (seenRequest, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1344,23 +1085,18 @@ func (s *scriptedStandin) firstPromptAfter(at time.Time) (seenRequest, bool) {
 	return seenRequest{}, false
 }
 
-// promptCarrying takes a role turn's request whose prompt carries marker.
 func promptCarrying(marker string) func(seenRequest) bool {
 	return func(seen seenRequest) bool {
 		return seen.prompt && !seen.side && !seen.subagent && strings.Contains(seen.last, marker)
 	}
 }
 
-// turnContinuing takes a role turn's request that goes on with the turn a prompt carrying marker
-// began: its last message is a tool's result.
 func turnContinuing(marker string) func(seenRequest) bool {
 	return func(seen seenRequest) bool {
 		return !seen.prompt && !seen.side && !seen.subagent && strings.Contains(seen.conversation, marker)
 	}
 }
 
-// heldRequest is the one request a hold takes: arrived closes when the stand-in takes it, and let
-// lets it go.
 type heldRequest struct {
 	arrived chan struct{}
 	release chan struct{}
@@ -1368,8 +1104,6 @@ type heldRequest struct {
 	at      time.Time
 }
 
-// take holds the request until the step lets it go, the asker goes away, or the run ends, and
-// answers whether the request is still to be answered.
 func (h *heldRequest) take(asked context.Context, stopped <-chan struct{}) bool {
 	h.at = time.Now()
 	close(h.arrived)
@@ -1383,8 +1117,6 @@ func (h *heldRequest) take(asked context.Context, stopped <-chan struct{}) bool 
 	}
 }
 
-// await waits for the held request, failing the step with what it waited for, and answers when
-// it came.
 func (h *heldRequest) await(r *busyRelaunchLive, what string, within time.Duration) time.Time {
 	r.t.Helper()
 	select {
@@ -1396,13 +1128,10 @@ func (h *heldRequest) await(r *busyRelaunchLive, what string, within time.Durati
 	}
 }
 
-// let lets the held request go, or the one the hold will take answer at once.
 func (h *heldRequest) let() {
 	h.once.Do(func() { close(h.release) })
 }
 
-// readStandinRequest reads a Messages request's body as a step reads it back: a request whose
-// system prompt holds subagentMark is a `task` subagent's own.
 func readStandinRequest(body []byte, at time.Time, subagentMark string) seenRequest {
 	seen := seenRequest{at: at, side: isSideQuestion(string(body))}
 	var request struct {
@@ -1423,8 +1152,6 @@ func readStandinRequest(body []byte, at time.Time, subagentMark string) seenRequ
 		conversation.WriteString(text)
 	}
 	seen.conversation = conversation.String()
-	// The newest message the session sent: past any date/cwd reminder the host sends after it
-	// (isDateCwdReminder), which on a run that crosses midnight would read as a prompt.
 	newest := len(request.Messages) - 1
 	for newest > 0 && isDateCwdReminder(request.Messages[newest].Content) {
 		newest--
@@ -1435,8 +1162,6 @@ func readStandinRequest(body []byte, at time.Time, subagentMark string) seenRequ
 	return seen
 }
 
-// contentText is a message's text — its text blocks and its tools' results, each on a line — and
-// whether any of it is a text block rather than a tool's result.
 func contentText(content json.RawMessage) (string, bool) {
 	var plain string
 	if json.Unmarshal(content, &plain) == nil {
@@ -1466,15 +1191,6 @@ func contentText(content json.RawMessage) (string, bool) {
 	return text.String(), prompted
 }
 
-// ---- the Hindsight stand-in --------------------------------------------------------------------------
-
-// hindsightStandin is the memory backend the late pane's overlay names (writeOverlays): Oh My
-// Pi's Hindsight client (hindsight/client.ts at the pin) asks it
-// `POST /v1/default/banks/<bank>/memories/recall` before each prompt's turn, and nothing else at
-// the overlay's settings. Every recall is answered 503, after the hold a step armed for the next
-// one (holdNext) or at once: a failed recall commits nothing to the session, and the overlay turns
-// the pinned build's pause after a failed recall off, so the next prompt recalls again and a later
-// step can hold that one too.
 type hindsightStandin struct {
 	url string
 
@@ -1483,8 +1199,6 @@ type hindsightStandin struct {
 	recalls []hindsightRecall
 }
 
-// hindsightRecall is one recall the stand-in was asked: the prompt it was asked for, when it came,
-// how long it was held and when it was answered.
 type hindsightRecall struct {
 	query    string
 	at       time.Time
@@ -1515,8 +1229,6 @@ func newHindsightStandin(t *testing.T) *hindsightStandin {
 func (h *hindsightStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/memories/recall") {
-		// No other call reaches here with mental models and the retain off; one that did is
-		// answered empty rather than failed, so it changes no turn.
 		_, _ = io.WriteString(w, `{"items":[],"results":[]}`)
 		return
 	}
@@ -1545,15 +1257,12 @@ func (h *hindsightStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	_, _ = io.WriteString(w, `{"detail":"this stand-in keeps no memories"}`)
 }
 
-// holdNext arms the stand-in to hold the next recall it is asked for, for held, before answering
-// it.
 func (h *hindsightStandin) holdNext(held time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.hold = held
 }
 
-// recallCarrying is the recall asked for the prompt carrying marker, and whether there was one.
 func (h *hindsightStandin) recallCarrying(marker string) (hindsightRecall, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

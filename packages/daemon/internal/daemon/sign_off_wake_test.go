@@ -27,21 +27,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The queue the merger's start after the owner's sign-off waits in, on the rig of
-// message_wake_test.go (priorityWakeRig). Each issue is driven through the workflow engine as the
-// daemon applies its facts, and the merger's start that the move into merging queued is read from
-// the outbox and run through the rig's executor, so the row under test is the one the workflow
-// wrote. Its launch waits in the pacing's first queue, and its wake line names the reason
-// "sign-off" (supervise.WakeRanFields); every other start keeps the second queue and names no
-// reason.
-
-// signOffReason is the reason the wake line of the merger's start after the owner's sign-off
-// names.
 const signOffReason = "sign-off"
 
-// newSignOffWakeRig is newPriorityWakeRig whose runtime provisions each workspace in the claim's
-// own pod (fake.Runtime.InPod), as the Sandbox runtime does, so a start that creates or brings
-// back a claim clones nothing on this host.
 func newSignOffWakeRig(t *testing.T) *priorityWakeRig {
 	t.Helper()
 	r := newPriorityWakeRig(t)
@@ -49,9 +36,6 @@ func newSignOffWakeRig(t *testing.T) *priorityWakeRig {
 	return r
 }
 
-// rootIn records the rig's next issue, LEGION-<n>, a root of its own tree standing in at with the
-// status that phase shows (workflow.PhaseStatus), and opens its tree's lifecycle as admission's
-// promotion does.
 func (r *priorityWakeRig) rootIn(at phase.Phase) string {
 	r.t.Helper()
 	r.issue++
@@ -65,9 +49,6 @@ func (r *priorityWakeRig) rootIn(at phase.Phase) string {
 	return key
 }
 
-// engine is the workflow engine over the rig's records and pod tables on the rig's clock, as the
-// daemon builds it for project LEGION, with no step of the design gate gated and reviewReadApp as
-// the review App.
 func (r *priorityWakeRig) engine() *workflow.Engine {
 	r.t.Helper()
 	tables, err := r.st.PodRecordsOf("LEGION")
@@ -78,8 +59,6 @@ func (r *priorityWakeRig) engine() *workflow.Engine {
 		ReviewAppLogin: reviewReadApp, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 }
 
-// queuedStarts is every start of role on issue the outbox holds, oldest first, each read whole
-// from the outbox table as the lane reads a row it claims.
 func (r *priorityWakeRig) queuedStarts(issue string, role claim.Role) []record.OutboxRow {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.t.Context(), `select id, kind, issue, payload, created_at, next_at from outbox
@@ -98,9 +77,6 @@ func (r *priorityWakeRig) queuedStarts(issue string, role claim.Role) []record.O
 	return starts
 }
 
-// runQueuedStart runs, through the rig's executor, the one start of role on issue the outbox holds,
-// which must be the workflow's start of that role's phase at, and answers the role's claim: the
-// row creates it where the role holds none, and brings it back where it is retired.
 func (r *priorityWakeRig) runQueuedStart(issue string, role claim.Role, at phase.Phase) claim.Token {
 	r.t.Helper()
 	starts := r.queuedStarts(issue, role)
@@ -121,9 +97,6 @@ func (r *priorityWakeRig) runQueuedStart(issue string, role claim.Role, at phase
 	return mustClaimToken(r.t, issue, role)
 }
 
-// phaseStart is the start of role's worker on the rig's next issue, which stands in at holding its
-// admission slot: the row the workflow writes for a phase worker's start (workflow.StartOrOwe),
-// run through the rig's executor.
 func (r *priorityWakeRig) phaseStart(role claim.Role, at phase.Phase) claim.Token {
 	r.t.Helper()
 	key := r.rootIn(at)
@@ -137,7 +110,6 @@ func (r *priorityWakeRig) phaseStart(role claim.Role, at phase.Phase) claim.Toke
 	return r.runQueuedStart(key, role, at)
 }
 
-// wantPhase fails unless issue stands in want after what.
 func (r *priorityWakeRig) wantPhase(issue string, want phase.Phase, what string) {
 	r.t.Helper()
 	if got := readIssue(r.t, r.pool, issue); got == nil || got.Phase != want {
@@ -145,10 +117,6 @@ func (r *priorityWakeRig) wantPhase(issue string, want phase.Phase, what string)
 	}
 }
 
-// signedOffIntoMerging is the rig's next issue, one with no plan rows, moved into merging by the
-// owner's sign-off: it stands at the owner's acceptance with that step's run open, the root
-// architect's sign_off moves it to retro, and the implementer's completion of the retro moves it
-// into merging. It answers the issue, whose outbox then holds the merger's start, not yet run.
 func (r *priorityWakeRig) signedOffIntoMerging() string {
 	r.t.Helper()
 	key := r.rootIn(phase.Accepting)
@@ -162,15 +130,6 @@ func (r *priorityWakeRig) signedOffIntoMerging() string {
 	return key
 }
 
-// signedOffBeforeTheReview is the rig's next issue, whose owner's plan runs the task
-// `implementer acceptance:owner reviewer`, moved into merging through the workflow engine:
-// admission's start of the task's first step, the implementer's completion, the owner's sign-off,
-// which moves it on to the reviewer's step, and the review App's approval with the reviewer's
-// completion, the pass of the task's last step. The run walks the line of the retro beside the
-// merge, where that pass moves the issue into merging, unless oldLine marks its row of run_retros
-// as one of the line before (retro_beside_merge false), where the pass moves it into retro and
-// the retro's completion moves it into merging. It answers the issue, whose outbox then holds the
-// merger's start, not yet run.
 func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	r.t.Helper()
 	ctx := r.t.Context()
@@ -229,7 +188,6 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	applyFact(r.t, r.pool, "github", "approved-"+key, intake.PullRequestReview{Repo: "acme/widgets", Number: number,
 		State: "approved", CommitID: head, HeadSHA: head, Author: reviewReadApp,
 		Body: "ship it", Submitted: submittedFor(mustClaimToken(r.t, key, claim.RoleReviewer), head, 0)}, engine)
-	// The real outbox verifies the last own-step head before the merge gate opens.
 	var reviewed record.Run
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var found bool
@@ -256,8 +214,6 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	return key
 }
 
-// signOff applies the root architect's sign_off of the run of key's acceptance that stands open,
-// as the route builds it.
 func (r *priorityWakeRig) signOff(key string, engine *workflow.Engine) {
 	r.t.Helper()
 	var entry record.StepEntry
@@ -272,24 +228,17 @@ func (r *priorityWakeRig) signOff(key string, engine *workflow.Engine) {
 		Generation: 1, Entry: entry}, engine)
 }
 
-// completeRetro applies the implementer's completion of key's retro at commit.
 func (r *priorityWakeRig) completeRetro(key, commit string, engine *workflow.Engine) {
 	r.t.Helper()
 	applyCompletion(r.t, r.pool, "retro-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
 		Claim: mustClaimToken(r.t, key, claim.RoleImplementer), Summary: "retro done", Commit: commit}, engine)
 }
 
-// mergerAfterSignOff is the merger's start the move into merging owes after the owner's sign-off
-// (signedOffIntoMerging), run from the outbox through the rig's executor. It answers the merger's
-// claim, whose launch then meets the wake gate.
 func (r *priorityWakeRig) mergerAfterSignOff() claim.Token {
 	r.t.Helper()
 	return r.runQueuedStart(r.signedOffIntoMerging(), claim.RoleMerger, phase.Merging)
 }
 
-// retiredMerger records key's merger as a claim its own exit retired, its session kept, so the
-// merger's start after the owner's sign-off brings that claim back rather than creating one. It
-// fails unless the supervisor holds that claim, retired, under the merger's token.
 func (r *priorityWakeRig) retiredMerger(key string) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, key, claim.RoleMerger)
@@ -306,9 +255,6 @@ func (r *priorityWakeRig) retiredMerger(key string) claim.Token {
 	return token
 }
 
-// displacedRelaunches is n roles each displaced from its pod in turn (observe), so each one's
-// relaunch waits in the pacing's second queue behind the ones before it, as a restart's backlog
-// does (TestADeathRelaunchGoesAheadOfDisplacedRelaunches).
 func (r *priorityWakeRig) displacedRelaunches(n int) []claim.Token {
 	r.t.Helper()
 	tokens := make([]claim.Token, 0, n)
@@ -320,8 +266,6 @@ func (r *priorityWakeRig) displacedRelaunches(n int) []claim.Token {
 	return tokens
 }
 
-// wantWaitingInThePacing fails unless token's launch waits in the wake pacing (the published view's
-// WakeWaiting) and nothing has launched yet.
 func (r *priorityWakeRig) wantWaitingInThePacing(token claim.Token) {
 	r.t.Helper()
 	m, ok := r.sup.Machine(token)
@@ -334,8 +278,6 @@ func (r *priorityWakeRig) wantWaitingInThePacing(token claim.Token) {
 	}
 }
 
-// wantHeldByThePause fails unless the pause's gate holds token's launch: the claim launching with
-// no process and no wake of the pacing's, and nothing launched yet.
 func (r *priorityWakeRig) wantHeldByThePause(token claim.Token) {
 	r.t.Helper()
 	m, ok := r.sup.Machine(token)
@@ -348,9 +290,6 @@ func (r *priorityWakeRig) wantHeldByThePause(token claim.Token) {
 	}
 }
 
-// wantWakeReason fails the test unless the wake line of token names queue, `message` for the first
-// and `other` for the second, and reason, where a reason of "" wants the line to carry none. The
-// test goes on, so the check of the launch order that follows still says where the launch ran.
 func (r *priorityWakeRig) wantWakeReason(token claim.Token, queue, reason string) {
 	r.t.Helper()
 	line, ok := wakeLineOf(r.t, r.logged, token)
@@ -364,10 +303,6 @@ func (r *priorityWakeRig) wantWakeReason(token claim.Token, queue, reason string
 	}
 }
 
-// pausable hands the rig's machines the daemon's half of the project's pause (newProjectPause),
-// wired as the daemon's run wires it, on a configuration that can hold a pause: runtime kubernetes
-// with the idle release on, at the rig's pace. A machine reads its deps where it is built, so a
-// test calls this before it seeds any claim.
 func (r *priorityWakeRig) pausable() *projectPause {
 	r.t.Helper()
 	cfg := config.Config{Project: "LEGION", WorkerWakesPerMinute: testWakeRate, WorkerWakeBurst: testWakeBurst,
@@ -383,9 +318,6 @@ func (r *priorityWakeRig) pausable() *projectPause {
 	return pauses
 }
 
-// drainEveryMachine waits until every machine the rig supervises has handled each event posted to
-// it so far, such as the resume's event, which the daemon posts to every machine and does not wait
-// for.
 func (r *priorityWakeRig) drainEveryMachine(what string) {
 	r.t.Helper()
 	for _, m := range r.sup.supervised() {
@@ -396,8 +328,6 @@ func (r *priorityWakeRig) drainEveryMachine(what string) {
 	}
 }
 
-// superviseRowOf is the one supervise row of issue the outbox holds whose payload matches where,
-// read whole as the lane reads a row it claims; what names the row in a failure.
 func (r *priorityWakeRig) superviseRowOf(issue, what, where string) record.OutboxRow {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.t.Context(), `select id, kind, issue, payload, created_at, next_at from outbox
@@ -418,11 +348,6 @@ func (r *priorityWakeRig) superviseRowOf(issue, what, where string) record.Outbo
 	return found[0]
 }
 
-// pauseStopsTheWaitingMerger pauses the project while the launch of key's merger waits in the
-// pacing, and runs the merger's `pause_stop` row the pause asked: the stop suspends the claim with
-// that launch owed (supervise's holdSuspendUntilReady), and its transaction queues the pause's
-// start of the merger (projectPause.stopTx, workflow.PauseWakeRow). It answers that start row, and
-// fails unless it carries the sign-off's mark of the launch the pause stopped.
 func (r *priorityWakeRig) pauseStopsTheWaitingMerger(pauses *projectPause, key string, merger claim.Token) record.OutboxRow {
 	r.t.Helper()
 	r.wantWaitingInThePacing(merger)
@@ -450,9 +375,6 @@ func (r *priorityWakeRig) pauseStopsTheWaitingMerger(pauses *projectPause, key s
 	return start
 }
 
-// owingStore is the rig's store whose next claim write, once owe is set, fails as a write the
-// database did not answer: the machine owes it and makes it again at its next decision
-// (supervise's claimWriteFailed, repair).
 type owingStore struct {
 	*store.Store
 	owe atomic.Bool
@@ -540,8 +462,6 @@ func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 		r := newSignOffWakeRig(t)
 		key := r.signedOffIntoMerging()
 		merger := r.retiredMerger(key)
-		// One interval earns the bucket the token the rig's open spent, so the launch need wait no
-		// turn.
 		r.clock.advance(testWakeInterval)
 		r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
 		testwait.Eventually(t, "the retired merger's launch", func() bool { return len(r.rt.launches()) > 0 })
@@ -580,8 +500,6 @@ func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 		r := newSignOffWakeRig(t)
 		displaced := r.displacedRelaunches(20)
 		key := r.signedOffIntoMerging()
-		// The merger's machine, which the start creates, writes through a store whose next claim
-		// write the database does not answer.
 		owing := &owingStore{Store: r.st}
 		r.sup.deps.Store = owing
 		starts := r.queuedStarts(key, claim.RoleMerger)
@@ -637,9 +555,6 @@ func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 		older := r.start(pods.WakeChecks)
 		merger := r.mergerAfterSignOff()
 		r.wantWaitingInThePacing(merger)
-		// The merger's owed moment is the task its start queued at the rig's clock; the resume, whose
-		// row carries no task, is given work owed an hour before it. The merger's own task is not
-		// written over: the boot reads the claim and the delivery the store holds.
 		claims := r.bootOwing(owedWork{older.Token, wakeOrigin.Add(-time.Hour)})
 		read := map[claim.Token]supervise.Claim{}
 		for _, c := range claims {
@@ -718,8 +633,6 @@ func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 			t.Fatalf("resume LEGION: %v", err)
 		}
 		r.drainEveryMachine("the resume's event")
-		// The boot relaunches the rule resume whose launch the restart left unfinished, owed an hour
-		// before the merger's work, and finds the merger stopped, with no launch of its own.
 		r.bootOwing(owedWork{older.Token, wakeOrigin.Add(-time.Hour)})
 		if err := r.runner.execute(t.Context(), start); err != nil {
 			t.Fatalf("execute row %d, the pause's start of %s after the restart: %v", start.ID, merger, err)

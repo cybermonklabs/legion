@@ -33,9 +33,7 @@ func TestADeliveryForAStoppedClaimOfARootThatWaitsInTheLineWaitsForNoBootStart(t
 		for _, root := range []struct {
 			name  string
 			issue record.Issue
-			// runs is whether the root's tree runs, and so whether the boot starts the claim and
-			// the delivery waits for that start.
-			runs bool
+			runs  bool
 		}{
 			{"a root at work in a tree that runs", working, true},
 			{"a root that waits in the line", queued, false},

@@ -24,8 +24,6 @@ const (
 	scopedClosePull   = 9
 )
 
-// Each repository has the existing rig's independent commit graph, refs and pull requests.
-// Only GitHub is a stand-in: Dispatch and the daemon use their actual routes.
 func repositoryScopedCloseRig(t *testing.T, when, base string) (*doneByChecksRig, *doneByChecksGitHub) {
 	t.Helper()
 	source := newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
@@ -65,8 +63,6 @@ func repositoryScopedCloseRig(t *testing.T, when, base string) (*doneByChecksRig
 	return r, source
 }
 
-// sourceFirstAtClose makes the actual linked source merge arrive before the primary's.
-// The daemon must retain both repository facts without changing the primary snapshot.
 func sourceFirstAtClose(t *testing.T, r *doneByChecksRig, source *doneByChecksGitHub) time.Time {
 	t.Helper()
 	r.linkTo(scopedCloseSource, scopedClosePull)
@@ -118,7 +114,6 @@ func scopedReadState(id string, state record.CheckState, repo, head string) func
 			if check.PassStands.Answer != subject.Answer {
 				return fmt.Errorf("%s aggregate answer = %q, want its sole subject's %q", id, check.PassStands.Answer, subject.Answer)
 			}
-			// Before-merge aggregates omit per-head reasons; classify the required subject.
 			check.PassStands = dispatch.PassStands{
 				Answer: subject.Answer, Reason: subject.Reason, Results: subject.Results, Commit: subject.Basis.Commit,
 			}

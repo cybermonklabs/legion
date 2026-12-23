@@ -29,11 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// pullRequestStandIn is GitHub's REST API for acme/widgets as the per-issue read reads it:
-// pull request 86 on base main, open on legion/CAPTURE-1 of acme/widgets itself at head, last
-// updated at updated, with no reviews, whose base requires pr-checks-result and is unprotected.
-// Listed by its branch (GET /pulls?head=acme:legion/CAPTURE-1&state=open), it is the one open pull
-// request there; each such list is counted in listed. Paths match in any case, as GitHub's do.
 func pullRequestStandIn(t *testing.T, head string, updated time.Time, listed *atomic.Int32) *httptest.Server {
 	t.Helper()
 	pull := `{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"Dispatch: CAPTURE-1",` +
@@ -62,11 +57,6 @@ func pullRequestStandIn(t *testing.T, head string, updated time.Time, listed *at
 	}})
 }
 
-// headReads is how many facts the read applied from its own read of a pull request. The count is
-// by kind and project alone: a synchronize the read makes names the boot that made it, since two
-// reads of the same head are two moves to apply, while a push the read rebuilds names only the
-// two commits it moved between, so that the same push rebuilt by a later read is one fact
-// (readEventID). Matching the boot would see the first kind and never the second.
 func headReads(t *testing.T, pool *store.Pool, kind string) int {
 	t.Helper()
 	var n int
@@ -101,10 +91,6 @@ func TestTheReadFollowsAHeadWhoseSynchronizeHasNotArrived(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
-			// Each case names the clock the record holds before the read, the zero time
-			// included: the fixture records one (seedCapture, captureHeadUpdated), and the zero
-			// time is a record whose lifecycle events left none, which this test's second case
-			// is about.
 			if _, err := pool.Exec(context.Background(), "update pull_requests set head_updated_at = $1 where issue = 'CAPTURE-1'",
 				tc.recorded); err != nil {
 				t.Fatalf("seed the record's clock: %v", err)
@@ -208,9 +194,6 @@ func TestAnOpenedTheWorkflowDoesNotRecordIsAppliedAgainByEveryRead(t *testing.T)
 	}
 }
 
-// seedDeclinedOpened records CAPTURE-1 in implementing with its implementer's handoff and its pull
-// request 86 closed at a clock an hour after opened, so an opened of 86 at opened is late and the
-// workflow declines it.
 func seedDeclinedOpened(t *testing.T, pool *store.Pool, opened time.Time) {
 	t.Helper()
 	seedUnrecorded(t, pool, "handoff")
@@ -312,8 +295,6 @@ func TestFollowHeadKeepsARecordMovedSinceTheListByWhatItReadNoLater(t *testing.T
 	}
 }
 
-// seedUnrecorded records CAPTURE-1 in implementing with no pull request, its implementer's
-// handoff the commit handoff ("" for none).
 func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 	t.Helper()
 	records := record.NewStore()
@@ -425,7 +406,6 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 	}
 }
 
-// pathReads counts a stand-in's requests by path, its query left out.
 type pathReads struct {
 	mu    sync.Mutex
 	paths map[string]int
@@ -440,7 +420,6 @@ func (r *pathReads) add(path string) {
 	r.paths[path]++
 }
 
-// counts is every path read, with how many times.
 func (r *pathReads) counts() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -451,7 +430,6 @@ func (r *pathReads) counts() map[string]int {
 	return counts
 }
 
-// tablesSnapshot is every row of tables as JSON.
 func tablesSnapshot(t *testing.T, pool *store.Pool, tables ...string) string {
 	t.Helper()
 	var texts []string
@@ -465,11 +443,6 @@ func tablesSnapshot(t *testing.T, pool *store.Pool, tables ...string) string {
 	return strings.Join(texts, "\n")
 }
 
-// lateWebhookPushDecidesNothing applies push as the webhook of a push the read already rebuilt
-// would carry it, arriving afterwards, and fails t when it changed the issues, their phases, the
-// production checks, the outbox, or the pull request's judgement, pushes or head run. The record's
-// moves may change: the copy is kept as its move's push or a repeat of it (classify.ApplyPush),
-// which only a head's next arrival by that move reads.
 func lateWebhookPushDecidesNothing(t *testing.T, pool *store.Pool, w *workflowRuntime, push intake.Push) {
 	t.Helper()
 	others := []string{"issues", "phases", "production_checks", "outbox"}
@@ -488,16 +461,11 @@ func lateWebhookPushDecidesNothing(t *testing.T, pool *store.Pool, w *workflowRu
 	}
 }
 
-// reviewAppLogin and implementerLogin are the bot accounts GitHub names the review App's and the
-// implement App's pushes by, in the push webhook's pusher.name and in the branch's activity alike.
 const (
 	reviewAppLogin   = "legion-review[bot]"
 	implementerLogin = "legion-implementer[bot]"
 )
 
-// activityEntry is one entry of GitHub's activity of branch (GET /activity) as GitHub answers it:
-// its kind (push, force_push, branch_creation, branch_deletion), the commits the branch held before
-// and after it, when, and its actor, of type Bot for an App's <slug>[bot].
 func activityEntry(branch, kind, before, after, actor string, at time.Time) string {
 	actorType := "User"
 	if strings.HasSuffix(actor, "[bot]") {
@@ -508,32 +476,22 @@ func activityEntry(branch, kind, before, after, actor string, at time.Time) stri
 		at.Unix(), after, before, after, branch, at.Format(time.RFC3339), kind, actor, actorType)
 }
 
-// activityGitHub is GitHub's REST API for acme/widgets as the per-issue read reads it after push
-// webhooks of legion/CAPTURE-1 were lost: pull request 86 open on that branch at head, last
-// updated at updated, with no reviews, on base main, which requires pr-checks-result and is
-// unprotected; and the branch's activity, newest first, is activity, or GitHub answers
-// activityStatus when it is set. Every request is counted in reads.
 type activityGitHub struct {
 	mu             sync.Mutex
 	head           string
 	updated        time.Time
 	activity       []string
 	activityStatus int
-	// reviews is the JSON array GET /pulls/86/reviews answers, empty for the cases about the head
-	// alone; a case about what a listed review decides at a read-found head sets its own (lists).
-	reviews string
-	reads   pathReads
+	reviews        string
+	reads          pathReads
 }
 
-// lists has GitHub answer reviews, a JSON array, for pull request 86's reviews.
 func (g *activityGitHub) lists(reviews string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.reviews = reviews
 }
 
-// moved has GitHub show pull request 86 at head, last updated at updated, and the branch's
-// activity as activity, newest first.
 func (g *activityGitHub) moved(head string, updated time.Time, activity ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -582,8 +540,6 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 	}})
 }
 
-// reviewAppRuntime is readRuntime whose workflow knows the review App by reviewAppLogin, as a
-// workflow boot always does.
 func reviewAppRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntime {
 	w := readRuntime(pool, api, log)
 	w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
@@ -593,8 +549,6 @@ func reviewAppRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowR
 	return w
 }
 
-// webhookPush is the intake.Push the push webhook of legion/CAPTURE-1 from before to after carries
-// (intake's decodePush): its two commits and its pusher.
 func webhookPush(before, after, pusher string) intake.Push {
 	return intake.Push{Repo: "acme/widgets", Branch: "legion/CAPTURE-1", Before: before, After: after, Pusher: pusher}
 }

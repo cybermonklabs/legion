@@ -71,8 +71,6 @@ func TestAPaneHoldingAClonesFlockHoldsNoThreadOfTheDaemon(t *testing.T) {
 			failed = append(failed, err)
 		}
 	}
-	// One preparation before the first count, so the threads any act needs at all — the start of
-	// its helper and the wait for that helper's exit — are counted on both sides.
 	prepare()
 	before := threadsOfThisProcess(t)
 	for range preparations {
@@ -88,8 +86,6 @@ func TestAPaneHoldingAClonesFlockHoldsNoThreadOfTheDaemon(t *testing.T) {
 	}
 }
 
-// threadsOfThisProcess is how many threads this process runs, as the `Threads:` line of
-// /proc/self/status counts them.
 func threadsOfThisProcess(t *testing.T) int {
 	t.Helper()
 	status, err := os.ReadFile("/proc/self/status")

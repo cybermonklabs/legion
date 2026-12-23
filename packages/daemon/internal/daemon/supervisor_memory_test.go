@@ -65,8 +65,6 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 	for i := range 50 {
 		live = append(live, create(i))
 	}
-	// Warm the HTTP and PostgreSQL paths with one claim per live machine before
-	// taking the heap baseline. The measured batch below still retires 1,000.
 	for i := range len(live) {
 		stop(create(1050 + i))
 	}
@@ -90,8 +88,6 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 	goruntime.GC()
 	var after goruntime.MemStats
 	goruntime.ReadMemStats(&after)
-	// Heap in use per idle machine with a 4 KiB pending task, over 1,000 machines at S1's base
-	// (c3d06c95:packages/daemon/internal/daemon/machine_heap_measure_test.go).
 	const measuredMachine = 14049
 	const bound = 50 * measuredMachine * 11 / 10
 	growth := int64(after.HeapInuse) - int64(before.HeapInuse)

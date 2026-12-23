@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
-// testPlugin lays out a pi-legion under dir as the image unpacks one: a manifest declaring
-// contract 3 and the skills directory it ships (`legion.skills`, which the plugin's own extension
-// gives each role its row of, so no `omp.skills` names it), the legion.ts load marker naming
-// interface 1 and handing the probe the collection of every skill it ships (`everyRowSkills`,
-// here that directory itself), and files, each named relative to the plugin's root.
 func testPlugin(t *testing.T, dir string, files map[string]string) string {
 	t.Helper()
 	root := filepath.Join(dir, "pi-legion")
@@ -32,10 +27,6 @@ func testPlugin(t *testing.T, dir string, files map[string]string) string {
 	return root
 }
 
-// testEnvoyPlugin lays out a pi-envoy under dir as the image unpacks one: a manifest naming a
-// skills directory, empty until a test stages skills into it, an envoy.js that publishes the plugin
-// interface at version 1 as the Envoy entry does (get-or-create, then its own URL among the
-// publishers), and files, each named relative to the plugin's root.
 func testEnvoyPlugin(t *testing.T, dir string, files map[string]string) string {
 	t.Helper()
 	root := filepath.Join(dir, "pi-envoy")
@@ -52,7 +43,6 @@ func testEnvoyPlugin(t *testing.T, dir string, files map[string]string) string {
 	return root
 }
 
-// writeTree writes each of files, named relative to root, under it.
 func writeTree(t *testing.T, root string, files map[string]string) {
 	t.Helper()
 	for name, content := range files {
@@ -64,10 +54,6 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-// referencePlugin is a testPlugin whose one skill loads itself and dispatches
-// thermonuclear-deep-review and the bundled scout. agent puts thermonuclear-deep-review's
-// definition, which loads its rubric skill, in the plugin's agents/ directory; rubric ships that
-// skill.
 func referencePlugin(t *testing.T, dir string, agent, rubric bool) string {
 	t.Helper()
 	files := map[string]string{

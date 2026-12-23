@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The tree of the test below (dispatch://INFRA-3178, the plan's list L2): a root and one child. The
-// root's architect owns the child, and the child's implementer is a phase worker of it. A write in
-// Dispatch names its session, and the daemon finds the writer's claim by that session alone.
 const (
 	ownerMoveRoot      = "LEGION-1"
 	ownerMoveChild     = "LEGION-2"
@@ -34,14 +31,8 @@ const (
 	ownerMoveWorker    = "ses-child-implementer"
 )
 
-// setBackYieldedLine is the line the outbox logs when a set-back finishes without writing, because
-// a status change came after the write it undoes.
 const setBackYieldedLine = "outbox set-back finished without writing: the issue's status changed after the write it undoes"
 
-// issueLogEntry is one event of the child's Dispatch event log: at seq, of type typ, by actor. status
-// is the issue's status after the event, and changed the fields the write moved. changed is nil for
-// a write that moved no field, a write of the status the issue already shows among them, since
-// Dispatch then leaves the list out (its IssueEventPayload carries it with omitzero).
 type issueLogEntry struct {
 	seq     int64
 	typ     string
@@ -50,14 +41,6 @@ type issueLogEntry struct {
 	changed []string
 }
 
-// issueLogDispatch is the child as Dispatch shows it, from one event log. IssueRow answers the
-// status of the last event and its sequence. SetStatusAt writes only at the sequence of the read it
-// is given, and refuses a write at any other sequence with ISSUE_CHANGED, as Dispatch does.
-// EventsAfter serves the log after a sequence in Dispatch's own shape, and IssueEvent an event of it
-// by its id. Each write the daemon makes is an event of its own session. onRead runs once, before
-// the first IssueRow answers, and onWrite once, before the first SetStatusAt reads its sequence. A
-// row sets one of them to add the owner's events while a set-back is in flight, its lease taken:
-// before its read, or between its read and its write.
 type issueLogDispatch struct {
 	outboxDispatch
 	log             []issueLogEntry
@@ -66,9 +49,6 @@ type issueLogDispatch struct {
 
 func (d *issueLogDispatch) last() issueLogEntry { return d.log[len(d.log)-1] }
 
-// append adds the event of actor's write of status to the log, as Dispatch records it: a close of
-// an open issue is issue.closed, every other write is issue.updated, and changed names the status,
-// and closed_at across a close or a reopen, only when the status moved.
 func (d *issueLogDispatch) append(actor dispatch.Actor, status string) issueLogEntry {
 	before := d.last().status
 	entry := issueLogEntry{seq: d.last().seq + 1, typ: "issue.updated", actor: actor, status: status}
@@ -85,7 +65,6 @@ func (d *issueLogDispatch) append(actor dispatch.Actor, status string) issueLogE
 	return entry
 }
 
-// raw is entry as Dispatch's event log serves it, the shape its durable stream carries.
 func (d *issueLogDispatch) raw(entry issueLogEntry) json.RawMessage {
 	parent := ownerMoveRoot
 	event := map[string]any{
@@ -159,8 +138,6 @@ func (d *issueLogDispatch) IssueEvent(_ context.Context, key string, id int64) (
 	return storedEvent(events, key, id)
 }
 
-// ownerMoveRig is the tree the test runs, the daemon's two handlers that a Dispatch event goes
-// through, and the outbox that runs the child's status rows against the fake Dispatch.
 type ownerMoveRig struct {
 	t         *testing.T
 	pool      *store.Pool
@@ -170,14 +147,9 @@ type ownerMoveRig struct {
 	dispatch  *issueLogDispatch
 	runner    *outbox
 	logs      *testlog.Buffer
-	// applied is the sequence of the last event of the log the handlers took.
-	applied int64
+	applied   int64
 }
 
-// newOwnerMoveRig records the root and the child in implementing at in_progress, each holding its
-// slot and the root's tree running, with the root's architect and the child's implementer claimed.
-// Dispatch shows the child at in_progress, the daemon's own write at sequence 1, which the record
-// took.
 func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -223,8 +195,6 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 			dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 }
 
-// write is session's write of status on the child: its event joins the log, and every event the
-// handlers have not taken goes through them. It answers the event's sequence.
 func (r *ownerMoveRig) write(session, status string) int64 {
 	r.t.Helper()
 	entry := r.dispatch.append(dispatch.Actor{Kind: "session", ID: session}, status)
@@ -232,8 +202,6 @@ func (r *ownerMoveRig) write(session, status string) int64 {
 	return entry.seq
 }
 
-// catchUp applies each event of the log after the last one the handlers took, oldest first,
-// decoded as the daemon's consumer decodes it, so the daemon's own writes come back with its actor.
 func (r *ownerMoveRig) catchUp() {
 	r.t.Helper()
 	for _, entry := range r.dispatch.log {
@@ -253,9 +221,6 @@ func (r *ownerMoveRig) catchUp() {
 	}
 }
 
-// inFlight makes the child's next status row take its lease and then meet the owner's moves:
-// before its first read when beforeRead holds, else between its read and its first write. When the
-// moves run, first takes the sequence of the owner's first move.
 func (r *ownerMoveRig) inFlight(beforeRead bool, first *int64, moves ...string) {
 	r.t.Helper()
 	owner := func() {
@@ -273,9 +238,6 @@ func (r *ownerMoveRig) inFlight(beforeRead bool, first *int64, moves ...string) 
 	r.dispatch.onWrite = owner
 }
 
-// run drains the child's status lane as the outbox runs it, then lets the handlers take the events
-// the daemon's writes added. A row that set an in-flight order must have met it, or the row ran in
-// another order than the one it names.
 func (r *ownerMoveRig) run() {
 	r.t.Helper()
 	if drained, _ := r.runner.drain(context.Background(), ownerMoveChild, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
@@ -287,8 +249,6 @@ func (r *ownerMoveRig) run() {
 	r.catchUp()
 }
 
-// statusWritesLeft is each status write the outbox still holds for the child, due or not, leased or
-// not.
 func (r *ownerMoveRig) statusWritesLeft() []record.StatusWrite {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 order by id`,
@@ -311,7 +271,6 @@ func (r *ownerMoveRig) statusWritesLeft() []record.StatusWrite {
 	return writes
 }
 
-// daemonWritesAfter is each status the daemon wrote on the child after sequence seq.
 func (r *ownerMoveRig) daemonWritesAfter(seq int64) []string {
 	var writes []string
 	for _, entry := range r.dispatch.log {
@@ -322,18 +281,11 @@ func (r *ownerMoveRig) daemonWritesAfter(seq int64) []string {
 	return writes
 }
 
-// holds is the owner's status standing over its move at seq: the daemon wrote no status on the
-// child after the move, Dispatch ends at the owner's status, the record reads it at phase done, and
-// the outbox holds no status row that writes another status. Dispatch is read first, so a write
-// over the move is named as the write, before the record that took its event back.
 func (r *ownerMoveRig) holds(status string, move int64) {
 	r.t.Helper()
 	r.holdsRecorded(status, status, move)
 }
 
-// holdsRecorded is holds where the record reads recorded at phase done, not the owner's status:
-// an owner's move out of done on a closed child whose record holds no merge keeps the record's
-// status done, since only a person's backlog confirms that the work never merged (D17).
 func (r *ownerMoveRig) holdsRecorded(status, recorded string, move int64) {
 	r.t.Helper()
 	if writes := r.daemonWritesAfter(move); len(writes) != 0 {
@@ -354,8 +306,6 @@ func (r *ownerMoveRig) holdsRecorded(status, recorded string, move int64) {
 	}
 }
 
-// yielded is the set-back's one log line that it finished without writing, naming the owner's
-// first move by its sequence and its session.
 func (r *ownerMoveRig) yielded(move int64) {
 	r.t.Helper()
 	lines := loggedMessages(r.t, r.logs.String(), setBackYieldedLine)
@@ -364,9 +314,6 @@ func (r *ownerMoveRig) yielded(move int64) {
 	}
 }
 
-// restored is the worker's status set back: Dispatch shows the record's in_progress again, the
-// daemon wrote it once after seq, the record still runs the child, and the outbox holds no status
-// row of it.
 func (r *ownerMoveRig) restored(after int64) {
 	r.t.Helper()
 	if writes := r.daemonWritesAfter(after); !slices.Equal(writes, []string{"in_progress"}) {
@@ -402,7 +349,6 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 		run  func(r *ownerMoveRig)
 	}{
 		{"row 1: a phase status row queued, then the owner's done", func(r *ownerMoveRig) {
-			// The workflow moved the child to testing and queued the write, which no lane has taken.
 			if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				child, err := r.records.Issue(ctx, tx, ownerMoveChild)
 				if err != nil {
@@ -458,9 +404,6 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 			var move int64
 			r.inFlight(false, &move, record.DoneStatus, "backlog")
 			r.run()
-			// The owner's done closed the child, and its record holds no merge: the owner's backlog
-			// after it keeps the record closed at done (D17: a non-person's backlog cannot bypass the
-			// next closed-history decision), while Dispatch shows the owner's backlog.
 			r.holdsRecorded("backlog", record.DoneStatus, move)
 			r.yielded(move)
 		}},

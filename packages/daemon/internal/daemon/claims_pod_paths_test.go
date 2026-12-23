@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// otherPodIssue is an issue of the project beside a path's own: its live claim's locator is one
-// scanClaim refuses, and a pause holds its pod, so a path that read the project's live claims, or
-// probed this issue's hold, reads it.
 const otherPodIssue = "LEGION-701"
 
-// seedOtherIssue writes, beside the fixture's history, poisoned, a live claim of otherPodIssue
-// whose locator scanClaim refuses, and a hold of its pod by a pause of the project that has ended.
 func seedOtherIssue(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -41,11 +36,6 @@ func seedOtherIssue(t *testing.T, pool *store.Pool) {
 	endLegionPause(t, pool, pause, now.Add(-30*time.Minute))
 }
 
-// requireOneIssueReads fails t unless every claims read of reads is a read of one issue's claims,
-// or of the holds of a set of issues, that names target and never otherPodIssue: no read of the
-// project's live claims, of every claim of the project or of a page of them. A read of the holds
-// of every issue (store.PausePodHoldsSince with no issue set) is allowed where sweep is true, the
-// sweep's own pass.
 func requireOneIssueReads(t *testing.T, path, target string, reads []claimsRead, sweep bool) {
 	t.Helper()
 	if len(reads) == 0 {
@@ -157,12 +147,6 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-		// Each sweep below is the rig's own (podUpdateRig.tick) over a list of every claim of the
-		// project, which stands in for the daemon's sweep list (sweepClaims) and which a poisoned
-		// row would fail: the history here is not poisoned. The sweep reads that list through the
-		// rig's own store, which traces nothing, as the sweep's replacement reads its snapshot
-		// before its trace begins, so the trace holds the reads of the sweep's path and no read of
-		// the list it is handed.
 		seedHistory(t, rig.pool, false)
 		rig.answerControllersRound(keptRoles...)
 		trace := &claimsTrace{}
@@ -203,10 +187,6 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 	})
 }
 
-// idleCandidateReads are the candidate lists of the idle tick's three rules, each read once a
-// tick: the pods of children that left the workflow under a running tree (store.LeftPods), the
-// pods of issues in the workflow no claim owns (store.UnownedPods) and the pods with a live claim
-// (store.IdlePods).
 var idleCandidateReads = []string{"internal/store Store.LeftPods 1", "internal/store Store.UnownedPods 1", "internal/store Store.IdlePods 1"}
 
 // The idle tick's three rules — the close of a left pod (closeLeftPods), the release of a pod no

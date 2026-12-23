@@ -46,16 +46,12 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 			}
 			putOutboxIssue(t, pool, records, issue)
 			st := outboxTreeStore(t, pool, issue.Key)
-			// The implementer as the idle release leaves it: suspended with the source
-			// `released`, serving the issue's generation.
 			if err := st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, issue.Key, claim.RoleImplementer), Project: "legion",
 				Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Session: "ses-implementer",
 				SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
 				t.Fatalf("seed the released implementer: %v", err)
 			}
-			// The backstop an earlier release of this pod armed, still open. The store refuses a
-			// backstop with no arm time (store.armPodBackstop), so the seed carries one.
 			armed := time.Now().UTC()
 			if err := st.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: issue.Key, Role: claim.RoleImplementer,
 				Claim:   mustClaimToken(t, issue.Key, claim.RoleImplementer),
@@ -65,8 +61,6 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 			runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
 				log: quietLogger(), backstop: time.Hour, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-			// The issue as the release's teardown reads it, with its running steps: the
-			// implementer's in implementing, none in awaiting_children.
 			released, err := runner.issue(ctx, issue.Key)
 			if err != nil {
 				t.Fatalf("read %s as the teardown does: %v", issue.Key, err)

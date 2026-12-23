@@ -32,8 +32,6 @@ func init() {
 		Project: "ACME", Repo: "acme/legion", Issues: issues, Pane: (*statesProof).appPaneTarget, Run: (*statesProof).applicability})
 }
 
-// appPaneTarget is the pull request the tester pane tests: named's first part, legion/<key>.a in
-// acme/legion, at a commit of its own on that window's main.
 func (r *statesProof) appPaneTarget() statesPaneTarget {
 	issue := r.issues["named"][0]
 	number, err := statesAppNumber(issue, 1)
@@ -216,8 +214,6 @@ func (r *statesProof) appPair(issue *statesIssue) (*statesApplicablePull, *state
 	return r.appOpen(issue, "acme/legion", ".a", 1), r.appOpen(issue, "acme/infra", ".b", 2)
 }
 
-// appWait asks read every 200 ms, through testwait.Holds, until it holds. After statesWait it
-// fails assertion with read's last detail, and the onTimeout diagnostics print after that line.
 func (r *statesProof) appWait(assertion string, read func() (bool, string), onTimeout ...func()) {
 	var detail string
 	if testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
@@ -299,8 +295,6 @@ func (r *statesProof) appRequireCompared(issue *statesIssue, id string, want ...
 	})
 }
 
-// appRequireAnswers waits until the results route answers each check of want as want says
-// (PassStands.Answer).
 func (r *statesProof) appRequireAnswers(issue *statesIssue, want map[string]string) {
 	r.appWait("named-answers", func() (bool, string) {
 		results := r.appResults(issue)
@@ -438,10 +432,6 @@ func (r *statesProof) appNamed() {
 	r.appRequireCompared(issue, "k7", b.pull.head)
 }
 
-// appNoBranch opens and closes a third pull request on an unnamed branch while the named heads hold
-// contrasting answers: k6 passed at the first part's head, k7 has no result at the second's. Neither
-// the named checks' sets, their compared heads nor their answers change while the third is open or
-// after it closes.
 func (r *statesProof) appNoBranch() {
 	issue := r.issues["no-branch"][0]
 	a, b := r.appPair(issue)

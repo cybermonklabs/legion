@@ -17,20 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// retiredReportBootToken is the boot token of the retired claim's last launch, at generation 1.
 const retiredReportBootToken = "retired-report-boot-token"
 
-// retiredReportAnswer is what one agent report route answered a retired claim: the status, the
-// body, and how many reads of GitHub it made.
 type retiredReportAnswer struct {
 	status      int
 	body        string
 	githubReads int
 }
 
-// retiredReportOutcome stores one retired claim (session ses-fixed, last launch at generation 1 on
-// retiredReportBootToken), builds its machine from the row as a lookup does, keeps the machine in
-// memory where keep holds and evicts it otherwise, and sends body to route.
 func retiredReportOutcome(t *testing.T, keep bool, route string, body any) retiredReportAnswer {
 	t.Helper()
 	ctx := context.Background()

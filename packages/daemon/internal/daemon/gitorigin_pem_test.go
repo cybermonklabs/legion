@@ -18,7 +18,6 @@ import (
 	"time"
 )
 
-// originCertificate is a self-signed CA certificate of the test's own, PEM-encoded.
 func originCertificate(t *testing.T) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -45,7 +44,6 @@ func originCertificate(t *testing.T) []byte {
 func TestAMalformedPEMBlockAnywhereInTheGitOriginsBundleIsRefused(t *testing.T) {
 	t.Parallel()
 	one, two := originCertificate(t), originCertificate(t)
-	// body is the first base64 line of one's body, a line a real certificate holds.
 	body := strings.Split(string(one), "\n")[1]
 	malformed := map[string]string{
 		"a body that is no base64":    "-----BEGIN CERTIFICATE-----\n!!! not base64 !!!\n-----END CERTIFICATE-----\n",
@@ -60,8 +58,6 @@ func TestAMalformedPEMBlockAnywhereInTheGitOriginsBundleIsRefused(t *testing.T) 
 		}
 		return path
 	}
-	// bundle is one and two with comment lines before, between and after them, and block, where it
-	// is not "", at the place named.
 	bundle := func(place, block string) []byte {
 		parts := [][]byte{[]byte("# the deployment's authority\n"), one, []byte("# its second certificate\n"), two, []byte("# end of bundle\n")}
 		switch place {

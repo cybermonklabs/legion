@@ -22,26 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The cases here hold to one rule, the whole way from the fact to the told row: a confirmation
-// raises what the prompt of the turn it confirms carried, never what the task holds when the turn
-// starts. A send renders a task's news again from the record, so a later send can carry an opening
-// an earlier prompt did not, and the turn that starts can be that earlier prompt's: after a
-// restart, after a resend Oh My Pi answers busy, or after the gate closed and opened again. A send
-// that never reached the agent carried nothing, and a task retired before its turn's result said
-// the turn ran gives its news back. Each case runs through the daemon's own parts, as the
-// newsPathRig cases do.
-
 const (
-	// carriedOpened is the opening sentence of the rig's gate at version 4 of its spec.
 	carriedOpened = "The design gate of LEGION-800 opened: a person approved version 4 of its spec document (artifact-800)"
-	// pathChecks is the Verification document a rig's root registers beside its spec.
-	pathChecks = "artifact-800-checks"
+	pathChecks    = "artifact-800-checks"
 )
 
-// reviewerBetweenTurns moves key from testing into reviewing, has its reviewer take the phase task
-// that move starts and end its turn on it, and answers the reviewer's machine, connection and
-// token. The move queued the reconcile of the tree's news, which has not run: the phase start
-// carried none of the news the reviewer is owed, since what changed is not recorded yet.
 func (r *newsPathRig) reviewerBetweenTurns(key string) (*supervise.Machine, *fake.Conn, claim.Token) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, key, claim.RoleReviewer)
@@ -57,9 +42,6 @@ func (r *newsPathRig) reviewerBetweenTurns(key string) (*supervise.Machine, *fak
 	return reviewer, conn, token
 }
 
-// queueNewsTask runs the reconcile the move into reviewing queued, which records what changed and
-// queues the news-only start of key's reviewer, and runs that start, which hands the reviewer its
-// news task: sent at once to a reviewer between turns, or held behind a turn the reviewer is in.
 func (r *newsPathRig) queueNewsTask(key string) {
 	r.t.Helper()
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) == 0 {
@@ -70,10 +52,6 @@ func (r *newsPathRig) queueNewsTask(key string) {
 	}
 }
 
-// closeAndReopen is a person requesting changes to version 4 of the root's spec, which closes the
-// gate and tells every holder so, and then approving version 4 again, which opens it while the
-// reviewer is still owed news, so the reviewer is sent no opened message and its row owes the
-// opening.
 func (r *newsPathRig) closeAndReopen() {
 	r.t.Helper()
 	r.dispatchEvent(intake.DispatchArtifactChangesRequested, 4)
@@ -81,9 +59,6 @@ func (r *newsPathRig) closeAndReopen() {
 	r.run(ofKind(record.OutboxKindRoleMessage))
 }
 
-// restartDaemon is the daemon stopped and booted again: a supervisor of its own, with the same
-// dependencies and a connection directory of its own, restores every claim the store holds, as the
-// boot does (supervisor.restore), and the outbox runs its rows against it from here on.
 func (r *newsPathRig) restartDaemon() {
 	r.t.Helper()
 	st, ok := r.sup.deps.Store.(*store.Store)
@@ -106,9 +81,6 @@ func (r *newsPathRig) restartDaemon() {
 	r.sup, r.conns, r.runner.supervisor = sup, deps.Conns.(*fake.Conns), sup
 }
 
-// reconnect is the shim of key's role connecting to the booted daemon, its agent in a turn where
-// streaming says so: the connection registers, and the machine and the connection are answered. A
-// hello, posted by the caller, is what sends the task the claim holds.
 func (r *newsPathRig) reconnect(key string, role claim.Role, streaming bool) (*supervise.Machine, *fake.Conn) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, key, role)
@@ -122,8 +94,6 @@ func (r *newsPathRig) reconnect(key string, role claim.Role, streaming bool) (*s
 	return machine, conn
 }
 
-// hello is the shim of machine's claim saying hello on its connection, which sends what the claim
-// holds; it waits for the send's outcome.
 func (r *newsPathRig) hello(machine *supervise.Machine) {
 	r.t.Helper()
 	held := machine.Claim()
@@ -133,8 +103,6 @@ func (r *newsPathRig) hello(machine *supervise.Machine) {
 	testwait.Returns(r.t, string(held.Token)+"'s machine's decisions in flight to end", machine.Wait)
 }
 
-// sweepNews is the entry sweep's backstop for news of the approved design, as its tick runs it
-// (queueOwedDesignNews): a design_changes row for each tree owed news that no row will reconcile.
 func (r *newsPathRig) sweepNews() {
 	r.t.Helper()
 	w := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(), dispatchProject: "LEGION",
@@ -411,8 +379,6 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
-			// The case holds the news task's send at the door while its turn starts and ends, so
-			// the send's own deadline is a hang guard here and no part of what the case reads.
 			r.sup.deps.Timeouts.RPC = testwait.Remaining(t)
 			flag := &orderPause{}
 			if tc.pause {
@@ -504,8 +470,6 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 	}
 }
 
-// checksEvent applies a Dispatch event of the root's Verification document (pathChecks) through
-// the engine and then admission, as dispatchEvent applies one of its spec.
 func (r *newsPathRig) checksEvent(kind intake.DispatchArtifactKind, version int) {
 	r.t.Helper()
 	r.marks++
@@ -549,7 +513,6 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		return nil
 	})
 
-	// Step 1: the news task waits behind a turn of the reviewer's own.
 	reviewer, conn, token := r.reviewerBetweenTurns(pathChild)
 	ownTurn(r.ctx, t, reviewer, token)
 	r.queueNewsTask(pathChild)
@@ -557,14 +520,11 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		t.Fatalf("the news task carries %+v, want spec 4 and no opening", news)
 	}
 
-	// Step 2: a Verification version closes the gate, and its approval opens it.
 	r.checksEvent(intake.DispatchArtifactVersion, 2)
 	r.checksEvent(intake.DispatchArtifactApproved, 2)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	r.wantTold("at the opening", pathChild, record.AudienceHolder, 3, true)
 
-	// Step 3: another Verification version closes the gate, and the news task is sent while it is
-	// closed.
 	r.checksEvent(intake.DispatchArtifactVersion, 3)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	before := len(conn.Prompts())
@@ -579,15 +539,12 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		t.Fatalf("the reviewer took spec %d after the news task's confirmation, want 4", took)
 	}
 
-	// Step 4: the Verification document is approved, and the reviewer, owed nothing, is sent the
-	// opened message.
 	r.checksEvent(intake.DispatchArtifactApproved, 3)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	if published := r.publishedTo(token); len(published) == 0 || !strings.HasPrefix(published[len(published)-1], "The design gate of LEGION-800 opened") {
 		t.Fatalf("the reviewer's role messages = %q, want the opened message last", published)
 	}
 
-	// Step 5: an ask-only version of the spec, which Dispatch carries approved, sends nothing.
 	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 		if pair.ArtifactID == pathDoc && pair.To == 5 {
 			return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
@@ -653,9 +610,6 @@ func TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening(
 	r.wantTold("after the restart's confirmation of the task that carried the earlier opening", pathRoot, record.AudienceHolder, 4, true)
 
 	conn.SetStreaming(false)
-	// The turn ends with no StreamPromptResult behind it (unlike endTurn, which posts the prompt's
-	// own clean result and would settle the doubt): the task and its credit are held through the
-	// bound, waiting for that result.
 	if err := restored.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		t.Fatalf("end the turn of %s: %v", token, err)
 	}

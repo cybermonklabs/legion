@@ -26,14 +26,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// roleHoldersPublished is one publication of an issue's role sessions as Dispatch received it.
 type roleHoldersPublished struct {
 	Issue   string
 	Holders []dispatch.RoleHolder
 }
 
-// roleHoldersDispatch is a Dispatch that takes role-holder publications and records each. answers
-// is what the next PUTs answer, oldest first; a PUT past the list is taken.
 type roleHoldersDispatch struct {
 	gatePublishDispatch
 	mu      sync.Mutex
@@ -53,7 +50,6 @@ func (d *roleHoldersDispatch) PutRoleHolders(_ context.Context, key string, hold
 	return answer
 }
 
-// taken is every publication sent since the last call, refused ones included.
 func (d *roleHoldersDispatch) taken() []roleHoldersPublished {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -62,8 +58,6 @@ func (d *roleHoldersDispatch) taken() []roleHoldersPublished {
 	return taken
 }
 
-// roleHoldersRig is the daemon's record over a database of its own and the board lane that takes
-// the project's role-holder publications to Dispatch.
 type roleHoldersRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -85,9 +79,6 @@ func newRoleHoldersRig(t *testing.T) *roleHoldersRig {
 
 func (r *roleHoldersRig) clock() time.Time { return time.Now().UTC().Add(r.ahead) }
 
-// seedClaim writes the claim of issue's role in state, with session, last changed ago before now:
-// the row the daemon's supervision leaves, the hold of the session's id for the claim included,
-// which a registration writes before it records the session (supervise's holdRecorded).
 func (r *roleHoldersRig) seedClaim(issue string, role claim.Role, session string, state supervise.ClaimState, ago time.Duration) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken("legion", issue, role)
@@ -109,8 +100,6 @@ func (r *roleHoldersRig) seedClaim(issue string, role claim.Role, session string
 	return token
 }
 
-// moveClaim puts the claim in state with a statement of its own, which queues nothing: the
-// executor's rows below are queued by hand (enqueue).
 func (r *roleHoldersRig) moveClaim(token claim.Token, state supervise.ClaimState) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.ctx, `update claims set state = $2, updated_at = now() where token = $1`, string(token), string(state)); err != nil {
@@ -118,8 +107,6 @@ func (r *roleHoldersRig) moveClaim(token claim.Token, state supervise.ClaimState
 	}
 }
 
-// suspendedBy records by as the source that suspended the claim, with a statement of its own that
-// leaves the claim's updated_at as it stands, so a seed changed long ago stays so.
 func (r *roleHoldersRig) suspendedBy(token claim.Token, by supervise.SuspendSource) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.ctx, `update claims set suspended_by = $2 where token = $1`, string(token), string(by)); err != nil {
@@ -132,9 +119,6 @@ func (r *roleHoldersRig) enqueue(issue string) {
 	r.enqueueAt(issue, r.clock())
 }
 
-// enqueueAt queues the role-holder publication of issue, due at at, in a transaction of its own,
-// as a claim write or the boot pass queues it (store.EnqueueRoleHolders): a test whose lane runs
-// on a held clock queues at that clock's time, so the row is due at the lane's now.
 func (r *roleHoldersRig) enqueueAt(issue string, at time.Time) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -148,8 +132,6 @@ func (r *roleHoldersRig) enqueueAt(issue string, at time.Time) {
 	}
 }
 
-// published runs the board lane over the role-holder publications alone and answers what Dispatch
-// was told since the last call.
 func (r *roleHoldersRig) published() []roleHoldersPublished {
 	r.t.Helper()
 	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindRoleHoldersPublish}); !drained {
@@ -158,8 +140,6 @@ func (r *roleHoldersRig) published() []roleHoldersPublished {
 	return r.client.taken()
 }
 
-// queuedRoleHolders is the issues with a role_holders_publish row, and how many such rows there
-// are.
 func queuedRoleHolders(t *testing.T, pool *store.Pool) ([]string, int) {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select issue from outbox where kind = $1 order by issue`, string(record.OutboxKindRoleHoldersPublish))
@@ -173,9 +153,6 @@ func queuedRoleHolders(t *testing.T, pool *store.Pool) ([]string, int) {
 	return issues, len(issues)
 }
 
-// heldClaim is the Legion claim token of issue's role, the Claim a publication names for the holder
-// of that role. These tests use the role's own token, not a different claim on its open run, so
-// the holder's WorksStep is true (record.Run.Claim).
 func heldClaim(t *testing.T, issue string, role claim.Role) string {
 	t.Helper()
 	return string(mustClaimToken(t, issue, role))
@@ -249,8 +226,6 @@ func TestTheExecutorPublishesNoSessionItsClaimDoesNotHold(t *testing.T) {
 	const issue = "LEGION-209"
 	r := newRoleHoldersRig(t)
 	r.seedClaim(issue, claim.RoleTester, "ses-own", supervise.StateReady, time.Minute)
-	// Five live claims whose sessions the table holds for another claim, for none, not at all, for
-	// the claim itself as a file name, and for the claim itself in another project.
 	for _, seeded := range []struct {
 		role          claim.Role
 		session       string
@@ -383,7 +358,6 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 	var logs syncBuffer
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: gatePublishProject, log: jsonLogger(&logs)}
 	const theirs = "OTHERPROJECT-9"
-	// The other project's daemon is sending its issue's publication: it holds the row's lease.
 	if _, err := pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
 		values ($1, $2, jsonb_build_object('issue', $2::text), 0, now() + interval '1 minute', '', 'otherproject-lease', now() + interval '5 minutes')`,
 		string(record.OutboxKindRoleHoldersPublish), theirs); err != nil {
@@ -453,7 +427,6 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	if slices.Sort(issues); !slices.Equal(issues, want) {
 		t.Fatalf("the boot queued %v, want %v", issues, want)
 	}
-	// A second boot, a restart loop, queues no row beside the first.
 	if err := w.queueRoleHoldersPublish(r.ctx); err != nil {
 		t.Fatalf("the second boot's queue: %v", err)
 	}
@@ -462,14 +435,6 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	}
 }
 
-// suspensionsKeepTheirRole is whether a claim suspended by each source holds its role, which is
-// whether Dispatch's set keeps naming its session (supervise.HoldsRole): the idle release's
-// suspension, which a project pause's stop makes too, keeps the session, the phase and the task,
-// and the next wake resumes the same session, so the role is still the claim's; the project
-// release's keeps them too, and the daemon's next boot starts the claim on that session, so its
-// role is still the claim's as well; every other source stops the agent until a rule or a resume
-// starts it again, and the role with it. One row for each source, so a change of what a source
-// does is one row's edit.
 var suspensionsKeepTheirRole = []struct {
 	by    supervise.SuspendSource
 	keeps bool
@@ -483,14 +448,8 @@ var suspensionsKeepTheirRole = []struct {
 	{supervise.SuspendedByUnknown, false},
 }
 
-// heldRoleIssue is the issue whose architect the held-role tests write, in its own tree.
 const heldRoleIssue = "LEGION-330"
 
-// heldRoleRig is the role-holder publication end to end over one database: the daemon's store,
-// whose claim writes queue the publication in their own transactions as a daemon with a workflow
-// has them do (store.PublishRoleHolders, store's putClaim), and the board lane that sends it
-// (roleHoldersRig). Its claim is heldRoleIssue's architect, whose sessions ses-1 and ses-2 are
-// both held for it, as the registration of each holds it.
 type heldRoleRig struct {
 	*roleHoldersRig
 	st    *store.Store
@@ -516,12 +475,6 @@ func newHeldRoleRig(t *testing.T) *heldRoleRig {
 	return r
 }
 
-// step writes the architect's claim in state, suspended by by, recording session, as a machine's
-// claim write does (store.PutClaim), and holds what follows to the step's want: whether the write
-// queued the issue's publication (moves), and the session the set Dispatch is then sent names as
-// the architect ("" for none). A write that queues nothing is read through a publication queued
-// by hand, as the ready of a resumed claim queues one (roleHoldersChanged), so every step reads the
-// set the claims hold at that step, and not only the sets a claim write sent.
 func (r *heldRoleRig) step(name string, state supervise.ClaimState, by supervise.SuspendSource, session string, moves bool, architect string) {
 	r.t.Helper()
 	if err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
@@ -644,11 +597,6 @@ func TestAReleasedClaimKeepsItsRoleUntilItEndsOrMoves(t *testing.T) {
 	}
 }
 
-// released puts the rig's architect where the idle release leaves it: registered under ses-1,
-// idle, then suspended by the release, with whatever those writes queued sent, so each write after
-// it is read on its own. It holds the release itself to nothing
-// (TestASuspensionKeepsItsClaimsRoleOnlyWhereItsSourceDoes does), so a test that starts from it
-// fails on its own write and not on the release.
 func (r *heldRoleRig) released() {
 	r.t.Helper()
 	r.step("the registration", supervise.StateRegistered, "", "ses-1", true, "ses-1")
@@ -734,7 +682,6 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 	} {
 		t.Run(string(end.state), func(t *testing.T) {
 			rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleTester, supervise.StateIdle})
-			// The store of a daemon with a workflow, which publishes (store.PublishRoleHolders).
 			rig.st.PublishRoleHolders(nil)
 			client := &roleHoldersDispatch{}
 			lane := &outbox{pool: rig.pool, records: record.NewStore(), dispatch: client, dispatchProject: gatePublishProject,
@@ -746,7 +693,6 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 				}
 				return client.taken()
 			}
-			// The boot over the running tester publishes it (queueRoleHoldersPublish).
 			booted := &workflowRuntime{pool: rig.pool, records: record.NewStore(), dispatchProject: gatePublishProject, log: quietLogger()}
 			if err := booted.queueRoleHoldersPublish(rig.ctx); err != nil {
 				t.Fatalf("the boot's queue of the role-holder publications: %v", err)
@@ -797,7 +743,6 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
 	logs := &syncBuffer{}
-	// At DEBUG, since the router's 404 meets the row at its second attempt, where a wait logs DEBUG.
 	r.runner.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateWorking, time.Minute)
 	r.client.answers = []error{
@@ -973,16 +918,11 @@ func TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt(t *testing.
 	}
 }
 
-// roleHoldersArrival is one PUT as heldSendDispatch took it: the set it carried and the moment it
-// came.
 type roleHoldersArrival struct {
 	holders []dispatch.RoleHolder
 	at      time.Time
 }
 
-// heldSendDispatch is a Dispatch whose first role-holders PUT answers only once release is closed,
-// or once the run's context ends. Each PUT it takes is sent on arrived as it comes, and the moment
-// the held PUT answers is sent on answered.
 type heldSendDispatch struct {
 	gatePublishDispatch
 	release  chan struct{}
@@ -1053,8 +993,6 @@ func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	if want := []dispatch.RoleHolder{{Role: "architect", Session: "ses-1", Claim: string(r.token), WorksStep: true}}; !reflect.DeepEqual(first.holders, want) {
 		t.Fatalf("the first PUT carried %+v, want %+v", first.holders, want)
 	}
-	// The fake holds that PUT, so the retirement is queued while the run that sends it is in its
-	// send; the PUT answers only once the retirement has committed.
 	write("the retirement", supervise.StateRetired)
 	close(d.release)
 	answered := testwait.Receive(t, "the answer to the first PUT", d.answered)

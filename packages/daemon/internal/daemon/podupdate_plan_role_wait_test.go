@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -116,8 +116,6 @@ func TestAFailedReadOfARoleLeavesItsWaitsInItsOwnSlotJudged(t *testing.T) {
 		return record.PlanRole{}, false, errors.New("the store did not answer")
 	}
 	rt := podRolesRuntime{podFacts: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, made: belowReviewCommits(podUpdatePod)}}
-	// The supervision as the daemon composes it: its runtime, its reader of a role of a plan and
-	// its configuration, which defines no role of its own (newSupervision, openSupervision).
 	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}, planRole: read}
 	plans := s.readPodPlanRoles(context.Background(), podUpdateIssue, waiting, nil)
 	if plans.err() == nil || !slices.Equal(asked, []claim.Role{checkerRole}) {
@@ -189,10 +187,8 @@ func TestAPlanReviewRoleInAnOlderPodOpensItsRoundByItsClaimsRole(t *testing.T) {
 	numbered := readyWorker("critic")
 	numbered.agent = "critic-2"
 	for _, tc := range []struct {
-		name   string
-		critic podUpdateRole
-		// launched is the type the plan gives the critic over the first sweeps, before its version
-		// that makes it a review role; "" for a review role from the start.
+		name     string
+		critic   podUpdateRole
 		launched stepplan.Type
 	}{
 		{name: "a numbered agent of the plan's review role", critic: numbered},
@@ -257,9 +253,6 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 		drift  func(*podUpdateRig)
 	}{
 		{"by claim", readyWorker(claim.RoleImplementer), func(r *podUpdateRig) { r.driftsBy(image) }},
-		// The operator's suspension holds the pod (roundPodEnds), so the sweep once the plan reads
-		// does not replace the pod by issue and end the round in the same tick after
-		// podlessBootReading writes the round's reasons again.
 		{"by issue", suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator), func(r *podUpdateRig) {
 			r.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			r.rt.ScriptIssuePodDrift(podUpdateIssue, image)
@@ -346,8 +339,6 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	rig.wantPodWaitToldOnce("two sweeps once the plan reads and a try of the start at its fence", checkerRole)
 }
 
-// podWaitHeldReasons is the reason of each pod-wait-held controller notice the rig's sweeps wrote,
-// oldest first.
 func (r *podUpdateRig) podWaitHeldReasons() []string {
 	r.t.Helper()
 	var reasons []string

@@ -11,57 +11,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
-// intakeCeilingClauseMark is how these rows recognise the sentence's ceiling clause: its closing
-// words. They carry no number, so a row that reads them answers whether the clause is there and
-// nothing else — the limit and the window are asserted on their own, from the numbers each window
-// earns. Matching on the ceiling's own seconds instead would fail for a changed ceiling, which is
-// a different change from a dropped clause, and reading the whole clause back would make this a
-// second verbatim copy of wording `packages/daemon/cmd/legion/intakelimit_test.go` already holds.
 const intakeCeilingClauseMark = "and nothing is refused"
 
-// intakeFloorDecided and intakeWindowDecided are the two shapes the sentence takes where it says
-// which of the two decided the limit: the words straight after the limit's own seconds. A limit
-// the ten-minute floor decided names the floor there; one the window derived goes straight on
-// into the window's own clause, so its mark is the colon alone. Both are read anchored to the
-// seconds (`cut after %ds`), which is what lets a colon tell the two apart — the sentence has
-// other colons — and what makes a floor limit worded as a derivation fail: a sentence that put
-// the floor's 600s in front of the window's own clause matches neither mark.
 const (
 	intakeFloorDecided  = ", intake's ten-minute floor and not this window:"
 	intakeWindowDecided = ":"
 )
 
-// intakeHandlerLimitWindows are the `worker_rpc_timeout_seconds` windows that decide every answer
-// the intake handler limit's two operator surfaces give, and the answers each window earns. Both
-// rows below read this one table because one condition, limit > intake.HandlerLimitCeiling,
-// decides both the sentence's last clause and the boot line's level: a window that moves one of
-// those answers must move the other, and a table split in two could drift.
-//
-// The pair that carries the row is 1200 s and 1201 s. Three windows of 1200 s derive exactly the
-// one-hour ceiling, which is not above it, so that window earns no clause and still logs at Info;
-// 1201 s derives 3603 s and earns both. The test in the code is `>`, and turning it into `>=`
-// reddens the 1200 s case of both rows, which is why the pair is here.
 var intakeHandlerLimitWindows = []struct {
-	name   string
-	window time.Duration
-	// limitSeconds is the limit the sentence names: three windows, floored at intake's ten minutes.
-	limitSeconds int
-	// decidedBy is what the sentence must say decided that limit, as the words it puts straight
-	// after those seconds: intakeFloorDecided for the windows the floor covers, intakeWindowDecided
-	// for the windows that derive a limit of their own.
-	decidedBy string
-	// derived is IntakeHandlerLimitLine's second answer, true only when the window lifted the
-	// limit above that floor, which is what `legion config check` prints on.
-	derived bool
-	// windowsClause is what the floor's sentence must say this window alone would derive,
-	// written out here rather than built from intake.WindowsPerLimit: the line reads that
-	// constant, so a row that read it too would pass whatever it became. Empty for a window
-	// that derives its own limit, whose sentence carries no such clause.
+	name          string
+	window        time.Duration
+	limitSeconds  int
+	decidedBy     string
+	derived       bool
 	windowsClause string
-	// ceilingClause is whether the sentence ends with the clause about the cut coming too late.
 	ceilingClause bool
-	// level is the level logIntakeHandlerLimit writes that same sentence at.
-	level slog.Level
+	level         slog.Level
 }{
 	{
 		name: "the daemon's default window", window: 5 * time.Second,
@@ -89,8 +54,6 @@ var intakeHandlerLimitWindows = []struct {
 		derived: true, ceilingClause: true, level: slog.LevelWarn,
 	},
 	{
-		// The largest value a legion.yaml may carry for a duration key: config's timer bound,
-		// 2147483 s, the largest whole seconds whose milliseconds fit a signed 32-bit timer.
 		name: "the largest window a legion.yaml may carry", window: 2147483 * time.Second,
 		limitSeconds: 6442449, decidedBy: intakeWindowDecided,
 		derived: true, ceilingClause: true, level: slog.LevelWarn,
@@ -114,29 +77,18 @@ func TestIntakeHandlerLimitLineNamesBothNumbersAndClausesOnlyAboveTheCeiling(t *
 	t.Parallel()
 	for _, row := range intakeHandlerLimitWindows {
 		t.Run(row.name, func(t *testing.T) {
-			// WorkerRPCTimeout is the only field the line reads, so it is the only one set.
 			cfg := config.Config{WorkerRPCTimeout: row.window}
 
 			line, derived := IntakeHandlerLimitLine(cfg)
 
-			// The limit and what decided it are read as one string, anchored on the seconds: the
-			// floor's ten minutes named as the window's own derivation is the sentence an operator
-			// would act on by changing a key that moves nothing, so neither mark may match the
-			// other's sentence.
 			if want := fmt.Sprintf("cut after %ds%s", row.limitSeconds, row.decidedBy); !strings.Contains(line, want) {
 				t.Errorf("IntakeHandlerLimitLine(worker_rpc_timeout_seconds=%s) = %q, want it to name the limit and what decided it as %q",
 					row.window, line, want)
 			}
-			// The window is named with the key it came from, so a line that named the limit and
-			// left out which key derives it — the one key an operator changes to move it — fails.
 			if want := fmt.Sprintf("worker_rpc_timeout_seconds (%d)", int(row.window.Seconds())); !strings.Contains(line, want) {
 				t.Errorf("IntakeHandlerLimitLine(worker_rpc_timeout_seconds=%s) = %q, want it to name the window as %q",
 					row.window, line, want)
 			}
-			// What the window alone would derive, for the floor's sentence: intake's
-			// WindowsPerLimit of this window, so a read added to a fact moves it. This is the
-			// one place that figure is checked, since the line reads the constant and
-			// cmd/legion's verbatim row holds only the derived shape.
 			if row.windowsClause != "" && !strings.Contains(line, row.windowsClause) {
 				t.Errorf("IntakeHandlerLimitLine(worker_rpc_timeout_seconds=%s) = %q, want it to say what this window alone would derive as %q",
 					row.window, line, row.windowsClause)
@@ -153,7 +105,6 @@ func TestIntakeHandlerLimitLineNamesBothNumbersAndClausesOnlyAboveTheCeiling(t *
 	}
 }
 
-// intakeBootRecord is the part of a logged record the boot row reads back.
 type intakeBootRecord struct {
 	Level string `json:"level"`
 	Msg   string `json:"msg"`

@@ -36,59 +36,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// phaseEntryMigration is the version of the migration this upgrade runs
-// (internal/store/migrations/20261111225552_phase_entry.up.sql), so the fixture below migrates
-// through everything but it whatever lands beside it.
 const phaseEntryMigration = 20261111225552
 
-// olderReleasesNewestMigration is the newest migration the release before the phase entry
-// records, the contract 87 release's 20261112180548_claim_leak_check_cause. A database that
-// release migrated records no version above it, so the fixture withholds every such version
-// beside the phase entry and the upgrade under test applies them.
 const olderReleasesNewestMigration = 20261112180548
 
-// appliedWithTheFixture are the migrations above olderReleasesNewestMigration that preEntryStore
-// applies with the fixture's own rather than withholding them for the upgrade under test: the tree
-// is recorded through this release's PutStanding, so each migration that adds a column PutStanding
-// writes must stand before the tree is seeded. Each adds a column of issues, which no statement of
-// the phase entry reads or writes, so it changes nothing the upgrade under test reads.
-// 20261112215432_delivery_resume adds the four answered-document columns
-// (awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact and
-// awaiting_answered_step), and none of the other columns it adds, which its header names, is one
-// the phase entry reads or writes; 20261124060500_issue_priority adds issues.priority, and
-// 20261125181828_p0_bound adds issues.resolved_known, issues.resolved_priority and
-// issues.priority_from (it also makes the table project_p0_bound_changes, which the phase entry
-// does not read).
 var appliedWithTheFixture = []int{20261112215432, 20261124060500, 20261125181828}
 
-// upgradeProject is the Dispatch project of the tree the upgrade is read on, and upgradeRoot its
-// root. Each shape is a member of that one tree, standing in testing, so the role every shape is
-// read on is the tester (recordtest.LineRole).
 const (
 	upgradeProject = "UPGRADE"
 	upgradeRoot    = "UPGRADE-800"
 )
 
-// preEntryStore is a database carrying the schema of the release before the phase entry: every
-// embedded migration up to that release's newest, each applied as Store.Migrate applies one — the
-// migration's SQL, the widening of schema_version for a timestamped version, and the version row
-// — and phaseEntryMigration itself withheld, for the test's own Store.Migrate to run. The
-// migrations above it up to that release's newest are the fixture's too, and two stand there.
-// 20261112180548_claim_leak_check_cause is the contract 87 release's own, so a database that
-// release migrated holds its row and its claims.leak_check_cause before the phase entry runs.
-// 20261112070503_pull_request_state_read_at (dispatch://INFRA-3027) is applied first as well,
-// though that release records no such version, because its version stands below that release's
-// newest; that is harmless here, since it adds pull_requests.state_read_at and the phase entry
-// touches no pull_requests column. Neither column is one any statement of the phase entry reads
-// or writes. Every version above that release's newest (olderReleasesNewestMigration) is withheld
-// with the phase entry, so Store.Migrate, which decides each migration on its own row, applies the
-// phase entry and those it withheld.
-//
-// It is built this way because the old shape is reachable no other way: the three assignment
-// columns are created by the migrations under this one and dropped by this one, so a record as
-// the release before it leaves it can only be written against the schema those migrations build.
-// internal/testpg's Clone copies a template migrated to the head instead, where those columns are
-// already gone.
 func preEntryStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -125,16 +83,10 @@ func preEntryStore(t *testing.T) *store.Store {
 	return st
 }
 
-// withheldByFixture says whether preEntryStore withholds the migration of version beside the
-// phase entry: every one above the older release's newest but those appliedWithTheFixture names,
-// which the fixture applies. The fixture and the count of what the upgrade applies read this one
-// rule, so the two cannot disagree on which migrations the upgrade under test runs.
 func withheldByFixture(version int) bool {
 	return version > olderReleasesNewestMigration && !slices.Contains(appliedWithTheFixture, version)
 }
 
-// migrationsAbove is how many embedded migrations preEntryStore withheld beside the phase entry
-// (withheldByFixture), and so what the upgrade under test applies beside it.
 func migrationsAbove(t *testing.T) int {
 	t.Helper()
 	all, err := migrations.All()
@@ -150,11 +102,6 @@ func migrationsAbove(t *testing.T) int {
 	return withheld
 }
 
-// putPreEntryIssue records issue as the release before the phase entry's issue writer did, with
-// the columns of the issues table that release named and these cases set, as literal SQL, so the
-// write names no column a migration above that release's newest adds; every other column takes
-// what that writer gave it for an issue with no hold, no wait on a person, no ancestry, no take-back
-// and no tree it was handed over from, its default.
 func putPreEntryIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over,
 		last_dispatch_seq, dispatch_status, repo, default_branch, github_repo)
@@ -167,23 +114,6 @@ func putPreEntryIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error 
 	return nil
 }
 
-// upgradeShape is one member of the tree as the release before the phase entry left it, and what
-// the sweep after the migration must send its tester. assignment is the token that release minted
-// onto the role's phases row; serving is what its claim had confirmed, which is that same token
-// for a worker that took the work and another token for the worker that never was given it;
-// delivery is the token a delivery in flight carries. owedTask is the task of the start row the
-// issue still owes that role, empty where it owes none, and leftTask the task of a second start
-// it owes under a token the phases row no longer names — the work of an entry the role has left,
-// written before the other and so the older of the two — empty where it owes one start or none.
-// owedDelivered has the claim record that owed row as one it has already queued a task from
-// (supervise.Claim.DeliveredRows), which is what the release before this one left behind where it
-// wrote a later transition's start over the row an issue owed in place: the id the claim knows,
-// carrying a payload that never reached its worker.
-// wantGiven and wantServed are the two numbers the migration's fill must leave on the claim,
-// which is what decides everything below: a claim at or above its row's entry is holding that
-// entry's work. wantTask is the task the sweep must send, empty where it must send nothing, and
-// wantResume says the task is the line the daemon composes for a worker already in its phase
-// (workflow's Engine.ResumeTask), which the fixture can only build once the issue record stands.
 type upgradeShape struct {
 	key           string
 	title         string
@@ -359,14 +289,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		tokens[shape.key] = token
 	}
 
-	// The tree is written with that release's own columns as well: this release's issue writer
-	// (record.Store.PutStanding) names columns migrations above that release's newest add —
-	// issues.view_of (20261114064234), the held start of awaiting_children (20261114232555),
-	// issues.priority (20261124060500), and the close wait's columns and tree_generation
-	// (20261201223437_done_by_checks) — which the fixture withholds with the phase entry, so the
-	// upgrade under test adds them. Its lifecycle row is literal SQL too: this release's
-	// treelifecycle takes the project barrier, whose functions the tree_locks migration above that
-	// release adds.
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putPreEntryIssue(ctx, tx, root); err != nil {
 			return err
@@ -388,9 +310,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		t.Fatalf("record the tree as the release before the phase entry left it: %v", err)
 	}
 
-	// The three assignment columns, written as that release wrote them. Every statement here is
-	// literal SQL: this release's own writers name the entry columns the migration has still to
-	// add, and a record written through them would not be the record the upgrade finds.
 	owedRows, leftRows := map[string]int64{}, map[string]int64{}
 	for _, shape := range shapes {
 		if _, err := pool.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, assignment)
@@ -416,10 +335,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 				t.Fatalf("record the delivery in flight on %s: %v", shape.key, err)
 			}
 		}
-		// The start rows the issue still owes that role, with the payload that release wrote: the
-		// assignment on the row beside the task, which is the shape the migration's fill reads the
-		// entry's work out of. A start of an entry the role has left is written first, so it is the
-		// older of the two and the one a fill reading by age alone would take the task from.
 		owes := func(task, assignment string) int64 {
 			t.Helper()
 			payload, err := json.Marshal(map[string]any{"op": "start", "tree": root.Key, "role": "tester",
@@ -441,10 +356,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			owedRows[shape.key] = owes(shape.owedTask, shape.assignment)
 		}
 		if shape.owedDelivered {
-			// The row the claim has already queued a task from: that release wrote this start
-			// over the one the issue owed in place, so the id the claim recorded is the id the
-			// new task now stands under and the claim would recognise it
-			// (supervise.Claim.DeliveredRows).
 			if _, err := pool.Exec(ctx, "update claims set delivered_rows = array[$1::bigint] where token = $2",
 				owedRows[shape.key], string(tokens[shape.key])); err != nil {
 				t.Fatalf("record the row %s's tester already queued a task from: %v", shape.key, err)
@@ -452,8 +363,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		}
 	}
 
-	// The record is the old one: the assignment stands on every phases row, and the entry the
-	// daemon of this release writes has nowhere to go.
 	var assigned int
 	if err := pool.QueryRow(ctx, "select count(*) from phases where assignment <> ''").Scan(&assigned); err != nil {
 		t.Fatalf("read the phases rows the release before this one left: %v", err)
@@ -469,19 +378,11 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	if err != nil {
 		t.Fatalf("run the upgrade: %v", err)
 	}
-	// The fixture applied every migration the release before this one records, so what this run
-	// applies is the phase entry and whatever has landed above that release's newest since. The
-	// number is counted from the embedded set rather than written here, so a migration added later
-	// is not read as the fixture having withheld one of its own.
 	if want := 1 + migrationsAbove(t); applied != want {
 		t.Fatalf("the upgrade applied %d migrations, want the phase entry and the %d above the older release's newest: every other migration is the fixture's own",
 			applied, want-1)
 	}
 
-	// What the fill left, which is what every send below is decided on: a role that release had
-	// handed work is at entry 1, the work of that entry is the task of the start row the issue
-	// still owes it and nothing where it owes none, and each claim carries what it was given and
-	// what its worker took.
 	for _, shape := range shapes {
 		var entry int64
 		var entryTask string
@@ -493,13 +394,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			t.Fatalf("the phases row of %s (%s) = entry %d carrying %q, want entry 1 carrying %q: a role that release handed work is at entry 1, with the task of the start it still owes",
 				shape.key, shape.title, entry, entryTask, shape.owedTask)
 		}
-		// The start row the issue still owes that role is the start of entry 1, and carries that
-		// number: the delivery it makes is what records the entry as given to the claim, and one
-		// carrying no entry would leave the claim at 0 under this row at entry 1. It carries the
-		// resend mark where the fill counts its claim as given that entry, and only there: marked,
-		// the row is decided by its own id, so the claim takes the task instead of declining it as
-		// work it already has (supervise.Machine.queue); unmarked, a row whose claim is behind is
-		// decided by the entry, which passes the task on its own.
 		if owed, owes := owedRows[shape.key]; owes {
 			carried, resend := stampOf(t, pool, owed)
 			if carried != 1 || resend != (shape.wantGiven > 0) {
@@ -507,8 +401,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 					owed, shape.key, shape.title, carried, resend, shape.wantGiven > 0)
 			}
 		}
-		// A start of an entry the role has left stands as it stood: every statement of the fill
-		// matches the token the phases row names, and this row carries another.
 		if left, has := leftRows[shape.key]; has {
 			carried, resend := stampOf(t, pool, left)
 			if carried != 0 || resend {
@@ -530,7 +422,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		}
 	}
 
-	// The daemon of this release, running nothing but its entry sweep over that record.
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: upgradeProject, bootID: "test-boot",
 		log: log, entrySweep: 10 * time.Millisecond}
 	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
@@ -549,17 +440,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		return n
 	}
 
-	// The sweep's own fact is what this waits on rather than the rows it writes: the sweep that
-	// applied it wrote in the transaction that recorded it, so what the record holds afterwards
-	// is every row that sweep means to write. A shape the sweep sent nothing then fails below
-	// under its own name. Three more sweeps are driven by hand with the ticker stopped, because
-	// every role that pass sent work now carries that entry and the gate applies no further fact
-	// on its own period: they are what reads a later sweep as adding nothing.
-	// The sweep loop runs on one hold mark, as workflowRuntime.run starts it
-	// (pg.Worker(running, pg.ClassSupervise)), and every sweep the loop applies reuses that mark, so the
-	// pool's guard sees each sweep as it does in production rather than refusing nothing on an
-	// unmarked context (INFRA-3169). The three driven by hand take a fresh mark each, which the guard
-	// reads the same way, since a sweep gives back every connection it took before it returns.
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
@@ -581,9 +461,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	for _, shape := range shapes {
 		starts := sweptStarts(t, pool, shape.key)
 		if left, has := leftRows[shape.key]; has {
-			// The start of an entry the role has left is neither the sweep's work nor the role's:
-			// it took no entry above, and what the role is sent is read off the rows that carry
-			// one.
 			starts = slices.DeleteFunc(starts, func(start sweptStart) bool { return start.id == left })
 		}
 		if shape.wantTask == "" {
@@ -601,11 +478,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			t.Fatalf("the start the sweep sent %s (%s) = %+v, want %+v: the upgrade put that role at entry 1 with that work",
 				shape.key, shape.title, starts[0], want)
 		}
-		// A shape whose issue already owed a start is started by that very row, and the sweep adds
-		// none: the fill stamped the row with entry 1, so every pass reads the entry as carried
-		// (workflow.OwedEntry). A sweep that did write one would have written over the owed row
-		// (record.Store.EnqueueStart), leaving the same single row under a new id, which is why
-		// the row is named here and not merely counted.
 		if owed, owes := owedRows[shape.key]; owes && starts[0].id != owed {
 			t.Fatalf("the start %s holds is row %d, not the row %d its issue already owed: the row owed is the start of entry 1, so the sweep writes no second one",
 				shape.key, starts[0].id, owed)
@@ -615,9 +487,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		t.Fatalf("sweeps applied = %d, want the %d the ticker applied: a later sweep must be read as writing nothing more, and one owed nothing takes no fact", n, sweeps)
 	}
 
-	// The two suspensions the sweep told apart, read back as the rules that decide them read them:
-	// the operator's holds every start the daemon queues, and the idle release's is resumed by the
-	// start the sweep wrote (the StateSuspended arm of the outbox's start case).
 	held := claimsByToken(t, st)
 	if c := held[tokens["UPGRADE-804"]]; !c.RuleHolds() {
 		t.Fatalf("the claim of UPGRADE-804 = state %q suspended by %q, want the operator's suspension: it is why the sweep sends it nothing",
@@ -628,12 +497,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			c.State, c.SuspendedBy)
 	}
 
-	// The start UPGRADE-807 still owed runs, as the outbox runs it, and the entry its payload
-	// carries becomes the entry its claim was given. The sweeps that follow are driven by hand
-	// with the ticker stopped, as the ones above are, and they send that role nothing, where a
-	// delivery made with no entry would have left the claim at 0 under a row at entry 1 and had
-	// them hand the same work to a worker already doing it. What those passes do for the roles
-	// still behind is the block above's to say; what is read here is the one role whose start ran.
 	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-807"], held[tokens["UPGRADE-807"]], owedRows["UPGRADE-807"], false)
 	for i := range 2 {
 		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+5)*time.Second))
@@ -643,19 +506,8 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			starts, owedRows["UPGRADE-807"])
 	}
 
-	// The retry UPGRADE-808 still owed runs the same way, on a claim the fill put at the very
-	// entry that row carries. The mark the fill stamped beside the number is what has that claim
-	// take the row's own task: read by the entry alone the task is work the claim was already
-	// given, so the row would queue nothing, the worker would be relaunched with no prompt, and
-	// the issue would hold its slot with nobody at work on it and nothing saying so.
 	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-808"], held[tokens["UPGRADE-808"]], owedRows["UPGRADE-808"], true)
 
-	// The row UPGRADE-810 owes runs on the claim that never got its task, and gives it: the row
-	// carries entry 1 and no mark, so it is decided by the entry the claim stands below and not
-	// by its own id, which that claim already holds among the rows it has queued a task from.
-	// This is what keeps the mark to the rows of a claim the fill counts as given: stamped here
-	// too, the row would be declined for the delivery of a task nobody ever got, and the tree
-	// would stand stopped through its upgrade.
 	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-810"], held[tokens["UPGRADE-810"]], owedRows["UPGRADE-810"], false)
 
 	upgradeCompletionAccepted(t, st, engine, issues["UPGRADE-803"], held[tokens["UPGRADE-803"]])
@@ -663,7 +515,6 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	upgradeRollForwardSweepsTheLostTask(t, st, w, root)
 }
 
-// claimsByToken reads the test fixture's claim history and indexes it by token.
 func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Claim {
 	t.Helper()
 	project, err := claim.ProjectToken(upgradeProject)
@@ -681,9 +532,6 @@ func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Clai
 	return held
 }
 
-// stampOf is what the fill stamped into a supervise start's payload: the entry the row carries
-// and whether it is marked a resend of that entry (record.SuperviseRequest.Entry and
-// ResendEntry), both read off the row as it stands.
 func stampOf(t *testing.T, pool *store.Pool, row int64) (int64, bool) {
 	t.Helper()
 	var entry int64
@@ -695,25 +543,6 @@ func stampOf(t *testing.T, pool *store.Pool, row int64) (int64, bool) {
 	return entry, resend
 }
 
-// upgradeOwedStartGivesItsEntry runs the start row the issue still owed at the upgrade, on the
-// claim the upgrade left, and reads the entry the record then holds that claim as given.
-//
-// The row runs through the daemon's own executor (the outbox's supervise case), so what carries
-// the entry from the row's payload to the claim is the daemon's own path and not the test's: the
-// start delivers its task with the entry the payload names, and the write that stores the
-// delivery stores the given entry with it (supervise's queue, store's putClaimAndDelivery). The
-// supervisor is built on the store under test rather than the outbox tests' fake one, since the
-// number this reads back is the one the sweep above weighs each role against.
-//
-// resend is whether the row must carry the mark that has the claim take its task though it was
-// given that entry (record.SuperviseRequest.ResendEntry): the fill stamps it on a row whose claim
-// it has counted as holding the entry, where the entry test alone would queue nothing and the
-// start would relaunch the worker with no prompt. A row whose claim is behind the entry carries
-// no mark and is decided by the entry.
-//
-// The claim is ready with a session, so the row spawns nothing and resumes nothing: it has only
-// its task to give (the runtime and connections are fakes, as every start case in this package
-// uses).
 func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.Issue, held supervise.Claim, owed int64, resend bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -771,20 +600,6 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 	}
 }
 
-// upgradeCompletionAccepted posts the completion of the third shape's turn through the daemon's own
-// route, on the claim exactly as the upgrade left it, and reads the answer.
-//
-// The release before this one refused that completion 409, under the code it named after its
-// minted token: its fence compared the token on the role's phases row with the one the claim
-// served, both were set, and they differed, because the task that minted the row's token never
-// reached the worker. The upgrade leaves no such pair. The claim serves entry 0 — the fill wrote
-// it no served entry, and nothing has delivered the work the sweep just sent — and rule 8 of the
-// workflow core's report compares entries only where both are above 0, so the turn in flight
-// completes instead of being refused for work the role was never given.
-//
-// The supervisor here is the outbox tests' own (newOutboxSupervisor): its store is a fake, so the
-// machine the route reads holds the claim the upgrade left and no write of this call goes back
-// into the record under test.
 func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.Engine, issue record.Issue, c supervise.Claim) {
 	t.Helper()
 	ctx := context.Background()

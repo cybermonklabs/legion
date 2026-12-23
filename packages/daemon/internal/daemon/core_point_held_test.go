@@ -21,14 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// seedWaitingPlan seeds key at testing with tasks x and y, each one tester's step of agent k: x
-// running at its step, y running there and waiting for k as an earlier release wrote that wait
-// (record.StepWaitAgent with no held start of the core's, which the migration 20261218200127 then
-// opens with its three points). The plan's third task z needs x and y, so it is the plan's one task
-// that no task needs and the issue stands at testing, as the release before this one wrote it.
-// Where held is set, z is then removed, which leaves x and y both such tasks: the copy still stands
-// at testing, as that release left it, and the next write of the issue holds it
-// (record.HoldPlanSinks).
 func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, key string, held bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -78,9 +70,6 @@ func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, k
 	}
 }
 
-// corePointLane runs the core-point lane of issue once through an outbox built as openWorkflow
-// builds the daemon's own over a runtime of pool (workflowRuntime.newOutbox, coreRuntime), so the
-// lane hands each row to the runtime's own deliverCorePoint. It answers what the outbox logged.
 func corePointLane(t *testing.T, pool *store.Pool, issue string) string {
 	t.Helper()
 	records := record.NewStore()
@@ -95,11 +84,6 @@ func corePointLane(t *testing.T, pool *store.Pool, issue string) string {
 	return logged.String()
 }
 
-// duePoints brings every core_point row of issue due an hour ago, as the migration's own points
-// come due a bound after the wait began: the row's next_at, which the lane lists by, and the
-// point's runner time in its payload, which the runner refuses a point before
-// (corerun.ErrPointNotYetDue). It answers how many rows it brought due, so a case whose premise is
-// a due point fails where the migration queued none.
 func duePoints(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
 	past := time.Now().Add(-time.Hour).UTC()
@@ -112,8 +96,6 @@ func duePoints(t *testing.T, pool *store.Pool, issue string) int {
 	return int(tag.RowsAffected())
 }
 
-// corePointRows is how many core_point rows of issue the outbox still holds, and the attempts of
-// the oldest.
 func corePointRows(t *testing.T, pool *store.Pool, issue string) (int, int) {
 	t.Helper()
 	var rows, attempts int

@@ -90,60 +90,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// convergeBase is the pull request's base branch, the repository's default.
 const convergeBase = "main"
 
-// The two heads the proof drives: the implementer's seeded head, which the tester's first entry
-// is for, and the head the implementer pushes once the tester has asked for the work back, which
-// the second testing entry is for and the record holds from then on. Each is a full commit ID, as
-// GitHub spells a head: the reviewer the last testing entry's pass starts is launched at the head
-// the record holds, which its launch refuses to read as anything else (readReviewBase).
 const (
 	convergeFirstHead  = "ce10000000000000000000000000000000000000"
 	convergeSecondHead = "ce20000000000000000000000000000000000000"
 )
 
-// The reasons the two backward moves of the proof give, each of which the move posts on the issue
-// and composes into the task of the implementer's entry it raises (workflow's task, `Reason:`).
 const (
 	convergeTesterReason   = "the tests show a fault in the code; back to implementing"
 	convergeReviewerReason = "the review finds a fault in the code; back to implementing"
 )
 
-// The pace the daemon is held to, set on the configuration as daemon_test.go sets it
-// (config.Config.WorkerWakesPerMinute, WorkerWakeBurst): six wakes a minute in bursts of one, so
-// one wake costs ten seconds. The boot's relaunch of the seeded implementer spends the burst, so
-// the launch of the next role the daemon starts cannot run until that interval has passed. Run
-// one's first check reads the tester's start waiting for that launch, which it does in well under
-// a second, and holds that the launch is still waiting when it is done, so a pace this proof
-// outran would fail it rather than pass quietly.
 const (
 	convergeWakeRate  = 6
 	convergeWakeBurst = 1
 )
 
-// convergeEntrySweep is the period this driver gives the daemon's entry sweep (the overrides'
-// entrySweep, read by workflowRuntime.tickEntrySweep) in place of the minute the shipped binary
-// keeps (entrySweepInterval): run two waits out one sweep, and the minute would be most of this
-// proof's time. Nothing else of the sweep is changed.
 const convergeEntrySweep = 2 * time.Second
 
-// convergeOwedBound is how long a step waits for a task the daemon sends by itself. It outlasts
-// the outbox's longest retry wait (64 seconds under fault.Backoff) for a start row retry after run
-// one's lock is released, and one sweep period for run two.
 const convergeOwedBound = 2 * time.Minute
 
-// phaseEntryConvergeLive is one run of the proof: the booted daemon, the one issue it drives, the
-// GitHub stand-in its facts are read against, and the three roles the driver acts as over the
-// worker stream.
 type phaseEntryConvergeLive struct {
 	liveIssueProof
-	// imp, test and rev are the implementer, the tester and the reviewer as their agents reach
-	// the daemon.
 	imp, test, rev *convergeClaimant
-	// queued is the delivery of entry 1's task, queued while the tester's launch waits and
-	// retired unsent after the old-head completion is refused.
-	queued string
+	queued         string
 }
 
 // TestAPhaseEntryConvergesOnARunningDaemonLive drives five checks against one booted daemon:
@@ -162,11 +133,6 @@ func TestAPhaseEntryConvergesOnARunningDaemonLive(t *testing.T) {
 	r.step("the-state-carries-the-phase-entry-and-the-entry-the-role-was-given", r.stateCarriesBothNumbers)
 }
 
-// newPhaseEntryConvergeLive boots the daemon over the script's broker with the issue already
-// recorded: one root implementing on an open pull request at its first head, holding its
-// tree's admission slot, and its implementer's claim as a launch a previous daemon began and never
-// recorded, which this boot relaunches. That relaunch is how the proof reaches a live implementer
-// session without an operator's spawn, and it is the wake that spends the burst.
 func newPhaseEntryConvergeLive(t *testing.T) *phaseEntryConvergeLive {
 	t.Helper()
 	r := &phaseEntryConvergeLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/phase-entry-converge.sh",
@@ -175,18 +141,12 @@ func newPhaseEntryConvergeLive(t *testing.T) *phaseEntryConvergeLive {
 	r.seed()
 	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = convergeWakeRate, convergeWakeBurst
 	r.boot(func(o *overrides) {
-		// The wall clock, in place of this package's still one (daemon_configuration.go's RealClock
-		// for a nil override): the launch the pacing holds runs when its timer fires, and a wake
-		// held on a clock whose timers never fire would never take its turn.
 		o.clock = nil
 		o.entrySweep = convergeEntrySweep
 	})
 	return r
 }
 
-// seed records the issue as seedImplementing does, on an open pull request at its first head. No
-// phases row is written: every entry this proof reads is raised live, by the transitions the
-// completions and the backward moves make.
 func (r *phaseEntryConvergeLive) seed() {
 	r.t.Helper()
 	r.seedImplementing(convergeFirstHead)
@@ -194,9 +154,6 @@ func (r *phaseEntryConvergeLive) seed() {
 		r.key, r.number, convergeFirstHead, convergeBase)
 }
 
-// waitingLaunch is the wake the daemon's pacing holds for token, as the state publishes it
-// (api.State.WakesWaiting): the launch it has not let run yet, and the moment it is due. False is
-// no such wake, which is a launch that has already run or one never raised.
 func (r *phaseEntryConvergeLive) waitingLaunch(token claim.Token) (api.WakeWaiting, bool) {
 	r.t.Helper()
 	for _, waiting := range r.d.state().WakesWaiting {
@@ -207,9 +164,6 @@ func (r *phaseEntryConvergeLive) waitingLaunch(token claim.Token) (api.WakeWaiti
 	return api.WakeWaiting{}, false
 }
 
-// convergeStart is one supervise start row of the proof's issue as the outbox holds it: its id,
-// the role it starts, the phase entry its task is of (record.SuperviseRequest.Entry), how many
-// attempts it has made and the error the last one left. No route shows the table.
 type convergeStart struct {
 	id       int64
 	role     claim.Role
@@ -218,7 +172,6 @@ type convergeStart struct {
 	lastErr  string
 }
 
-// startRows is every supervise start row of the proof's issue, oldest first.
 func (r *phaseEntryConvergeLive) startRows() []convergeStart {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(),
@@ -244,31 +197,20 @@ func (r *phaseEntryConvergeLive) startRows() []convergeStart {
 	return starts
 }
 
-// entries is the issue's phase entry and the entry the role of its phase was given, as GET
-// /legion/v1/state carries them (api.Issue.PhaseEntry, GivenEntry).
 func (r *phaseEntryConvergeLive) entries() (phaseEntry, givenEntry int64) {
 	r.t.Helper()
 	issue := r.issue(r.key)
 	return issue.PhaseEntry, issue.GivenEntry
 }
 
-// convergeClaimant is one role's claim as its agent reaches it: the registered session
-// (liveSession), and a reader that answers what the daemon asks of the shim and hands each prompt
-// to the step, starting its turn as the agent would.
 type convergeClaimant struct {
 	*liveSession
-	mu sync.Mutex
-	// turn is whether a turn is running, which the daemon's state probe reads back, and prompt
-	// the id of the prompt that started it, which the result at its end names.
+	mu      sync.Mutex
 	turn    bool
 	prompt  string
 	prompts chan shimwire.Prompt
 }
 
-// servedClaimant brings the launched claim of role to ready, as its pane's shim and its agent do:
-// it waits for the launch, dials the worker stream with the launch's boot token, registers the
-// session, serves the connection and reports the claim ready. inTurn is an agent already in a
-// turn of its own, an Envoy message's, when it reports ready.
 func (r *phaseEntryConvergeLive) servedClaimant(role claim.Role, session string, inTurn bool) *convergeClaimant {
 	r.t.Helper()
 	c := &convergeClaimant{liveSession: r.register(role, session), prompts: make(chan shimwire.Prompt, 8), turn: inTurn}
@@ -277,14 +219,7 @@ func (r *phaseEntryConvergeLive) servedClaimant(role claim.Role, session string,
 	return c
 }
 
-// serve reads every frame the daemon sends the shim until the connection closes or the test ends
-// it (shim.serve): it answers the protocol negotiation and the state probe (idle, or streaming
-// while a turn runs), answers a prompt busy while a turn runs, and takes every other prompt —
-// answering it and starting the turn, as Oh My Pi does — for the step to read. It runs for the
-// claim's whole life, because a step that left the connection unread would have the daemon's own
-// requests time out and the task it was sending wait for a retry.
 func (c *convergeClaimant) serve() {
-	// The reader dialShim read the hello_ack through, which may already hold the frames after it.
 	reader := c.sh.lines
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -326,7 +261,6 @@ func (c *convergeClaimant) serve() {
 	}
 }
 
-// send writes one frame to the daemon; the reader and the step both write.
 func (c *convergeClaimant) send(frame shimwire.Frame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -335,9 +269,6 @@ func (c *convergeClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// endTurn is the agent finishing its turn: the agent_end, and behind it the prompt's own result,
-// which is what names the prompt the turn belonged to (shimwire.PromptResult) and retires the
-// task. It returns once the daemon has recorded the claim out of its turn.
 func (c *convergeClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
@@ -354,7 +285,6 @@ func (c *convergeClaimant) endTurn() {
 	})
 }
 
-// awaitPrompt waits for the next task the daemon sends this claim, within bound, and returns it.
 func (c *convergeClaimant) awaitPrompt(what string, bound time.Duration) shimwire.Prompt {
 	t := c.p.t
 	t.Helper()
@@ -367,10 +297,6 @@ func (c *convergeClaimant) awaitPrompt(what string, bound time.Duration) shimwir
 	}
 }
 
-// drainPrompts takes every prompt the reader has already handed this claim and the steps have not
-// read, oldest first, and returns them. It never waits: a prompt still on its way is left for the
-// next awaitPrompt, so a step drains only where no task of the claim can be on its way, as run
-// two does while it holds the lane's lock (aDeletedStartRowLosesNoWork).
 func (c *convergeClaimant) drainPrompts() []shimwire.Prompt {
 	var drained []shimwire.Prompt
 	for {
@@ -383,29 +309,18 @@ func (c *convergeClaimant) drainPrompts() []shimwire.Prompt {
 	}
 }
 
-// Check 1 of run one. The seeded implementer takes and confirms its initial implementing task
-// over the worker stream, completes in that task's turn, and keeps the turn open. The completion
-// hands testing to the tester. The transition raises the tester's phases row to entry 1 and writes
-// that entry's own task in its own transaction (workflow.Engine.enter), and the start it writes
-// creates the tester's claim and queues it that task. The launch of that claim does not run: the
-// boot's relaunch of the implementer spent the burst of the pace this daemon is held to, so the
-// daemon's wake pacing has not let this one run yet and the start waits for it, which the state
-// names (api.State.WakesWaiting).
 func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 	t := r.t
 	tester := r.token(claim.RoleTester)
 	r.imp = r.servedClaimant(claim.RoleImplementer, "ses_implementer", false)
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch; that launch spent the burst of %d wake(s) a minute in bursts of %d",
 		convergeWakeRate, convergeWakeBurst)
-	// Confirm the ready repair's actual task before completing. An untaken same-phase task
-	// would otherwise block the entry the later backward move raises.
 	first := r.imp.awaitPrompt("the initial implementing task the ready repair sends", convergeOwedBound)
 	testwait.Eventually(t, "the initial implementing delivery confirmed through the worker stream", func() bool {
 		working, found, err := r.st.ReadClaim(context.Background(), r.imp.token)
 		if err != nil || !found {
 			t.Fatalf("read the implementer's claim: found %t, error %v", found, err)
 		}
-		// ackedInTurn need not date DeliveredAt when the turn confirms before the prompt response.
 		return working.State == supervise.StateWorking && working.Pending != nil &&
 			working.Pending.ID == first.DeliveryID && working.Pending.Phase == phase.Implementing &&
 			!working.Pending.ConfirmedAt.IsZero()
@@ -418,11 +333,6 @@ func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 	got := r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 	r.note("read back: %s is in %s, status %s", r.key, got.Phase, got.Status)
 
-	// The task of entry 1 is on the tester's claim, and its launch has not run: the claim records
-	// the entry it was queued, and the state names the wake the pacing holds and when it is due.
-	// The claim itself is what the start row creates, so the wait reads the listing rather than
-	// asking for one token: a read made before that row's lane has run lists the implementer
-	// alone, which is this wait's own first answer and not a failure.
 	var queued *api.DeliveryView
 	testwait.Eventually(t, "the tester's claim queued the task of its first entry", func() bool {
 		for _, c := range r.d.claims() {
@@ -453,11 +363,6 @@ func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 		queued.ID, queued.Phase, phaseEntry, givenEntry, waiting.DueAt.UTC().Format(time.RFC3339Nano))
 }
 
-// Check 2 of run one. The paced launch runs while the implementer's initial task's turn runs. The
-// tester's agent is in a turn of its own when its claim comes ready, so it answers the send of its
-// entry-1 task busy, and the task stays unsent. The tester moves back to implementing from that
-// turn. That entry's task must reach the implementer's claim, still unsent, and its start row must
-// be consumed before check 3 takes the issue-lane lock.
 func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 	t := r.t
 	tester, implementer := r.token(claim.RoleTester), r.token(claim.RoleImplementer)
@@ -473,7 +378,6 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 	}
 	r.note("read back: the tester is working in a turn of its own and holds delivery %s unsent: its agent answered the send busy", r.queued)
 
-	// The first phase change: the tester's own move back, from its turn.
 	if status, failure := r.test.moveBack(phase.Implementing, convergeTesterReason); status != http.StatusOK {
 		t.Fatalf("the tester's backward move to implementing = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
@@ -516,18 +420,11 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 		phaseEntry, givenEntry)
 }
 
-// Check 3 of run one. The issue-lane lock keeps testing entry 2's start from replacing the held,
-// unconfirmed task of entry 1. The old-head completion must be refused as entry 1's, with no
-// result recorded. Both turns end under the lock, and obsolete tasks must retire unsent before
-// the lock is released. Entry 2's task then reaches the same connection and its completion is
-// accepted. No obsolete delivery is needed to test completion attribution.
 func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked() {
 	t := r.t
 	ctx := context.Background()
 	tester, implementer := r.token(claim.RoleTester), r.token(claim.RoleImplementer)
 
-	// The implementing start finished in check 2. This lock now prevents entry 2's start from
-	// replacing the tester's held task before the old-head completion is attributed to it.
 	lock, err := r.st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("take the lane's lock: %v", err)
@@ -543,7 +440,6 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	}
 	r.note("holding the issue-lane lock before the implementer's second push and completion")
 
-	// The second: the implementer, still in its turn, pushes a head of its own and completes there.
 	r.push(convergeFirstHead, convergeSecondHead, "fix the fault the tests showed")
 	if status, failure := r.imp.complete("fixed the fault the tests showed", convergeSecondHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's second completion = %d %s %s, want 200", status, failure.Code, failure.Error)
@@ -568,8 +464,6 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	r.note("read back: phaseEntry %d, givenEntry %d — the tester still holds entry 1's task (%s) unsent, and the start row of entry 2 (#%d, %d attempt(s)) waits: %s",
 		phaseEntry, givenEntry, r.queued, starts[0].id, starts[0].attempts, starts[0].lastErr)
 
-	// ServingAt attributes this own-turn completion to the held task only while no confirmed
-	// task has retired and the pending task still names the issue's generation and testing phase.
 	held, found, err := r.st.ReadClaim(ctx, tester)
 	if err != nil || !found {
 		t.Fatalf("read the tester's claim: found %t, error %v", found, err)
@@ -587,8 +481,6 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	if status != http.StatusConflict || failure.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the old-head completion attributed to held entry 1 = %d %s %s, want 409 HANDOFF_STALE_ENTRY", status, failure.Code, failure.Error)
 	}
-	// The refusal identifies the served and current entries and the old and current heads. Only
-	// those identifiers are matched, not the surrounding prose or its capitalization.
 	for _, identifier := range []struct {
 		what    string
 		pattern *regexp.Regexp
@@ -613,14 +505,10 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	}
 	r.note("read back: %s remains in testing on entry 2, with no tester verdict or handoff recorded", r.key)
 
-	// Keep entry 2's start blocked until both turns end and the obsolete task retires unsent.
 	r.test.endTurn()
 	r.note("the tester's own turn ended while the issue-lane lock remains held")
 	r.imp.endTurn()
 	r.note("the implementer's turn ended while the issue-lane lock remains held")
-	// The driver ends no turn it did not expect, so after a forbidden delivery the tester's Pending
-	// never empties: the wait checks the tester's prompts on each poll to fail at that delivery while
-	// the lock is held, and the check after it covers a prompt that arrives as Pending empties.
 	noTesterPrompt := func() {
 		if sent := r.test.drainPrompts(); len(sent) != 0 {
 			t.Fatalf("the tester was sent %s while entry 2's start was locked, want entry 1 (%s) retired unsent", sent[0].DeliveryID, r.queued)
@@ -662,33 +550,6 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	r.note("drove POST /legion/v1/handoff/complete in the turn entry 2's task started: 200, and %s is in %s", r.key, moved.Phase)
 }
 
-// Run two. A start row is deleted before any lane runs it, and the work it carried reaches its
-// worker all the same, from the record and on the daemon's own sweep.
-//
-// The row is held unclaimable while the driver deletes it: a lane takes an advisory lock keyed by
-// the issue before it claims a lifecycle row (record.Postgres.ClaimRow), and this step holds that
-// lock across the move that writes the row, so no lane can have run it. The move is the
-// reviewer's own backward move to implementing, from the turn its review task began and under a
-// grant its session minted (behind_entry_fence_live_test.go's moveBack): the issue stands in
-// reviewing, and the engine takes a backward move from no role but the one running the issue's
-// phase (workflow's Engine.backward, BACKWARD_REFUSED). The move raises the implementer's entry
-// and writes that entry's start row in the transaction that applies it, as every transition
-// writes its start. The reviewer is brought up before the lock is taken, since no start of this
-// issue runs while that lock is held. With the row gone, the implementer's phases row names an
-// entry its claim was never given, and no queued start carries it — which is what the daemon
-// reads as work owed (workflow.OwedEntry) — and no fact of the project arrives after the delete.
-// The entry sweep is what sends it: on its own period the daemon applies an intake.EntrySweep and
-// admission sends the role the work the entry its phases row names stands for (admit's
-// resumeSlottedWorkers, workflow's SendOwedEntry).
-//
-// The implementer's connection may hold a prompt no step read. Run one leaves none there, since
-// the task its move back raised was dropped unsent, but such a prompt, read as the sweep's
-// delivery, would let this run pass on a daemon that re-sends nothing. The step therefore drains
-// every prompt the connection has received before it lets the lock go, while no start of the issue
-// can be on its way, and then holds that the task which arrives was minted from an outbox row
-// written after the deleted one: an `outbox:<id>` delivery whose row id is above the deleted row's,
-// which outbox ids, drawn from one sequence, give only to a row the sweep wrote after the delete,
-// and that it is the task of the entry the reviewer's move raised, its reason behind `Reason:`.
 func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 	t := r.t
 	ctx := context.Background()
@@ -699,15 +560,10 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 			before.State, before.Pending)
 	}
 
-	// The reviewer, on the start the move to reviewing wrote. Its own backward move is what
-	// raises the implementer's entry, from the turn its review task began.
 	r.rev = r.servedClaimant(claim.RoleReviewer, "ses_reviewer", false)
 	r.rev.awaitPrompt("the reviewer's task", convergeOwedBound)
 	r.note("the reviewer came up on the start the move to reviewing wrote, and took its task, before the lock below")
 
-	// The lane's own lock, held on a connection of the driver's: while this transaction lives, no
-	// lane of this daemon can claim a lifecycle row of the issue, so the row the move writes below
-	// is a row no lane has run.
 	lock, err := r.st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("take the lane's lock: %v", err)
@@ -738,9 +594,6 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 	if _, err := r.st.Pool().Exec(ctx, "delete from outbox where id = $1", deleted.id); err != nil {
 		t.Fatalf("delete the start row %d: %v", deleted.id, err)
 	}
-	// Every prompt run one left unread is drained here, under the lock: no lane can have run a
-	// start of the issue since the lock was taken, so nothing drained is the sweep's delivery,
-	// and the sweep's delivery cannot arrive until the lock goes.
 	for _, left := range r.imp.drainPrompts() {
 		r.note("drained a prompt the implementer's connection received before the delete and no step read: %s (%s)",
 			left.DeliveryID, firstLine(left.Message))
@@ -759,13 +612,8 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 		t.Fatalf("the outbox holds %+v after the delete, want no start row of %s at all", left, r.key)
 	}
 
-	// Nothing of the project is published from here on: what sends the entry's work is the
-	// daemon's own sweep.
 	task := r.imp.awaitPrompt(fmt.Sprintf("the work of entry %d, which the implementer's phases row names and whose start row %s%d this step deleted",
 		deleted.entry, outboxDeliveryPrefix, deleted.id), convergeOwedBound)
-	// The delivery's id names the outbox row it came from (the outbox's outboxDeliveryPrefix), so
-	// it says in one value that the task reached the worker from a row written after the deleted
-	// one, which is the sweep's, and not from the deleted row or any row before it.
 	rest, minted := strings.CutPrefix(task.DeliveryID, outboxDeliveryPrefix)
 	if !minted {
 		t.Fatalf("the implementer was sent delivery %q, which names no outbox row, want %s<id> of a row the sweep wrote after the deleted row %s%d",
@@ -792,9 +640,6 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 	r.imp.endTurn()
 }
 
-// The one read of GET /legion/v1/state as a reader takes it: the issue carries both numbers on the
-// wire (api.Issue.PhaseEntry, GivenEntry), which is what tells a role holding the work its row
-// names from one the daemon has still to reach. No Go unit test reaches that on a booted daemon.
 func (r *phaseEntryConvergeLive) stateCarriesBothNumbers() {
 	t := r.t
 	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)

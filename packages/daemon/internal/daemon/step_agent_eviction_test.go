@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// stepAgentIn is what a fact's transaction over st reads of token's step agent (stepAgent), with
-// sup the supervisor the daemon's outbox reaches.
 func stepAgentIn(t *testing.T, st *store.Store, sup *supervisor, token claim.Token) workflow.StepAgent {
 	t.Helper()
 	w := &workflowRuntime{log: quietLogger()}
@@ -30,11 +28,6 @@ func stepAgentIn(t *testing.T, st *store.Store, sup *supervisor, token claim.Tok
 	return agent
 }
 
-// retiredStepAgent runs a tester's claim the way an operator's stop leaves a step's agent: the
-// claim works at generation 3 in session ses-fixed, which it holds, its model answers, and the
-// operator stops it, which retires the claim without ending its step's run. It returns what the
-// engine reads of that run's agent where it writes the step's end, with the retired claim's machine
-// kept in memory where keep holds and evicted otherwise, and the store the claim is on.
 func retiredStepAgent(t *testing.T, keep bool) (workflow.StepAgent, *store.Store, claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -79,7 +72,6 @@ func TestARetiredClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
 	if held != want || evicted != want {
 		t.Fatalf("the retired tester's step agent: held %+v, evicted %+v; want %+v both", held, evicted, want)
 	}
-	// The evicted claim's machine built again from its row, and kept.
 	rebuilt, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(rebuilt, st, true)
 	loadRetiredMachine(t, rebuilt, token)
@@ -89,8 +81,6 @@ func TestARetiredClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
 	}
 }
 
-// errEndTheFact ends the test's fact transaction with a rollback, so the claims table the test
-// hides comes back.
 var errEndTheFact = errors.New("end the fact")
 
 // A step's end is written in the fact's transaction after the read of its agent, so a read of an

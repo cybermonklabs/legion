@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// phaseRowsRecords is records whose Phases answers rows for every issue, so a reader of an
-// issue's phases rows can be handed several rows of one role in any order. Every other read is
-// the embedded store's.
 type phaseRowsRecords struct {
 	record.Store
 	rows []record.PhaseRow
@@ -138,9 +135,6 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 		return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, StepTask: task, StepPlace: place, Entry: entry,
 			HandoffRecord: "review", HandoffVersion: 1, HandoffCommit: head}
 	}
-	// reviewedRows is the reviewer's rows where its own step stands at place of task: its own row,
-	// the role's row of no step and a row of a task the plan does not hold at the same place, where
-	// its own row reviewed the head (rowNow) and where only the other rows did (another).
 	reviewedRows := func(task string, place int) (rowNow, another []record.PhaseRow) {
 		return []record.PhaseRow{reviewer("", 0, 1, "earlier"), reviewer(task, place, 3, "conflicting"), reviewer("other", place, 2, "older")},
 			[]record.PhaseRow{reviewer("", 0, 1, "conflicting"), reviewer(task, place, 3, "earlier"), reviewer("other", place, 2, "conflicting")}

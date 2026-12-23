@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// observedPull is the existing REST fixture at another head, with the lifecycle and merge
-// metadata the authoritative readers must carry through their real decoding and apply paths.
 func observedPull(t *testing.T, answer pullAnswer, head string, updated time.Time, merged bool) pullAnswer {
 	t.Helper()
 	var pull map[string]any
@@ -58,8 +56,6 @@ func readObservationBatch(w *workflowRuntime) {
 	w.readBase(context.Background(), baseReadKey(ghrepo.MustParse("acme/widgets"), "main"))
 }
 
-// readObservationReader drives the real reader without failing a test from its goroutine.
-// Its caller checks the returned error, including a read that still owes a climb or follow.
 func readObservationReader(ctx context.Context, rig *readRig, reader string) error {
 	switch reader {
 	case "per-issue":
@@ -223,8 +219,6 @@ func TestAReadDoesNotUndoAHeadRecordedWhileItRan(t *testing.T) {
 						done <- err
 					}
 				}()
-				// Activity is requested only after followHead's fresh lookup, not merely after
-				// the reader's initial lookup or its pull-request GET.
 				testwait.Receive(t, "followHead's activity request after its own record lookup", lookedUp)
 				applyFact(t, pool, "github", "webhook-C", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86,
 					Branch: "legion/CAPTURE-1", HeadSHA: "C", UpdatedAt: updated}, w.handlers...)
@@ -444,7 +438,6 @@ func TestADuplicatedMergeEventRecordsOneMerge(t *testing.T) {
 				applyFact(t, rig.pool, "github", id, intake.PullRequestMerged{Repo: "acme/widgets", Number: 86,
 					HeadSHA: "code", MergeSHA: "merged-code", Base: "main", MergedAt: mergedAt}, rig.w.handlers...)
 			}
-			// Keep the originally read open row: a webhook may commit while the GET is in flight.
 			_, open := capturePhase(t, rig.pool)
 			if webhookFirst {
 				webhook("merge-webhook")

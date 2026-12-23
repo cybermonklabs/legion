@@ -23,12 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// stopClaims asks each of tokens the project release's suspension, bounded by the release's bound,
-// and waits until each is stored settled (awaitSettled) or the stop's deadline has passed, on the
-// wall clock (stopDeadline). It answers each claim not settled by then with what is known of why:
-// the machine's refusal, and how the claim stands in memory or in the store. A suspension held for
-// a turn is the machine's to end, at the turn's end or at the bound, so a held one is waited for
-// like any other.
 func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, tokens []claim.Token, reason string) map[claim.Token]string {
 	refused := r.suspend(ctx, tokens, supervise.RequestSuspend{By: supervise.SuspendedByProjectRelease, Deadline: r.wallBound(run.bound), Reason: reason},
 		newRefusals())
@@ -42,11 +36,6 @@ func (r *projectReleaser) settlementClock() clock.Clock {
 	return clock.Real()
 }
 
-// stopDeadline is when the release stops waiting for a stop it asks now to be stored: the stop
-// timeout after the later of now and the bound. The machine holds a suspension that reaches a
-// claim in a turn until the turn ends or until the deadline the release names, its bound
-// (holdSuspension), so a role or the controller whose turn is still allowed to run is waited for,
-// and the runtime's stop of the process takes up to the stop timeout after that.
 func (r *projectReleaser) stopDeadline(run *releaseRun) time.Time {
 	from := r.settlementClock().Now()
 	bound := run.bound
@@ -95,9 +84,6 @@ func (r *projectReleaser) suspend(ctx context.Context, tokens []claim.Token, req
 	return refused
 }
 
-// requestSuspend asks m request's suspension of token and writes a refusal of it to refused. A
-// suspension already held for a turn (supervise.ErrSuspendHeld) is no refusal, since the machine
-// ends it itself.
 func requestSuspend(ctx context.Context, m *supervise.Machine, token claim.Token, request supervise.RequestSuspend, refused *refusals) {
 	request.Claim = token
 	if err := m.Handle(ctx, request); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
@@ -105,18 +91,6 @@ func requestSuspend(ctx context.Context, m *supervise.Machine, token claim.Token
 	}
 }
 
-// awaitSettled waits, without asking anything, until each of tokens the daemon supervises is
-// settled as a stop byOperator asks (stopSettled) both as its machine holds it and as the store
-// holds it, or until the wall clock passes until. The stored row is what decides, since a pod is
-// deleted only once each of its claims is stored suspended: a suspension whose write failed
-// leaves the machine's claim suspended and the row as it was (supervise's owed write). A claim
-// still stopping costs no read: the store is read only once every machine holds its claim
-// settled, and at the last look, and a claim the store held settled is not read again while its
-// machine holds it as it stood then. While every machine holds its claim settled and a stored row
-// lags, the store is read every reread rather than every poll, so a write that lands late is
-// noticed up to one reread after it. An unsettled claim's reason joins its standing and any
-// refusal. A terminal claim may have been evicted from supervision; without its machine,
-// require its stored row to confirm settlement.
 func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token, byOperator bool, until time.Time,
 	refused *refusals) map[claim.Token]string {
 	if len(tokens) == 0 {
@@ -129,8 +103,6 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 		defer timer.Stop()
 		deadline = timer.C()
 	}
-	// stored holds, for each claim the store was read holding settled, how its machine stood at
-	// that reading (claimStanding): while it stands so, the row the machine owes is written.
 	stored := map[claim.Token]string{}
 	for {
 		last := !settleClock.Now().Before(until) || ctx.Err() != nil
@@ -216,12 +188,6 @@ func claimStanding(c supervise.Claim) string {
 	return string(c.State)
 }
 
-// stopSettled is whether c stands as a stop asked leaves it, read of the machine's claim and of the
-// stored row alike (awaitSettled). Suspended is settled: by an operator for an operator's hold,
-// and by any source for the release's own, whose take-over of an idle release's is asked after
-// (stopAndDelete). A claim that failed or retired is settled too: no stop changes it, it holds no
-// process, so no deletion of its pod reads as its death, and the boot starts neither, so its line
-// names how it ended.
 func stopSettled(c supervise.Claim, byOperator bool) bool {
 	switch c.State {
 	case supervise.StateFailed, supervise.StateRetired:
@@ -249,20 +215,6 @@ func pendingWords(pending map[claim.Token]string) string {
 	return strings.Join(words, ", ")
 }
 
-// writeClaims writes each stop-set claim's line from the claim's own record as the store holds it
-// now, read with one read of every claim of the stop set's issues (IssuesClaims), the issue ""
-// among them where the stop set holds the controller's claim: how it ended is its suspension's
-// source when it is suspended, and its state otherwise, and only a claim held `project_release`
-// that the boot does not leave stopped (bootLeaves) is one the next boot starts. A claim the store
-// holds no record of is api.ReleasedClaimUnrecorded. pending, and the run's detail, are why a claim
-// was not stored suspended in time. A read of the store that fails, of the claims or of the boot's
-// rule, is made again, retry later, up to projectReleaseTries reads in all (tryBounded), since one
-// that failed would leave every line's end unwritten for the whole release; a store that cannot be
-// read at any of them leaves each line's end unwritten, saying so, rather than naming one the
-// release did not read. A line's detail is kept as the store keeps a far side's error text
-// (storetext.FarSideError): it carries a machine's refusal of the stop, the store's answer to a
-// read of the claim, or the read of the claims that failed here, whose text is cut once for every
-// line.
 func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pending map[claim.Token]string) {
 	issues := make([]string, 0, len(run.stop))
 	for _, c := range run.stop {
@@ -315,18 +267,6 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 	}
 }
 
-// bootLeaves is each claim of stop that the daemon's next boot leaves as the project release
-// stopped it (the releaser's bootLeaves, which writeClaims and dryRun read for each claim's line),
-// by the boot's own tests (workflow's startReleaseStopped): a claim of an issue in the workflow
-// whose tree does not run, one that lingers or waits in the line (record.RunningRoots), or whose
-// root the daemon keeps no record of, and one the boot leaves to its stopped task's restart
-// (workflow.LeftToTaskRestart); a claim of an issue the workflow has taken out that the boot's
-// rule does not start (workflow.OutOfWorkflowStartOf); and one of an issue the daemon keeps no
-// record of, whose claims the boot reads nothing of. A claim of no issue (the controller's) is
-// not in it: the release reads whether the boot starts that one from the claim alone. It reads,
-// once for all of them, the records of their issues and of those issues' tree roots and the trees
-// that run among those roots, in one read-only transaction at the outbox's clock, and reads
-// nothing where no claim stands on an issue.
 func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error) {
 	leaves := map[claim.Token]bool{}
 	keys := make([]string, 0, len(stop))
@@ -357,7 +297,6 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 			case !ok:
 				leaves[c.Token] = true
 			case record.InWorkflow(issue):
-				// running holds only recorded roots, so a root the records do not hold is left too.
 				if _, runs := running[issue.Tree]; !runs {
 					leaves[c.Token] = true
 					continue
@@ -382,8 +321,6 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 	return leaves, nil
 }
 
-// podlessStops is every claim of stop on an issue that has no pod among pods, the controller's
-// left out, which the release stops after the issue pods.
 func podlessStops(stop []store.ProjectReleaseClaim, pods []*releasePod) []claim.Token {
 	withPod := map[string]bool{}
 	for _, pod := range pods {

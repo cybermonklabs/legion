@@ -1,14 +1,5 @@
 package daemon
 
-// A claim of a role the issue's pod was built without, launched with no start row: the operator's
-// resume, the boot's launch of an unfinished claim. The runtime refuses such a launch
-// with a wait that names the pod (runtime.AwaitsPodUpdate, an AwaitingPodRound too), so the
-// machine charges nothing, tries again every minute and keeps the pod on the claim, and the walk
-// opens the pod's round through that claim over a reason of runtime.DriftRoles. And the decline
-// of the pod on record, one row of the issue whoever wrote it, holds that round back only where
-// its read came after the oldest wait on the pod began; where it does, the controller is told
-// once.
-
 import (
 	"context"
 	"encoding/json"
@@ -30,14 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// checkerRolesDrift is what the Sandbox runtime's PodDrift reads of the rig's pod for the
-// checker's own claim, a role the pod was built without (rolesDrift).
 const checkerRolesDrift = "roles implementer, without checker"
 
-// refuseRoleThePodLacks makes every launch of role's claim, a Spawn or a Resume, the Sandbox
-// runtime's refusal of a role the pod was built without (runtime.AwaitsPodUpdate), naming
-// podUpdatePod by the claim's locator at that launch's own generation, and scripts the drift that
-// runtime reads of that locator for the claim's role.
 func (r *podUpdateRig) refuseRoleThePodLacks(role claim.Role) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -56,9 +41,6 @@ func (r *podUpdateRig) refuseRoleThePodLacks(role claim.Role) {
 	r.rt.ScriptPodRepository(token, podUpdateRepo)
 }
 
-// operatorResumes is the operator's resume of the checker's claim, seeded suspended by the
-// operator with no process (resume_agent, the operator's resume): a launch with no outbox row. It
-// answers the launch's error.
 func (r *podUpdateRig) operatorResumes() error {
 	r.t.Helper()
 	r.refuseRoleThePodLacks(checkerRole)
@@ -69,14 +51,10 @@ func (r *podUpdateRig) operatorResumes() error {
 	return m.Handle(r.ctx, supervise.RequestResume{Claim: r.tokens[checkerRole], By: supervise.SuspendedByOperator})
 }
 
-// suspendedChecker is the checker's claim suspended by the operator, with no session and no
-// process: the claim a resume launches.
 func suspendedChecker() podUpdateRole {
 	return podUpdateRole{role: checkerRole, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByOperator}
 }
 
-// wantCheckerWaitsUncharged holds err, the checker's refused launch, to the runtime's wait for the
-// pod's round, and the claim after it to that wait (wantCheckerAwaitsUncharged).
 func (r *podUpdateRig) wantCheckerWaitsUncharged(what string, err error) {
 	r.t.Helper()
 	if !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -85,8 +63,6 @@ func (r *podUpdateRig) wantCheckerWaitsUncharged(what string, err error) {
 	r.wantCheckerAwaitsUncharged(what)
 }
 
-// wantCheckerAwaitsUncharged holds the checker's claim to a wait for the pod's round that charged
-// nothing and keeps the pod it waits on.
 func (r *podUpdateRig) wantCheckerAwaitsUncharged(what string) {
 	r.t.Helper()
 	c := r.claimOf(checkerRole)
@@ -138,9 +114,6 @@ func TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound(t *testing.T) {
 	}
 }
 
-// declineWriter is one writer of the issue's decline row, which the walk reads as one row whoever
-// wrote it (podKeepStands): a round's keep and the close of a left pod, each over the rig's pod for
-// a commit origin does not hold.
 type declineWriter struct {
 	name  string
 	write func(*podUpdateRig, time.Time)
@@ -161,7 +134,6 @@ var declineWriters = []declineWriter{
 	}},
 }
 
-// podWaitHeldNotices is each pod-wait-held notice queued for the controller of the rig's issue.
 func (r *podUpdateRig) podWaitHeldNotices() []record.ControllerNotice {
 	r.t.Helper()
 	var held []record.ControllerNotice
@@ -173,9 +145,6 @@ func (r *podUpdateRig) podWaitHeldNotices() []record.ControllerNotice {
 	return held
 }
 
-// wantPodWaitToldOnce holds the pod-wait-held notices queued for the controller of the rig's issue
-// to one, whose role is role and which names role, the issue and its pod, and answers what it
-// says.
 func (r *podUpdateRig) wantPodWaitToldOnce(what string, role claim.Role) string {
 	r.t.Helper()
 	notices := r.podWaitHeldNotices()
@@ -193,7 +162,6 @@ func (r *podUpdateRig) wantPodWaitToldOnce(what string, role claim.Role) string 
 	return notices[0].Reason
 }
 
-// wantPodWaitToldNothing holds the rig's issue to no pod-wait-held notice queued for its controller.
 func (r *podUpdateRig) wantPodWaitToldNothing(what string) {
 	r.t.Helper()
 	if notices := r.podWaitHeldNotices(); len(notices) != 0 {
@@ -214,8 +182,7 @@ func (r *podUpdateRig) wantPodWaitToldNothing(what string) {
 func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T) {
 	t.Parallel()
 	waits := []struct {
-		name string
-		// roles are the claims the wait needs beside the implementer's.
+		name  string
 		roles []podUpdateRole
 		wait  func(*podUpdateRig)
 	}{
@@ -296,11 +263,6 @@ func TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide(t *testing.T) {
 	}
 }
 
-// projectPause is the daemon's half of a pause of the rig's project over the rig's store, records
-// and supervisor, as openSupervision builds it, and the machines' flag and stop transaction
-// (supervise.Deps.Paused, PauseStopped) that it hands them: open is the pause the flag reads open,
-// 0 for none. A machine takes its deps when it is made, so only a claim made after this call stops
-// for a pause through that transaction.
 func (r *podUpdateRig) projectPause(open *atomic.Int64) *projectPause {
 	r.t.Helper()
 	pods, err := r.st.PodRecordsOf("LEGION")
@@ -318,7 +280,6 @@ func (r *podUpdateRig) projectPause(open *atomic.Int64) *projectPause {
 	return p
 }
 
-// startRow is the supervise start row of role queued on the rig's issue.
 func (r *podUpdateRig) startRow(role claim.Role) record.OutboxRow {
 	r.t.Helper()
 	for _, row := range r.rows(record.OutboxKindSupervise) {
@@ -334,19 +295,11 @@ func (r *podUpdateRig) startRow(role claim.Role) record.OutboxRow {
 	return record.OutboxRow{}
 }
 
-// fenceTry is a try of row, a start of role on the rig's issue, at the fence of a start that waits
-// on its pod (the outbox's roleWaitsForItsPod) under a deployment whose idle release runs or does
-// not, and the retry the outbox records of it (startTried, which sets awaits_pod_since when the try
-// ended in runtime.ErrAwaitsPodUpdate). It answers the try's error, and the row as the try leaves
-// it. The start runs in role's own slot, as a start that names no claim does (fenceTryIn).
 func (r *podUpdateRig) fenceTry(row record.OutboxRow, role claim.Role, idleReleases bool) (record.OutboxRow, error) {
 	r.t.Helper()
 	return r.fenceTryIn(row, claim.Agent(role), role, idleReleases)
 }
 
-// fenceTryIn is fenceTry for a start that runs in slot, the slot of the claim it names
-// (claim.ResolveSlot), which the fence judges with the start's role (runtime.OtherSlot,
-// runtime.JudgedRole): a keyed agent's start of one role in another role's slot reads the plan.
 func (r *podUpdateRig) fenceTryIn(row record.OutboxRow, slot claim.Agent, role claim.Role, idleReleases bool) (record.OutboxRow, error) {
 	r.t.Helper()
 	lane := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, supervisor: r.sup,
@@ -393,8 +346,6 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTh
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// The checker's machine is restored at the boot, so it takes the pause's flag and its
-			// stop transaction from the rig's options, which read the project pause made after it.
 			var open atomic.Int64
 			var pauses *projectPause
 			rig := newPodUpdateRigWith(t, podUpdateRigOptions{
@@ -409,8 +360,6 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTh
 
 			held := openLegionPause(t, rig.pool, rig.clock.Now())
 			open.Store(held)
-			// The stop meets the launch's wait for its retry, which it holds until that retry runs
-			// the stop in place of the launch, as the outbox's `pause_stop` row waits for it.
 			if err := rig.machineOf(checkerRole).Handle(rig.ctx, supervise.RequestSuspend{Claim: rig.tokens[checkerRole],
 				By: supervise.SuspendedByReleased, Pause: held, Reason: "the project is paused"}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
 				t.Fatalf("the pause's stop of the checker: %v", err)
@@ -485,8 +434,6 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	endLegionPause(t, rig.pool, held, rig.clock.Now())
 
 	rig.startWaits(checkerRole, "", false)
-	// The pause held the checker's start, and the resume marked it so, as it marks each row the
-	// pause held (record.Postgres.MarkPauseHeldRows): the row is still queued.
 	if _, err := rig.pool.Exec(rig.ctx, `update outbox set held_by_pause = $2 where id = $1`, rig.startRow(checkerRole).ID, held); err != nil {
 		t.Fatalf("mark the checker's start held by pause %d: %v", held, err)
 	}
@@ -507,8 +454,6 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	}
 }
 
-// checkerRoleWaits is the one wait of the checker, in its own slot, on the rig's pod, which was
-// built before the issue's plan named the checker: what a pod-wait-held notice names of it.
 func checkerRoleWaits() []podWaiter {
 	return []podWaiter{{role: checkerRole, slot: claim.Agent(checkerRole), lack: runtime.PodLack{Role: true}}}
 }
@@ -711,9 +656,7 @@ func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *tes
 	t.Parallel()
 	const otherIssue, otherPod = "LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47"
 	for _, tc := range []struct {
-		name string
-		// checker adds the operator's resume of the checker, whose claim waits on the pod for the
-		// role the pod lacks, and is the one role the controller is told of.
+		name    string
 		checker bool
 	}{
 		{name: "the implementer alone"},
@@ -878,13 +821,10 @@ func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 	checkerStartWaits := func(r *podUpdateRig) int64 { return r.startWaits(checkerRole, checkerWaits, true) }
 	const slotMade = "was made without implementer-2, the slot of the claim's agent"
 	waits := []struct {
-		name  string
-		lacks map[claim.Role]string
-		// starts queue the starts that wait, in this order, and answer their rows. role is the
-		// role of the first, which the notice is of.
-		starts []func(*podUpdateRig) int64
-		role   claim.Role
-		// want is what the notice says of how the pod was made, and refused what it may not say.
+		name          string
+		lacks         map[claim.Role]string
+		starts        []func(*podUpdateRig) int64
+		role          claim.Role
 		want, refused string
 	}{
 		{name: "a slot the pod lacks", lacks: map[claim.Role]string{"implementer-2": podUpdatePod},
@@ -898,12 +838,9 @@ func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 			want: slotMade + ", and before the issue's plan named checker"},
 	}
 	holders := []struct {
-		name string
-		// member is the rig's one claim, of the implementer.
+		name   string
 		member podUpdateRole
-		// hold makes the holder hold back the round that the starts that wait open: wait queues
-		// them and answers their rows.
-		hold func(r *podUpdateRig, wait func() []int64)
+		hold   func(r *podUpdateRig, wait func() []int64)
 	}{
 		{name: "a standing decline", member: readyWorker(claim.RoleImplementer), hold: func(r *podUpdateRig, wait func() []int64) {
 			wait()
@@ -916,8 +853,6 @@ func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 				holdLegionPod(r.t, r.st, held, podUpdateIssue, r.clock.Now())
 				r.clock.advance(time.Minute)
 				endLegionPause(r.t, r.pool, held, r.clock.Now())
-				// The pause held each start, and the resume marked it so (record.Postgres.MarkPauseHeldRows):
-				// the row is still queued, so the hold still holds the pod.
 				for _, row := range wait() {
 					if _, err := r.pool.Exec(r.ctx, `update outbox set held_by_pause = $2 where id = $1`, row, held); err != nil {
 						r.t.Fatalf("mark the start row %d held by pause %d: %v", row, held, err)
@@ -986,9 +921,6 @@ func TestAWaitWhileTheClaimsRecordTwoPodsEndsAtTheClaimsNextTry(t *testing.T) {
 	}
 }
 
-// replacedPodRuntime is the fake runtime whose issue pod is replaced after the first read of what
-// it lacks: that read answers that podUpdatePod was built without the checker, and every later one
-// that the live pod is podUpdateReplacementPod, which lacks nothing. reads counts the reads.
 type replacedPodRuntime struct {
 	*fake.Runtime
 	reads int

@@ -50,9 +50,7 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 	earlier := approval(7, reviewed.Add(-5*time.Minute))
 	moved := movedGate(reviewed.Add(5 * time.Minute))
 	for _, tc := range []struct {
-		name string
-		// queued are the facts applied before the first attempt, and waited those applied while
-		// the row waits for the architect. published is every notice the architect is then sent.
+		name           string
 		queued, waited []intake.Fact
 		published      []record.NoticeKind
 		superseded     bool
@@ -136,18 +134,12 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 	}
 }
 
-// movedGate is the registration that moves LEGION-1's spec step from the document the tests'
-// changes request is of (artifact-1) to another (artifact-2), whose version 3 register_gate's
-// read found the person approved at approved: the version the request reviewed, on a document it
-// did not review. The step's reference stays dispatch://LEGION-1/spec through the move.
 func movedGate(approved time.Time) intake.GateRegistered {
 	return intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "artifact-2", Version: 3,
 		DispatchVersion: 3, ApprovedVersion: 3,
 		ApprovedMark: record.EventMark{Seq: 9, At: approved}, ReviewedBy: alice}
 }
 
-// applyFacts applies each fact to engine as its source does: a registration as register_gate's
-// call, every other fact as Dispatch's event, each under an id of its own.
 func applyFacts(t *testing.T, pool *store.Pool, engine *workflow.Engine, facts []intake.Fact) {
 	t.Helper()
 	for _, fact := range facts {
@@ -167,9 +159,6 @@ func applyFacts(t *testing.T, pool *store.Pool, engine *workflow.Engine, facts [
 	}
 }
 
-// architectNotices is the kind of every notice published to LEGION-1's architect, in order. The
-// gate's opening also sends the tree's roles, the architect among them, a role message of its own
-// (whose payload is its text), which is no notice and not this test's.
 func architectNotices(t *testing.T, publisher *holderPublisher) []record.NoticeKind {
 	t.Helper()
 	_, delivered := publisher.snapshot()
@@ -182,13 +171,11 @@ func architectNotices(t *testing.T, publisher *holderPublisher) []record.NoticeK
 	return kinds
 }
 
-// queuedRow is a notice row the outbox holds: its id and the notice it carries.
 type queuedRow struct {
 	id     int64
 	notice record.Notice
 }
 
-// soleNoticeRow is the one notice row of kind the outbox holds.
 func soleNoticeRow(t *testing.T, pool *store.Pool, kind record.NoticeKind) queuedRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, kind, issue, payload from outbox
@@ -255,12 +242,7 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 	changesKind := record.DecisionDesignChangesRequested
 	approvalKind := record.DecisionDesignApproved
 	for _, tc := range []struct {
-		name string
-		// queued are the facts applied before the relay's first attempt, and waited those
-		// applied while its row waits for the controller. told is every decision the controller
-		// is then told, in order. keptFirst has the approval's own notice relayed, and kept in
-		// the request's place, before the request's row runs again. cleared is an approval whose
-		// relay finds the request has cleared it from the gate.
+		name           string
 		queued, waited []intake.Fact
 		told           []record.DecisionKind
 		superseded     bool
@@ -293,12 +275,6 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 			}); err != nil {
 				t.Fatalf("register the spec gate at version 3: %v", err)
 			}
-			// One clock for the engine and the outbox: the rows the engine queues come due by it,
-			// and the waiting row's backoff counts from it. The facts applied while the row waits
-			// land a minute after it waited, so that row is due before the notice they queue, and
-			// asks the gate while the decision kept for it is still the request. Where the
-			// approval is kept first, they land at the moment the row waited, so their notice is
-			// due while the row's backoff still holds it.
 			clock := reviewed.Add(time.Hour)
 			now := func() time.Time { return clock }
 			steps := config.DesignGateRootIssues.Steps()
@@ -313,8 +289,6 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 			var logged bytes.Buffer
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 				notices: publisher, supervisor: sup, trees: outboxTreeStore(t, pool), project: "legion", gatedSteps: steps, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
-			// The first run relays each decision, whose notice finds its architect's claim failed;
-			// the second is each relay's first attempt, which waits for the controller's role.
 			for run := range 2 {
 				if err := runner.RunOnce(ctx); err != nil {
 					t.Fatalf("run %d before the wait: %v", run, err)
@@ -361,8 +335,6 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 			if told := controllerDecisions(publisher); !slices.Equal(told, tc.told) {
 				t.Fatalf("told the controller %v, want %v; log %s", told, tc.told, logged.String())
 			}
-			// An approval's relay that finds the gate holds no approval names no version that
-			// replaced it: the line says the gate no longer holds it, and names no approved version.
 			unheld := textLines(logged.String(), `msg="outbox parked decision not relayed: the gate no longer holds the approval it reports"`)
 			if tc.cleared != (len(unheld) == 1) || tc.cleared && (!strings.Contains(unheld[0], "version=3") || strings.Contains(unheld[0], "approved=")) {
 				t.Fatalf("logged %q, want one line that the gate no longer holds the approval (%t), naming version 3 and no approved version",
@@ -418,10 +390,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 		return engine.ClearGeneration(ctx, tx, *issue, at)
 	}
 	for _, tc := range []struct {
-		name string
-		// relayed has the request wait relayed to the controller rather than for the architect,
-		// approved has the person approve it before the clear, and leased has a runner hold the
-		// relay's lease through the clear and then run it.
+		name                      string
 		relayed, approved, leased bool
 		clear                     func(context.Context, pgx.Tx, *workflow.Engine, time.Time) error
 	}{
@@ -469,9 +438,6 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool,
 				dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, trees: outboxTreeStore(t, pool),
 				project: "legion", gatedSteps: steps, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
-			// The first run is the request's first attempt, which waits for the architect or
-			// relays the request; the second is the relay's first attempt, which waits for the
-			// controller.
 			for run := range 2 {
 				if err := runner.RunOnce(ctx); err != nil {
 					t.Fatalf("run %d before the clear: %v", run, err)
@@ -639,8 +605,6 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool,
 				dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, trees: outboxTreeStore(t, pool),
 				project: "legion", gatedSteps: steps, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
-			// The first run relays the request, whose notice finds its architect's claim failed;
-			// the second is the relay's first attempt, which waits for the controller's role.
 			for run := range 2 {
 				if err := runner.RunOnce(ctx); err != nil {
 					t.Fatalf("run %d before the clear: %v", run, err)
@@ -702,8 +666,6 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 	}
 }
 
-// relayRow is the one parked-decision controller row of decision the outbox holds: its id and the
-// attempts it has made.
 func relayRow(t *testing.T, pool *store.Pool, decision record.DecisionKind) (int64, int) {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, attempts from outbox
@@ -729,8 +691,6 @@ func relayRow(t *testing.T, pool *store.Pool, decision record.DecisionKind) (int
 	return relays[0].id, relays[0].attempts
 }
 
-// controllerDecisions is the decision of every parked-decision notice published on the
-// controller's role topic, in order.
 func controllerDecisions(publisher *holderPublisher) []record.DecisionKind {
 	_, delivered := publisher.snapshot()
 	var told []record.DecisionKind
@@ -742,7 +702,6 @@ func controllerDecisions(publisher *holderPublisher) []record.DecisionKind {
 	return told
 }
 
-// textLines is every line of logged, a text log (slog.TextHandler), that holds text.
 func textLines(logged, text string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(logged, "\n") {

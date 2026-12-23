@@ -6,8 +6,6 @@ load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
 
 go_library(
     name = "daemon",
-    # Every .go file of the directory but the tests: a file added later is in the library with no
-    # edit here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(
         ["*.go"],
         exclude = ["*_test.go"],
@@ -128,9 +126,6 @@ _DAEMON_TEST_BINARIES = [
     "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
 ]
 
-# The fixture binaries the daemon's tests start, named in daemon_test's env,
-# which every part of it carries, since a part runs daemon_test's inner and its wrapper must hold
-# the inner's env (bazel/test-inventory.sh).
 _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_BAZEL": "1",
     "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
@@ -360,8 +355,6 @@ go_test(
     }),
 )
 
-# The rig and the live proof targets select tests in this binary themselves and supply their own
-# runtime inputs. It must not run as a test of its own.
 # keep
 go_tagged_inner(
     name = "rig_binary",
@@ -376,8 +369,6 @@ go_tagged_inner(
 
 daemon_test_parts(_DAEMON_TEST_ENV)
 
-# The approved-version news drivers approved-version-news-runs.test.ts of //scripts/e2e/lib reads
-# and copies into a scratch checkout.
 # keep
 filegroup(
     name = "reads_scripts_e2e_lib",
@@ -389,9 +380,6 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The sources of this package's test binary and of everything it imports, which
-# packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
-# host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.
 # keep
 go_srcs(
     name = "test_go_srcs",

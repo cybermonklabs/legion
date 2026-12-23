@@ -24,13 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// idleRigHoldBound is how long a barrier waits for the agent wake the listener reports for a copy
-// it left to the consumer of a session that may not be live (checkerWaitObservedRoleMessage,
-// checkerWaitRedelivery). The listener holds such a copy for idleRigCopyHold and then reads
-// whether the session's consumer took it, so the report comes about that long after the copy's
-// first delivery; a minute keeps a slow runner from failing the row, and a copy the listener
-// acknowledged with no report fails at this bound rather than at the end of testwait.Remaining, so
-// the later cases still run.
 const idleRigHoldBound = time.Minute
 
 // TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon drives on the real
@@ -51,7 +44,6 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 	}
 	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, podLoadSettle: tasksRigLoadSettle, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
-		// Pause needs the real wake pacer. Its burst leaves room for setup and failed launches.
 		r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 60, len(names)*4
 	}}, plans, names...)
 	run, wait := subtestsAtOnce(t)
@@ -87,7 +79,6 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 				rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitBeforeReady: true})
 				checkerWaitOperator(t, rig, issue, "retry")
 				checkerWaitState(t, rig, issue, supervise.StateFailed, "")
-				// Supervision fails the claim before the workflow applies ClaimFailed to its check.
 				idleRigEventually(t, "the failed checker's between-look failure to be recorded", func() bool {
 					return readCheckOpenedAt(t, rig.pool, rig.records, check).FailedLooks == 1
 				})
@@ -104,8 +95,6 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 				rig.awaitReleased(issue)
 			case "running-again":
 				checkerWaitRunsAgain(t, rig, issue, check)
-				// A start of the new run, which names that run and no phase, hands the checking
-				// role a task of it.
 				run := readIssue(t, rig.pool, issue.key)
 				checkerWaitTurnKept(t, rig, issue, check, "the new run's task", func() {
 					enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, issue.key, record.SuperviseRequest{
@@ -190,14 +179,6 @@ func checkerWaitState(t *testing.T, r *idleWakeRig, issue idleRigIssue, state su
 	})
 }
 
-// checkerWaitRunsAgain is a person's todo of issue inside its linger, which starts its next change.
-// It waits until the new run owns the issue (record.RunsAgain).
-//
-// The todo first records the merge of check's pull request on the issue's branch, the evidence the
-// record reads to decide that the issue's work merged (workflow's RouteRequest). Without it the
-// issue's one row that bears on its merge is the production check, which holds no base and no final
-// head, and the todo waits for a read of that pull request from GitHub, which the rig's stand-in
-// does not hold: a request that starts nothing is no re-entry to test independent holds against.
 func checkerWaitRunsAgain(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck) {
 	t.Helper()
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -213,12 +194,6 @@ func checkerWaitRunsAgain(t *testing.T, r *idleWakeRig, issue idleRigIssue, chec
 	})
 }
 
-// checkerWaitNewRunReleased re-enters issue while look 1 of check is still open: no report or
-// bound ended it. The change that re-enters it closes that look as not run, the earlier run's
-// (workflow's closeOpenChecksBefore, record.RunsAgain), with its look count and look id as they
-// stood, and holds nothing of the new run's pod. Once the pod is idle, the ordinary idle release
-// stops every launcher and role process and deletes the pod and its Sandbox. The release changes
-// neither that check row nor the new run's standing.
 func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck) {
 	t.Helper()
 	architect := issue
@@ -238,8 +213,6 @@ func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 			look.Open(), look.Outcome, look.LookOpen, look.Looks, look.CurrentLookID() == check.LookID)
 	}
 	generation := readIssue(t, r.pool, issue.key).GenerationOf("start", architect.role)
-	// The change commits before its architect's asynchronous launch. Wait for that run's
-	// actual task to finish, not just its issue record or an earlier pod's release.
 	idleRigEventually(t, "the new run's architect task and queued starts to finish", func() bool {
 		if len(r.agents.prompts(issue.key, string(architect.role))) <= baseline ||
 			checkerWaitClaim(t, r, architect).ServingGeneration != generation {
@@ -252,12 +225,9 @@ func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 		}
 		return !pending
 	})
-	// The promotion commits the standing with its starts; take the baseline after they finish.
 	run := readIssue(t, r.pool, issue.key)
 	r.awaitReleased(issue, architect)
 	idleRigEventually(t, "every launcher and role process of the new run's released pod to end", func() bool {
-		// Read completed stops first: equality with the later start count covers every pod
-		// incarnation seen Ready, even one whose start followed the re-admission snapshot.
 		stops, starts := r.pods.stops(issue.pod), r.pods.starts(issue.pod)
 		return stops == starts && !r.kube.pod(issue.pod) && r.kube.sandbox(issue.pod) == nil
 	})
@@ -274,16 +244,6 @@ func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 		look.OpenedAt, look.Looks, look.LookOpen, look.BoundAt)
 }
 
-// checkerWaitRetiredRoleFreed brings forward what the listener does by itself for the role of a
-// retired claim. A retirement sends no clean stop of the claim's Envoy session (supervise's
-// sessionGone names the stops that do), and the rig's process ends as a released Oh My Pi does,
-// deleting nothing, so the listener reads that session as the role's live holder until its
-// record expires, five minutes after its last registration by default. A message meanwhile is
-// forwarded to a session nothing is left of and raises no wake. The listener's forced release
-// frees the claim at once (idleRigListener.freeClaims), as its reaper frees it after that expiry
-// and as the rig brings every timed state forward, so the message is kept for the role's next
-// holder, its wake reaches the daemon, and the case reads what the daemon makes of the retired
-// claim.
 func checkerWaitRetiredRoleFreed(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
 	t.Helper()
 	if status, body := r.listener.freeClaims(r.session(issue)); status != http.StatusNoContent {
@@ -291,21 +251,6 @@ func checkerWaitRetiredRoleFreed(t *testing.T, r *idleWakeRig, issue idleRigIssu
 	}
 }
 
-// checkerWaitObservedRoleMessage publishes message to issue's role through the real listener and
-// returns once every effect of the publish is applied. A role with no live holder is answered 202
-// kept, beside the wake report the listener raises for it: the report is read off the wake topic
-// and the daemon's commit of it awaited, rather than a stand-in ListenerWake published. That is
-// the completion barrier for assertions that a message woke nobody. A role a live session holds
-// is answered 200 and the message is forwarded to that session, with no wake for the daemon to
-// take, so the answer itself ends the publish's effects. live says whether the case's receiver
-// may hold its role live, and its caller then reads the receipt.
-//
-// A receiver that may not be live can still be answered 200 forwarded: the daemon ends the
-// receiver's process and then sends the clean stop of its session, so until that stop reaches the
-// listener the listener reads the session as the role's live holder, and the forward's copy goes
-// to the session's consumer. The listener holds that copy until the consumer takes it, and
-// reports the session's agent wake under the copy's own key when it did not: that report and its
-// commit are the barrier then. Without the report the barrier never ends, and the case fails here.
 func checkerWaitObservedRoleMessage(t *testing.T, r *idleWakeRig, issue idleRigIssue, message string, live bool) {
 	t.Helper()
 	nc := testnats.Connect(t, r.natsURL)
@@ -352,8 +297,6 @@ func checkerWaitObservedRoleMessage(t *testing.T, r *idleWakeRig, issue idleRigI
 		copied := idleRigStoredCopy(t, r, session, message)
 		idleRigAdvanceListenerWait(t, acks, r, session, copied.EventID, idleRigCopyHold, idleRigAgentWait)
 		event = idleRigAwaitCopyWake(t, sub, session, copied, "held role message "+message)
-		// LIVE-PATH is a test-only mark of a message the listener forwarded while it still read
-		// the receiver live, which the planted controls count to show the window was exercised.
 		t.Logf("LIVE-PATH held role message for %s forwarded to %s, and the listener's wake for the copy it held followed", issue.key, session)
 	}
 	idleRigEventually(t, "the daemon to commit that listener report", func() bool {
@@ -389,11 +332,6 @@ func checkerWaitOpenRetro(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
 	})
 }
 
-// checkerWaitTurnKept has issue's role hold the turn it takes on the task start queues, which
-// serves names, and sends a message to the role on its topic and to its session while that turn is
-// held. Each payload must reach the role's saved session, and the claim's stored task, the look and
-// the retro its turns serve, its turn and the waiting check must stay as they were. The turn then
-// ends.
 func checkerWaitTurnKept(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck, what string, start func(), serves func(supervise.Claim) bool) {
 	t.Helper()
 	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, HoldTurn: true, ExitsAsReleasedInProduction: true})
@@ -405,7 +343,6 @@ func checkerWaitTurnKept(t *testing.T, r *idleWakeRig, issue idleRigIssue, check
 	before := checkerWaitClaim(t, r, issue)
 	saved := readCheckOpenedAt(t, r.pool, r.records, check)
 	for _, route := range []string{"role", "direct"} {
-		// No other message of the case holds this text, so its receipt counts this one alone.
 		message := "held-turn/" + issue.name + "/" + route
 		checkerWaitSend(t, r, nil, issue, route, message)
 		checkerWaitReceipt(t, r, issue, message, before.Session)
@@ -426,10 +363,6 @@ func checkerWaitTurnKept(t *testing.T, r *idleWakeRig, issue idleRigIssue, check
 	})
 }
 
-// checkerWaitStoppedWhilePaused stops issue's released checker while the project's pause holds
-// the wake that message raised, and then resumes the project, which lets the held row run. The row
-// finishes without acting: the operator's stop stands on the same session, no pod starts, no
-// process takes the message, and the check and the issue stay as they were.
 func checkerWaitStoppedWhilePaused(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck, message string) {
 	t.Helper()
 	checkerWaitOperator(t, r, issue, "stop")

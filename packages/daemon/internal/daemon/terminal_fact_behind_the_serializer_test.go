@@ -62,8 +62,6 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testi
 		defer close(applied)
 		w.terminal(failed, supervise.StateFailed)
 	}()
-	// The test's database is its own (isolatedOutboxPool), so a backend of it waiting on an
-	// advisory lock is the terminal fact queued on the serializer the test holds.
 	testwait.Eventually(t, "the terminal fact to wait on the fact serializer", func() bool {
 		var waiting int
 		if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
@@ -107,12 +105,6 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testi
 	}
 }
 
-// deadlineReadingFactHandler is outboxFactHandler that also records, for each fact it applies, how
-// far ahead the deadline of the context it applies the fact under lies, where that context has
-// one; whether that context can be cancelled at all (a Done channel), which a timer can do with no
-// deadline; and each lock_timeout, statement_timeout or transaction_timeout its transaction carries
-// other than 0 (none): Postgres ends the transaction's wait on the serializer past any of them, as
-// a deadline would.
 type deadlineReadingFactHandler struct {
 	outboxFactHandler
 	deadlineMu  sync.Mutex

@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// outageRouteStandIn is Dispatch's outage route as the daemon's own client (dispatch.HTTPClient)
-// meets it: it answers every request with status and body, names the request's key back where
-// Dispatch's keyed layer answered (echo), as it does on each of its answers, and keeps each request's
-// path and key.
 type outageRouteStandIn struct {
 	status int
 	body   string
@@ -73,8 +69,7 @@ func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 		code   string
 		body   string
 		echo   bool
-		// want is what the run comes to: "waits", "retries" or "ends".
-		want string
+		want   string
 	}{
 		{"the router's 404 of a Dispatch older than /api/v2", http.StatusNotFound, "NOT_FOUND",
 			`{"code":"NOT_FOUND","error":"no route for POST ` + path + `","hint":"GET /api/v1 lists every route"}`, false, "waits"},

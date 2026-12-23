@@ -15,21 +15,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// noReaderReholdRig is LEGION-1's pod pod-a, recorded as a read that no path can make with its two
-// notices queued, as the workspace check records it (store.IdleReleaseDecline.NoReader), and a
-// runner over it at the rig's clock whose architect claim works on session ses_arch.
 type noReaderReholdRig struct {
 	pool    *store.Pool
 	records record.Store
 	runner  *outbox
 	clock   time.Time
-	// notice is the architect's notice as the store queued it, and row its outbox row, the one the
-	// record names.
-	notice record.Notice
-	row    int64
+	notice  record.Notice
+	row     int64
 }
 
-// newNoReaderReholdRig is the rig over publisher, in a tree that lingers where lingers says so.
 func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *noReaderReholdRig {
 	t.Helper()
 	ctx := context.Background()
@@ -56,8 +50,6 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 		t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
 	}
 	rig.row = rig.observed(t).Architect.OutboxID
-	// The store queues the two rows due at its own moment (now()), which is after the clock was
-	// read, so the runner's clock starts there and the rows are due at its first run.
 	if err := rig.pool.QueryRow(ctx, `select max(next_at) from outbox where issue = 'LEGION-1'`).Scan(&rig.clock); err != nil {
 		t.Fatalf("read when the two rows are due: %v", err)
 	}
@@ -65,14 +57,11 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	return rig
 }
 
-// observed is the one record of the read of pod-a, as the routes read it (noReaderObservation).
 func (rig *noReaderReholdRig) observed(t *testing.T) store.NoReaderObservation {
 	t.Helper()
 	return noReaderObservation(t, rig.pool)
 }
 
-// architectOutcome is the architect's end of the record as workspace_no_reader_observations holds
-// it: architect_outcome, "" where it is NULL, and architect_delivered_at, nil where it is NULL.
 func (rig *noReaderReholdRig) architectOutcome(t *testing.T) (string, *time.Time) {
 	t.Helper()
 	var outcome *string
@@ -87,8 +76,6 @@ func (rig *noReaderReholdRig) architectOutcome(t *testing.T) (string, *time.Time
 	return *outcome, delivered
 }
 
-// wantOutcome fails the test unless the architect's end of the record is outcome, delivered at
-// delivered, or with no moment where delivered is zero.
 func (rig *noReaderReholdRig) wantOutcome(t *testing.T, when, outcome string, delivered time.Time) {
 	t.Helper()
 	got, at := rig.architectOutcome(t)
@@ -97,8 +84,6 @@ func (rig *noReaderReholdRig) wantOutcome(t *testing.T, when, outcome string, de
 	}
 }
 
-// report is an earlier listener's report that the forward of the architect's notice, as its copy
-// resends went out under the key of the row the record names, did not reach ses_arch (rehold).
 func (rig *noReaderReholdRig) report(t *testing.T, event string, resends int) []byte {
 	t.Helper()
 	published := rig.notice
@@ -107,16 +92,12 @@ func (rig *noReaderReholdRig) report(t *testing.T, event string, resends int) []
 		record.OutboxKey(rig.row), "ses_arch"}.envelope(t)
 }
 
-// copyOf is a copy of the architect's notice, counted as resends copies of the row the record
-// names, as reholdNotice queues it.
 func (rig *noReaderReholdRig) copyOf(resends int) record.Notice {
 	copied := rig.notice
 	copied.Resends, copied.ResendOf = resends, rig.row
 	return copied
 }
 
-// copies is how many copies of the architect's notice are queued: notice rows that copy the row
-// the record names (record.Notice.ResendOf).
 func (rig *noReaderReholdRig) copies(t *testing.T) int {
 	t.Helper()
 	var n int
@@ -127,8 +108,6 @@ func (rig *noReaderReholdRig) copies(t *testing.T) int {
 	return n
 }
 
-// stopArchitect has the architect's claim stopped with its finished tree from now on: the close
-// suspended it (stoppedWithTree, over a tree that lingers).
 func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 	t.Helper()
 	stopped, _ := newOutboxSupervisor(t, "legion", t.TempDir())

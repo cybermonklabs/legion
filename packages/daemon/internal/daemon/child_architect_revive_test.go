@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// holdsNotice says whether notices holds one of kind about role's claim.
 func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Role) bool {
 	return slices.ContainsFunc(notices, func(notice record.Notice) bool { return notice.Kind == kind && notice.Role == role })
 }
@@ -47,8 +46,6 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 		t.Fatalf("the child's architect after its boot = %+v, want it ready on the session it registered", booted)
 	}
 
-	// The architect's process dies, which charges a launch failure, and the runtime refuses the
-	// relaunch, which charges the second and spends the rig's budget of two (newOutboxSupervisor).
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 	if err := machine.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, At: time.Now()}}); err == nil {
 		t.Fatal("the death whose relaunch the runtime refused answered nil, want the refusal")
@@ -80,9 +77,6 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 		t.Fatalf("the child's architect before its child's next phase start = %s, want still failed", again.State)
 	}
 
-	// The death and the refused relaunch filled the architect's hour of failed launches, and the
-	// workflow's start of the next phase does not clear it, so that
-	// phase starts after the hour.
 	rig.sup.deps.Clock.(*hourClock).pass(time.Hour)
 	called := len(rig.rt.Calls())
 	child := readIssue(t, rig.pool, doorChild)

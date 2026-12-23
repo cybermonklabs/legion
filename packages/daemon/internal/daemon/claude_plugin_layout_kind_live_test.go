@@ -144,10 +144,6 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	r.suspend(c)
 }
 
-// layoutCaptureSpan is the span of the capture's context and of its waits for a launch on kind:
-// the driver's -test.timeout of 90 minutes (scripts/e2e/claude-plugin-layout-kind.sh), which
-// TestClaudePluginLayoutOnAnOlderWorkerLive requires, so a launch the cluster makes slow is
-// still waited for within the run.
 const layoutCaptureSpan = testwait.Span(90 * time.Minute)
 
 func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
@@ -180,7 +176,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 	r.front.use(r.board, r.project)
 	r.model = &modelStandin{name: "claude-layout"}
 	r.model.url = serveRoleProfileHTTP(t, r.tools.bind, r.tools.host, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		// Token-count side requests are not model turns and cannot satisfy the task marker.
 		if req.Method == http.MethodPost && !strings.HasSuffix(req.URL.Path, "/v1/messages") {
 			if _, err := io.Copy(io.Discard, req.Body); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
@@ -201,7 +196,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 	r.streamSocket, r.streamPort = r.holdSocket()
 	r.answers = newLayoutAPIRecorder(t, "http://127.0.0.1:"+strconv.Itoa(r.apiPort), filepath.Join(r.dir, "api-status.jsonl"))
 	r.answers.url = serveRoleProfileHTTP(t, r.tools.bind, r.tools.host, r.answers)
-	// The public clone has master, unlike repositoriesGitHub's general-purpose main fixture.
 	r.github = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		prefix := "/repos/" + burstableLiveRepository.String()
 		switch req.URL.Path {
@@ -385,7 +379,6 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.t.Fatal(err)
 	}
 	var resumed time.Time
-	// The pod starts on kind and the claim registers within the run (layoutCaptureSpan).
 	held := testwait.Until(r.t, name+": registration 200, ready 204 and an idle claim", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
@@ -413,7 +406,6 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	r.awaitStartupDrained(name, held)
 	capture.DeliveredAt = time.Now().UTC()
 	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with one line saying you wait on the capture driver."})
-	// A turn of the real Claude Code in its gVisor pod, within the driver's 90-minute deadline.
 	held = testwait.Until(r.t, name+": model task marker and a fresh completed turn", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
@@ -472,14 +464,10 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	return capture
 }
 
-// Ready's processed mark fences its phase-work decision, not just the agent handshake. RoleRuns
-// must follow that commit and read rows before claims, so an empty queue cannot hide startup work
-// whose claim state has not yet been observed. The live claim is read last to catch a later turn.
 func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorClaim) {
 	r.t.Helper()
 	records := record.NewStore()
 	eventID := terminalEventID(supervise.Claim{Token: ready.Token, Generation: ready.Generation}, supervise.StateReady)
-	// Startup work can be a phase task, a turn of the real Claude Code in its gVisor pod.
 	testwait.Until(r.t, name+": committed Ready and no queued or pending startup work", func() (api.OperatorClaim, bool) {
 		var committed bool
 		var run record.RoleRun
@@ -589,8 +577,6 @@ func (r *layoutCaptureRun) keepPodLog(ctx context.Context, path, pod string) err
 	return layoutReadError(path, err)
 }
 
-// keepPodCommand saves one command's stdout from the pod's roles container. The script copies
-// the host's static kubectl beside the driver; the driver container has no kubectl of its own.
 func (r *layoutCaptureRun) keepPodCommand(ctx context.Context, path, pod string, command ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -674,8 +660,6 @@ func (r *layoutCaptureRun) readJSON(path string, into any) {
 	}
 }
 
-// PodSpec can carry launch credentials, so failure evidence keeps metadata/status of every
-// project pod but reads roles logs only from pods that actually run that container.
 func (r *layoutCaptureRun) finish() {
 	verdicts := make([]layoutEvidenceVerdict, 0, len(r.launches))
 	var first *layoutLaunchCapture

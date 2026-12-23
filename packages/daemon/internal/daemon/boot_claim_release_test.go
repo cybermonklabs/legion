@@ -23,56 +23,34 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The sessions the boot's listing names as claim holders: the one the daemon records in the
-// issue's own tree, one it records in a tree of its own, and one it records nowhere.
 const (
 	bootOwnSession     = "ses-own-tree"
 	bootOtherSession   = "ses-another-tree"
 	bootUnknownSession = "ses-stranger"
-	// bootOtherTree is the tree bootOtherSession claims in, which no listed issue stands in.
-	bootOtherTree = "CAPTURE-900"
+	bootOtherTree      = "CAPTURE-900"
 )
 
-// bootClaimFixture is one row of the boot's listing: what Dispatch lists for the issue, what the
-// daemon records for it, what the issue's own read shows the release row when it runs, and what
-// the pass and that row must come to.
 type bootClaimFixture struct {
-	key string
-	// status is the issue's Dispatch status, in the listing and in its own read.
-	status string
-	// listedClaim is the claim the listing carries, as Claim.Holder writes it, and listedUnread
-	// says the listing showed a claim naming no actor.
-	listedClaim  string
-	listedUnread bool
-	// recorded is the daemon's own record of the issue; nil is an issue it records nothing for.
-	recorded *record.Issue
-	// liveClaim is the claim the issue's own read shows when the release row runs, nil for none.
-	liveClaim *dispatch.Claim
-	// slotted holds the issue's admission slot and opens its tree under the workflow, which a
-	// root in a phase must have: admission takes an unslotted root out of the workflow
-	// (LeaveUnslotted), which queues a release row of its own.
-	slotted bool
-	// operatorHolds opens the issue's tree under the operator's authority.
-	operatorHolds bool
-	// queued is whether the boot queues a claim release row for the issue, and deleted whether
-	// Dispatch is sent the DELETE once that row runs.
+	key             string
+	status          string
+	listedClaim     string
+	listedUnread    bool
+	recorded        *record.Issue
+	liveClaim       *dispatch.Claim
+	slotted         bool
+	operatorHolds   bool
 	queued, deleted bool
 }
 
-// bootParked is the record of an issue the daemon took out of the workflow without closing it:
-// the one state whose Dispatch claim the boot releases.
 func bootParked(key string) *record.Issue {
 	return bootRecord(key, "backlog", phase.Done)
 }
 
-// bootRecord is key as the daemon records it: a root of its own tree, at status and phase.
 func bootRecord(key, status string, at phase.Phase) *record.Issue {
 	return &record.Issue{Key: key, Tree: key, Project: "CAPTURE", Title: key, Phase: at, Generation: 1,
 		Status: status, Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// bootClaimListing is the board the boot reads: every shape a claim on it can have, each on an
-// issue of its own, and a parked issue carrying no claim at all.
 func bootClaimListing() []bootClaimFixture {
 	return []bootClaimFixture{
 		{key: "CAPTURE-1", status: "backlog", listedClaim: "session:" + bootOwnSession,
@@ -97,19 +75,11 @@ func bootClaimListing() []bootClaimFixture {
 	}
 }
 
-// bootClaimDispatch is Dispatch as the boot's pass and the rows it queues meet it: the project
-// listing the boot reads, the issue each row's own read answers with, and every DELETE sent. It
-// is read while the runner runs, which outboxDispatch, whose other methods it keeps, is not made
-// for.
 type bootClaimDispatch struct {
 	*outboxDispatch
-	mu      sync.Mutex
-	listing []dispatch.IssueSummary
-	// shown is the issue each key's own read answers with; a release Dispatch takes clears its
-	// claim, as Dispatch's own DELETE does.
-	shown map[string]dispatch.Issue
-	// answer is what the DELETE numbered n, counting from zero, gets back; nil is the release
-	// Dispatch took. A nil answer takes every release.
+	mu       sync.Mutex
+	listing  []dispatch.IssueSummary
+	shown    map[string]dispatch.Issue
 	answer   func(n int) error
 	released []string
 }
@@ -147,14 +117,12 @@ func (d *bootClaimDispatch) ReleaseClaim(_ context.Context, key string) error {
 	return nil
 }
 
-// releases is each key a DELETE was sent for, in order.
 func (d *bootClaimDispatch) releases() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.released)
 }
 
-// releasesOf is how many DELETEs were sent for key.
 func (d *bootClaimDispatch) releasesOf(key string) int {
 	count := 0
 	for _, released := range d.releases() {
@@ -165,8 +133,6 @@ func (d *bootClaimDispatch) releasesOf(key string) int {
 	return count
 }
 
-// bootClaimRig is the daemon's workflow runtime over the fixtures' board, with a runner of its
-// own that drains the rows the boot queues on a clock the test holds.
 type bootClaimRig struct {
 	t      *testing.T
 	pool   *store.Pool
@@ -176,9 +142,6 @@ type bootClaimRig struct {
 	clock  *heldClock
 }
 
-// newBootClaimRig seeds each fixture's record, the claims that attribute the sessions the board
-// names, and the operator's hold where a fixture asks for one, and builds the runtime over the
-// listing they make.
 func newBootClaimRig(t *testing.T, fixtures []bootClaimFixture, answer func(int) error) *bootClaimRig {
 	t.Helper()
 	client := &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, shown: map[string]dispatch.Issue{}, answer: answer}
@@ -221,25 +184,17 @@ func newBootClaimRig(t *testing.T, fixtures []bootClaimFixture, answer func(int)
 	}
 	seedSessionClaim(t, pool, "elsewhere-architect", "CAPTURE", bootOtherTree, bootOtherTree, bootOtherSession)
 	clock := microClock()
-	// The runner's project is the claims' own spelling of it, which the executor reads
-	// claim_sessions by. Every issue's claim records bootOwnSession, which claim_sessions holds for
-	// the first of them alone; each release meets it as its own tree's current session before it
-	// asks whose claim the name is held for.
 	return &bootClaimRig{t: t, pool: pool, w: w, client: client, clock: clock,
 		runner: &outbox{pool: pool, dispatchProject: "CAPTURE", project: "CAPTURE", records: records, dispatch: client,
 			log: quietLogger(), now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}}
 }
 
-// bootClaimConsumers opens this test's own durable consumers, which the reconcile reads the
-// notification stream's target and the Dispatch consumer's position from.
 func bootClaimConsumers(t *testing.T, pool *store.Pool) *intake.Consumers {
 	t.Helper()
 	consumers, _ := bootClaimConsumersOn(t, pool)
 	return consumers
 }
 
-// bootClaimConsumersOn is bootClaimConsumers with the JetStream handle of its NATS server, for a
-// test that puts a message on the notification stream that no consumer has read.
 func bootClaimConsumersOn(t *testing.T, pool *store.Pool) (*intake.Consumers, jetstream.JetStream) {
 	t.Helper()
 	conn := testnats.Connect(t, workflowNATS(t))
@@ -258,7 +213,6 @@ func bootClaimConsumersOn(t *testing.T, pool *store.Pool) (*intake.Consumers, je
 	return consumers, js
 }
 
-// boot runs the daemon's boot reconcile over the fixtures' listing.
 func (r *bootClaimRig) boot() {
 	r.t.Helper()
 	if err := r.w.reconcile(context.Background()); err != nil {
@@ -266,8 +220,6 @@ func (r *bootClaimRig) boot() {
 	}
 }
 
-// queued is each issue the boot queued a Dispatch claim release for, in the order the rows were
-// written.
 func (r *bootClaimRig) queued() []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), "select issue from outbox where kind = $1 order by id",
@@ -290,9 +242,6 @@ func (r *bootClaimRig) queued() []string {
 	return queued
 }
 
-// drain runs every claim release row the boot queued to its end, moving the clock past each
-// backoff a row that waits on its holder arms. The clock stays well inside the hour a release is
-// given (claimReleaseWait), so nothing here gives up on a holder.
 func (r *bootClaimRig) drain() {
 	r.t.Helper()
 	for range 8 {
@@ -319,14 +268,6 @@ func TestBootReleasesParkedClaims(t *testing.T) {
 	t.Run("the repository recovery", testTheRecoveryStartsNoClaimReleasePass)
 }
 
-// The boot queues a release row for each listed issue that carries a claim while the daemon's own
-// record says it stopped, and for no other: not for a claim of a closed issue, which Dispatch
-// released at the close; not for one of an issue the daemon runs; not for one of an issue it
-// records nothing for; and not for a listing row that carries no claim at all, which the pass
-// passes over before it reads anything. Which holder the claim has, and whose the tree is, are no
-// part of the decision — the row's own executor reads both when it runs — so a person's claim, a
-// session of another tree, a holder no claims row accounts for and a tree the operator holds each
-// get a row whose DELETE is never sent.
 func testBootQueuesTheParkedClaims(t *testing.T) {
 	fixtures := bootClaimListing()
 	rig := newBootClaimRig(t, fixtures, nil)
@@ -354,15 +295,9 @@ func testBootQueuesTheParkedClaims(t *testing.T) {
 	}
 }
 
-// A boot that finds a release row of its own still waiting on a holder that has not stopped (a
-// 409 ISSUE_CLAIMED) queues a second row all the same: the pass reads Dispatch's listing and the
-// daemon's record, never the outbox, and a second row costs one read of an issue whose claim is
-// already gone. Once the holder stops, one of the two rows takes the claim off the board and the
-// other finds it gone and ends, so the board is left exactly as one row would have left it.
 func testASecondBootQueuesASecondRelease(t *testing.T) {
 	parked := bootClaimFixture{key: "CAPTURE-1", status: "backlog", listedClaim: "session:" + bootOwnSession,
 		recorded: bootParked("CAPTURE-1"), liveClaim: sessionClaim(bootOwnSession)}
-	// The holder answers the first DELETE still holding the claim; it has stopped by the next one.
 	rig := newBootClaimRig(t, []bootClaimFixture{parked}, answersInTurn(claimConflict(dispatch.IssueClaimed)))
 	rig.boot()
 	rig.clock.advance(time.Minute)
@@ -390,9 +325,6 @@ func testASecondBootQueuesASecondRelease(t *testing.T) {
 	}
 }
 
-// The repository recovery applies a listing of its own (recoverRepositories, which passes boot
-// false), and starts no claim release pass: the pass is the boot's one-off, and a park the daemon
-// sees queues its own row.
 func testTheRecoveryStartsNoClaimReleasePass(t *testing.T) {
 	fixtures := bootClaimListing()
 	rig := newBootClaimRig(t, fixtures, nil)

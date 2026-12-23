@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// wakeOutbox is the records' wake (projectRecords.wake): it reaches the outbox attach stored, and
-// nothing before attach, but for a row of the gateway-class lane, which reaches the boot's own
-// runner of that lane where the boot started one (startGatewayClassLane), from its start on.
 func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 	if r := w.gatewayClassLane.Load(); r != nil && record.LaneOf(kind) == record.LaneGatewayClass {
 		r.wake(issue, kind)
@@ -27,20 +24,6 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 	}
 }
 
-// enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
-// the commit hook that write registers (projectRecords, pg.OnCommit) so each row's lane is
-// woken as it commits — exactly as the re-hold of a notice does (reholdNotice). It is what
-// supervision's update-round sweep and its stall backstop write their notices, their asks and
-// their issue message through (plan.enqueue), and the narrowest thing that gives
-// supervision an outbox at all: rows to write, and no engine, no admission and no Dispatch client
-// behind it. Rows given together land together or not at all, so a stall is never half told.
-//
-// It answers whether it wrote them. Supervision builds its rows from a claim's issue with no
-// record read, and a claim of another project's issue, which the operator's spawn makes under
-// this daemon's token, is in its sweeps as every claim is: a row keyed by that issue is one only
-// that project's daemon runs (claim.KeyOfProject). So for such an issue it writes nothing, logs
-// nothing and answers false, and each caller says what it did instead; the store's refusal of
-// such a key (projectRecords.ownsKey) is never reached from here.
 func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
@@ -66,13 +49,6 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	return true, nil
 }
 
-// newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, and the workflow
-// core's doors (owedTaskDelivered, deliverCorePoint) on the daemon's one clock (clockNow), which the
-// engine and the core's runner read: a point's row is due at the point's runner time, so the
-// core-point lane that lists and claims it reads the same clock, a test's moved clock included
-// (outbox.coreNow). Every other lane reads the wall clock, as the store writes those rows due at
-// the database's now(), and so do its timers (outbox.timers), since a test's clock fires none of
-// its own.
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
@@ -84,31 +60,6 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 	return runner
 }
 
-// attach gives the workflow what only supervision has: the outbox, built on its supervisor and
-// its runtime, and the deployment's budget limits, which a failed claim's fact carries to the
-// workflow engine (applyTerminal). The pace a paced catch-up's wake line names is the
-// supervisor's own (supervise.WakePace, the rate and the burst the machines are held to), which
-// the outbox reads through that supervisor where it writes the line (wakeRan); the pacer both
-// lanes wait in — the workflow's catch-up through its catchUpPacing, the machines at their gate —
-// was built before either of them (run). The outbox's merge-queue read uses this runtime's
-// head-bound read and mergeability callback. Its conflict confirm follows an open newer head,
-// prepares the whole answer, records a merged answer, or applies its mergeability
-// (readPullRequest, followHead, readMergeabilityAnswer, applyMergeabilityAnswer). Both rows wait
-// this runtime's wait before another attempt (mergeStateWait); a conflict confirm whose last
-// attempt read no answer hands the head to this runtime's merge-state reader to follow
-// (queueMergeStateFollow). The outbox's branch create runs the private-name rules boot compiled
-// (privateNameRules). All are set before the records' wake can reach the outbox
-// (outboxWake). Whether an issue still holds its workspace, which a repository kept for an
-// unrecorded issue is answered while (keptRepository), is read from the runtime (workspaceHeldBy),
-// and so is the rule the end of an issue's pod runs the rename pass under, the outbox's podEnded,
-// which also drops that repository (podEndsOn). The outbox judges each queued merge-forward
-// message by the deployment this runtime's running engine holds (workflow.Engine.Deployment),
-// whichever daemon wrote the row; a runtime a test builds with no engine leaves the outbox the
-// zero deployment. Where the boot started its own runner of the gateway-class lane
-// (startGatewayClassLane), the outbox leaves that lane to it, so the lane keeps one runner; under
-// a runtime that writes no mark the outbox runs the lane, and each of its rows finishes with no
-// act (outbox.gatewayClass).
-// Before any machine exists, supervision reads the claims that a project release stopped.
 func (w *workflowRuntime) attach(supervision *supervision) {
 	if pods, ok := supervision.runtime.(interface {
 		VirtualWorkspaceOf(runtime.Locator) (bool, error)
@@ -153,18 +104,12 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	supervision.applySweepFacts = w.applySweepFacts
 	supervision.openRuns = w.openRuns
 	if w.pauses != nil {
-		// The flag is read again at each sweep, so a pause made or ended through a
-		// daemon of an earlier release during an upgrade, which takes no project hold, reaches this
-		// daemon's machines within one sweep.
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}
 	w.attachIdleRelease(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
 }
 
-// idleRelease is the deployment's idle release, and whether the deployment releases pods at all:
-// `runtime: kubernetes` with a non-zero idle_minutes. The idle tick (attachIdleRelease) and the
-// backstop a pause's stop arms (releaseBackstop) both read it.
 func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 	k := cfg.Runtime.Kubernetes
 	if cfg.Runtime.Name != "kubernetes" || k == nil || !k.IdleRelease.Releases() {
@@ -173,28 +118,6 @@ func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 	return k.IdleRelease, true
 }
 
-// attachIdleRelease wires the idle tick, and leaves it off unless the deployment releases pods
-// (idleRelease), over a runtime that can say whether an issue's pod runs the image the
-// configuration names and whether it still holds the issue's Sandbox (issuePods).
-//
-// The repository reading the rule's repository hold rests on is supervision's
-// (podRepositoryDrifted), which reads the pod through the runtime and the record through the
-// plan's own reader (plan.recordedRepository), set before supervision was built, so the hold is
-// never left reading an issue whose record nothing can answer for.
-//
-// The release passes and a release's teardown read the claims' machines through the outbox's one
-// reading of them (outbox.stopViewsOf, supervision.issueStopViews), the update round's reader of
-// every supervised machine, including retired claims (claimStopViews). The passes merge the owed
-// pause stops it reads with the store's stopped rows (pods.IdleView.PauseStops); the teardown
-// reads it again, for owed stops and a decision in flight, just before the transaction that
-// commits the release reads the store's stopped rows itself (outbox.releaseIssue,
-// store.Store.CommitIssueRelease).
-//
-// The idle view's record half — what the record holds of each claim's role, which the reminder
-// hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record
-// read in the view's own transaction (record.FillIdleClaims), handed to the store here since the
-// store cannot import record (store.IdleRecords). The issue it reads is the one the view read,
-// with its running steps (record.IssueStanding of its pods.StepStanding), so no read is added.
 func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	release, ok := idleRelease(supervision.cfg)
 	if !ok {
@@ -211,8 +134,6 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	})
 	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
-	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built
-	// before the start's role (outbox.idleReleases).
 	w.outbox.idleReleases = true
 	w.outbox.pauseStopViews = supervision.issueStopViews
 }

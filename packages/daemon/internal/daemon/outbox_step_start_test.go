@@ -20,14 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// stepStartKey is the issue of the tests of a start or a task of one step of the phase step.
 const stepStartKey = "LEGION-208"
 
-// stepStartLinter is the role of step 3 of stepStartKey's plan `implementer checker linter`.
 const stepStartLinter claim.Role = "linter"
 
-// seedStepStartPlan records the linter's first run and, at step 2, the checker's replacement run.
-// Their entries belong to those runs, so the stale linter start cannot borrow the checker's entry.
 func seedStepStartPlan(t *testing.T, pool *store.Pool, records record.Store, at int) {
 	t.Helper()
 	ctx := context.Background()
@@ -206,8 +202,6 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 			sup.deps.Conns.(*fake.Conns).Register(token, conn)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-				// The workspace is provisioned after the outbox's read of the issue and before the
-				// spawn: the move of the task lands here.
 				acts: outboxActs{
 					provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 						if tc.moves {
@@ -255,8 +249,6 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 			}
 			testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
 			spawned := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
-			// What the started process then does: its agent comes up, and the task it was handed is
-			// sent or dropped under the machine's lock (StepStands).
 			if spawned > 0 {
 				generation := machine.Claim().Generation
 				for _, ev := range []supervise.Event{
@@ -284,7 +276,6 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 	}
 }
 
-// promotionRig restores a claim that ran on an earlier admission while another claim works.
 type promotionRig struct {
 	pool    *store.Pool
 	records record.Store
@@ -311,10 +302,6 @@ func newPromotionRig(t *testing.T, at phase.Phase) *promotionRig {
 	return r
 }
 
-// start runs, as the outbox row id, the row the promotion writes for the implementer, a role that
-// has run and is not the phase's own, on the implementer's claim suspended by the daemon on run 1.
-// It answers that claim's machine once the machine has acted on the row, the processes the runtime
-// started, and execute's error.
 func (r *promotionRig) start(t *testing.T, id int64, generation uint64) (*supervise.Machine, int, error) {
 	t.Helper()
 	ctx := context.Background()

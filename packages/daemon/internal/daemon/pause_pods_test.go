@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// factCollector is a handler that keeps every fact it is handed.
 type factCollector struct{ facts []intake.Fact }
 
 func (c *factCollector) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -48,8 +47,6 @@ func TestTheResumesPassIsAFactOfItsOwnAppliedOnce(t *testing.T) {
 	}
 }
 
-// openLegionPause opens a pause of project LEGION at at, as the operator's pause writes its row
-// (store's Pause, project_pauses), and answers its id (insertLegionPause).
 func openLegionPause(t *testing.T, pool *store.Pool, at time.Time) int64 {
 	t.Helper()
 	id, err := insertLegionPause(pool, at)
@@ -59,9 +56,6 @@ func openLegionPause(t *testing.T, pool *store.Pool, at time.Time) int64 {
 	return id
 }
 
-// insertLegionPause writes the row of a pause of project LEGION opened at at, as the operator's
-// pause writes it (store's Pause, project_pauses), and answers its id or the error of the write
-// rather than failing a test, so a hook on a machine's goroutine may call it.
 func insertLegionPause(pool *store.Pool, at time.Time) (int64, error) {
 	var id int64
 	err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
@@ -69,7 +63,6 @@ func insertLegionPause(pool *store.Pool, at time.Time) (int64, error) {
 	return id, err
 }
 
-// endLegionPause ends pause id at at, as the operator's resume ends it (store's Resume).
 func endLegionPause(t *testing.T, pool *store.Pool, id int64, at time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update project_pauses
@@ -78,9 +71,6 @@ func endLegionPause(t *testing.T, pool *store.Pool, id int64, at time.Time) {
 	}
 }
 
-// holdLegionPod opens pause's hold of issue's pod at at, in a transaction of its own and under the
-// issue's lock, as a stop transaction opens one (store.LockIssueForPause,
-// store.OpenPausePodHoldTx). pause is a pause of LEGION (openLegionPause).
 func holdLegionPod(t *testing.T, st *store.Store, pause int64, issue string, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -95,7 +85,6 @@ func holdLegionPod(t *testing.T, st *store.Store, pause int64, issue string, at 
 	}
 }
 
-// podHoldEnd is how issue's newest pod hold ended, "" while it stands.
 func podHoldEnd(t *testing.T, pool *store.Pool, issue string) string {
 	t.Helper()
 	var end string
@@ -175,7 +164,6 @@ func TestAPodHoldEndsAtTheReadyOfARoleOfThePod(t *testing.T) {
 	})
 }
 
-// closeAuthorizingTrees is the store with the issue's close authorized or refused, as act says.
 type closeAuthorizingTrees struct {
 	outboxTrees
 	act bool

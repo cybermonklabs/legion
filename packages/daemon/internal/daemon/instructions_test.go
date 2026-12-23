@@ -25,15 +25,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The lines the daemon logs when a launch reads an instructions file again (instructionsCopies).
 const (
 	instructionsEditedLine    = "legion daemon read an edited instructions file"
 	instructionsReadAgainLine = "legion daemon reads an instructions file again"
 	instructionsKeptLine      = "legion daemon launches with the instructions it last read"
 )
 
-// writeInstructions replaces path with text in place, as an operator's editor on the daemon's host
-// does.
 func writeInstructions(t *testing.T, path, text string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
@@ -41,11 +38,6 @@ func writeInstructions(t *testing.T, path, text string) {
 	}
 }
 
-// configMapDir is a directory laid out as the kubelet lays out a ConfigMap mounted whole: the
-// files of one generation in a directory of their own, `..data` a link to that generation, and
-// each key a link to `..data/<key>`. An update writes a new generation and moves `..data` to it by
-// rename, so a reader of a key's path reads the old generation or the new one, and then removes
-// the old generation, as the kubelet does.
 type configMapDir struct {
 	t          *testing.T
 	dir        string
@@ -64,10 +56,8 @@ func newConfigMapDir(t *testing.T, files map[string]string) *configMapDir {
 	return d
 }
 
-// path is where the daemon reads key.
 func (d *configMapDir) path(key string) string { return filepath.Join(d.dir, key) }
 
-// update makes files the ConfigMap's next generation.
 func (d *configMapDir) update(files map[string]string) {
 	d.t.Helper()
 	d.generation++
@@ -92,9 +82,6 @@ func (d *configMapDir) update(files map[string]string) {
 	}
 }
 
-// composingRuntime is the fake runtime composing each launch's system prompt where both real
-// runtimes compose it, inside Spawn and Resume (runtime.ComposePrompt), and keeping the latest by
-// claim: the prompt that launch's agent would have been started with.
 type composingRuntime struct {
 	*fake.Runtime
 	t       *testing.T
@@ -126,7 +113,6 @@ func (r *composingRuntime) Resume(ctx context.Context, prev *runtime.Locator, sp
 	return r.Runtime.Resume(ctx, prev, spec)
 }
 
-// prompt is the system prompt of token's latest launch.
 func (r *composingRuntime) prompt(token claim.Token) string {
 	r.t.Helper()
 	r.mu.Lock()
@@ -138,15 +124,10 @@ func (r *composingRuntime) prompt(token claim.Token) string {
 	return prompt
 }
 
-// worker is a spawn of role on issue, a child of the tree architect() opens.
 func worker(issue string, role claim.Role) api.SpawnRequest {
 	return api.SpawnRequest{Tree: "LEGION-1", Issue: issue, Role: role, Prompt: "Reply ready and wait."}
 }
 
-// recordTree records key as an issue of cfg's project before its daemon boots, so the operator's
-// spawn of key's architect draws the tree's experiments onto it (api's drawExperiments): a tree the
-// daemon holds no record of is drawn into no arm. No workflow runs in such a daemon, so nothing
-// else reads the record.
 func recordTree(t *testing.T, cfg config.Config, key string) {
 	t.Helper()
 	ctx := context.Background()
@@ -163,14 +144,12 @@ func recordTree(t *testing.T, cfg config.Config, key string) {
 		Status: "in_progress", Rank: "A"})
 }
 
-// startLogging boots cfg's daemon over rt, logging to a buffer the test reads.
 func startLogging(t *testing.T, cfg config.Config, rt *composingRuntime) (*daemon, *testlog.Buffer) {
 	t.Helper()
 	logs := &testlog.Buffer{}
 	return startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil))), logs
 }
 
-// filesNamed is the `file` of each of lines, in order.
 func filesNamed(lines []map[string]any) []string {
 	files := make([]string, 0, len(lines))
 	for _, line := range lines {
@@ -340,7 +319,6 @@ func TestAnInstructionsCopyThatCannotBeReplacedIsLoggedOnce(t *testing.T) {
 	d, logs := startLogging(t, cfg, rt)
 	rt.prompt(d.spawn(architect()))
 
-	// A directory that holds a file where the copy was: no rename of a file replaces it.
 	copied := config.VariantInstructionsFile(cfg.StateDir, "plan-length", config.Variant{Name: "long"})
 	if err := os.Remove(copied); err != nil {
 		t.Fatal(err)
@@ -401,8 +379,6 @@ role_prompt_files:
 	rt := newComposingRuntime(t)
 	logs := &testlog.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
-	// A tmux boot requires a launcher-first PATH (bootEnviron). Keep TestMain's explicit gh
-	// alongside it.
 	o := bootEnviron(cfg, fakeRuntime(rt, &built{}))
 	p, err := prepare(cfg, log, o)
 	if err != nil {

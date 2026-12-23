@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// implementerTesterReviewer is a plan whose task b, on a branch of its own, runs an implementer, a
-// tester and a reviewer; a runs an implementer on the issue's own branch, and c, the plan's one
-// last task, needs both and runs a tester.
 var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
 	steps: map[string]string{"a": "implementer", "b": "implementer tester reviewer", "c": "tester"}}

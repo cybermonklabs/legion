@@ -11,32 +11,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planRecordID is the id of the plan every plan record here writes, and retroRecordID the id of
-// the retro's own record, which the rating is written on: each a version 5 id of the form the
-// workflow names a plan and a record by, and neither the reviewer's record (stepRecordID), which
-// is a record of its own.
 const (
 	planRecordID  = "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e"
 	retroRecordID = "7a1c3e55-2b6d-5f48-9c0e-1d2b3a4c5e6f"
 )
 
-// planRefusedLine is the one line that says a plan record ended unwritten.
 const planRefusedLine = "outbox plan record refused by Dispatch and dropped"
 
-// planPut is one plan write as Dispatch received it.
 type planPut struct {
 	Issue string
 	ID    string
 	Plan  dispatch.PlanWrite
 }
 
-// planRecordOf is the default plan of the run 2 of the issue, whose one task needs none.
 func planRecordOf() record.PlanRecord {
 	return record.PlanRecord{ID: planRecordID, Generation: 2, Source: "default",
 		Tasks: []record.PlanRecordTask{{ID: "default", Steps: ownerStepsDefault, Needs: &[]string{}}}}
 }
 
-// ratingRecordOf is the write that rates the plan on the record of the issue's retro.
 func ratingRecordOf() record.StepRecord {
 	return record.StepRecord{ID: retroRecordID, Task: "default", Step: 0, Kind: "retro", Role: "implementer",
 		Agent: "legion-legion-legion-1-implementer", Generation: 2,

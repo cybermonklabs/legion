@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stalledMergeLimit is how long an entry of GitHub's merge queue may stand without moving before
-// the project's controller is told of it at the daemon's periodic wake: the 180 minutes the spec's
-// builder's choices give that wait of the controller's list (R40, R42).
 const stalledMergeLimit = 180 * time.Minute
 
 // TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries: GitHub merges the own pull request of
@@ -41,8 +38,6 @@ func TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries(t *testing.T) {
 	t.Parallel()
 	clock := &stalledMergeClock{}
 	ticks := make(chan time.Time)
-	// The rows the daemon queues for a moment of its moved clock are brought due by SQL
-	// (followOutbox), and the outbox's sweep runs them.
 	tune := func(o *overrides) { o.clock, o.controllerTicks, o.outboxSweep = clock, ticks, doneByChecksOutboxSweep }
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{tune: tune, issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
@@ -52,17 +47,11 @@ func TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries(t *testing.T) {
 	stale, young, delivered := r.issues[0].key, r.issues[1].key, r.issues[2].key
 	followOutbox(t, r.st.Pool(), clock)
 
-	// The delivered control merges before the stale task enters merging, so at the second wake its
-	// entry is past the limit too, and only its delivered merge can keep it off the list.
 	r.on(delivered)
 	r.walkToMerging(doneByChecksSprocketPull, doneByChecksSprocketHead)
-	// Its merger completes after the merge and ends its turn, as a merger does, so no claim of
-	// the control waits on a registration once the clock moves.
 	r.mergeAndComplete(doneByChecksSprocketPull, doneByChecksSprocketMerge)
 	r.awaitIssue(delivered, "its delivered merge", inVerifying)
 
-	// The young control's work is done on the wall clock; only its entry into merging waits for
-	// the moved clock.
 	r.on(young)
 	r.walkToReview(doneByChecksGadgetsHead)
 	r.walkReview(doneByChecksGadgetsPull, doneByChecksGadgetsHead)
@@ -70,16 +59,12 @@ func TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries(t *testing.T) {
 	r.on(stale)
 	r.walkToReview(stepRecordsHead)
 	r.walkReview(doneByChecksPull, stepRecordsHead)
-	// Nothing of the stale task can move before its owner's sign-off moves it into merging, so
-	// a wake a minute short of the limit after this moment is inside the limit, however the
-	// daemon dates the entry's last move.
 	entered := clock.Now()
 	staleTask := r.mergedWithoutDelivery(doneByChecksPull, doneByChecksMergeCommit)
 	settled := clock.Now()
 
 	r.on(young)
 	youngTask := r.mergedWithoutDelivery(doneByChecksGadgetsPull, doneByChecksGadgetsMerge)
-	// Date the younger run without moving the clock that delivers the merger's task.
 	started, err := r.st.Pool().Exec(t.Context(), `update step_starts set started_at = $1
 		where issue = $2 and task = $3 and role = 'merger' and run = 'open'`,
 		settled.Add(100*time.Minute), young, youngTask)
@@ -139,9 +124,6 @@ func TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries(t *testing.T) {
 	}
 }
 
-// stalledMergeClock is the daemon's clock, ahead of the wall clock by ahead, so a run reaches a
-// limit of hours without waiting for it. Its timers are stillClock's, which never fire, as the
-// timers of the rig's own runtime are.
 type stalledMergeClock struct {
 	stillClock
 	ahead atomic.Int64
@@ -150,8 +132,6 @@ type stalledMergeClock struct {
 // Now is the wall clock moved ahead.
 func (c *stalledMergeClock) Now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
 
-// moveTo makes the clock read at from now on. The daemon orders what it records by this clock, so
-// it moves forward only.
 func (c *stalledMergeClock) moveTo(t *testing.T, at time.Time) {
 	t.Helper()
 	if now := c.Now(); !at.After(now) {
@@ -163,10 +143,6 @@ func (c *stalledMergeClock) moveTo(t *testing.T, at time.Time) {
 		time.Duration(c.ahead.Load()).Round(time.Second))
 }
 
-// followOutbox brings due, every tenth of a second until the test ends, each unleased first attempt
-// of an outbox row queued for a moment clock has passed: the outbox takes its rows by the
-// database's clock, which the run does not move, so without this a row the daemon queued at its
-// moved clock would wait as long as the clock was moved.
 func followOutbox(t *testing.T, pool *store.Pool, clock *stalledMergeClock) {
 	t.Helper()
 	ctx := t.Context()
@@ -193,10 +169,6 @@ func followOutbox(t *testing.T, pool *store.Pool, clock *stalledMergeClock) {
 	}()
 }
 
-// mergedWithoutDelivery is the owner's sign-off that moves the walk's issue into merging, its
-// merger at work on its task, and GitHub's merge of pull request number as commit, of which the
-// daemon is told nothing: no closed, and no push of the merge to main. It answers the task whose
-// own pull request number is, which the daemon still holds open in merging.
 func (r *doneByChecksRig) mergedWithoutDelivery(number int, commit string) string {
 	r.t.Helper()
 	r.walkSignOff()
@@ -206,9 +178,6 @@ func (r *doneByChecksRig) mergedWithoutDelivery(number int, commit string) strin
 	return r.openInMerging(r.key, number)
 }
 
-// openInMerging is the task of issue whose own pull request number the daemon's state serves open,
-// with issue in merging. It fails the test where the state serves anything else: a daemon that
-// learned the merge another way has no stalled merge to list.
 func (r *doneByChecksRig) openInMerging(issue string, number int) string {
 	t := r.t
 	t.Helper()
@@ -228,8 +197,6 @@ func (r *doneByChecksRig) openInMerging(issue string, number int) string {
 	return ""
 }
 
-// stillUndelivered fails the test unless the daemon still holds each of the two undelivered merges
-// open in merging and the delivered control out of merging, the standing each wake judges.
 func (r *doneByChecksRig) stillUndelivered(stale string, staleNumber int, young string, youngNumber int, delivered string) {
 	t := r.t
 	t.Helper()
@@ -240,9 +207,6 @@ func (r *doneByChecksRig) stillUndelivered(stale string, staleNumber int, young 
 	}
 }
 
-// stalledMergeNotice is a tick notice as the controller's role topic carries it: its kind, the
-// stalled merges it names, and the slots reading every tick carries, which shows the payload read
-// is a tick's lists. payload is the notice as published.
 type stalledMergeNotice struct {
 	Kind          string              `json:"kind"`
 	StalledMerges []stalledMergeEntry `json:"stalledMerges"`
@@ -250,8 +214,6 @@ type stalledMergeNotice struct {
 	payload       string
 }
 
-// stalledMergeEntry is one stalled merge a tick names: the issue, the task, and the task's own pull
-// request by its repository and number.
 type stalledMergeEntry struct {
 	Issue  string `json:"issue"`
 	Task   string `json:"task"`
@@ -259,9 +221,6 @@ type stalledMergeEntry struct {
 	Number int    `json:"number"`
 }
 
-// stalledMergeTick moves the daemon's clock to at, has the daemon apply one controller tick there,
-// and answers the tick notice that tick published on the project's controller's role topic, once
-// the daemon's processed_events holds the tick and the listener holds its notice.
 func (r *doneByChecksRig) stalledMergeTick(ticks chan<- time.Time, clock *stalledMergeClock, at time.Time) stalledMergeNotice {
 	t := r.t
 	t.Helper()
@@ -288,8 +247,6 @@ func (r *doneByChecksRig) stalledMergeTick(ticks chan<- time.Time, clock *stalle
 	return got
 }
 
-// publishedTicks is every tick notice the daemon published on topic, in the order the listener
-// took them.
 func (r *doneByChecksRig) publishedTicks(topic string) []stalledMergeNotice {
 	r.t.Helper()
 	var got []stalledMergeNotice

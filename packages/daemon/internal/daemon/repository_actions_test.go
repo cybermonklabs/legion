@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// twoOwnersGitHub is GitHub's REST and GraphQL API for every repository, as the outbox's
-// repository-dependent rows call it: each default branch's ref, each create of a ref, and each
-// pull request read and disarm. It records each call as "<METHOD> <path or owner/name> <bearer>".
 type twoOwnersGitHub struct {
 	url   string
 	mu    sync.Mutex
@@ -181,8 +178,6 @@ func TestARowQueuedBeforeTheFillActsOnTheFilledRepository(t *testing.T) {
 	}
 }
 
-// newRepositoryGitHubFor answers GET /repos/{owner}/{repo} for any repository as fullName at
-// defaultBranch.
 func newRepositoryGitHubFor(t *testing.T, fullName, defaultBranch string) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

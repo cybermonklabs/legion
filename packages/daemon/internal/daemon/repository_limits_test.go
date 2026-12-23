@@ -32,11 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// limitedGitHub is a GitHub REST API whose GET /repos/<owner>/<name> answers each repository named
-// names as "<GitHub's spelling>@<default branch>", as newNamedGitHub's does, unless refuse answers
-// the read itself: refuse is called with the repository, lowercased, and the read's number among
-// that repository's reads, from 1. Every other request is answered 404. It keeps when each read of
-// each named repository arrived.
 type limitedGitHub struct {
 	url   string
 	mu    sync.Mutex
@@ -67,15 +62,12 @@ func newLimitedGitHub(t *testing.T, named map[string]string, refuse func(w http.
 	return g
 }
 
-// readsOf is when each read of repo arrived, in order.
 func (g *limitedGitHub) readsOf(repo string) []time.Time {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.reads[repo])
 }
 
-// spentLimit answers a read with GitHub's 403 for a spent primary rate limit: none of the
-// installation's 15000 calls on the core budget left until reset, an epoch second.
 func spentLimit(w http.ResponseWriter, reset int64) {
 	w.Header().Set("X-RateLimit-Limit", "15000")
 	w.Header().Set("X-RateLimit-Remaining", "0")
@@ -85,8 +77,6 @@ func spentLimit(w http.ResponseWriter, reset int64) {
 	_, _ = io.WriteString(w, `{"message":"API rate limit exceeded for installation ID 7.","status":"403"}`)
 }
 
-// spendsOnce is a refuse for newLimitedGitHub that answers the first read of repo with spentLimit,
-// its reset ahead of that read, which it stores in reset, and lets every later read be answered.
 func spendsOnce(repo string, ahead time.Duration, reset *atomic.Int64) func(w http.ResponseWriter, repo string, read int) bool {
 	limited := repo
 	return func(w http.ResponseWriter, repo string, read int) bool {
@@ -99,17 +89,12 @@ func spendsOnce(repo string, ahead time.Duration, reset *atomic.Int64) func(w ht
 	}
 }
 
-// secondaryLimit answers a read with GitHub's 429 for its secondary rate limit, asking for a
-// second's wait.
 func secondaryLimit(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "1")
 	w.WriteHeader(http.StatusTooManyRequests)
 	_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit."}`)
 }
 
-// limitedRig is an option of repositoryRigWith that has the rig's runtime read each repository's
-// default branch from github and log to logs, as JSON, as the boot wires it (heldThroughLimit told
-// of each read answered from the branch held).
 func limitedRig(t *testing.T, github *limitedGitHub, logs *syncBuffer) func(*workflowRuntime) {
 	t.Helper()
 	return func(w *workflowRuntime) {
@@ -119,17 +104,13 @@ func limitedRig(t *testing.T, github *limitedGitHub, logs *syncBuffer) func(*wor
 	}
 }
 
-// doneOn is a done issue of project, recorded on repo at the default branch branch.
 func doneOn(key, project, repo, branch string) record.Issue {
 	return record.Issue{Key: key, Tree: key, Project: project, Title: key, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done",
 		Rank: "V", Repo: repo, DefaultBranch: branch, GitHubRepo: repo}
 }
 
-// limitedBoth is the rig's two repositories as GitHub answers them once it answers: zeta/tools's
-// default branch is trunk, where the anchor on it holds main.
 var limitedBoth = map[string]string{"acme/widgets": "acme/widgets@main", "zeta/tools": "zeta/tools@trunk"}
 
-// loggedAt is when the JSON log line line was written.
 func loggedAt(t *testing.T, line map[string]any) time.Time {
 	t.Helper()
 	stamp, _ := line["time"].(string)
@@ -140,15 +121,10 @@ func loggedAt(t *testing.T, line map[string]any) time.Time {
 	return at
 }
 
-// heldLine is the line a repository served on a default branch the daemon holds in place of a
-// rate-limited read logs (heldThroughLimit).
 const heldLine = "so the daemon serves it on the default branch it holds"
 
-// preparedLine is the line the refresher's first job logs once it has prepared the repositories
-// the records name (prepareAtStart).
 const preparedLine = "legion workflow prepared the repositories its records name"
 
-// linesFor is each of lines that names repo.
 func linesFor(lines []map[string]any, repo string) []map[string]any {
 	var named []map[string]any
 	for _, line := range lines {
@@ -159,9 +135,6 @@ func linesFor(lines []map[string]any, repo string) []map[string]any {
 	return named
 }
 
-// heldAdmission prepares an unrecorded todo of the rig's project handed to Legion on repo, as the
-// Dispatch consumer prepares one (prepareUnrecorded), and requires it prepared with no error: what
-// admission reads of the repository's default branch.
 func heldAdmission(t *testing.T, w *workflowRuntime, repo string) {
 	t.Helper()
 	if _, err := w.prepareUnrecorded(context.Background(), intake.DispatchIssue{Key: "LEGION-2", Status: "todo", HandedOver: true, ResolvedRepo: repo}, false); err != nil {
@@ -178,8 +151,6 @@ func heldAdmission(t *testing.T, w *workflowRuntime, repo string) {
 // one owed: here GitHub has renamed the default branch since, and that read serves the new name.
 func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterTheReset(t *testing.T) {
 	t.Parallel()
-	// GitHub's client reads the reset header on the wall clock. Use the same time
-	// until the refresher arms its retry, then move the clock without waiting.
 	var advanced atomic.Pointer[time.Time]
 	now := func() time.Time {
 		if at := advanced.Load(); at != nil {
@@ -196,8 +167,6 @@ func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterT
 		w.recheckAfter = func(delay time.Duration) <-chan time.Time {
 			at := now().Add(delay)
 			armed.Store(&at)
-			// A wake can make the refresher arm the same deadline again. Keep the
-			// test's tick on the same channel so that rearming cannot lose it.
 			return tick
 		}
 		w.defaultBranches.now = now
@@ -232,7 +201,6 @@ func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterT
 		t.Fatalf("GitHub was read for zeta/tools %d times by the reads inside the limit, want only the one it refused", len(reads))
 	}
 
-	// Wait for the refresher to arm the real retry path before moving the clock.
 	deadline := testwait.Until(t, "the repository refresher to arm its rate-limit reset", func() (time.Time, bool) {
 		if at := armed.Load(); at != nil {
 			return *at, true
@@ -254,8 +222,6 @@ func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterT
 	if len(reads) != 2 {
 		t.Fatalf("GitHub was read for zeta/tools %d times; want the refused read and one more", len(reads))
 	}
-	// The simulated clock stops at deadline. Use the server's wall-clock arrival
-	// to include real delays between firing the tick and making the HTTP read.
 	latest := releasedAt.Add(resetAt.Add(10 * time.Second).Sub(deadline))
 	if reads[1].Before(releasedAt) || reads[1].After(latest) {
 		t.Fatalf("GitHub was read again at %s; want one read between %s and %s", reads[1], releasedAt, latest)
@@ -637,8 +603,6 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 	}
 }
 
-// liveBootDispatch is a Dispatch for a daemon's boot whose project lists listed, answering every
-// other call every boot makes (servedBootCall).
 func liveBootDispatch(t *testing.T, project string, listed []map[string]any) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -662,13 +626,10 @@ func liveBootDispatch(t *testing.T, project string, listed []map[string]any) str
 	return server.URL
 }
 
-// listedAs is an unlabelled issue as Dispatch's listing shows it, in status on repo.
 func listedAs(key, status, repo string) map[string]any {
 	return map[string]any{"key": key, "title": key, "status": status, "labels": []string{}, "resolved_repo": repo}
 }
 
-// recordBeforeBoot records issues in cfg's database, migrated first, as an earlier boot of the
-// project left them.
 func recordBeforeBoot(t *testing.T, cfg config.Config, issues ...record.Issue) {
 	t.Helper()
 	ctx := context.Background()
@@ -733,8 +694,6 @@ func TestAHeldDefaultBranchAnswersAReadAfterTheHoldsReset(t *testing.T) {
 		if repo != "acme/widgets" {
 			return false
 		}
-		// Every read of acme/widgets is refused, each asking for a second's wait: relative, so
-		// the hold always ends a second after its read, never at an epoch second already past.
 		secondaryLimit(w)
 		return true
 	})

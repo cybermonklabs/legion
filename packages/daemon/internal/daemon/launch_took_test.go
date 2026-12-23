@@ -1,16 +1,5 @@
 package daemon
 
-// R7 of #5285 (verification v15's c-forced-replacement-told), the daemon's side of a
-// launch's own replacement of an issue pod: the Sandbox runtime hands the daemon what the
-// replacement is about to take before it acts (sandbox.Options.LaunchTakes) and what it took once
-// it has acted (sandbox.Options.LaunchTook, runtime.TakenPod; internal/runtime/sandbox's
-// launch_took_test.go holds each kind of replacement to the hand-off), and the daemon tells the
-// issue's architect once, by a workspace-taken notice that names each commit the read found, or
-// says that no read could be made. A read that found nothing tells nobody and records nothing. The
-// hand-off here goes through a holder bound as the boot binds plan.launchRounds (daemon.run), to
-// the same hooks of the supervision; the record between the two hooks is the replacement's row
-// (pod_replacements), gone once the notice is queued.
-
 import (
 	"errors"
 	"strings"
@@ -62,8 +51,6 @@ func TestALaunchsOwnReplacementTellsTheArchitectWhatItTook(t *testing.T) {
 	}
 }
 
-// replacementRecords is how many records of a replacement of an issue pod the store holds
-// (pod_replacements).
 func (r *podUpdateRig) replacementRecords() int {
 	r.t.Helper()
 	var n int
@@ -73,9 +60,6 @@ func (r *podUpdateRig) replacementRecords() int {
 	return n
 }
 
-// movedFacetTaken is the implementer's launch's own replacement of the issue's pod, under
-// operation, because a facet of the pod fixed for its life moved, over what the read through a
-// launcher of the pod found (work) or why no read could be made (err).
 func movedFacetTaken(r *podUpdateRig, operation string, work runtime.WorkspaceWork, err error) runtime.TakenPod {
 	return runtime.TakenPod{Operation: operation, Claim: r.tokens[claim.RoleImplementer], Issue: podUpdateIssue, PodUID: podUpdatePod,
 		Why: "a facet of the pod that is fixed for its life moved, so the launching role cannot start in that pod",
@@ -92,9 +76,8 @@ func TestALaunchsNoticeOpensOnWhatItsActTookAndSaysTheLossOnce(t *testing.T) {
 	unread := errors.New("the issue's Sandbox runs no live pod, so no process can read the workspace on its volume")
 	deleted := "A launch of the implementer deleted the Sandbox of " + podUpdateIssue + " (uid " + keptSandboxUID + ") and the kept volume it owned"
 	for _, tc := range []struct {
-		name  string
-		taken runtime.TakenPod
-		// opens is how the notice opens, and never what it must not say.
+		name         string
+		taken        runtime.TakenPod
 		opens, never string
 	}{
 		{name: "a_delete_of_a_sandbox_that_ran_no_pod", opens: deleted, never: "replaced the pod",

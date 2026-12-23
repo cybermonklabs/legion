@@ -30,7 +30,6 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
-# The tests of daemon_test's binary that a part runs, which daemon_test's shards skip.
 PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
 
 def daemon_test_parts(daemon_test_env):

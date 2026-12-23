@@ -76,7 +76,6 @@ func (v *projectVisibility) read(ctx context.Context, repo ghrepo.Repository) (s
 		v.mu.Unlock()
 
 		at := v.now()
-		// A pod can stop waiting before GitHub answers; the result still serves other pods.
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), programbound.Of(&visibilityFetchBound))
 		visibility, err := v.fetch(fetchCtx, repo)
 		cancel()

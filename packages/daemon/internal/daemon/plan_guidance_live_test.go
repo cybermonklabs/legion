@@ -38,20 +38,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// planGuidancePlanted is the text of the run's guidance file, which no prompt part holds.
 const planGuidancePlanted = "Plant 4c1e: give each review to an agent of another model family."
 
-// planGuidanceLive is one run of the proof: the rig over one issue of one project, the checkout
-// the legion binary is built from, and the guidance file the run wrote, which the deployment
-// names or not.
 type planGuidanceLive struct {
 	*stepRecordsRig
 	root     string
 	guidance string
 }
 
-// planGuidanceCheck is one check of the proof: what it observed, and why it does not hold, nil
-// when it holds.
 type planGuidanceCheck struct {
 	name string
 	run  func() (string, error)
@@ -96,8 +90,6 @@ func TestPlanGuidanceControlLive(t *testing.T) {
 	}
 }
 
-// newPlanGuidanceLive writes the run's guidance file, names it in the deployment's configuration
-// when guided, and boots the rig over one issue a person created in Dispatch.
 func newPlanGuidanceLive(t *testing.T, guided bool) *planGuidanceLive {
 	t.Helper()
 	fixtureenv.Live(t)
@@ -116,7 +108,6 @@ func newPlanGuidanceLive(t *testing.T, guided bool) *planGuidanceLive {
 	return g
 }
 
-// checks is the proof's four checks, in the order they run.
 func (g *planGuidanceLive) checks() []planGuidanceCheck {
 	return []planGuidanceCheck{
 		{"owner-has-guidance", g.ownerHasGuidance},
@@ -126,21 +117,16 @@ func (g *planGuidanceLive) checks() []planGuidanceCheck {
 	}
 }
 
-// header is the first line of boot's copy of the guidance, which only the copy holds.
 func (g *planGuidanceLive) header() string {
 	return "# Plan guidance of this deployment (" + g.cfg.Project + ")"
 }
 
-// composed is the prompt the latest launch of role's claim on the run's issue was started with.
 func (g *planGuidanceLive) composed(role claim.Role) (runtime.SpawnSpec, string, error) {
 	spec := lastLaunch(g.t, g.rt, g.token(role))
 	text, err := runtime.ComposePrompt(spec.Prompt)
 	return spec, text, err
 }
 
-// ownerHasGuidance: the architect's launch reads boot's copy of the guidance, and its composed
-// prompt holds the copy's header and the planted text once each, after the launch's own
-// addressing, which no role part holds.
 func (g *planGuidanceLive) ownerHasGuidance() (string, error) {
 	spec, text, err := g.composed(claim.RoleArchitect)
 	if err != nil {
@@ -161,8 +147,6 @@ func (g *planGuidanceLive) ownerHasGuidance() (string, error) {
 	return observed, nil
 }
 
-// workerHasNone: the planner, the agent of the issue's first step, is launched with no guidance,
-// and its composed prompt holds neither the copy's header nor the planted text.
 func (g *planGuidanceLive) workerHasNone() (string, error) {
 	g.worker(claim.RolePlanner)
 	spec, text, err := g.composed(claim.RolePlanner)
@@ -177,8 +161,6 @@ func (g *planGuidanceLive) workerHasNone() (string, error) {
 	return observed, nil
 }
 
-// settingsServeTheKey: GET /legion/v1/state, the route `legion state --json` prints, serves
-// settings.plan_guidance, the path of the run's guidance file.
 func (g *planGuidanceLive) settingsServeTheKey() (string, error) {
 	got := g.d.state().Settings.PlanGuidance
 	observed := fmt.Sprintf("GET /legion/v1/state serves settings.plan_guidance %q", got)
@@ -188,10 +170,6 @@ func (g *planGuidanceLive) settingsServeTheKey() (string, error) {
 	return observed, nil
 }
 
-// checkConfigNamesIt: `legion config check`, built from this checkout, on a legion.yaml
-// that names the run's guidance file as the deployment does, exits 0 and prints the line that
-// names the file and who carries it. The check's PATH leads with the state directory's launcher
-// directory, as `legion config check` requires of the daemon's own PATH.
 func (g *planGuidanceLive) checkConfigNamesIt() (string, error) {
 	t := g.t
 	t.Helper()

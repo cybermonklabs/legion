@@ -34,8 +34,6 @@ func TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction(t *testing.T) {
 	clock := microClock()
 	ctx := context.Background()
 	const issue = "LEGION-208"
-	// The issue the hand-over's read finds first, so the read goes on to the hand-over table the
-	// test locks.
 	putOutboxIssue(t, pool, records, runningRoot(issue, phase.Implementing))
 	client := &blockingDispatch{issue: dispatch.Issue{Key: issue, Status: "todo"}}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
@@ -125,8 +123,6 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	tick := func(row record.OutboxRow) {
 		runner.renewOnce(ctx, row, &leaseRenewal{warned: map[int64]bool{}}, now)
 	}
-	// goneUnderTick deletes row by remove, in a transaction of its own, and runs one tick while that
-	// transaction holds the row, committing it once the tick's renewal waits on its lock.
 	goneUnderTick := func(row record.OutboxRow, remove func(tx pgx.Tx) error) {
 		t.Helper()
 		lease(row, row.LeaseToken)

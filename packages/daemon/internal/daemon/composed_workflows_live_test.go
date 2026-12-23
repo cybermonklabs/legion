@@ -2,12 +2,6 @@
 
 package daemon
 
-// The initial reader case runs real Dispatch processes, the full daemon and the actual CLI. The
-// previous Dispatch build creates and migrates the database, the build under test migrates it
-// forward and serves the daemon and CLI, then the previous release's unchanged CLI and daemon
-// client read from the current server, and last the previous Dispatch build runs again. It reuses
-// public admission and agent-boundary fixtures; it never seeds workflow progress.
-
 import (
 	"context"
 	"encoding/json"
@@ -28,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// composedPreviousReaderOverlay is the one _test.go file scripts/e2e/composed-workflows.sh adds to
-// the previous producer's archive, which compiles that release's unchanged PlanDocument for the
-// reader case; the driver records its hash apart from the production sources.
 const composedPreviousReaderOverlay = "packages/daemon/internal/dispatch/composed_previous_reader_test.go"
 
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's and the daemon's logs and its captures into the one directory LEGION_E2E_COMPOSED_EVIDENCE names, which a proof beside it would share.
@@ -64,11 +55,6 @@ func composedReaders(t *testing.T) {
 	if previousReader == "" {
 		t.Fatal("reader proof requires the previous daemon client's reader, built from the previous archive")
 	}
-	// The previous build's Dispatch creates and migrates the scratch database and the build under
-	// test then migrates it forward, since production's database was made by earlier releases. A
-	// migration edited after the previous release carries a replaces line naming that release's
-	// text, so both builds accept what the previous build recorded; a database the build under
-	// test creates from empty records the edited text, which the previous build refuses at start.
 	root := liveCLICheckout(t)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{
 		root: previousRoot, binary: previous, natsURL: os.Getenv(liveNATSURLEnv),
@@ -103,8 +89,6 @@ func composedReaders(t *testing.T) {
 	if err := json.Unmarshal(schemaBody, &schema); err != nil {
 		t.Fatal(err)
 	}
-	// The issue scalar is read from 17, and the build under test creates it, so that build writes
-	// the binding document itself, with no test hook.
 	found := false
 	issueCreatableSince := 0
 	for _, typ := range schema.Types {
@@ -190,8 +174,6 @@ func composedReaders(t *testing.T) {
 		t.Fatal("writing a document assigned child execution")
 	}
 
-	// Public admission creates the owner, then the actual register_plan handler must refuse the
-	// retained declaration. No alias may fall through to an unrelated default task.
 	r.addLabel(parent.Key, asSession, "legion")
 	grant := r.admit(parent.Key)
 	status, answer := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
@@ -209,10 +191,6 @@ func composedReaders(t *testing.T) {
 	}
 	composedCapture(t, "readers-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
 
-	// Old clients, new server: model.BlockAttributeValue.Kind is a string on the wire, not a closed
-	// enum, so the previous release's unchanged CLI and daemon client read the version this server's
-	// handler produced. Each must keep the block's id, its text, the exact issue value and the older
-	// steps, compared with that handler's own answer rather than with a hand-written copy.
 	served, rendering := map[string]string{}, ""
 	for _, block := range version.Blocks {
 		if block.ID != "child" {
@@ -243,9 +221,6 @@ func composedReaders(t *testing.T) {
 	}
 	composedCapture(t, "readers-previous-cli-blocks-current-server.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
 
-	// The previous daemon client is that release's PlanDocument, compiled from the previous archive
-	// with only composedPreviousReaderOverlay added. The scratch agent token reaches it through its
-	// private environment, never an argument or a capture.
 	decoded := filepath.Join(t.TempDir(), "previous-plan-document.json")
 	reader := exec.CommandContext(testwait.Context(t), previousReader, "-test.run", "^TestComposedWorkflowsPreviousPlanDocument$", "-test.count", "1", "-test.v")
 	reader.Dir = filepath.Join(previousRoot, "packages", "daemon", "internal", "dispatch")
@@ -278,7 +253,6 @@ func composedReaders(t *testing.T) {
 		if want := parent.Key + "/binding-md#" + block.ID + "@1"; block.BlockID != want {
 			t.Fatalf("current client read block ID %q, want %q", block.BlockID, want)
 		}
-		// The pinned reader cannot decode this field. Compare every field it knows.
 		block.BlockID = ""
 	}
 	if previousRead.ArtifactID != artifact || previousRead.IssueKey != parent.Key || previousRead.Version != 1 ||

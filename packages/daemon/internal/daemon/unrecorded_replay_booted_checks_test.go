@@ -65,7 +65,6 @@ func TestAFactNakedBehindItsOpenedIsKeptAndApplied(t *testing.T) {
 	t.Logf("the nak boot: boot %s: %s", b.bootTook.Round(time.Millisecond), replayRowTimes(b.rows))
 }
 
-// replayFactOfKind is a fact of matrix kind, for the name the apply hook gives it.
 func replayFactOfKind(kind string) intake.Fact {
 	switch kind {
 	case "dequeue":

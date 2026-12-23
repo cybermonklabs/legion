@@ -1,15 +1,5 @@
 package daemon
 
-// A record written before records carried their repository holds none (record.Issue.Unfilled).
-// The backfill fills it (fillRepositories), with checks a correction makes none of. So no pass
-// over a recorded issue's resolution corrects such a record or reads GitHub for it: a live event's
-// preparation (prepareIssue), a hand-over's (prepareHandover), the follow (followListing) and the
-// boot's listing, which asks for no follow of it (prepareRecorded). A move prepared against such
-// a record while the refresher's backfill fills it (backfillLater) is followed by the engine where
-// it is applied after the fill (workflow.Engine.ApplyRepositoryChange). These tests run the
-// daemon's own preparations, backfill and one writer (workflow.Engine.ApplyRepositoryChange) over
-// a real PostgreSQL and NATS, with a GitHub that names strangerRepo as strangerNamed.
-
 import (
 	"context"
 	"sync/atomic"
@@ -22,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// unfilledKey is the issue whose record these tests write with no repository.
 const unfilledKey = "LEGION-1121"
 
-// recordUnfilled records key as recordCorrectionRoot does, and then empties its repository
-// columns: the record store refuses to write a record with no repository, so the row is made the
-// way the migration that added the columns left every earlier row.
 func recordUnfilled(t *testing.T, w *workflowRuntime, key string) {
 	t.Helper()
 	recordCorrectionRoot(t, w.pool, w.records, key, key, 0)
@@ -36,8 +22,6 @@ func recordUnfilled(t *testing.T, w *workflowRuntime, key string) {
 	}
 }
 
-// applyCorrection applies fact through the one writer of a recorded issue's repository, in one
-// transaction with its commit hooks, as every pass over a recorded issue's resolution does.
 func applyCorrection(t *testing.T, w *workflowRuntime, fact intake.DispatchIssue) {
 	t.Helper()
 	if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -78,7 +62,6 @@ func TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt(t *testing.T
 			if err != nil {
 				t.Fatalf("prepare the hand-over: %v", err)
 			}
-			// The fact admission's consumeHandover builds from the hand-over.
 			applyCorrection(t, w, intake.DispatchIssue{Key: unfilledKey, ResolvedRepo: handover.ResolvedRepo,
 				RepositoryRead: handover.RepositoryRead, RepositoryRefusal: handover.RepositoryRefusal,
 				RepositoryRefusalKind: handover.RepositoryRefusalKind, PreparedAgainst: handover.PreparedAgainst})
@@ -139,9 +122,6 @@ func TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt(t *testing.T
 	}
 }
 
-// hookedListing is repositoryDispatch whose project listing, once onList is set, runs onList the
-// next time it is listed, after the listing is read and before it is answered: a change Dispatch
-// makes after a pass has read its listing.
 type hookedListing struct {
 	*repositoryDispatch
 	onList atomic.Pointer[func()]

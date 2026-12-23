@@ -1,15 +1,5 @@
 package daemon
 
-// GPT-6.1 Sol's point 4 on #5285 at fa9deb04 (the Legion reviewer's point B), which the spec's
-// architect ruled a fix inside R7: a record names what its act takes and the uid of its target, and
-// the architect is told that a disk is gone only once the deletion of that target is confirmed. A
-// launch's replacement of the issue's Sandbox and the kept volume it owns, for the volume's reset,
-// records that act before it deletes the Sandbox. The Sandbox stands Suspended, as the round's
-// replacement left it: a sweep tells nobody and forgets nothing, since the volume and the work on it
-// are still there. Once the Sandbox of that uid is gone, the next sweep tells the architect once,
-// and the launch's own word after its delete, coming late, tells nobody again: the launch writes no
-// record of its own a second time (tellLaunchTook).
-
 import (
 	"errors"
 	"strings"
@@ -20,13 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// keptSandboxUID is the uid of the issue's Sandbox that owns the kept volume a launch deletes.
 const keptSandboxUID = "uid-sandbox-kept"
 
-// volumeResetTaken is the implementer's launch's replacement of the issue's Sandbox of uid
-// keptSandboxUID and the kept volume it owns, for the volume's reset, under operation: the Sandbox
-// runs no live pod, so no read could be made. pod is the last pod known to have used the volume,
-// "" where none is.
 func volumeResetTaken(r *podUpdateRig, operation, pod string) runtime.TakenPod {
 	return runtime.TakenPod{Operation: operation, Claim: r.tokens[claim.RoleImplementer], Issue: podUpdateIssue, PodUID: pod,
 		Why: "the launch replaces the issue's Sandbox and the volume it keeps (the volume carries the reset mark)",

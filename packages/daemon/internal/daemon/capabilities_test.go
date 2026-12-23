@@ -18,15 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// reserved is a pod's CPU and memory reservation, both set, each request equal to its limit.
 var reserved = config.Reservation{CPU: "500m", CPURequest: "500m", Memory: "1Gi", MemoryRequest: "1Gi"}
 
-// bursting requests less memory than its limit, and 1000m of cpu under a limit of 1: a quantity
-// compare, so only the memory makes it Burstable.
 var bursting = config.Reservation{CPU: "1", CPURequest: "1000m", Memory: "32Gi", MemoryRequest: "8Gi"}
 
-// spelledApart requests what it is limited to, each spelled two ways (1000m against 1, 1024Mi
-// against 1Gi): a string compare would read it Burstable, a quantity compare reads it Guaranteed.
 var spelledApart = config.Reservation{CPU: "1", CPURequest: "1000m", Memory: "1Gi", MemoryRequest: "1024Mi"}
 
 // Deployment reads the configuration alone: the decisions, the runtime, the pods that reserve no
@@ -229,7 +224,6 @@ func TestTheCapabilityReportReadsTheCachesHealth(t *testing.T) {
 	}
 }
 
-// states is a report by capability.
 func states(report []capabilities.State) map[capabilities.Name]capabilities.State {
 	m := map[capabilities.Name]capabilities.State{}
 	for _, state := range report {

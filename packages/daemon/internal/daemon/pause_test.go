@@ -34,15 +34,12 @@ func TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch(t *testing
 	r.boot()
 	issue := r.issue(7)
 	const task = "Summarize the incident for the operator."
-	// The launch reads the issue's repository from Dispatch, so Dispatch holds the issue.
 	r.board.place(issue, "todo", "", false)
 	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait.", Task: task})
 	if got := r.count(`select count(*) from issues where key = $1`, issue); got != 0 {
 		t.Fatalf("records of %s = %d, want none: the operator's spawn is of an issue the daemon keeps no record of", issue, got)
 	}
 
-	// The pause meets the spawn launching and holds its stop until the agent is ready; the stop then
-	// runs at the ready, before the task is sent, and owes the role the launch that delivers it.
 	pause := r.pauseProject()
 	testwait.Eventually(t, "the pause's stop of the spawn to be held until its agent is ready", func() bool {
 		return r.claim(token).SuspensionHeld
@@ -84,7 +81,6 @@ func TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch(t *testing
 		t.Fatalf("the spawn's launch after the resume wrote %v, want a wake line that says paced", lines)
 	}
 
-	// Its task is delivered once its agent, on the session it kept, is ready again.
 	relaunched := r.claim(token)
 	sh := r.dialShim(lastLaunch(t, r.rt.Runtime, token).BootToken)
 	testwait.Eventually(t, "the relaunched spawn's shim to say hello", func() bool {
@@ -118,8 +114,7 @@ func TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch(t *testing
 func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// recorded seeds another project's record of each spawned issue.
+		name     string
 		recorded bool
 	}{
 		{name: "no record of the issues"},
@@ -139,7 +134,6 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 				return r.count(`select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, issue)
 			}
 			const task = "Summarize the incident for the operator."
-			// The launch reads the issue's repository from Dispatch, so Dispatch holds the issue.
 			r.board.place(owedIssue, "todo", "", false)
 			r.board.place(idleIssue, "todo", "", false)
 			owed := r.d.spawn(api.SpawnRequest{Tree: owedIssue, Issue: owedIssue, Role: claim.RoleArchitect,
@@ -160,8 +154,6 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 				return state == supervise.StateReady || state == supervise.StateIdle
 			})
 
-			// The pause stops the ready spawn at once, and holds the stop of the launching one until its
-			// agent is ready, before its task is sent.
 			pause := r.pauseProject()
 			r.awaitState(idle, supervise.StateSuspended, "the pause stops the ready spawn of another project's issue")
 			testwait.Eventually(t, "the pause's stop of the launching spawn to be held until its agent is ready", func() bool {
@@ -215,8 +207,6 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 				t.Fatalf("start rows keyed %s after the resume = %d, want none", owedIssue, got)
 			}
 
-			// A message to the stopped spawn's session, and one to its role token, each reach the
-			// listener's wake, which finds the claim released under this daemon's token.
 			idleRows := r.count(`select count(*) from outbox where issue = $1`, idleIssue)
 			for n, wake := range []intake.ListenerWake{
 				{Kind: intake.ListenerWakeAgent, Session: "ses-other-idle"},
@@ -273,12 +263,9 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// hook is whether P's worker is woken by a held hook's prompt rather than a held wake.
-		hook bool
-		// dueBefore is whether that hook's prompt was already due when the pause began.
+		name      string
+		hook      bool
 		dueBefore bool
-		// completed is whether P's resumed worker's first turn completes before reading the round's bound.
 		completed bool
 	}{
 		{name: "a held wake"},
@@ -287,12 +274,8 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 		{name: "a held hook prompt due before the pause", hook: true, dueBefore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// One minute of paced starts takes P's last worker past the old round bound.
 			const others, left = 8, 30 * time.Second
 			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
-			// The update rounds' sweep runs beside the machines (overrides.orphanSweep), reading the
-			// test clock at each pass. Each pass asks the fake runtime of every pod, which records each
-			// call, so a second keeps that record small.
 			r.o.orphanSweep = time.Second
 			P := r.issue(1)
 			worker := func(issue string) claim.Token { return r.token(issue, claim.RoleImplementer) }
@@ -317,9 +300,6 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 				r.applyFact("listener", fmt.Sprintf("wake-%d", n), intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(worker(r.issue(n))),
 					At: r.clock.Now(), Report: fmt.Sprintf("report-%d", n)})
 			}
-			// The resume makes every held row claimable at once, and their lanes race for the
-			// pacing's turns: P's row is leased to nobody, so it runs only once the test lets the
-			// lease lapse.
 			var held int64
 			holdUntil := r.later().Add(time.Hour)
 			if tc.hook {
@@ -330,11 +310,6 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 						t.Fatalf("make P's hook prompt due before the pause: %v", err)
 					}
 				}
-				// A row under a live lease is no row the pause holds, and the resume marks the rows
-				// its pause holds on the daemon's clock, the test clock, where the lanes read a lease
-				// on the wall clock. So the test clock is moved past the lease: the resume finds P's
-				// row unleased and held, and marks it with the pause, as it marks every row its pause
-				// holds (record.Postgres.MarkPauseHeldRows), while the lanes find it leased.
 				wall := time.Now().UTC()
 				holdUntil = wall.Add(5 * time.Minute)
 				r.clock.advanceTo(wall.Add(10 * time.Minute))
@@ -353,9 +328,6 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 
 			before, resumedAt := len(r.rt.launches()), r.clock.Now()
 			r.resumeProject()
-			// The wakes are read from the daemon's machines (pacedLaunches), not the state, at each
-			// ask of these waits and at each turn of the pacing: runPacing checks once that the state
-			// names the same.
 			testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every other worker's launch to reserve its turn", func() bool {
 				return len(r.rt.launches())-before+len(r.pacedLaunches()) == others
 			})
@@ -365,7 +337,6 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 			if _, err := r.pool.Exec(r.ctx, `update outbox set lease_until = $2 where id = $1`, held, r.dueNow()); err != nil {
 				t.Fatalf("let P's row's lease lapse: %v", err)
 			}
-			// The outbox's sweep, every pauseRigOutboxSweep of the wall clock, wakes P's lane.
 			testwait.WithinPolling(t, 2*time.Minute, 200*time.Millisecond, "P's worker's launch to reserve the last turn", func() bool {
 				return len(r.rt.launches())-before+len(r.pacedLaunches()) == others+1
 			})
@@ -383,7 +354,6 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 			r.runPacing(before, others+1, func(launch waveLaunch) {
 				if launch.claim == worker(P) {
 					letOut = launch.at
-					// Every sweep that read the clock before this turn has run.
 					r.awaitFullSweep()
 				}
 				if replaced := r.replacedPods(P); replaced != 0 {
@@ -395,8 +365,6 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 				t.Fatalf("P's worker's resumes held by pause %d = %d, want its wake marked with the pause", pause.ID, got)
 			}
 			if tc.completed {
-				// Complete the resumed worker's first turn before reading the round's bound.
-				// Its historical resume must still contribute the latest let-out.
 				r.ready(worker(P))
 				r.handle(worker(P), supervise.StreamTurnStart{Claim: worker(P)})
 				r.handle(worker(P), supervise.StreamTurnEnd{Claim: worker(P)})
@@ -413,7 +381,6 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 				t.Fatalf("P's architect is in round %q once P's worker was let out, want the round still open", c.UpdateRound)
 			}
 
-			// The roles get what was left of their grace once the pacing let P's worker out.
 			r.clock.advanceTo(letOut.Add(left - time.Second))
 			r.awaitFullSweep()
 			if replaced := r.replacedPods(P); replaced != 0 {
@@ -439,9 +406,7 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 func TestANoticeThePauseHeldWakesItsArchitectWithThatPause(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// dueBefore is how long before the pause began the notice was due, 0 for a notice that fell
-		// due while the pause stood.
+		name      string
 		dueBefore time.Duration
 	}{
 		{name: "a notice due while the pause stood"},
@@ -452,8 +417,6 @@ func TestANoticeThePauseHeldWakesItsArchitectWithThatPause(t *testing.T) {
 			issue := r.issue(1)
 			architect := r.token(issue, claim.RoleArchitect)
 			r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleArchitect, supervise.StateIdle))
-			// A release of the issue's pod from before the pause, which a wake no pause held would
-			// pair with.
 			if _, err := r.pool.Exec(r.ctx, `insert into pod_releases (project, issue, generation, roles, at)
 				values ($1, $2, 1, 'architect', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
 				t.Fatalf("record a release of %s's pod: %v", issue, err)
@@ -504,8 +467,6 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 	issue := r.issue(1)
 	worker := r.token(issue, claim.RoleImplementer)
 	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
-	// A release of the issue's pod from before the pause, which a wake no pause held would pair
-	// with.
 	if _, err := r.pool.Exec(r.ctx, `insert into pod_releases (project, issue, generation, roles, at)
 		values ($1, $2, 1, 'implementer', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
 		t.Fatalf("record a release of %s's pod: %v", issue, err)
@@ -515,7 +476,6 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 	pause := r.pauseProject()
 	r.awaitState(worker, supervise.StateSuspended, "the pause stops the idle implementer")
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: "The checks of your head settled."})
-	// The listener takes the message once the row runs, and keeps it for the stopped role.
 	r.envoy.hold(worker)
 	time.Sleep(time.Second)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
@@ -616,8 +576,6 @@ func TestANoticeQueuedAfterTheResumeWakesAnArchitectThePauseStoppedWithThatPause
 	issue := r.issue(1)
 	architect := r.token(issue, claim.RoleArchitect)
 	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleArchitect, supervise.StateIdle))
-	// A release of the issue's pod from before the pause, which a wake no pause held would pair
-	// with.
 	if _, err := r.pool.Exec(r.ctx, `insert into pod_releases (project, issue, generation, roles, at)
 		values ($1, $2, 1, 'architect', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
 		t.Fatalf("record a release of %s's pod: %v", issue, err)
@@ -660,7 +618,6 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 	const issue = "OTHERPROJECT-9"
 	seedOtherProjectIssue(t, r, issue)
 	const task = "Summarize the incident for the operator."
-	// The launch reads the issue's repository from Dispatch, so Dispatch holds the issue.
 	r.board.place(issue, "todo", "", false)
 	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait.", Task: task})
 	pause := r.pauseProject()
@@ -679,7 +636,6 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 		t.Fatalf("the spawn's stops recorded stopped owing a launch = %d, want 1", got)
 	}
 
-	// The other project's daemon has a catch-up of its own architect of the root queued.
 	theirs := r.enqueue(issue, record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "OTHERPROJECT's own catch-up of its root",
 		CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{}}})
 	rowsOf := func() map[int64]string {
@@ -733,8 +689,6 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 		state := r.claim(token).State
 		return state == supervise.StateReady || state == supervise.StateWorking || state == supervise.StateIdle
 	})
-	// The ready's fact is applied after the machine records the ready, in a transaction of its
-	// own; two seconds is ample for it, and what this test reads is the absence of its rows.
 	time.Sleep(2 * time.Second)
 
 	after := rowsOf()
@@ -767,9 +721,8 @@ func TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t
 	const issue = "OTHERPROJECT-9"
 	const role = claim.RoleArchitect
 	for _, tc := range []struct {
-		name string
-		fact func(token claim.Token) intake.Fact
-		// logged is the line the daemon writes of the fact, "" for none.
+		name   string
+		fact   func(token claim.Token) intake.Fact
 		logged string
 	}{
 		{name: "its claim failed", fact: func(claim.Token) intake.Fact {
@@ -790,7 +743,6 @@ func TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t
 			r := newPauseDaemonRig(t, nil)
 			r.boot()
 			seedOtherProjectIssue(t, r, issue)
-			// The launch reads the issue's repository from Dispatch, so Dispatch holds the issue.
 			r.board.place(issue, "todo", "", false)
 			token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: role, Prompt: "Reply ready and wait.",
 				Task: "Summarize the incident for the operator."})
@@ -822,7 +774,6 @@ func TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t
 				t.Fatalf("after the resume the spawn owed a launch is %s by %s; want it launched once through the pacing", c.State, c.SuspendedBy)
 			}
 
-			// The other project's daemon has a catch-up of its own queued for the issue.
 			theirs := r.enqueue(issue, record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "OTHERPROJECT's own catch-up of its root",
 				CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{}}})
 			before, held := r.outboxRows(issue), r.recordOf(issue)
@@ -886,7 +837,6 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 		}
 		return n, *lease
 	}
-	// The launch reads the issue's repository from Dispatch, so Dispatch holds the issue.
 	r.board.place(issue, "todo", "", false)
 	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
 	testwait.Eventually(t, "the spawn to launch", func() bool { return len(r.rt.launchesOf(token)) == 1 })
@@ -905,8 +855,6 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 			n, issue)
 	}
 
-	// The other project's daemon is running its own publication of the issue: it holds the row's
-	// lease when the pause stops this daemon's spawn.
 	if _, err := r.pool.Exec(r.ctx, `delete from outbox where kind = 'role_holders_publish' and issue = $1`, issue); err != nil {
 		t.Fatal(err)
 	}
@@ -920,8 +868,6 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	before := r.outboxRows(issue)
 	r.pauseProject()
 	r.awaitState(token, supervise.StateSuspended, "the pause stops the ready spawn")
-	// The stop's claim write, which changes no holder and so queues no publication, is committed
-	// before the claim reads suspended; a second of settling is for nothing else.
 	time.Sleep(time.Second)
 
 	if n, lease := holderRows(); n != 1 || lease != theirLease {
@@ -939,8 +885,6 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	}
 }
 
-// seedOtherProjectIssue records issue as the OTHERPROJECT daemon's record of it, a root of that
-// project in planning, standing there on the rows that daemon's workflow wrote (seedIssueAt).
 func seedOtherProjectIssue(t *testing.T, r *pauseDaemonRig, issue string) {
 	t.Helper()
 	recorded := r.root(issue, phase.Planning)

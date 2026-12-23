@@ -15,14 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// phaseEndedUndeliveredLine is the log line a phase-ended row ends with when no session of its
-// role was handed the message (phaseEnded).
 const phaseEndedUndeliveredLine = "outbox phase-ended message finished undelivered: no live session holds the role"
 
-// unheldTesterRunner is hookRunner against a listener that keeps nothing for a role no live
-// session holds, as the listener answers a publish that names no source session: every publish to
-// the tester's topic is refused notify.ErrNoHolder until the test hands the role to a session
-// (holderPublisher.setAbsent with no topic). Its log is logs.
 func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, string, *syncBuffer) {
 	t.Helper()
 	publisher := &holderPublisher{}
@@ -34,7 +28,6 @@ func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holde
 	return runner, sup, pool, publisher, topic, logs
 }
 
-// phaseEndedRowMadeAt enqueues endedByTheWait's row for LEGION-208 as made at made, due now.
 func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made time.Time) {
 	t.Helper()
 	row := mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now())
@@ -42,7 +35,6 @@ func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made ti
 	enqueueOutbox(t, pool, runner.records, row)
 }
 
-// endedLines is each line of logs that ends a phase-ended row undelivered.
 func endedLines(logs *syncBuffer) []string {
 	var ended []string
 	for _, line := range strings.Split(logs.String(), "\n") {
@@ -114,19 +106,12 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	}
 }
 
-// keptReleasedRows are two of the three kinds of kept role message, as a released-role test
-// enqueues and reads them: a hook prompt to the implementer of an issue in implementing, which ends
-// with the message on the issue, and a phase-ended message to the tester of an issue in testing,
-// which ends with its log line and no message on the issue. The third, the review round cap's
-// prompt, takes the same flow to a released role (TestTheCapPromptReachesAReleasedRole).
 var keptReleasedRows = []struct {
-	kind    string
-	role    claim.Role
-	at      phase.Phase
-	rows    record.OutboxKind
-	enqueue func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time)
-	// ended fails unless the row's end was told as its kind tells it; waiting fails unless no end
-	// was told.
+	kind           string
+	role           claim.Role
+	at             phase.Phase
+	rows           record.OutboxKind
+	enqueue        func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time)
 	ended, waiting func(t *testing.T, pool *store.Pool, logs *syncBuffer)
 }{
 	{

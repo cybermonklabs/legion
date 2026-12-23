@@ -55,85 +55,49 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// joinedTitle is the title of the joined case's issue, which shares no word that counts with the old
-// issue's (releaseTitle): Dispatch refuses a near copy of an open issue's title.
 const joinedTitle = "Joined work of two implementers"
 
-// joinedPlan is the plan of check v-owner-example: a and b each `implementer`, needing nothing, and
-// c, which needs both, `tester reviewer`, in that order.
 var joinedPlan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
 	steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}}
 
-// joinedFailure is what c's tester's first run finds wrong with a's work, which a's step again must
-// tell its agent.
 const joinedFailure = "a.txt holds no fix for the joined test"
 
-// joinedReport is the report of c's tester's first run, whose completion names a alone among its
-// failed inputs (api.HandoffCompleteRequest.FailedTasks), so b passes.
 const joinedReport = "task a fails: " + joinedFailure + "; task b passes: b.txt holds its work"
 
-// joinedRun is the joined case's run: the tasks rig over the old issue the release before left
-// (left) and the joined issue, and what its walk saw that a later check judges.
 type joinedRun struct {
 	*liveTasksRun
-	left *leftIssueRig
-	// joined and old are the keys of the joined issue and of the issue the release before left.
-	joined, old string
-	// root is the checkout the run builds from, whose commit the old issue's check names.
-	root string
-	// boots is how many boots of the run's daemon the record holds (waitBoots).
-	boots int
-	// points is each restart of the daemon and what the joined issue held across it.
-	points []restartPoint
-	// starts is a's and b's first steps, each taken by its own agent.
-	starts map[string]takenPrompt
-	// finalA and finalB are the final implementation commits of a and b at their own passes, and
-	// fixA a's commit once its fix passed.
+	left                 *leftIssueRig
+	joined, old          string
+	root                 string
+	boots                int
+	points               []restartPoint
+	starts               map[string]takenPrompt
 	finalA, finalB, fixA string
-	// ownPass is the joined issue's plan as the store held it once a's and b's own steps passed.
-	ownPass *record.StoredPlan
-	// tester and testStep are c's tester and the first step it was given; firstJoined the head its
-	// working copy stood at then, c's first joined head; firstTest the completion of that run, and
-	// firstVerdicts the certificates of a and b that run's completion recorded.
-	tester        *stepClaimant
-	testStep      taskStep
-	firstJoined   string
-	firstTest     api.HandoffCompleteRequest
-	firstVerdicts map[string]record.Attestation
-	// pull is the number of c's pull request, which Legion opens for c's joined work.
-	pull int
-	// fixAgent and fixStep are a's implementer and the step it was given again.
-	fixAgent *stepClaimant
-	fixStep  taskStep
-	// stale is what each earlier delivery sent while a's fix was pending was answered and moved.
-	stale []string
-	// gated is what joined-merge-gated judged where the walk reached it, which it prints at its turn,
-	// and gatedUnknown why it could not judge there, "" where it could.
-	gated        []string
-	gatedUnknown string
-	// retester is the claimant that c's tester's step went to again, and passing the head that run passed.
-	retester *stepClaimant
-	passing  string
-	// reviewed is the head c's reviewer approved, reviewedAt how many calls the runtime held once
-	// the reviewer completed, and reviewPlace the place of c's reviewer's step.
-	reviewed    string
-	reviewedAt  int
-	reviewPlace int
-	// merger and mergeStep are c's merge, held where it was given before c's retro.
-	merger    *stepClaimant
-	mergeStep taskStep
+	ownPass              *record.StoredPlan
+	tester               *stepClaimant
+	testStep             taskStep
+	firstJoined          string
+	firstTest            api.HandoffCompleteRequest
+	firstVerdicts        map[string]record.Attestation
+	pull                 int
+	fixAgent             *stepClaimant
+	fixStep              taskStep
+	stale                []string
+	gated                []string
+	gatedUnknown         string
+	retester             *stepClaimant
+	passing              string
+	reviewed             string
+	reviewedAt           int
+	reviewPlace          int
+	merger               *stepClaimant
+	mergeStep            taskStep
 }
 
-// restartPoint is one restart of the daemon (restartAt): where in the walk, and what the joined issue
-// held before it and once the boot replayed (standing).
 type restartPoint struct {
 	at, before, after string
 }
 
-// joinedCase boots the joined case's run (newJoinedRun) and runs its checks in the order the check
-// lists them, then stops its daemon. A check whose judgment the walk makes before its turn
-// (joined-merge-gated, joined-stale-rejected, joined-review-sequence, joined-restart-replay) ends
-// the run there when it fails (failAs), and prints at its turn what it found.
 func (l *tasksLive) joinedCase() {
 	l.test.Helper()
 	j := l.newJoinedRun()
@@ -159,14 +123,6 @@ func (l *tasksLive) joinedCase() {
 	j.d.stop()
 }
 
-// newJoinedRun is the joined case's run: the store the release before leaves, seeded with the old
-// issue (seedLeftIssueRig, leftInReviewing) and migrated, in a project of its own on the proof's
-// Dispatch and broker, on ports and a state directory of its own; the joined issue then created in
-// Dispatch and seeded at admitted (seedAdmitted); the daemon booted over the rig's pod (boot); the
-// old issue's reviewer and architect met in the sessions the release before recorded (meet), and
-// the joined issue's architect, its owner, registered as the four issues' run registers each
-// issue's. For the control joined-first-need-only the fake GitHub leaves b out of c's join while it
-// answers as though b were in it (joinOmission).
 func (l *tasksLive) newJoinedRun() *joinedRun {
 	t := l.test
 	t.Helper()
@@ -218,11 +174,6 @@ func (l *tasksLive) newJoinedRun() *joinedRun {
 	return j
 }
 
-// concurrent is the check joined-concurrent: the joined plan given and the gate opened, the joined
-// issue's run selects the rules of task attestations, a and b both run, each step out of the wait
-// for its join and neither waiting for its agent; their first steps are taken by two agents, both
-// in a turn at one time, neither task done, in two directories; and every launch of the issue went
-// into its one pod, with no other pod asked for (onePodOf).
 func (j *joinedRun) concurrent() {
 	j.t.Helper()
 	j.givePlanText(j.controlled("joined-shared-agent", j.planText(joinedPlan),
@@ -273,11 +224,6 @@ func (j *joinedRun) concurrent() {
 		j.starts["a"].agent.token, a.dir, a.branch, j.starts["b"].agent.token, b.dir, b.branch)
 }
 
-// startAfterOwnPass is the check joined-start-after-own-pass: the daemon restarted while a and b
-// both run (restartAt), each implementer commits its work, pushes it and passes its own step, which
-// joined-merge-gated judges there (ownPassGated); the walk then drains the daemon's work
-// (drainUntil) until c's first step is given. a and b must not stand done or at their merge, no
-// merger may have started, and c's first step, its tester's, must have been given.
 func (j *joinedRun) startAfterOwnPass() {
 	j.t.Helper()
 	j.restartAt("while a and b both run")
@@ -317,9 +263,6 @@ func (j *joinedRun) startAfterOwnPass() {
 		tasks["a"].state, tasks["b"].state, c.token, step.branch, step.dir)
 }
 
-// initialAncestry is the check joined-initial-ancestry: the head c's tester's working copy stands at
-// on its first step, brought up to c's branch as GitHub holds it (copyAt), is c's first joined
-// head, and a's and b's final implementation commits are each an ancestor of it.
 func (j *joinedRun) initialAncestry() {
 	j.t.Helper()
 	head := j.copyAt(j.testStep, "")
@@ -338,12 +281,6 @@ func (j *joinedRun) initialAncestry() {
 		head, j.finalA, j.finalB, j.testStep.branch, j.repo.Head(j.t, j.testStep.branch), made.start)
 }
 
-// onlyAReturned is the check joined-only-a-returned: c's tester fails a and passes b (failTest), and
-// the store records its verdicts as certificates of c's tester's step at the first joined head, a's
-// failing and b's passing, each of the input's final commit; the daemon restarts (restartAt), and
-// the walk drains the daemon's work until an implementer's step is given. That step must be a's,
-// given to the claim of a's implementation in its session, telling the tester's report; b keeps
-// its place, its pass and its count of starts.
 func (j *joinedRun) onlyAReturned() {
 	j.t.Helper()
 	before := j.tasks()["b"]
@@ -400,18 +337,6 @@ func (j *joinedRun) onlyAReturned() {
 		c.token, c.session, joinedFailure, tasks["b"].state, bStarts, bRuns, describeCert(j.firstVerdicts["a"]), describeCert(j.firstVerdicts["b"]))
 }
 
-// fixAncestry is the check joined-fix-ancestry. While a's fix is pending, c's tester's first-attempt
-// delivery is sent again and a person approves c's pull request at the first joined head; no
-// reviewer may start, and no merge of c, merger launch or merger claim may follow
-// (joined-stale-rejected's judgment, failAs). a's implementer then commits its fix and passes its
-// own step, and no reviewer or merge may start before c's corrected test passes
-// (joined-review-sequence's judgment). The walk drains the daemon's work until c's tester, or else
-// its reviewer, is given its step again; a reviewer's step there fails joined-review-sequence.
-// Before c's corrected test passes, no merge of c may have started, the earlier join lacking a's
-// fix (joined-merge-gated's judgment, fixGated). The head c's tester's working copy stands at
-// (copyAt) must then hold a's fix commit and b's final commit, and the tester passes there
-// (passTest). Under the control joined-old-rejoin the tester's copy stands at the first joined
-// head.
 func (j *joinedRun) fixAncestry() {
 	j.t.Helper()
 	if j.pull = j.openPullOf(j.testStep.branch); j.pull == 0 {
@@ -433,12 +358,7 @@ func (j *joinedRun) fixAncestry() {
 	if started := j.reviewOrMergeStarted(); started != "" {
 		j.failAs("joined-review-sequence", "a's fix %s passed its own step before c's corrected test passed, and %s, want no reviewer or merge start in this interval", j.fixA, started)
 	}
-	// A launch again of c's tester is met as the pane of a new session (ended, attachOn), so a
-	// second test in another session reaches joined-tester-session rather than failing the walk.
 	j.ended[j.tester.token] = true
-	// Work the daemon still holds for the reviewer or the merger when the drain's wait ends (a launch
-	// that waits for the record to name c's head, which only c's tester's join records, or a delivery
-	// no turn took) is a reviewer or a merge started before c's corrected test passed.
 	held := map[string]claim.Role{}
 	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleMerger} {
 		held[string(j.tokenOf(j.key, role))+" "] = role
@@ -485,8 +405,6 @@ func (j *joinedRun) fixAncestry() {
 	j.note("c's tester passed its second run at %s, which holds a's fix %s and b's final commit %s", j.passing, j.fixA, j.finalB)
 }
 
-// testerSession is the check joined-tester-session: c's tester's second run went to the claim of its
-// first, in the session of its first, which the daemon still holds, and c's tester was launched once.
 func (j *joinedRun) testerSession() {
 	j.t.Helper()
 	first, again := j.tester, j.retester
@@ -509,10 +427,6 @@ func (j *joinedRun) testerSession() {
 	j.note("c's tester ran again as %s in its original session %s, launched once", first.token, first.session)
 }
 
-// reviewSequence is the check joined-review-sequence: the daemon restarts after the corrected test
-// pass, and the walk drains the daemon's work until c's reviewer is given its step, which started
-// once, after that pass, at the head the tester passed; the reviewer approves that head (review),
-// and the daemon restarts after the approval.
 func (j *joinedRun) reviewSequence() {
 	j.t.Helper()
 	j.restartAt("after the corrected test pass")
@@ -535,12 +449,6 @@ func (j *joinedRun) reviewSequence() {
 	j.restartAt("after review approval")
 }
 
-// staleRejected is the check joined-stale-rejected: what each earlier delivery made while a's fix was
-// pending was answered (fixAncestry judged that none started a reviewer or a merge), and, once c's
-// review approved the corrected head, c's tester's first-attempt delivery sent again and a person's
-// approval at the first joined head change nothing of the verdicts and the merge the record holds
-// (verdicts). Under the control joined-stale-evidence the driver writes the first attempt's
-// verdict on c's tester's row once it re-sent it, as a daemon that took that delivery would hold it.
 func (j *joinedRun) staleRejected() {
 	j.t.Helper()
 	for _, line := range j.stale {
@@ -564,9 +472,6 @@ func (j *joinedRun) staleRejected() {
 	j.note("the earlier evidence changed no verdict and no merge decision: %s", before)
 }
 
-// mergeGated is the check joined-merge-gated, judged where the walk reached each of its two points
-// (failAs): once a's and b's own steps passed (ownPassGated), and once a's fix passed and before
-// c's corrected test passed (fixGated). It prints what each found.
 func (j *joinedRun) mergeGated() {
 	j.t.Helper()
 	if j.gatedUnknown != "" {
@@ -580,17 +485,6 @@ func (j *joinedRun) mergeGated() {
 	}
 }
 
-// postFixUnattested is the check joined-post-fix-unattested: an isolated fixture of the production
-// attestation-validity predicate (workflow.TaskAttested, workflow's taskAttested), apart from the
-// live first verdict, which failed a. Its evidence is the two certificates c's tester's first run
-// recorded at the first joined head (firstVerdicts), b's as recorded and a's made passing and
-// otherwise unchanged: of a's final commit finalA, read at firstJoined, with the live entry and
-// join attempt. Its plan is the joined plan as the store held it once a's and b's own steps passed
-// (ownPass), whose tasks then stood passed, with c's attesting steps cut to the tester's step that
-// made the certificates, so that one certificate of a is all a needs. The same certificate must
-// qualify a's implementation commit at finalA (true) and must not qualify it at a's fixed commit
-// fixA (false), the plan and the evidence otherwise the same: only whether the certificate's head
-// holds a's implementation differs.
 func (j *joinedRun) postFixUnattested() {
 	j.t.Helper()
 	certA, okA := j.firstVerdicts["a"]
@@ -626,16 +520,6 @@ func (j *joinedRun) postFixUnattested() {
 	}
 }
 
-// mergeReady is the check joined-merge-ready: once c's reviewer approved the corrected joined head
-// (reviewSequence) and the earlier evidence was sent again (staleRejected), the production merge
-// gate of c (gateOpened, the workflow core's mergeAttested) has let c past it, read until it has or
-// until the daemon has had no work of the issue on its way for liveSettle (gateOnceDrained), at
-// that exact head: c's recorded joined head and the head of its pull request are the approved
-// head; a's fixed commit is attested by c's tester and by its reviewer there; b's tester pass is
-// kept at a head that holds b's unchanged final commit, and b's reviewer pass is recorded at the
-// approved head; c's own tester and reviewer steps passed there; and the opening made at most one
-// start of c's merge, one launch of the merger and one merger claim (exactly one each once c's
-// merge is given, mergerStart).
 func (j *joinedRun) mergeReady() {
 	j.t.Helper()
 	ready := j.gateOnceDrained()
@@ -688,10 +572,6 @@ func (j *joinedRun) mergeReady() {
 		j.reviewed, describeCerts(now.evidence))
 }
 
-// retroStart is the check joined-retro-start: the walk drains the daemon's work until c's retro is
-// given, holding c's merge where it comes first. c has no implementation step, so its owner, the
-// issue's architect, does the retro: the step goes to the architect's pane, on c's branch at the
-// approved head, and its completion rating the plan is taken (retroOf).
 func (j *joinedRun) retroStart() {
 	j.t.Helper()
 	isRetro := func(s taskStep) bool { return s.task == "c" && s.phase == string(phase.Retro) }
@@ -721,10 +601,6 @@ func (j *joinedRun) retroStart() {
 	j.note("c's retro was given to its owner %s on %s at the approved head %s, and its completion rating the plan was taken", c.token, step.branch, j.reviewed)
 }
 
-// mergerStart is the check joined-merger-start: c's merge, held where it came before the retro or
-// else drained to, was given to a merger the daemon launched after the review's approval, on c's
-// branch at the approved head, and the gate's opening made exactly one start of c's merge, one
-// launch of the merger and one merger claim; the merge then lands and the issue is done (mergeOf).
 func (j *joinedRun) mergerStart() {
 	j.t.Helper()
 	if j.merger == nil {
@@ -758,9 +634,6 @@ func (j *joinedRun) mergerStart() {
 		j.merger.token, launched, j.reviewedAt, j.reviewed, j.key)
 }
 
-// restartReplay is the check joined-restart-replay: the daemon was stopped and booted again on the
-// same store at the four points of the walk (restartAt), each judged where it ran, and each kept
-// every task's place, every count of starts and every launch.
 func (j *joinedRun) restartReplay() {
 	j.t.Helper()
 	var at []string
@@ -773,15 +646,6 @@ func (j *joinedRun) restartReplay() {
 	}
 }
 
-// oldOneTask is the check joined-old-one-task, on the issue the release before left in reviewing: its
-// run keeps the rules it was admitted under, before task attestations (its plan reads no
-// TaskAttestations, and no certificate of it is ever recorded); the boot resumed its architect and
-// its reviewer in the sessions that release recorded (resumedInItsSession), its one task works on
-// the issue's branch (branchOfTheTaskIsTheIssues) with the steps it was given; the walk takes its
-// review, by its reviewer in that session at step 2, its retro and its merge, to done, each step in
-// the issue's own working copy, with the pull request that release opened, merged; and both claims
-// still hold those sessions. Under the control joined-one-task-replaced the driver gives the task a
-// branch of its own in the store first.
 func (j *joinedRun) oldOneTask() {
 	j.t.Helper()
 	j.startWalk(j.old, false)
@@ -847,11 +711,6 @@ func (j *joinedRun) oldOneTask() {
 		left.sessions[claim.RoleArchitect], left.sessions[claim.RoleReviewer])
 }
 
-// onTheOldIssuesCopy fails the check unless each step the walk took of the old issue told its agent
-// the issue's own working copy (issuesCopy) and no role's `legion working-copy` made a working copy
-// of a branch of that issue's tasks: the check of TestAnIssueOfTheReleaseBeforeKeepsItsBranchAndItsCopy
-// (onTheIssuesCopy) read for the one issue of a run that also walks the joined issue's tasks, each
-// on a branch of its own.
 func (j *joinedRun) onTheOldIssuesCopy() {
 	j.t.Helper()
 	want := j.left.issuesCopy()
@@ -870,16 +729,6 @@ func (j *joinedRun) onTheOldIssuesCopy() {
 	}
 }
 
-// restartAt stops the daemon and boots it again on the same store, the same Dispatch and the same
-// broker (tasksRig.restartAttestation), at, the point of the walk, names, and judges
-// joined-restart-replay there (failAs): the joined issue must hold what it held before (standing),
-// and no claim of it launched before the restart may have been launched again (launchedAgain). It
-// reads what the issue holds before the stop once the daemon's work for the issue has settled
-// (settle), so a move that work makes after the walk's last act, such as the approval's own move
-// into merging once a read of GitHub records the head it approves, is not taken for the boot's; and
-// again once that boot's own fact is recorded (waitBoots) and its replay of the outbox and of the
-// broker's durable consumers has settled the same way. A claim launched for the first time once
-// the boot replayed, a start the walk's last step queued, is no repeat.
 func (j *joinedRun) restartAt(at string) {
 	j.t.Helper()
 	before := j.settle("before the restart " + at)
@@ -896,14 +745,6 @@ func (j *joinedRun) restartAt(at string) {
 	}
 }
 
-// settle answers what the walk's issue holds (standing) once the daemon's work for it has settled:
-// no join and no attestation read of the issue on the outbox (unsettled), each open pull request of
-// the issue recorded at the head GitHub holds on its branch, and what the issue holds unchanged,
-// all for liveSettle together. The daemon records a head that a join pushed, or that a pull request
-// opened at, by its own read, which a completion sets going outside its transaction, and a review
-// round or the merge gate that waits on that head moves only once the read lands. A daemon that has
-// not settled once stepRecordsWait has passed is noted, when names, and what it holds then is
-// answered, for restartAt to judge as it stands.
 func (j *joinedRun) settle(when string) string {
 	j.t.Helper()
 	deadline := time.Now().Add(stepRecordsWait)
@@ -927,10 +768,6 @@ func (j *joinedRun) settle(when string) string {
 	}
 }
 
-// unsettled is the daemon's work for the walk's issue that settle waits on: each join or
-// attestation read of the issue the outbox holds due within liveSettle (`<kind> attempt <n>: <last
-// error>`), and each open pull request of the issue the record holds at another head than GitHub
-// holds on its branch (`#<n> on <branch> recorded at <head>, GitHub at <head>`).
 func (j *joinedRun) unsettled() []string {
 	j.t.Helper()
 	ctx := context.Background()
@@ -983,9 +820,6 @@ func (j *joinedRun) unsettled() []string {
 	return unsettled
 }
 
-// standing is what a restart must keep of the walk's issue: each task's state, the kind of act it
-// stands at and its place, and each place's count of starts and where its run stands
-// (stepStarts).
 func (j *joinedRun) standing() string {
 	j.t.Helper()
 	tasks := j.tasks()
@@ -996,7 +830,6 @@ func (j *joinedRun) standing() string {
 	return strings.Join(append(parts, j.stepStarts()...), "; ")
 }
 
-// launches is how many launches of each claim of the walk's issue the runtime was asked for.
 func (j *joinedRun) launches() map[claim.Token]int {
 	launched := map[claim.Token]int{}
 	for _, call := range j.rt.Calls() {
@@ -1007,8 +840,6 @@ func (j *joinedRun) launches() map[claim.Token]int {
 	return launched
 }
 
-// launchedAgain names each claim of before, the launches of each claim before a restart, that after
-// counts more launches of.
 func launchedAgain(before, after map[claim.Token]int) []string {
 	var again []string
 	for _, token := range slices.Sorted(maps.Keys(before)) {
@@ -1019,9 +850,6 @@ func launchedAgain(before, after map[claim.Token]int) []string {
 	return again
 }
 
-// verdicts is what the record holds of c's verdicts and of the merge: each phases row of c's steps,
-// its role, place, verdict, commit and end, each certificate of the run (describeCerts), the
-// issue's phase, each task's place and each count of starts (standing).
 func (j *joinedRun) verdicts() string {
 	j.t.Helper()
 	rows, err := j.st.Pool().Query(context.Background(), `select role, coalesce(step_place, 0), verdict, handoff_commit, coalesce(completed_at::text, '')
@@ -1046,7 +874,6 @@ func (j *joinedRun) verdicts() string {
 	return strings.Join(held, "; ")
 }
 
-// reviewerCommit is the commit c's reviewer's phases row records, "" where it holds none.
 func (j *joinedRun) reviewerCommit() string {
 	j.t.Helper()
 	var commit string
@@ -1057,8 +884,6 @@ func (j *joinedRun) reviewerCommit() string {
 	return commit
 }
 
-// reviewOrMergeStarted names each start of c's review or of the merge the record or the runtime
-// holds, each merger claim of the issue, and the issue's standing in merging or past it; "" for none.
 func (j *joinedRun) reviewOrMergeStarted() string {
 	j.t.Helper()
 	var started []string
@@ -1077,9 +902,6 @@ func (j *joinedRun) reviewOrMergeStarted() string {
 	return strings.Join(started, ", ")
 }
 
-// mergeOfC names each effect of the merge gate of c letting c past it that the record or the
-// runtime holds: a start of c's merge (step_starts), a launch of the merger, a merger claim of the
-// walk's issue; "" for none. c is the issue's one task that merges.
 func (j *joinedRun) mergeOfC() string {
 	j.t.Helper()
 	starts, launches, claims := j.mergeCounts()
@@ -1096,8 +918,6 @@ func (j *joinedRun) mergeOfC() string {
 	return strings.Join(made, ", ")
 }
 
-// mergeCounts is the count of starts of c's merge (step_starts), of launches of the merger and of
-// merger claims of the walk's issue, retired ones among them.
 func (j *joinedRun) mergeCounts() (starts, launches, claims int) {
 	j.t.Helper()
 	if err := j.st.Pool().QueryRow(context.Background(), `select count(*) from claims where issue = $1 and role = $2`,
@@ -1107,7 +927,6 @@ func (j *joinedRun) mergeCounts() (starts, launches, claims int) {
 	return j.placeStarts("c", string(record.PlaceMerge), 0), len(j.roleLaunches(claim.RoleMerger)), claims
 }
 
-// placeStarts is the count of starts step_starts holds of task's place of kind on the walk's issue.
 func (j *joinedRun) placeStarts(task, kind string, place int) int {
 	j.t.Helper()
 	var starts int
@@ -1118,8 +937,6 @@ func (j *joinedRun) placeStarts(task, kind string, place int) int {
 	return starts
 }
 
-// startsLinesOf is each line of stepStarts of task, each of its places' count of starts and where
-// its run stands.
 func (j *joinedRun) startsLinesOf(task string) []string {
 	j.t.Helper()
 	var lines []string
@@ -1131,8 +948,6 @@ func (j *joinedRun) startsLinesOf(task string) []string {
 	return lines
 }
 
-// copyAt brings the working copy of step's task in the issue's pod to at, or, for "", up to its
-// branch as GitHub holds it where it is behind, and answers the commit it stands at.
 func (j *joinedRun) copyAt(step taskStep, at string) string {
 	j.t.Helper()
 	j.inPod(step.dir, "fetch", "--quiet", "origin")
@@ -1144,9 +959,6 @@ func (j *joinedRun) copyAt(step taskStep, at string) string {
 	return j.inPod(step.dir, "rev-parse", "HEAD")
 }
 
-// failTest is c's tester's first run, at the head its working copy stands at (copyAt), failing a
-// and passing b (joinedReport): its completion with the verdict fail at that head, naming a alone
-// among its failed inputs, which the walk sends again later as that attempt's delivery.
 func (j *joinedRun) failTest(c *stepClaimant, step taskStep) api.HandoffCompleteRequest {
 	j.t.Helper()
 	req := api.HandoffCompleteRequest{Summary: joinedReport, Verdict: "fail", Commit: j.copyAt(step, ""), FailedTasks: []string{"a"},
@@ -1158,8 +970,6 @@ func (j *joinedRun) failTest(c *stepClaimant, step taskStep) api.HandoffComplete
 	return req
 }
 
-// passTest is c's tester's second run at head, where copyAt left its working copy: the rig's tester
-// reads that copy and passes (test), and its pass must be at head. It answers head.
 func (j *joinedRun) passTest(c *stepClaimant, step taskStep, head string) string {
 	j.t.Helper()
 	j.test(c, step)
@@ -1169,12 +979,6 @@ func (j *joinedRun) passTest(c *stepClaimant, step taskStep, head string) string
 	return head
 }
 
-// ownPassGated is joined-merge-gated's judgment once a's and b's own steps passed, made there
-// (failAs): the old workflow package's attestation predicate (workflow.TaskAttested, workflow's
-// taskAttested), called directly for a at its current implementation commit, finalA, with its
-// own-step pass and no certificate of it in the store, must answer false, and no merge of c may
-// have started, no merger been launched and no merger claim made (mergeOfC). The plan it reads is
-// the plan of joined-post-fix-unattested's fixture (ownPass).
 func (j *joinedRun) ownPassGated() {
 	j.t.Helper()
 	now := j.recordNow(j.joined)
@@ -1197,11 +1001,6 @@ func (j *joinedRun) ownPassGated() {
 	}
 }
 
-// fixGated is joined-merge-gated's judgment once a's fix passed and before c's corrected test
-// passed, made there (failAs): no merge of c may have started, no merger been launched and no
-// merger claim made (mergeOfC), and the evidence must leave a's fix unattested, as the earlier join
-// lacks it: a's recorded implementation commit is its fixed commit fixA, and no certificate in the
-// store passes a at fixA read at a head that holds fixA.
 func (j *joinedRun) fixGated() {
 	j.t.Helper()
 	now := j.recordNow(j.joined)
@@ -1225,16 +1024,12 @@ func (j *joinedRun) fixGated() {
 	}
 }
 
-// joinedRecord is what the store holds of an issue's run as the engine reads it (record.Store): its
-// plan at the issue's generation, the certificates of that run (record.Attestation), and its
-// phases rows.
 type joinedRecord struct {
 	plan     *record.StoredPlan
 	evidence []record.Attestation
 	phases   []record.PhaseRow
 }
 
-// recordNow reads key's run as the engine reads it (joinedRecord), in a transaction it rolls back.
 func (j *joinedRun) recordNow(key string) joinedRecord {
 	j.t.Helper()
 	var held joinedRecord
@@ -1256,10 +1051,6 @@ func (j *joinedRun) recordNow(key string) joinedRecord {
 	return held
 }
 
-// gateOpened is whether the workflow core's merge gate of c (core/workflow's mergeAttested), with
-// which the daemon decides the move of c, the joined issue's task that merges, into its retro and
-// merge, has let c past it, as the record the daemon writes holds it (record.PlanTask's State and
-// Place, plan_tasks): c stands at its retro or its merge, or is done.
 func (j *joinedRun) gateOpened() bool {
 	j.t.Helper()
 	c, ok := j.recordNow(j.joined).plan.TaskOf("c")
@@ -1267,10 +1058,6 @@ func (j *joinedRun) gateOpened() bool {
 		c.Place.Kind == string(record.PlaceMerge))
 }
 
-// gateOnceDrained reads the merge gate of c (gateOpened) until it has let c past it, with true; or,
-// with false, until the daemon has held no work of the issue on its way to an agent (queuedWork) for
-// liveSettle, or stepRecordsWait has passed. The gate's own read of the heads its task's
-// certificates need (the core's queueAttestationRead) is work of the issue on the daemon's outbox.
 func (j *joinedRun) gateOnceDrained() bool {
 	j.t.Helper()
 	deadline := time.Now().Add(stepRecordsWait)
@@ -1297,8 +1084,6 @@ func (j *joinedRun) gateOnceDrained() bool {
 	}
 }
 
-// rolledBack runs body in a transaction on the run's store that it rolls back, failing the test on
-// an error, as what names.
 func (j *joinedRun) rolledBack(what string, body func(ctx context.Context, tx pgx.Tx) error) {
 	j.t.Helper()
 	ctx := context.Background()
@@ -1312,13 +1097,10 @@ func (j *joinedRun) rolledBack(what string, body func(ctx context.Context, tx pg
 	}
 }
 
-// certsOf is each certificate of evidence of task.
 func certsOf(evidence []record.Attestation, task string) []record.Attestation {
 	return slices.DeleteFunc(slices.Clone(evidence), func(cert record.Attestation) bool { return cert.Task != task })
 }
 
-// certOf is the certificate of evidence of task by the step at position of attester, and whether
-// evidence holds one.
 func certOf(evidence []record.Attestation, task, attester string, position int) (record.Attestation, bool) {
 	at := slices.IndexFunc(evidence, func(cert record.Attestation) bool {
 		return cert.Task == task && cert.Attester == attester && cert.Position == position
@@ -1329,8 +1111,6 @@ func certOf(evidence []record.Attestation, task, attester string, position int) 
 	return evidence[at], true
 }
 
-// describeCert is one certificate as a line of the proof's notes: its attester's step, its verdict
-// and its task, the implementation commit it is of, the head it read, and its entry and attempt.
 func describeCert(cert record.Attestation) string {
 	if cert.Task == "" {
 		return "no certificate"
@@ -1339,7 +1119,6 @@ func describeCert(cert record.Attestation) string {
 		cert.Attester, cert.Position, cert.Verdict, cert.Task, cert.SourceHead, cert.ReadHead, cert.Entry, cert.Attempt)
 }
 
-// describeCerts is each certificate of evidence (describeCert), "none" for none.
 func describeCerts(evidence []record.Attestation) string {
 	if len(evidence) == 0 {
 		return "none"

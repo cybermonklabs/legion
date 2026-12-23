@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// servedBlockedRows is each row of `admission.blocked` that GET /legion/v1/state serves the
-// operator, stating contract in Legion-Plugin-Contract where it is positive (getStateStating), by
-// issue: each key of the row as the wire carries it, so a key the route leaves off is absent and
-// one it adds is seen. The children's order within a parent's blockedBy is the order Dispatch lists
-// them in, so that list is sorted for parent.
 func servedBlockedRows(t *testing.T, rig *stateRig, contract int, parent string) map[string]map[string]string {
 	t.Helper()
 	body := rig.getStateStating(t, contract)

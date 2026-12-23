@@ -48,10 +48,6 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 		{"the tree lingers before its architect's suspend ran", supervise.StateWorking, true, true},
 		{"the architect's claim failed on a running tree", supervise.StateFailed, false, true},
 	} {
-		// The review's place in Dispatch's log and the document reviewed travel with a design
-		// decision's notice: the decision is kept at that place, so a later approval is weighed
-		// against it by Dispatch's order, and the relay carries both as the notice did, so its
-		// publish asks again of the same review.
 		review := record.EventMark{Seq: 7, At: time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)}
 		for _, decision := range []record.Notice{
 			{Kind: "design-approved", Version: 3, Actor: "user:alice",
@@ -391,7 +387,6 @@ func TestOnlyADeliveredStartHoldsTheDecisionsItNamed(t *testing.T) {
 	if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != 2 {
 		t.Fatalf("kept after a start that finished without acting = %#v, want both decisions left for the next start", left)
 	}
-	// A person decides again on the reference the start named, before that start is delivered.
 	newer := record.ParkedDecision{Issue: "LEGION-1", Ref: spec, Decision: record.DecisionDesignChangesRequested, Actor: "user:bob", At: at.Add(time.Hour)}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return records.AddParkedDecision(ctx, tx, newer) }); err != nil {
 		t.Fatalf("keep the newer decision: %v", err)
@@ -410,9 +405,6 @@ func TestOnlyADeliveredStartHoldsTheDecisionsItNamed(t *testing.T) {
 	if pending := machine.Claim().Pending; pending == nil || pending.ID != "outbox:58" {
 		t.Fatalf("the architect's pending task = %#v, want the start's delivery", pending)
 	}
-	// The answer nothing replaced is held by the delivery, to be told at its confirmation; the
-	// newer decision on the specification's reference, kept after the start named the older one,
-	// is left KEPT for the next start or catch-up to name.
 	left := keptDecisions(t, pool, records, "LEGION-1")
 	if len(left) != 2 {
 		t.Fatalf("kept after the delivered start = %#v, want both rows standing: the delivery holds what it names", left)
@@ -521,8 +513,6 @@ func TestADecisionAStaleStartReleasesReachesTheRunningArchitect(t *testing.T) {
 	if err := pool.QueryRow(ctx, "select id, kind, issue, payload from outbox where kind = 'supervise'").Scan(&stale.ID, &stale.Kind, &stale.Issue, &stale.Payload); err != nil {
 		t.Fatalf("read the queued start: %v", err)
 	}
-	// The tree is parked and re-admitted while that start waits out its backoff: generation 3's start
-	// names nothing (the answer is claimed), and its architect comes up and is told its tree.
 	root.Generation = 3
 	readmitOutboxRoot(t, pool, records, root)
 	if _, err := intake.ApplyFact(ctx, pool, "outbox", "generation-3-ready", intake.ClaimReady{Issue: root.Key, Role: claim.RoleArchitect, Launch: 1}, engine); err != nil {
@@ -539,7 +529,6 @@ func TestADecisionAStaleStartReleasesReachesTheRunningArchitect(t *testing.T) {
 	if err := runner.execute(ctx, stale); err != nil {
 		t.Fatalf("run generation 2's start: %v", err)
 	}
-	// The lane finishes the row it ran (Store.FinishOutbox), which releases what it claimed.
 	if _, err := pool.Exec(ctx, "delete from outbox where id = $1", stale.ID); err != nil {
 		t.Fatalf("finish generation 2's start: %v", err)
 	}
@@ -700,8 +689,6 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 		Title: "Workflow", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	// The hold of what a start's task names is the claim store's own write, so this runs through
-	// the daemon's own claim store: the catch-up the start applies must find those rows held.
 	sup.deps.Store = keptClaimStore{Store: outboxTreeStore(t, pool, root.Key)}
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
@@ -736,8 +723,6 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 		t.Fatalf("deliver the generation 1 notices: %v", err)
 	}
 
-	// A person answered on the parked tree; the re-admission at generation 2 names it in the start's
-	// task, as admission writes it (workflow.Engine.ParkedDecisionTask), while the architect still runs.
 	answer := record.ParkedDecision{Issue: root.Key, Ref: "dispatch://LEGION-208/ask/ask-1", Decision: record.DecisionAskAnswered, Actor: "user:alice",
 		At: time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)}
 	root.Generation = 2
@@ -780,7 +765,6 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 	}
 }
 
-// parkedDecisions is every parked-decision controller notice in the outbox, oldest first.
 func parkedDecisions(t *testing.T, pool *store.Pool) []record.ControllerNotice {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, kind, issue, payload from outbox
@@ -807,7 +791,6 @@ func parkedDecisions(t *testing.T, pool *store.Pool) []record.ControllerNotice {
 	return got
 }
 
-// keptDecisions is what root's next start or catch-up would name (Store.ParkedDecisions).
 func keptDecisions(t *testing.T, pool *store.Pool, records record.Store, root string) []record.ParkedDecision {
 	t.Helper()
 	ctx := context.Background()
@@ -858,8 +841,6 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 			t.Fatalf("keep the decision %s: %v", kept.Ref, err)
 		}
 	}
-	// The start that claimed the decision on the child is still queued: its claim is released by
-	// nothing here, and the close leaves it where it stands.
 	naming := record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: claimed, At: at, Issue: child.Key,
 		Decision: record.DecisionAskResolved, Actor: "user:bob"}}}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -873,8 +854,6 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("claim the decision on the child for a queued start: %v", err)
 	}
-	// The root architect's claim holds a start task nobody sent and nobody confirmed; the decision
-	// it names went from parked_decisions when the claim took the task.
 	seedHeldArchitectTask(t, pool, root.Key, record.KeptDecisions{Decisions: []record.DecisionMark{
 		{Ref: held, At: at, Issue: root.Key, Decision: record.DecisionAskAnswered, Actor: "user:alice"}}})
 
@@ -896,8 +875,6 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 	if got := owedDecisionsLogged(t, logged.Bytes()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the close logged %q, want one line per decision the tree still owes: %q", got, want)
 	}
-	// The row runs again, as a lost finish leaves it: the close is already applied, so it says
-	// nothing a second time.
 	logged.Reset()
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the linger close again: %v", err)
@@ -924,10 +901,6 @@ func TestAClosingTreeDoesNotWarnAboutTheDecisionsItHandsToAChild(t *testing.T) {
 		Project: "LEGION", Tree: "LEGION-218", Title: "Root", Phase: phase.Done, Generation: 3, Status: "done",
 		Rank: "U", LastDispatchSeq: 5, LingerUntil: &until}
 	rootKey, childKey := root.Key, "LEGION-219"
-	// The child is still working when the linger ends, so the close hands it to Legion with its
-	// run. The grandchild below it has finished, so the close hands it to nobody: it stays a
-	// member of the closing tree, and what was decided on it is that tree's to answer, as is what
-	// was decided on the parked member under the root.
 	child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: root.Tree, Parent: &rootKey, Title: "Child", Phase: phase.Planning, Generation: 1,
 		Status: "in_progress", Rank: "B", LastDispatchSeq: 2}
@@ -954,9 +927,6 @@ func TestAClosingTreeDoesNotWarnAboutTheDecisionsItHandsToAChild(t *testing.T) {
 			t.Fatalf("keep the decision %s: %v", kept.Ref, err)
 		}
 	}
-	// The root architect's claim holds a start task nobody sent and nobody confirmed, naming one
-	// decision of the root and one of the child: those rows stand held by that delivery, and the
-	// child's goes with the child, whose own tree the hold counts for nothing in.
 	heldOnTheRoot, heldOnTheChild := "dispatch://LEGION-218/ask/ask-5", "dispatch://LEGION-219/ask/ask-6"
 	seedHeldArchitectTask(t, pool, rootKey, record.KeptDecisions{Decisions: []record.DecisionMark{
 		{Ref: heldOnTheRoot, At: at, Issue: rootKey, Decision: record.DecisionAskAnswered, Actor: "user:alice"},
@@ -988,16 +958,11 @@ func TestAClosingTreeDoesNotWarnAboutTheDecisionsItHandsToAChild(t *testing.T) {
 	if got := handedDecisionsLogged(t, logged.Bytes()); !reflect.DeepEqual(got, wantHanded) {
 		t.Fatalf("the close logged %q as handed over, want %q", got, wantHanded)
 	}
-	// The close really did hand the child over: its status write is queued, which is what
-	// re-admits it into a tree of its own and tells its architect what this close did not warn
-	// about.
 	if handed := handOverRows(t, pool); !reflect.DeepEqual(handed, []string{childKey}) {
 		t.Fatalf("the close queued hand-overs for %q, want the one child still in the workflow", handed)
 	}
 }
 
-// handedDecisionsLogged is every line the close wrote for a decision that goes with a child it
-// handed to Legion, in the order it wrote them, in the shape owedDecisionsLogged reads.
 func handedDecisionsLogged(t *testing.T, logged []byte) []string {
 	t.Helper()
 	var lines []string
@@ -1024,8 +989,6 @@ func handedDecisionsLogged(t *testing.T, logged []byte) []string {
 	return lines
 }
 
-// handOverRows is every issue the outbox holds a hand-over status write for, in row order: what
-// the close handed to Legion.
 func handOverRows(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select issue from outbox
@@ -1048,10 +1011,6 @@ func handOverRows(t *testing.T, pool *store.Pool) []string {
 	return handed
 }
 
-// seedHeldArchitectTask records root's architect ready with a start task it has been given and
-// nobody has sent: unconfirmed, naming kept, as a task held while its root has no architect to
-// hear it stands (supervise's sendPending), with each row it names held by that delivery, as the
-// write that queued it left them (the claim store's putDelivery).
 func seedHeldArchitectTask(t *testing.T, pool *store.Pool, root string, kept record.KeptDecisions) {
 	t.Helper()
 	ctx := context.Background()
@@ -1084,9 +1043,6 @@ func seedHeldArchitectTask(t *testing.T, pool *store.Pool, root string, kept rec
 	}
 }
 
-// owedDecisionsLogged is every line the close wrote for a decision it still owed an architect, in
-// the order it wrote them: the level, the decision's reference, its root, the issue a person
-// decided on, and where the decision stood.
 func owedDecisionsLogged(t *testing.T, logged []byte) []string {
 	t.Helper()
 	var lines []string

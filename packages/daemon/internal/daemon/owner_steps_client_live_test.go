@@ -60,14 +60,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// clientPlan is the plan every issue of the run is given: one task a, the implementer then the
-// tester, so a failed tester's returnTo has an earlier step to name.
 var clientPlan = []string{"implementer", "tester"}
 
-// ownerStepsClientLive is one run: the rig over its issues, the person's CLI over the same rig
-// (reads), the checkout the client runs from and the bun that runs it, the tree and contract of
-// the release before, which older-client-tree builds, and the home, the git and jj runner and, by
-// issue, the working copy of the clones each completion reports from.
 type ownerStepsClientLive struct {
 	*ownerStepsRig
 	reads       *stepRecordsLive
@@ -80,13 +74,8 @@ type ownerStepsClientLive struct {
 	workspaces  map[string]string
 }
 
-// clientHosts are the hosts whose own `legion` tool and phase reminder the run drives, each over
-// an issue of its own, after the four the plugin's client walks.
 var clientHosts = []string{"omp", "claude"}
 
-// clientOutcome is what one run of owner-steps-client.ts printed: the client's answer, or the
-// class, status, code and message of what it threw, the client's own calls, and each answer the
-// daemon gave the host's wait-news reports (Told).
 type clientOutcome struct {
 	OK      bool              `json:"ok"`
 	Answer  json.RawMessage   `json:"answer"`
@@ -105,12 +94,6 @@ func (o clientOutcome) String() string {
 	return fmt.Sprintf("threw %s %d %s: %s", o.Error, o.Status, o.Code, o.Message)
 }
 
-// heldOlder is nil when outcome, the state read of the release before's client of an issue held
-// task-stopped, is what that release can read: its own schema parsed the body (the read answered)
-// and the issue is in it held from testing. A release below api.OwnerPlanContract must also be
-// served neither a holdReason nor a row of admission.held naming a reason that arrived at that
-// contract, which it does not know: the daemon serves such a caller the issue with no holdReason
-// and the row as unclassified (api's withoutUnadmittedHoldReason and withoutUnadmittedHeldWords).
 func heldOlder(outcome clientOutcome, contract int) error {
 	if !outcome.OK {
 		return fmt.Errorf("it %s; the release before's own schema must parse what this daemon serves it", outcome)
@@ -144,10 +127,6 @@ func heldOlder(outcome clientOutcome, contract int) error {
 	return nil
 }
 
-// stoppedReportRefused is nil when outcome is the refusal of a report of a task its owner stopped:
-// the stop holds issue, and the workflow core keeps no stopped state and reads a held task as a
-// phase no role works, so the report is refused 409 HANDOFF_NOT_CURRENT_PHASE naming the phase
-// held of issue (api's OwnerPlanContract entry).
 func stoppedReportRefused(outcome clientOutcome, issue string) error {
 	if err := refused(outcome, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE"); err != nil {
 		return err
@@ -173,8 +152,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.d.base, api.DaemonAPIVersion(), l.root)
 	l.check("older-client-tree", l.olderClient)
 
-	// register_plan with the architect's grant, and its control: the same call naming a version
-	// Dispatch does not hold must fail the same check.
 	var plan string
 	var architectRegistered clientOutcome
 	l.check("control-client-plan-version-absent", func() {
@@ -196,8 +173,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.note("planRegister with the architect's grant (mintClaimGrant), version 1: %s", architectRegistered)
 	})
 
-	// A phase worker's grant is refused ARCHITECT_REQUIRED on both routes; the control is the
-	// architect's grant on the same call, which the same check must not pass.
 	l.check("client-phase-worker-refused", func() {
 		l.openGate(phase.Implementing)
 		implementer := l.worker(claim.RoleImplementer)
@@ -216,7 +191,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		}
 	})
 
-	// handoff_complete with returnTo from a failed tester returns the task to that step.
 	l.check("client-return-to", func() {
 		l.implement()
 		tester := l.worker(claim.RoleTester)
@@ -234,9 +208,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			outcome, planned, l.stepStarts())
 	})
 
-	// The control of returnTo: a place that is not earlier in the task is refused, so the field
-	// reaches the daemon; and the tester's pass after it is taken, the answer TASK_STOPPED's check
-	// must refuse.
 	var taken clientOutcome
 	l.check("control-client-return-to-refused", func() {
 		l.on(returnRefused)
@@ -262,19 +233,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.note("the tester's pass after it: %s; %s reached merging, with its retro beside the merge", taken, returnRefused)
 	})
 
-	// The plugin of the release before. This daemon refuses a registration at any contract but its
-	// own (claim.StalePluginContract), and relaunches onto the current plugin a pane that speaks
-	// another contract once its turn ends after a boot (supervise's plugin-refresh wake). So a pane
-	// of the release before meets this daemon only as a pane registered under that release that
-	// outlives the upgrade, within the turn it was in: the tester registers and takes its task, its
-	// claim's recorded contract is set to the release before's while no daemon runs, as that release
-	// left it, and within that one turn its client, of that release's tree, reads this daemon's
-	// answers. The daemon serves each client the shape of the contract its request states
-	// (api's shapeAnswer and valueStrips), so its read of the issue held task-stopped must parse in
-	// its own schema (heldOlder). What else the case holds that release to follows from its contract
-	// alone: planRegister and taskStop arrived at api.OwnerPlanContract, so its client has them
-	// exactly when it speaks that contract or a later one, and a release below it reads an issue's
-	// holdReason with the one value `escalated` and must carry no hold reason that contract added.
 	l.check("older-client-reads", func() {
 		l.on(older)
 		l.givePlan(clientPlan...)
@@ -289,13 +247,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the older tester's claim records plugin contract %d after the restart, want %d", got, l.oldContract)
 		}
 		l.note("%s's tester registered, and its claim's plugin_contract set to %d before a restart: the daemon holds contract %d for it", older, l.oldContract, l.oldContract)
-		// A plugin before contract entry 20261130025255 presents no credential on its state read,
-		// which this daemon refuses: such a plugin moves onto this one's, an Oh My Pi role's by a
-		// relaunch and a Claude Code role's by the floor's round over its pod. A plugin from that
-		// entry on presents its claim's own credential itself. So whether the release before's read,
-		// as its own client makes it, is refused or served follows from that release's contract.
-		// The driver lays the claim's own credential on the reads below where the client presents
-		// none, so that release's schemas still read what this daemon serves its contract.
 		credential := contractEntryNumber(t, "state-read-credential")
 		bare := l.client(l.oldTree, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project, "bare": true}, nil)
 		if l.oldContract >= credential {
@@ -326,8 +277,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatal(err)
 		}
 		l.waitHeld(older, "task-stopped")
-		// A plugin below the one-call completion names the record its worker wrote, which this
-		// daemon refuses before it reads the task; from that entry on, the report goes in the call.
 		late := l.client(l.oldTree, tester, "complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.olderReport(tester))
 		lateErr := stoppedReportRefused(late, older)
 		if l.oldContract < api.DaemonAPIOneCallCompletion() {
@@ -344,9 +293,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the contract %d client's state read of %s, held task-stopped: %v", l.oldContract, older, err)
 		}
 		l.note("contract %d client state() of the held issue, shaped by the daemon to the contract the client states: %s", l.oldContract, heldState)
-		// The pane's own boot token and session, as it registered before the restart (a new session
-		// on that boot token is refused for that before its contract is read); the daemon that runs
-		// now launched nothing for it (each boot gets a fresh fake runtime).
 		registered := l.client(l.oldTree, tester, "register", map[string]any{"bootToken": tester.bootToken, "sessionId": tester.session,
 			"ompSessionFile": "/sessions/" + tester.session + ".jsonl", "agentId": tester.session, "pluginContract": l.oldContract}, nil)
 		if want := fmt.Sprintf("speaks daemon API contract %d; this daemon requires %d", l.oldContract, api.DaemonAPIVersion()); registered.OK ||
@@ -356,9 +302,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.note("contract %d client register() at its own contract: %s", l.oldContract, registered)
 	})
 
-	// stop_task with the architect's grant, its control (a task the plan does not hold), and the
-	// stopped task's report refused as a report of the phase held, whose control is the pass just
-	// taken.
 	l.check("client-stop-task", func() {
 		l.on(stopped)
 		l.givePlan(clientPlan...)
@@ -397,12 +340,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	}
 }
 
-// newOwnerStepsClientLive boots the owner's rig of proof over issues issues of one project, which
-// runs as project says, on a Dispatch this checkout builds and a GitHub that serves liveRepo as a
-// real bare repository (serveRepository), with the person's CLI over the same rig (reads). Before
-// the boot each issue gets a commit on its branch there and a colocated jj clone at the path
-// workspace.Location gives it, standing on that branch, so each pull request, handoff and
-// completion of the run names that real commit.
 func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project config.Project) *ownerStepsClientLive {
 	t.Helper()
 	root := liveCLICheckout(t)
@@ -443,8 +380,6 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project 
 	return l
 }
 
-// implement is the implementer of the walk's issue taking its task, opening its pull request and
-// finishing its step with one completion carrying its report.
 func (l *ownerStepsClientLive) implement() {
 	t := l.t
 	t.Helper()
@@ -461,8 +396,6 @@ func (l *ownerStepsClientLive) implement() {
 	l.waitPhase(phase.Testing)
 }
 
-// openPullRequest opens issue's pull request from its branch onto main on the served repository,
-// as the implementer opens it, and answers its number.
 func (l *ownerStepsClientLive) openPullRequest(issue string) int {
 	t := l.t
 	t.Helper()
@@ -488,33 +421,11 @@ func (l *ownerStepsClientLive) openPullRequest(issue string) int {
 	return opened.Number
 }
 
-// standing is the commit issue's working copy stands on, `@-`, which its branch carries at origin.
 func (l *ownerStepsClientLive) standing(issue string) string {
 	l.t.Helper()
 	return l.fixture.Run(l.workspaces[issue], "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")
 }
 
-// hostChecks drives issue through host's own `legion` tool and phase reminder
-// (owner-steps-client.ts's `tool` and `news`): its implementer finishes its step with one call
-// carrying its report, and its tester declares a wait on CI. Each check stands beside the control
-// that must fail it:
-//   - control-<host>-report-required: the implementer's handoff_complete with no report is refused
-//     for want of it, the issue stands in implementing, no tester is launched, and the record check
-//     of <host>-one-call-completion fails;
-//   - <host>-one-call-completion: the same call with its report is taken; Dispatch holds one
-//     implement record, written under the implementer's session, whose body is that report byte for
-//     byte, `dispatch handoff-read` prints it to the person, and the tester's task carries it with
-//     its author, the record's version and the head;
-//   - control-<host>-retry-changed: the same call again is refused 409 HANDOFF_ALREADY_RECORDED,
-//     with another report 409 HANDOFF_RETRY_CHANGED, and the one record stands;
-//   - control-<host>-slot-held-without-wait: before the tester's wait the slot check fails;
-//   - <host>-declared-wait-gives-slot: the tester's declare_wait on the pull request's checks, with
-//     a wake time two hours out, gives the admission slot back while the state names the wait;
-//   - control-<host>-ci-unsettled-keeps-the-wait: for liveSettle with CI unsettled the tester is
-//     told nothing, its wait stands, the issue holds no slot and the wake time is ahead;
-//   - <host>-ci-settles-the-wait: the fake GitHub's settlement is told on the tester's role topic,
-//     the host's reminder reports that news on the wait, the daemon answers it ended, and the issue
-//     takes its slot back before the wake time.
 func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 	t := l.t
 	t.Helper()
@@ -670,15 +581,8 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 	})
 }
 
-// contractScript prints a commit's daemon API contract: the `const DaemonAPIVersion` of version.go
-// at a commit before the entries, the frozen list's greatest number plus the count of entry
-// fixtures at one after them.
 const contractScript = "scripts/daemon-contract.sh"
 
-// olderClient builds the plugin of the release before: the commit releaseBefore names, taken with
-// `git archive` into a directory of the run's own and given node_modules of its own with
-// `bun install --frozen-lockfile --ignore-scripts`, as busy-relaunch-delivery.sh builds its base
-// tree.
 func (l *ownerStepsClientLive) olderClient() {
 	t := l.t
 	t.Helper()
@@ -693,14 +597,6 @@ func (l *ownerStepsClientLive) olderClient() {
 		commit, l.run(l.root, "git", "log", "-1", "--format=%cs %s", commit), contract, api.DaemonAPIVersion(), ref, tree)
 }
 
-// releaseBefore answers the newest commit of main's first-parent line whose daemon API contract is
-// below this daemon's, its contract, and the ref the walk read main from. That is the release before
-// this checkout's contract: in a run of a pull request that changes the contract, the main it merges
-// into; in a run of one that keeps main's contract, and on main, the commit before the last change of
-// the contract. main is refs/remotes/origin/main, whose whole history
-// scripts/e2e/owner-steps-client.sh fetched without blobs, with HEAD's, before it took this
-// driver's merge order: a shallow clone, as CI's checkout is, holds neither, and how far back the
-// last change of the contract is depends on how long main has kept it, which no depth bounds.
 func (l *ownerStepsClientLive) releaseBefore() (string, int, string) {
 	t := l.t
 	t.Helper()
@@ -717,7 +613,6 @@ func (l *ownerStepsClientLive) releaseBefore() (string, int, string) {
 	return "", 0, ""
 }
 
-// contractAt is the daemon API contract of commit, as contractScript prints it.
 func (l *ownerStepsClientLive) contractAt(commit string) int {
 	l.t.Helper()
 	printed := l.run(l.root, "bash", contractScript, commit)
@@ -728,8 +623,6 @@ func (l *ownerStepsClientLive) contractAt(commit string) int {
 	return contract
 }
 
-// run runs name with args in dir and answers its output with surrounding space trimmed; a failure
-// fails the test with what the command wrote to stderr.
 func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {
 	l.t.Helper()
 	cmd := exec.Command(name, args...)
@@ -743,9 +636,6 @@ func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// client runs owner-steps-client.ts once: call with args as c's session, the client imported from
-// tree, report the fields `complete` sends beside its summary, and the host's reminder record kept
-// in a directory of c's session alone. It answers what the script printed.
 func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string, args, report map[string]any) clientOutcome {
 	t := l.t
 	t.Helper()
@@ -794,17 +684,12 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	return outcome
 }
 
-// report is c's handoff report of its phase, naming the commit its working copy stands on as its
-// head, which its completion carries.
 func (l *ownerStepsClientLive) report(c *stepClaimant) string {
 	l.t.Helper()
 	word := map[claim.Role]string{claim.RoleTester: "test", claim.RoleImplementer: "implement"}[c.role]
 	return string(headBody(c.issue, word, l.standing(c.issue)))
 }
 
-// olderReport is what the client of the release before sends beside its summary: below
-// api.DaemonAPIOneCallCompletion the record its worker wrote to Dispatch under its own session,
-// by id and version, and from that entry on the report itself.
 func (l *ownerStepsClientLive) olderReport(c *stepClaimant) map[string]any {
 	l.t.Helper()
 	head := l.standing(c.issue)
@@ -816,7 +701,6 @@ func (l *ownerStepsClientLive) olderReport(c *stepClaimant) map[string]any {
 	return map[string]any{"commit": head, "handoffId": id, "handoffVersion": version}
 }
 
-// waitHeld waits for key to stand held with holdReason reason in the state this contract serves.
 func (l *ownerStepsClientLive) waitHeld(key, reason string) {
 	l.t.Helper()
 	l.waitPhaseOf(key, phase.Held)
@@ -825,7 +709,6 @@ func (l *ownerStepsClientLive) waitHeld(key, reason string) {
 	}
 }
 
-// planTaken says whether outcome is register_plan's 200 with version 1 and one task a naming steps.
 func planTaken(outcome clientOutcome, steps []string) error {
 	if !outcome.OK {
 		return fmt.Errorf("register_plan %s, want 200 with the plan", outcome)
@@ -840,7 +723,6 @@ func planTaken(outcome clientOutcome, steps []string) error {
 	return nil
 }
 
-// stopTaken says whether outcome is stop_task's 200 `{}`.
 func stopTaken(outcome clientOutcome) error {
 	if !outcome.OK || strings.TrimSpace(string(outcome.Answer)) != "{}" {
 		return fmt.Errorf("stop_task %s, want 200 {}", outcome)
@@ -848,7 +730,6 @@ func stopTaken(outcome clientOutcome) error {
 	return nil
 }
 
-// refused says whether outcome is the client's LegionDaemonApiError with status and code.
 func refused(outcome clientOutcome, status int, code string) error {
 	if outcome.OK || outcome.Error != "LegionDaemonApiError" || outcome.Status != status || outcome.Code != code {
 		return fmt.Errorf("the client %s, want LegionDaemonApiError %d %s", outcome, status, code)
@@ -856,10 +737,6 @@ func refused(outcome clientOutcome, status int, code string) error {
 	return nil
 }
 
-// toolRefused says whether outcome is a host tool's refusal with the daemon's status and code. The
-// Claude Code tool throws the client's LegionDaemonApiError; the Oh My Pi tool answers the refusal
-// as its result's text, whose status and code owner-steps-client.ts reads back, so the class is
-// not held here.
 func toolRefused(outcome clientOutcome, status int, code string) error {
 	if outcome.OK || outcome.Status != status || outcome.Code != code {
 		return fmt.Errorf("the tool %s, want a refusal %d %s", outcome, status, code)

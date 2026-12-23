@@ -23,42 +23,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
-// The real Envoy listener of the check states proof (packages/envoy/cmd/listener), as a process
-// of its own over the run's broker, with its GitHub webhook route on: each check_run delivery a
-// case posts there is recorded in the CI record (the bucket envoy_ci_state) by the route itself,
-// and the listener's CI summary loop publishes the settlement of each head whose runs have all
-// ended (`notifications.github.<owner>.<name>.pr.<n>.checks`), which Dispatch's delivery intake
-// reads. Each pull_request delivery is published as the `pr` envelope that intake records the
-// pull request's head from. It serves on a loopback socket the driver holds for the whole run, so
-// a restart serves on the same port.
-
-// statesListenerBinEnv names a prebuilt envoy-listener of this checkout for the run to start; unset,
-// the driver builds ./cmd/listener itself (testbuild.EnvoyBinary).
 const statesListenerBinEnv = "CHECK_STATES_LISTENER_BIN"
 
-// statesWebhookSecret is the secret the listener checks each delivery's signature with.
 const statesWebhookSecret = "check-states-webhook-secret"
 
-// statesListener is the run's listener: its binary, its broker, the socket it serves on, its log,
-// and the running process.
 type statesListener struct {
-	t       *testing.T
-	binary  string
-	natsURL string
-	home    string
-	socket  *os.File
-	base    string
-	log     io.Writer
-	command *exec.Cmd
-	exited  chan error
-	// deliveries numbers the deliveries the run posts, so each carries an id of its own.
+	t          *testing.T
+	binary     string
+	natsURL    string
+	home       string
+	socket     *os.File
+	base       string
+	log        io.Writer
+	command    *exec.Cmd
+	exited     chan error
 	deliveries atomic.Int64
 }
 
-// startStatesListener starts the listener over natsURL, its output appended to listener.log in
-// evidence when evidence names a directory, and stops it when the test ends. The buckets a
-// listener copies are made first, as a test fixture makes them (testbuild.ProvisionFixtureBuckets):
-// a listener creates none of them, and answers each write that needs one 503 without it.
 func startStatesListener(t *testing.T, natsURL, evidence string) *statesListener {
 	t.Helper()
 	binary := os.Getenv(statesListenerBinEnv)
@@ -77,9 +58,6 @@ func startStatesListener(t *testing.T, natsURL, evidence string) *statesListener
 	return l
 }
 
-// start runs the listener and returns once its /healthz answers healthy. It publishes the GitHub
-// lane's CI copies (ENVOY_GITHUB_CI_COPIES), so Dispatch's CI intake reads each check_run delivery
-// a case posts, as a deployment's does once the copies are on.
 func (l *statesListener) start() {
 	t := l.t
 	t.Helper()
@@ -117,7 +95,6 @@ func (l *statesListener) start() {
 	}
 }
 
-// healthy is whether the listener's /healthz answers healthy.
 func (l *statesListener) healthy() bool {
 	response, err := pollClient.Get(l.base + "/healthz")
 	if err != nil {
@@ -130,14 +107,10 @@ func (l *statesListener) healthy() bool {
 	return json.NewDecoder(response.Body).Decode(&health) == nil && health.Status == "healthy"
 }
 
-// stop ends the listener as a deployment stops it, SIGTERM, and kills it ten seconds on; it does
-// nothing when no listener runs.
 func (l *statesListener) stop() {
 	l.end(syscall.SIGTERM)
 }
 
-// kill ends the listener at once, SIGKILL, as a crash or the loss of its node ends it: its summary
-// loop publishes nothing more.
 func (l *statesListener) kill() {
 	l.end(syscall.SIGKILL)
 }
@@ -157,17 +130,11 @@ func (l *statesListener) end(signal syscall.Signal) {
 	}
 }
 
-// post sends one GitHub webhook delivery of event to the listener under a delivery id of its own
-// (postAs).
 func (l *statesListener) post(event string, body map[string]any) {
 	l.t.Helper()
 	l.postAs(event, "check-states-"+strconv.FormatInt(time.Now().UnixNano(), 36)+"-"+strconv.FormatInt(l.deliveries.Add(1), 10), body)
 }
 
-// postAs sends one GitHub webhook delivery of event to the listener's /webhook/github under the
-// delivery id delivery, signed with the run's secret as GitHub signs it, and requires its 200: the
-// route answers once it has recorded a CI delivery in the CI record, or published every other
-// delivery's envelope. A row that delivers the same event again names its delivery id here.
 func (l *statesListener) postAs(event, delivery string, body map[string]any) {
 	t := l.t
 	t.Helper()
@@ -196,13 +163,10 @@ func (l *statesListener) postAs(event, delivery string, body map[string]any) {
 	}
 }
 
-// statesRepositoryHook is the repository object of each delivery.
 func statesRepositoryHook() map[string]any {
 	return statesRepository(liveRepo)
 }
 
-// pullRequestHook is the pull_request delivery of action for pull, as GitHub sends it: before names
-// the head a synchronize moved the branch from, "" for any other action.
 func pullRequestHook(action string, pull statesPull, before string) map[string]any {
 	body := map[string]any{
 		"action": action, "number": pull.number,
@@ -216,8 +180,6 @@ func pullRequestHook(action string, pull statesPull, before string) map[string]a
 	return body
 }
 
-// checkRunHook is the check_run delivery of action for run at pull's head, as GitHub Actions'
-// check run of a pull request's job is sent: it lists the pull request, which keys the record.
 func checkRunHook(action string, pull statesPull, head string, run statesRun) map[string]any {
 	object := statesRunObject(head, run)
 	object["pull_requests"] = []any{map[string]any{

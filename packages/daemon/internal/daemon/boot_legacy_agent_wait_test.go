@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// legacyAgentWaitsMigration is the migration that gives each wait for an agent an earlier release
-// kept the workflow core's held start (store migration 20261218200127_legacy_agent_waits).
 const legacyAgentWaitsMigration = 20261218200127
 
 // A wait for an agent that an earlier release wrote on a step's row, with no start obligation of
@@ -188,10 +186,6 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 	}
 }
 
-// seedLegacyRetroWait seeds key with tasks x and r, each of whose implementation steps agent k
-// works: x implements at its step 1 with its pull request open at head-x, and r, which needs x and
-// so is the plan's one task no task needs, stands at its retro waiting for k, as the release before
-// wrote that wait. r's line holds its retro (record.StoredPlan.MergingTask, linesOf).
 func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgres, key string) {
 	t.Helper()
 	ctx := context.Background()
@@ -305,9 +299,6 @@ func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
 	}
 }
 
-// legacyBesideMergeRetroWaitIsRefused seeds the retro wait of seedLegacyRetroWait on a run that walks
-// the retro beside the merge, whose line holds no retro place: the migration fails naming the row,
-// and its transaction leaves the wait as it was.
 func legacyBesideMergeRetroWaitIsRefused(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -318,7 +309,6 @@ func legacyBesideMergeRetroWaitIsRefused(t *testing.T) {
 		on conflict (issue, generation) do update set retro_beside_merge = true`, key); err != nil {
 		t.Fatalf("make %s's run walk the retro beside the merge: %v", key, err)
 	}
-	// One query string runs as one implicit transaction, so a refusal leaves nothing of it.
 	_, err := pool.Exec(ctx, migrationSQL(t, legacyAgentWaitsMigration))
 	want := "legacy agent wait at a retro its line holds no place for: issue LEGION-210, task r, generation 1"
 	if err == nil || !strings.Contains(err.Error(), want) {

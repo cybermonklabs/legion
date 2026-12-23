@@ -18,14 +18,10 @@ import (
 // claim launching, and its pod would start once the pacing let the launch go.
 func TestProjectReleaseStopsAClaimWhoseStartHasNoPodYet(t *testing.T) {
 	t.Parallel()
-	// parkTheWake leaves the implementer's claim on LEGION-208 launching with no process under the
-	// start the wake pacing parked, the outbox's own wake of its released pod, with no pod of the
-	// project standing.
 	p := parkTheWake(t, firedHook, claim.RoleImplementer)
 	sup, machine := p.runner.supervisor, p.machine
 	token := machine.Claim().Token
 	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
-		// The stop set as the release's own transaction reads it: the claim is live, launching.
 		stop: []store.ProjectReleaseClaim{{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
 			Session: "ses-" + string(claim.RoleImplementer), State: supervise.StateLaunching}}}
 	result := runRelease(t, records, sup, &releasePods{})

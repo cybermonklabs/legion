@@ -1,11 +1,5 @@
 package daemon
 
-// The round decision reads the kind of each reason a pod's drift gives (runtime.DriftKind), never
-// its phrase: a pod whose drift is only of kinds that drain and that no start waits on keeps
-// working on its old image and settings however long, and only a kind that breaks, or one a start
-// waits on (podupdate_waiting_start_test.go), opens an update round (dispatch://INFRA-4754 R1, R3,
-// R4). A round still open at a boot over drift that only drains ends with no replacement.
-
 import (
 	"context"
 	"errors"
@@ -25,10 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// kindsThat is every declared kind that drains, or every one that breaks, in declared order, less
-// each kind a start waits on (runtime.DriftKind.StartWaits): such a kind drains and opens a round
-// at once all the same, so it is neither a kind that opens no round nor one whose round's reasons
-// carry the mark of a drift that breaks (podupdate_waiting_start_test.go).
 func kindsThat(drain bool) []runtime.DriftKind {
 	var kinds []runtime.DriftKind
 	for _, d := range runtime.DriftDeclarations() {
@@ -39,18 +29,10 @@ func kindsThat(drain bool) []runtime.DriftKind {
 	return kinds
 }
 
-// driftOf is one reason of kind, with a phrase that names it.
 func driftOf(kind runtime.DriftKind) runtime.DriftReason {
 	return runtime.DriftReason{Kind: kind, Text: string(kind) + " held, now handed"}
 }
 
-// sweepsSettled is n sweeps a minute apart, each followed by every machine the rig supervises
-// deciding what the sweep posted to it, so a round a sweep opened is recorded on the claims before
-// they are read. Every machine is the rig's own roles' and the claim of each other issue the rig
-// seeds beside its own (driftingIssue): a sweep opens that issue's round too, and asks its roles
-// only at a sweep that reads the round recorded (askRound). Left deciding, that issue's machine
-// would have the ask queued at a later sweep, which a test counting the asks (noRoundOver) would
-// take for its own sweeps'.
 func (r *podUpdateRig) sweepsSettled(n int) {
 	r.t.Helper()
 	for i := range n {
@@ -68,7 +50,6 @@ func (r *podUpdateRig) sweepsSettled(n int) {
 	}
 }
 
-// wantNoRound holds every claim of the rig to no round, no ask queued and no pod replaced.
 func (r *podUpdateRig) wantNoRound(what string) {
 	r.t.Helper()
 	for role := range r.tokens {
@@ -168,8 +149,6 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 		role.round, role.reasons = podUpdateRound, olderReasons
 		return role
 	}
-	// held delivers a task to role, a member that answered the round, which the round holds back
-	// (supervise's answeredOpenRound): the machine sends it nothing while the round is open.
 	held := func(t *testing.T, rig *podUpdateRig, role claim.Role) string {
 		t.Helper()
 		task := "work the phase, " + string(role)
@@ -231,8 +210,6 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 		image, account := driftOf(runtime.DriftImage), driftOf(runtime.DriftAccount)
 		rig.driftsBy(image, account)
 		rig.sweepsSettled(2)
-		// The round goes on, and its reasons are written again from the first reading since the
-		// boot, the reason of the kind that breaks first and marked.
 		want := runtime.BreakingDrift + account.Text + ", " + image.Text
 		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want {
 			t.Errorf("the implementer records round %q for %q, want the open round %q kept, its reasons written again as %q",
@@ -602,9 +579,7 @@ func TestARoundThisDaemonOpenedIsNeverABootRound(t *testing.T) {
 		t.Fatal("the architect's machine never reached the Resume this test holds it in")
 	}
 
-	// The first sweep opens the round over drift that breaks; its post waits in the held machine.
 	rig.tick()
-	// The breaking drift is mended while the post is in flight.
 	rig.driftsBy(issue, driftOf(runtime.DriftImage))
 	for range 2 {
 		rig.clock.advance(time.Minute)
@@ -694,9 +669,8 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 	t.Parallel()
 	want := recordedReasons(podUpdateDrift)
 	for _, tc := range []struct {
-		name string
-		read func(rig *podUpdateRig)
-		// controller is whether the round is the controller's, which does not break the pod.
+		name       string
+		read       func(rig *podUpdateRig)
 		controller bool
 		replaced   int
 	}{
@@ -731,9 +705,6 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 	}
 }
 
-// pausingHandler is a log handler that holds the first record whose message is msg until release is
-// closed, after closing reached: a hook point inside the code that writes that line, for a test of
-// what runs at that moment. It holds no lock while it waits, so other lines are written meanwhile.
 type pausingHandler struct {
 	slog.Handler
 	msg              string

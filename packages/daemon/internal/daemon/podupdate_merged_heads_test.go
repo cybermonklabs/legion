@@ -1,14 +1,5 @@
 package daemon
 
-// A pod made below the workspace-merged-heads entry runs a shim and a launcher that ignore the
-// merged heads a workspace read is sent, so its read counts a squash-merged pull request's final
-// head as work and keeps the pod for ever. Where the issue's record names a merged head, the drift
-// read gives such a pod a kind of its own that breaks (runtime.DriftMergedHeads,
-// mergedHeadsDrift), and one update round replaces it whatever its read finds. The rig's runtime
-// answers the pod's record of its maker through this daemon's contracts (podFacts.made,
-// sandboxContracts), and the rig's workspace read answers the merged head as work, as such a pod's
-// read does (mergedHeadWork).
-
 import (
 	"fmt"
 	"slices"
@@ -23,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// mergedHeadWork is the read of a pod whose working copy stands on the merge snapshot's head,
-// made by a shim or a launcher that ignores the merged heads: it counts that head as work.
 var mergedHeadWork = runtime.WorkspaceWork{Head: snapshotHead, Commits: []string{snapshotHead}, Count: 1}
 
 func madeAt(contract int) sandbox.PodContract {
@@ -33,9 +22,6 @@ func madeAt(contract int) sandbox.PodContract {
 
 var madeWithNoRecord = sandbox.PodContract{Pod: podUpdatePod}
 
-// mergedHeadsRound is the reasons a round over the rig's pod records for its one merged-heads
-// reason, where the issue's record names the merge snapshot's head alone: the reason opens on the
-// mark of a drift that breaks the pod, and names the pod, the entry with its number and the count.
 func mergedHeadsRound() string {
 	return runtime.BreakingDrift + fmt.Sprintf("pod %s was made before workspace-merged-heads (contract %d), and the issue's record names 1 merged head(s)",
 		podUpdatePod, api.DaemonAPIWorkspaceMergedHeads())
@@ -123,9 +109,6 @@ func TestNoMergedHeadsKindForAPodAtTheEntryOrARecordThatNamesNoMergedHead(t *tes
 	}
 }
 
-// mergedHeadsUnreadable makes the store's read of the merged heads fail, by renaming a table its
-// one statement reads (store's mergedHeadsSQL reads pull_requests), and answers what puts it back.
-// No other read of the sweep's reads that table.
 func (r *podUpdateRig) mergedHeadsUnreadable() func() {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.ctx, "alter table pull_requests rename to pull_requests_unreadable"); err != nil {

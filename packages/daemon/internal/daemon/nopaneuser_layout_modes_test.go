@@ -56,7 +56,6 @@ func TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft(t *test
 							t.Fatal(err)
 						}
 					}
-					// The layout as a provision with no pane user makes it (ownActs.Provision).
 					if err := ensureLayout(workspaceOf(t, stateDir, repo, issue), paneuser.Modes{}); err != nil {
 						t.Fatalf("make the layout with no pane user: %v", err)
 					}
@@ -73,7 +72,6 @@ func TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft(t *test
 	}
 }
 
-// workspaceOf is the issue's workspace under stateDir, as a provision locates it.
 func workspaceOf(t *testing.T, stateDir string, repo ghrepo.Repository, issue string) workspace.Workspace {
 	t.Helper()
 	working, err := workspace.Location(stateDir, repo, issue)

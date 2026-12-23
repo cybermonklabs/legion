@@ -33,7 +33,6 @@ const (
 	ompProofControlLock   = "LEGION_TEST_OMP_PROOF_CONTROL_LOCK"
 )
 
-// Capture these before TestMain installs its environment guard.
 var ompProofHome = os.Getenv(ompProofHomeEnv)
 var ompProofLock = os.Getenv(ompProofControlLock)
 
@@ -41,8 +40,6 @@ func init() {
 	if os.Getenv(ompProofSupervisorEnv) != "1" {
 		return
 	}
-	// Do not start any Go test fixtures in the supervisor. The worker
-	// owns those Cmd.Wait calls until the worker itself has exited.
 	if err := superviseOmpProof(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -50,13 +47,8 @@ func init() {
 	os.Exit(0)
 }
 
-// ompProofSpan bounds the whole re-entered proof, not one wait of it: a proof runs its steps
-// once, or twice for an OLD row (late-completion.sh), and one run has taken up to about 275 s.
-// It is the -test.timeout live-daemon-proof.sh gives the proof itself.
 const ompProofSpan = 20 * time.Minute
 
-// Run the proof in a process group of its own, with a supervisor that adopts
-// detached browsers even after their parent exits.
 func runOwnedOmpProof(t *testing.T, proof func(string)) {
 	t.Helper()
 	if ompProofHome != "" {
@@ -68,21 +60,12 @@ func runOwnedOmpProof(t *testing.T, proof func(string)) {
 		t.Fatal(err)
 	}
 	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.v"}
-	// The re-entered proof ends by its own -test.timeout, which the supervisor hands its worker:
-	// ompProofSpan from now, or testwait.Margin before this binary's deadline where that is
-	// sooner, which leaves the supervisor's 10 s drain inside it. Each wait of the proof gives up
-	// within its own span first, so its message and the alarm's goroutine dump still reach the
-	// output. That end bounds the wait for the supervisor below, as the launcher's re-entered
-	// children are bounded (launcher's reentry): a bound of this test's own would kill the proof
-	// before its report.
 	remaining := testwait.Bounded(t, ompProofSpan, testwait.Margin)
 	if remaining <= 0 {
 		t.Fatal("the proof deadline expired before the supervisor started")
 	}
 	args = append(args, "-test.timeout="+remaining.String())
 	cmd := exec.Command(self, args...)
-	// The parent already entered the runfiles package directory. Only the
-	// outer test binary runs the whole chain and checks its final receipt.
 	cmd.Env = append(os.Environ(), ompProofSupervisorEnv+"=1", "GO_TEST_RUN_FROM_BAZEL=", "LEGION_E2E_STEP_MODELS_EVIDENCE=")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -95,7 +78,6 @@ func superviseOmpProof() error {
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		return fmt.Errorf("own the proof's detached processes: %w", err)
 	}
-	// No Go test owns this directory. A failed drain must leave it alone.
 	home, err := os.MkdirTemp("", "legion-omp-")
 	if err != nil {
 		return err
@@ -113,10 +95,6 @@ func superviseOmpProof() error {
 	return proofErr
 }
 
-// After the proof has stopped its own services and panes, kill any direct
-// children it still owns. When a child dies its descendants are adopted here
-// too, even if they changed session or forked during shutdown. Only the
-// kernel's ECHILD permits removal; an empty /proc read does not.
 func drainOmpProofChildren(deadline time.Time) error {
 	for {
 		pid, err := unix.Wait4(-1, nil, unix.WNOHANG|unix.WALL, nil)
@@ -147,12 +125,10 @@ func killOmpProofChildren() error {
 	if err != nil {
 		return err
 	}
-	// Linux lists the direct children of each thread separately. Confirm
-	// each is still our child through the pidfd before sending a signal.
 	for _, thread := range threads {
 		children, err := os.ReadFile(filepath.Join(tasks, thread.Name(), "children"))
 		if errors.Is(err, os.ErrNotExist) {
-			continue // A thread can exit while we read its entries.
+			continue
 		}
 		if err != nil {
 			return err
@@ -193,18 +169,11 @@ func TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome(t *testing.T) {
 		t.Setenv(ompProofControlLock, lock)
 	}
 	runOwnedOmpProof(t, func(root string) {
-		// Only the reentered proof runs this part of the test.
 		ready, childOut, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer ready.Close()
-		// The broker starts a new session and exits while its writer runs.
-		// The writer is already an orphan and cannot be found through it.
-		// The broker's run ends within testwait's span: at its end the broker's session group is
-		// killed, as fixturegit's runner kills a command's group. fixturegit.Runner.Try does not
-		// fit it: the broker needs a session of its own, and its writer writes ready down the pipe
-		// this proof reads, where Try takes the output itself.
 		broker := exec.CommandContext(testwait.Context(t), "sh", "-c", `env -u HOME sh -c 'set -e; : >"$1/Preferences"; exec 9>"$2"; flock -x 9; echo ready; exec sleep 3600' writer "$1" "$2" &`, "broker", root, lock)
 		broker.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		broker.Cancel = func() error { return syscall.Kill(-broker.Process.Pid, syscall.SIGKILL) }
@@ -243,23 +212,6 @@ func checkOmpProofWriterLock(t *testing.T, lock string, want error) {
 	}
 }
 
-// takeDownOmpHome ends every process still running under the Oh My Pi home a proof's panes ran
-// in, and removes that home, before the work directory it sits in is removed. installProofPlugins
-// registers it, and every proof builds its runtime after calling that (newLocalRuntime), so
-// t.Cleanup's last-registered-first order runs it after the runtime has killed every pane's
-// process group and before t.TempDir's own removal of the work directory.
-//
-// The runtime's kill is not enough on its own. Oh My Pi starts a daemon broker of its own in a
-// session of its own, recorded under `.omp/profiles/<profile>/run/daemons`, which no kill of a
-// pane's process group reaches. When its runtime directory goes it writes its own log and a daemon
-// record back under the profile, so a removal of the work directory that runs while it lives can
-// find a directory refilled behind it and fail with `directory not empty` after every check of
-// the run has passed.
-//
-// What it ends is every process whose HOME is this home, read from the process itself
-// (/proc/<pid>/environ) rather than from a list of what was started: a pane's environment names
-// it (localRuntime.paneEnvironment), and so does anything a pane starts, however it detaches, so
-// the set is closed under detachment and needs no name of what Oh My Pi runs.
 func takeDownOmpHome(t *testing.T, home string) {
 	t.Helper()
 	left, err := endProcessesUnderHome(home, 10*time.Second)
@@ -274,13 +226,6 @@ func takeDownOmpHome(t *testing.T, home string) {
 	}
 }
 
-// endProcessesUnderHome SIGKILLs every live process whose HOME is home, this one aside, and waits
-// up to within for each to exit, then looks again, since a process killed while it started
-// another leaves that one behind. Each is signalled and waited on through the pidfd it was held
-// by when its HOME was read (holdProcessesUnderHome), so the signal reaches that process or none:
-// a pid the kernel gave another process since the read is never signalled. It answers the pids
-// still alive at the end, none for a home nothing runs under, and an error only where /proc
-// cannot be read at all.
 func endProcessesUnderHome(home string, within time.Duration) ([]int, error) {
 	deadline := time.Now().Add(within)
 	for {
@@ -292,7 +237,6 @@ func endProcessesUnderHome(home string, within time.Duration) ([]int, error) {
 			return nil, nil
 		}
 		for _, p := range held {
-			// ESRCH is a process that exited after it was held: nothing is left to end.
 			_ = unix.PidfdSendSignal(p.fd, unix.SIGKILL, nil, 0)
 		}
 		var left []int
@@ -308,17 +252,11 @@ func endProcessesUnderHome(home string, within time.Duration) ([]int, error) {
 	}
 }
 
-// heldProcess is a process held by a pidfd, with the pid it had when it was held.
 type heldProcess struct {
 	pid int
 	fd  int
 }
 
-// holdProcessesUnderHome holds by a pidfd every live process whose environment holds exactly
-// HOME=home, this process aside, and the caller closes each fd. The pidfd is opened before the
-// environment is read, and the process is asked whether it has exited after the read: one that
-// has not held its pid from the open to that answer, so the environment read was its own. One
-// that exited, one of another user and one whose environment cannot be read are not held.
 func holdProcessesUnderHome(home string) ([]heldProcess, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -354,10 +292,6 @@ func hasEnvPair(environ, want []byte) bool {
 	return false
 }
 
-// pidfdExitedBy is whether the process fd holds has exited by deadline, which its pidfd shows by
-// reading readable; a zero deadline asks once without waiting. It polls in short slices rather
-// than once for the whole wait, as the memory guard's live proof does, since not every sandbox
-// wakes a poll that waits on a pidfd.
 func pidfdExitedBy(fd int, deadline time.Time) bool {
 	for {
 		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}

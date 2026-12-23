@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// servedHold is an issue's `podHold` as `GET /legion/v1/state` writes it. The test reads the
-// wire through a type of its own, so it builds against a daemon that writes no such key and
-// fails there on what the body carries.
 type servedHold struct {
 	Reason  string    `json:"reason"`
 	FirstAt time.Time `json:"firstAt"`
@@ -31,9 +28,6 @@ type servedHold struct {
 	Detail  string    `json:"detail"`
 }
 
-// servedHolds is the `podHold` of each issue of keys in the state server answers, keyed by issue
-// and nil for an issue that carries none. An issue of keys the body does not name fails the test:
-// an absent key is a hold the state does not show only where the issue it belongs to is there.
 func servedHolds(t *testing.T, server *httptest.Server, keys ...string) map[string]*servedHold {
 	t.Helper()
 	response, err := operatorGet(context.Background(), &http.Client{Timeout: 30 * time.Second}, server.URL+"/legion/v1/state")
@@ -95,8 +89,6 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	// pod_holds is keyed on the claim token's spelling of the project, which is what the idle
-	// pass writes under and what the daemon's source reads under.
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -130,9 +122,6 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	}
 	first := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
 
-	// Two passes of one streak, with a detail longer than the state shows: the start is the
-	// first pass, the last pass the second, and the detail its first 200 characters, counted as
-	// characters and not bytes (each `é` is two bytes).
 	t.Run("held", func(t *testing.T) {
 		detail := strings.Repeat("async-job,é", 25)
 		last := first.Add(2 * time.Hour)
@@ -144,8 +133,6 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 		if got == nil {
 			t.Fatalf("the state carries no podHold for %s, whose pod is held for background_work", held)
 		}
-		// The 200 is the spec's own number, written here rather than read from the daemon, so the
-		// test holds the daemon to it.
 		want := servedHold{
 			Reason: "background_work", FirstAt: first, At: last,
 			Detail: string([]rune(detail)[:200]),

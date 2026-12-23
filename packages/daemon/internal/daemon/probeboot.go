@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-// imageProber is the image probe ProbeBoot runs: sandbox.Prober's.
 type imageProber interface {
 	ProbeImage(ctx context.Context, p sandbox.ImageProbe) (bootprobe.ImageReport, error)
 }
@@ -36,7 +35,6 @@ func ProbeBoot(ctx context.Context, cfg config.Config, environ []string, log *sl
 	})
 }
 
-// probeBoot is ProbeBoot over newProber, which builds the probe's runtime.
 func probeBoot(ctx context.Context, cfg config.Config, environ []string, log *slog.Logger,
 	newProber func(context.Context, *rest.Config, sandbox.Options) (imageProber, error),
 ) (bootprobe.ImageReport, error) {
@@ -56,7 +54,6 @@ func probeBoot(ctx context.Context, cfg config.Config, environ []string, log *sl
 	if err := boot.clusterCheck(checking); err != nil {
 		return bootprobe.ImageReport{}, err
 	}
-	// The prober's informers run until this context ends, so they stop when the probe returns.
 	probing, stop := context.WithCancel(ctx)
 	defer stop()
 	prober, err := newProber(probing, reads.sandbox.client, reads.sandbox.opts)

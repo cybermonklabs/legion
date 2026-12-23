@@ -101,8 +101,6 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
 	now := time.Now().UTC()
-	// Six paragraphs of 6,665 characters, 40,000 units in all: every block is far under
-	// Dispatch's own block bound and the body is far over the units one event carries.
 	packet := record.MessagePost{Body: strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 6665)+"\n\n", 6), "\n\n")}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, packet, now))
 	var id int64
@@ -269,9 +267,6 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 		t.Fatalf("read %s through the daemon's client: %v", issue, err)
 	}
 
-	// Dispatch writes the line once its handler has returned, which can be just after the answer
-	// reached the client, and a loaded machine can make that later still: the wait ends at the line,
-	// with testwait.Remaining as its one bound.
 	path := "/api/v2/issues/" + issue
 	var line string
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
@@ -285,8 +280,6 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	}
 }
 
-// accessLogLine is the first of Dispatch's access-log lines in output (msg "dispatch: request",
-// internal/dispatch/accesslog) for method on path, or "" when it has written none.
 func accessLogLine(output, method, path string) string {
 	for line := range strings.Lines(output) {
 		if strings.Contains(line, `msg="dispatch: request"`) && textLogValue(line, "method") == method && textLogValue(line, "path") == path {
@@ -296,8 +289,6 @@ func accessLogLine(output, method, path string) string {
 	return ""
 }
 
-// textLogValue is the value of key in one line of slog's text format, which Dispatch logs in: the
-// bare word after ` key=`, or the quoted string there unquoted; "" for a key the line lacks.
 func textLogValue(line, key string) string {
 	at := strings.Index(line, " "+key+"=")
 	if at < 0 {
@@ -366,10 +357,6 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Fatalf("after the tester retired, Dispatch lists %+v, want no holder", got)
 	}
 
-	// A set the route refuses ends the row on the first answer, rather than being sent for as long
-	// as the issue lives: a claim whose session is no session id, which the route answers 400
-	// INVALID_ROLE_HOLDER. The daemon logs one ERROR line naming the issue and the code, and
-	// Dispatch keeps the set it holds.
 	r.seedClaim(issue, claim.RoleReviewer, "ses reviewer", "ready", time.Minute)
 	r.enqueue(issue)
 	run()
@@ -388,9 +375,6 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	}
 }
 
-// scratchRoleHolders is the set of role holders the scratch Dispatch at baseURL names on issue, with
-// the claim each holds its role by, read with the agent token token off the /api/v2 set route the
-// daemon publishes to, so a test sees the set as the daemon published it.
 func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
 	t.Helper()
 	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v2/issues/"+url.PathEscape(issue)+"/role-holder-session-set", nil, bearing(token))
@@ -443,10 +427,6 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 			t.Fatalf("the outbox holds %d rows after the run, want the publication finished", rows)
 		}
 	}
-	// recordPass records a pass of k1 on the issue as session ses-tester through the results route,
-	// naming no role and stating a negative control, since Dispatch refuses a pass of a before_merge
-	// check, as k1 is, that states none. It answers the role Dispatch stored and the pull-request
-	// body line.
 	recordPass := func(when string) (string, string) {
 		t.Helper()
 		status, answer := dispatchAnswerWith(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
@@ -488,8 +468,6 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	}
 }
 
-// messageCreatedEvent is the issue's message.created event as Dispatch serves it: the body the
-// event carries, and whether Dispatch says that body is only the first part of the message's.
 func messageCreatedEvent(t *testing.T, baseURL, token, issue string) (string, bool) {
 	t.Helper()
 	replies, cancel := replyContext(t)
@@ -532,19 +510,12 @@ func (crashAfterPostStore) FinishOutbox(context.Context, pgx.Tx, int64, string) 
 	return errors.New("simulated crash before finish")
 }
 
-// startScratchDispatch starts the real Dispatch server against a scratch Postgres database of its
-// own with no NATS at all, and returns its base URL and agent token. Nothing it does reaches a
-// bus: a test that only drives the outbox against it wants no events.
 func startScratchDispatch(t *testing.T) (string, string) {
 	t.Helper()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{})
 	return d.base, d.token
 }
 
-// startScratchDispatchWithNATS is startScratchDispatch with its events turned on: the same server,
-// publishing every issue event on natsURL. Take that server from testnats.URL first, since it
-// removes all streams; startScratchDispatchOn provisions ENVOY_NOTIFICATIONS before it boots
-// Dispatch.
 func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string) {
 	t.Helper()
 	if natsURL == "" {
@@ -554,63 +525,33 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 	return d.base, d.token
 }
 
-// scratchDispatchOptions are what a scratch Dispatch server's callers vary.
 type scratchDispatchOptions struct {
-	// natsURL is the NATS server the server publishes its events on; empty runs it with NATS off.
 	natsURL string
-	// root is the checkout whose packages/envoy the server runs in and whose
-	// packages/dispatch/web/dist it serves; empty takes testbuild.RootEnv, then falls back to four
-	// directories above the working directory, this checkout when go test runs in its package.
-	// Without binary, testbuild.EnvoyBinary supplies it from Bazel runfiles, the named prebuilt
-	// directory, or the checkout testbuild.RootEnv names.
-	root string
-	// binary is an archived executable; empty takes testbuild.EnvoyBinary's.
-	binary string
-	// log, when set, receives the server's output as well.
-	log io.Writer
-	// env is settings of the caller's own, each NAME=value, set after every setting the server
-	// otherwise runs with, so a caller adds one the scratch server does not set or replaces one
-	// it does (os/exec keeps the last value of a name): DISPATCH_SERVER_URL naming an origin the
-	// server is not served at, a secrets broker of the caller's own in place of the package's
-	// (DISPATCH_AGENT_SECRETS_URL and its account token, DISPATCH_PROOF_ORIGINS), a listener
-	// (ENVOY_URL) or a GitHub App and the GitHub it calls. Nothing else of the caller's
-	// environment named DISPATCH_, ENVOY_ or NATS_ reaches the server.
-	env []string
-	// github, when set, is the GitHub API the server's App calls (DISPATCH_GITHUB_API_BASE), a
-	// stand-in of the test's own. The server then holds an App of the run's own, as
-	// packages/dispatch/e2e/run-server.sh gives its server one: a client ID and a private key made
-	// for the run (scratchAppKey). The three settings go before env's, which may replace them.
-	// Empty runs the server with no App, so it reads no GitHub.
-	github string
+	root    string
+	binary  string
+	log     io.Writer
+	env     []string
+	github  string
 }
 
-// scratchDispatch is a real Dispatch server a test runs: its binary, its own database, the
-// port it serves on (kept across a restart, since whatever the test pointed at the server
-// names it), and the running process. stop and start reuse the port and database. The test's
-// end stops it and drops the database.
 type scratchDispatch struct {
-	t        *testing.T
-	binary   string
-	dir      string
-	webDist  string
-	database string
-	natsURL  string
-	token    string
-	home     string
-	log      io.Writer
-	env      []string
-	// socket is the port's own socket, made at the first start (ownPort).
-	socket  *os.File
-	port    int
-	base    string
-	command *exec.Cmd
-	exited  chan error
-	output  *syncBuffer
-	// github is the GitHub the server's App calls, empty for a server with no App
-	// (scratchDispatchOptions.github).
-	github string
-	// proofOrigins are the origins of the test's own proxies the server takes a DPoP proof for
-	// beside its own (acceptProofsAt).
+	t            *testing.T
+	binary       string
+	dir          string
+	webDist      string
+	database     string
+	natsURL      string
+	token        string
+	home         string
+	log          io.Writer
+	env          []string
+	socket       *os.File
+	port         int
+	base         string
+	command      *exec.Cmd
+	exited       chan error
+	output       *syncBuffer
+	github       string
 	proofOrigins []string
 }
 
@@ -622,13 +563,6 @@ func newScratchDispatch(t *testing.T, root, binary, database, home string) *scra
 	}
 }
 
-// startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
-// Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
-// binary. With no options.binary, it takes a file copy of the database this process's build first
-// migrated (scratchDispatchClone), so it serves without migrating; an archived binary gets an
-// empty database (testdb.PlainDatabase) and migrates it at its first start. The server reads
-// broker tokens back at the package's broker (sharedScratchBroker), where a daemon on
-// dispatch_token_broker trades for its own, unless options.env names a broker of the caller's.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	root := options.root
@@ -671,29 +605,17 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	return d
 }
 
-// start runs the server and returns once it has logged that it serves on its port and GET /api/v1
-// there answers 200. The first start serves on a port the kernel chooses; a restart serves on the
-// same one again.
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
-	// Readiness is a server process starting, and at the first start on an empty database (the
-	// template's own boot, or an archived checkout's server: startScratchDispatchOn) migrating it.
-	// The wait's deadline is two minutes from here, or ten seconds before the test's deadline when
-	// that is sooner; when the wait fails, the test fails with the server's output.
 	deadline := time.Now().Add(2 * time.Minute)
 	if testDeadline, ok := t.Deadline(); ok && testDeadline.Add(-10*time.Second).Before(deadline) {
 		deadline = testDeadline.Add(-10 * time.Second)
 	}
-	// Dispatch serves on the port's own socket (DISPATCH_LISTEN_FD), which the first start makes
-	// (ownPort) and every later start reuses, so a restart serves on the same port.
 	if d.socket == nil {
 		d.socket, d.port = ownPort(t)
 		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
 	}
-	// start sets SO_REUSEADDR before each listen so that the connections an earlier Dispatch
-	// closed, which wait out TIME_WAIT on the port, do not refuse the listen; ownPort says what
-	// else the option allows.
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
 		t.Fatalf("let scratch Dispatch's socket listen past its closed connections: %v", err)
@@ -704,18 +626,11 @@ func (d *scratchDispatch) start() {
 	listening := fmt.Sprintf(`msg="dispatch: listening" addr=127.0.0.1:%d`, d.port)
 	command := exec.Command(d.binary)
 	command.Dir = d.dir
-	// No name of the test process's environment that starts DISPATCH_, ENVOY_ or NATS_ reaches the
-	// scratch server, as run-server.sh drops them: a Legion pane exports DISPATCH_URL and friends.
-	// Nor does HOME, which is the server's own below, or XDG_CONFIG_HOME, which every Legion pane
-	// is given: Dispatch reads the user envoy.json under it at every boot and ends the boot on one
-	// that does not load, so the user envoy.json it looks for is under its own HOME, a fresh
-	// directory that holds none. d.env, set last, may name anything.
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "DISPATCH_") && !strings.HasPrefix(entry, "ENVOY_") && !strings.HasPrefix(entry, "NATS_") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "XDG_CONFIG_HOME=") {
 			command.Env = append(command.Env, entry)
 		}
 	}
-	// Run with NATS off, or use the test's bus that startScratchDispatchOn already provisioned.
 	bus := "DISPATCH_NATS_DISABLED=1"
 	if d.natsURL != "" {
 		bus = "NATS_URLS=" + d.natsURL
@@ -726,7 +641,6 @@ func (d *scratchDispatch) start() {
 		"DISPATCH_IDENTITY=header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
 		bus,
-		// ExtraFiles' first entry is descriptor 3 in Dispatch.
 		"DISPATCH_LISTEN_FD=3",
 		"DISPATCH_LISTEN_HOST=127.0.0.1",
 		fmt.Sprintf("DISPATCH_PORT=%d", d.port),
@@ -742,7 +656,6 @@ func (d *scratchDispatch) start() {
 		command.Stdout = io.MultiWriter(output, d.log)
 	}
 	command.Stderr = command.Stdout
-	// Dispatch inherits the socket and the test keeps its own copy (ownPort).
 	err := command.Start()
 	if err != nil {
 		t.Fatalf("start scratch Dispatch: %v", err)
@@ -757,8 +670,6 @@ func (d *scratchDispatch) start() {
 			t.Fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
 		default:
 		}
-		// The wait names this start's process by its own output, a buffer each start makes anew:
-		// its line that it serves the port, then its 200 there.
 		if !strings.Contains(output.String(), listening) {
 			return false
 		}
@@ -774,10 +685,6 @@ func (d *scratchDispatch) start() {
 	}
 }
 
-// scratchAppKey is the private key of a scratch server's App, made once for the run
-// (scratchAppKeyOnce), as the base64 of its PEM (DISPATCH_APP_PEM_B64). The server signs every App
-// call with it, and a GitHub stand-in checks no signature, so every scratch server of the run holds
-// the one key.
 func scratchAppKey(t *testing.T) string {
 	t.Helper()
 	key, err := scratchAppKeyOnce()
@@ -796,20 +703,6 @@ var scratchAppKeyOnce = sync.OnceValues(func() (string, error) {
 	return base64.StdEncoding.EncodeToString(block), nil
 })
 
-// ownPort is a loopback port the kernel chooses, held until t ends by a TCP socket that each start
-// makes listen. The socket binds the port by number, because a socket bound by number keeps its
-// port when it stops listening (Linux's SOCK_BINDPORT_LOCK) and one bound to port 0 does not, so a
-// restart comes back on the same port. The number comes from a probe that binds port 0 on 127.0.0.1
-// and closes; then the socket binds that number, with SO_REUSEADDR set on neither, so the bind
-// takes the port or fails with EADDRINUSE because another socket holds it: one that bound it after
-// the probe closed, or the probe itself, a copy of which a child forked before the close holds
-// until its exec. A bind refused with EADDRINUSE makes the next probe choose again, up to
-// ownPortAttempts; any other error fails the test.
-//
-// start sets SO_REUSEADDR on the socket just before each listen, and stop clears it ahead of the
-// shutdown that takes the socket out of listening (stop says when it does neither). Between that
-// set and that listen, another socket that sets SO_REUSEADDR may bind the same number beside it, on
-// its address, and if it listens first, start's listen fails and the test with it.
 func ownPort(t *testing.T) (*os.File, int) {
 	t.Helper()
 	var lost []int
@@ -842,14 +735,10 @@ func ownPort(t *testing.T) (*os.File, int) {
 	return nil, 0
 }
 
-// ownPortAttempts is how many ports ownPort's probes choose before it fails. A run that loses all
-// of them fails the test naming every port it lost; read that report rather than raise the number.
 const ownPortAttempts = 32
 
-// ownPortSocket is a close-on-exec TCP socket, closed when t ends if it is still open.
 func ownPortSocket(t *testing.T, what string) *os.File {
 	t.Helper()
-	// Under ForkLock, so no child started between the two calls inherits the descriptor.
 	syscall.ForkLock.RLock()
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if err == nil {
@@ -864,17 +753,6 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 	return file
 }
 
-// stop interrupts the running server and waits for it to exit, and reports a failed exit as a test
-// error; then it clears SO_REUSEADDR and takes the socket out of listening (ownPort), unless the
-// socket is closed already (below). It answers whether it reported no error, which the template's
-// boot reads (scratchDispatchTemplate.build). How long the server takes to stop is no subject of
-// these tests, and Dispatch's own stop may take up to its stopGrace (30 s,
-// packages/envoy/cmd/dispatch's shutdown.go), so the wait sets no span of its own: it ends on the
-// exit, or at replyContext's end, where it kills the server, so no Dispatch outlives its test. It
-// reports with Errorf and never stops the goroutine it runs on, since a seam's act calls it on one
-// of the daemon's (stepRecordsRig.onSignOffStatusWrite). It returns true at once when d.command is
-// nil: before a start set it, after a start whose server exited before it was ready, and after a
-// stop.
 func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
 		return true
@@ -898,8 +776,6 @@ func (d *scratchDispatch) stop() bool {
 		d.t.Errorf("scratch Dispatch did not exit after SIGINT by %s, its replyContext's end, and was killed:\n%s", end.UTC().Format(time.RFC3339Nano), d.output.String())
 		clean = false
 	}
-	// At the test's end the socket is closed already, since ownPortSocket's cleanup runs before
-	// this one, and both calls below answer EBADF, which they ignore.
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("keep scratch Dispatch's port %d from being shared: %v", d.port, err)
@@ -912,10 +788,6 @@ func (d *scratchDispatch) stop() bool {
 	return clean
 }
 
-// acceptProofsAt restarts the server taking a DPoP proof that names origin, a proxy of the test's
-// own in front of it, beside its own (DISPATCH_PROOF_ORIGINS): a daemon on dispatch_token_broker
-// signs each request for the URL it calls, the proxy's, which Dispatch otherwise refuses
-// (BROKER_TOKEN_PROOF_INVALID). The restart keeps the port and the database (start).
 func (d *scratchDispatch) acceptProofsAt(origin string) {
 	d.t.Helper()
 	d.proofOrigins = append(d.proofOrigins, origin)
@@ -924,9 +796,6 @@ func (d *scratchDispatch) acceptProofsAt(origin string) {
 	d.start()
 }
 
-// createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
-// root issue of it carrying labels, as the person, and answers its key: an issue labelled legion
-// is one Legion runs, whose status Dispatch hands to the Legion daemon.
 func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
 	replies, cancel := replyContext(t)

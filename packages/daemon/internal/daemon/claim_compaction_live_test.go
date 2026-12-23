@@ -69,49 +69,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// compactKeepRecentTokens is `compaction.keepRecentTokens` on every pane of this proof. Oh My Pi
-// writes the handoff document from the whole session, and then keeps that many tokens of the
-// newest turns verbatim after the compaction entry it commits, which stands for every turn before
-// that cut point. At the shipped 20,000 a session of a few turns has no turn before the cut point,
-// so there is nothing to hand off. One token is the smallest honest value: it puts the cut point
-// at the newest turn. Step 1 reads the value back out of the pane's own Oh My Pi rather than
-// trusting this literal.
 const compactKeepRecentTokens = 1
 
-// compactHandoffMarker is how a stand-in tells a handoff's request from a turn's: the first line
-// of the handoff prompt Oh My Pi appends as the request's last user message
-// (packages/agent/src/compaction/prompts/handoff-document.md of cybermonklabs/oh-my-pi at the
-// pinned tag). A release that rewords that prompt makes a handoff look like a turn, which this
-// proof's first compaction then fails on rather than passing quietly.
 const compactHandoffMarker = "Write a handoff document for another instance of yourself."
 
-// compactSummaryMarker is how a stand-in tells the summary request of Oh My Pi's own `compact`
-// from a turn's: the summarization system prompt such a request goes under, which the plugins'
-// own pane harness recognises the same way (packages/pi-shared/test/omp-harness.ts,
-// `isSummarization`). The daemon never asks for a `compact`, and the stand-in answers one all
-// the same, as it answers a handoff: a daemon that asked for one is then caught by what the
-// session committed, a compaction entry whose method is not `handoff` (awaitCompactionEntry),
-// rather than by an endpoint that refused to answer it.
 const compactSummaryMarker = "Summarize user"
 
-// compactHeldSummary is how long the held stand-in sits on a handoff's answer in step 5: past
-// `worker_rpc_timeout_seconds`, which bounds every other request on the worker stream, and past
-// 30 s, which is the ladder's first rung. The step reads both of those back and refuses to run on
-// a bound this no longer outlasts, so a configuration or a ladder that grew past it fails the
-// proof rather than passing on a stale literal.
 const compactHeldSummary = 35 * time.Second
 
-// compactHandoffMethod is the method of every compaction entry the daemon's compaction commits:
-// Oh My Pi's handoff writes its document as the session's compaction entry with this method.
 const compactHandoffMethod = "handoff"
 
-// compactNamesFreshSession is what a compaction's refusal of a claim running no Oh My Pi session
-// names as the operation that reaches it instead, word for word through both doors (api's
-// freshSessionName, which is that package's own unexported constant).
 const compactNamesFreshSession = "fresh_session (`legion claims retry --fresh-session`)"
 
-// The four panes, by the provider name each one's stand-in is given in the run's models.yml. Each
-// is one pane's endpoint; the behaviour differs by what a step sets on it, not by the name.
 const (
 	ladderPaneProvider   = "ladderpane"
 	noticePaneProvider   = "noticepane"
@@ -119,31 +88,17 @@ const (
 	refusingPaneProvider = "refusingpane"
 )
 
-// claimCompactionLive is one run of the proof: the booted daemon, the four panes it drives, and
-// the controller session whose grant is the controller's own door onto both operations.
 type claimCompactionLive struct {
 	liveAgentProof
-	// panes is each live claim's own pane: its issue, its role and the stand-in it talks to.
-	panes map[claim.Token]*compactPane
-	// ladder, notice, root and refusing are the four issues, one pane each.
-	ladder, notice, root, refusing string
-	// onClaude is the role worker_backends puts on the Claude Code backend, whose claim is seeded
-	// stopped and never launched: the compaction refuses it before anything is asked.
-	onClaude claim.Role
-	// backends is the map cfg.BackendFor reads, which the API server was handed at boot.
-	backends map[claim.Role]runtime.Backend
-	// controllerSession and controllerSecret are the registered controller's, which mint the
-	// grant the controller's own door is authenticated by.
+	panes                               map[claim.Token]*compactPane
+	ladder, notice, root, refusing      string
+	onClaude                            claim.Role
+	backends                            map[claim.Role]runtime.Backend
 	controllerSession, controllerSecret string
-	// home and profile are the Oh My Pi home and profile every pane runs under, which step 1
-	// reads the settings back from.
-	home, profile string
-	// overlays is each claim's PI_CONFIG_FILES, in order.
-	overlays map[claim.Token][]string
+	home, profile                       string
+	overlays                            map[claim.Token][]string
 }
 
-// compactPane is one live claim of the proof: the issue it works, the role it holds and the model
-// stand-in its Oh My Pi talks to.
 type compactPane struct {
 	issue string
 	role  claim.Role
@@ -172,10 +127,6 @@ func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *
 	r.step("step8-a-fresh-session-starts-a-worker-whose-process-is-gone", r.freshSessionStartsAWorkerWhoseProcessIsGone)
 }
 
-// newClaimCompactionLive readies everything a pane needs before the daemon boots: the `legion`
-// binary and the two plugins built from this checkout, an Oh My Pi profile of the run's own
-// routed to the four stand-ins, the issues seeded with their worker mid-launch, the daemon booted
-// over the local runtime, and the project's controller registered.
 func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
@@ -191,17 +142,6 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 		onClaude: claim.RoleReviewer,
 		backends: map[claim.Role]runtime.Backend{},
 	}
-	// The backends map is the one the API server reads through config.Config.BackendFor for the
-	// claim's role, and it is empty while the daemon boots: boot resolves Claude Code's binary,
-	// its bun and its plugin directory for every backend the configuration names (the daemon's
-	// resolveClaude), and this pod has no Claude Code to resolve. The role is put on that backend
-	// once the daemon is up, because the refusal under test reads that map and nothing else
-	// (api's compact, over Options.Backend, which the daemon fills with config.Config.BackendFor);
-	// the alternative
-	// would put some other binary on a real resolver's path and claim it is Claude Code. The
-	// map is written after the boot that read it because a Config's WorkerBackends is a map and
-	// every copy of the Config shares it, which is how internal/daemon's own pod-update tests
-	// put a role on this backend too (podupdate_test.go:1986).
 	r.cfg.WorkerBackends = r.backends
 	version, err := exec.CommandContext(testwait.Context(t), omp, "--version").Output()
 	if err != nil {
@@ -238,8 +178,6 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	return r
 }
 
-// seededPane is one of the proof's live claims: the issue it works, the phase that issue stands
-// in, the role that works it, and the provider name of the stand-in its pane talks to.
 type seededPane struct {
 	issue    string
 	title    string
@@ -248,12 +186,6 @@ type seededPane struct {
 	provider string
 }
 
-// seededPanes is the four claims that run a real pane, each on an issue and a tree of its own.
-// The root architect's issue is its own tree's root, as every issue here is, so its claim is the
-// root architect claim.phase workers and architects both reach. That one stands in accepting,
-// the phase whose role is the architect and in which no phase worker runs: it is the only issue
-// here with no phase worker's claim, and in a worker's phase admission's repair of a slotted
-// worker would start the worker it names (seed).
 func (r *claimCompactionLive) seededPanes() []seededPane {
 	return []seededPane{
 		{r.ladder, "the issue whose planner the ladder holds", phase.Planning, claim.RolePlanner, ladderPaneProvider},
@@ -263,7 +195,6 @@ func (r *claimCompactionLive) seededPanes() []seededPane {
 	}
 }
 
-// pane is the live claim of token, and fails the step when token names none.
 func (r *claimCompactionLive) pane(token claim.Token) *compactPane {
 	r.t.Helper()
 	held, ok := r.panes[token]
@@ -273,7 +204,6 @@ func (r *claimCompactionLive) pane(token claim.Token) *compactPane {
 	return held
 }
 
-// token is the claim token of role on key, as the daemon spells it.
 func (r *claimCompactionLive) token(key string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, key, role)
@@ -283,12 +213,6 @@ func (r *claimCompactionLive) token(key string, role claim.Role) claim.Token {
 	return token
 }
 
-// registerController registers a controller session for the project and keeps its registration
-// secret, which is what mints the grant the controller's own door is authenticated by
-// (controllerGrant). It registers as `legion controller start` registers the operator's own:
-// the operator's bearer buys a capability, and a session registers with it. No controller
-// process runs — the controller's door is driven as its plugin drives it, over the daemon's own
-// routes, and what the daemon publishes for the controller is read from the fixture's listener.
 func (r *claimCompactionLive) registerController() {
 	t := r.t
 	t.Helper()
@@ -315,47 +239,17 @@ func (r *claimCompactionLive) registerController() {
 		t.Fatalf("decode the controller's registration %s: %v", body, err)
 	}
 	r.controllerSecret = registered.Secret
-	// The listener names the registered session the controller role's live holder, as it does once
-	// the controller claims the role, so a notice for it is published there (the outbox's
-	// controllerNotice).
 	r.notices.holds(string(claim.ControllerToken(r.project)), r.controllerSession)
 	r.note("the project's controller is registered as %s (claim %s), and its registration secret mints the grant its own door takes",
 		r.controllerSession, registered.ClaimToken)
 }
 
-// overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), and
-// the workflow's App tokens stood in for. The clock is the real one: what this proof measures — the
-// RPC timeout a held summary outlasts, and the ladder's first rung a compaction's own send comes
-// inside of — is measured where it is real.
 func (r *claimCompactionLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens = &workflowTokenRecorder{}
 	return o
 }
 
-// seed records the issues as the daemon would hold them at the moment each one's worker began: a
-// root handed to Legion, in the phase its worker works, with its lifecycle open, an admission
-// slot the seed writes (liveProof.admit), and that worker's claim mid-launch, which this boot
-// relaunches. The one claim that runs no pane is the Claude Code role's, seeded stopped so
-// nothing ever launches it: the compaction refuses such a claim on its backend before it reads
-// any state at all.
-//
-// Each phase worker's claim also holds the task its phase's start left pending, because a start
-// writes the relaunch and the task together (workflow's StartOrOwe) and a slotted worker holding
-// no task at all is the state admission repairs: resumeSlottedWorkers (internal/admit/admit.go)
-// gives such a claim its phase's resume task on the first pass after boot, which would answer
-// every deliver of this driver's 409 "a delivery is already pending". A delivery of the issue's
-// own generation and phase, unconfirmed, is what that repair passes over (workflow.StartFor, the
-// delivery's StillWorked). Each pane answers that task before its step drives the claim
-// (awaitStartTaskAnswered), which leaves the claim idle and live — another state the repair
-// passes over — and gives the session the turns a compaction needs to have anything to summarize.
-//
-// The root architect's issue stands in accepting rather than in a worker phase, for the same
-// repair: it has an architect's claim and no phase worker's, and the repair would read the
-// planner a planning issue names, find no claim at all and start one. Accepting is the phase
-// whose role is the architect (the owner's acceptance), where no phase worker runs, so the repair
-// passes over it as it passes over every architect. The issue has no live binding, so
-// admission takes back its seeded slot (record.KeepsSlot, admit's releaseSlots).
 func (r *claimCompactionLive) seed() {
 	t := r.t
 	t.Helper()
@@ -385,8 +279,6 @@ func (r *claimCompactionLive) seed() {
 		if seeded.role == claim.RoleArchitect {
 			continue
 		}
-		// Unconfirmed and unread: the launch this seed interrupts never put the task in front of
-		// an agent, so the relaunched pane is sent it once it reports ready.
 		token := r.token(seeded.issue, seeded.role)
 		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
 			ID: "seeded-start-" + randomSuffix(t), Task: startTask(seeded.role), Generation: 1,
@@ -404,13 +296,10 @@ func (r *claimCompactionLive) seed() {
 		r.ladder, r.onClaude)
 }
 
-// startTask is the task a phase worker's claim holds pending at boot: one its pane's stand-in
-// answers, since every stand-in answers a turn until a step sets it otherwise (paneStandin).
 func startTask(role claim.Role) string {
 	return "Say the word START-" + strings.ToUpper(string(role)) + " and nothing else."
 }
 
-// seedClaim records one claim of issue in state, with the prompt file every launch reads.
 func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) {
 	t := r.t
 	t.Helper()
@@ -425,14 +314,6 @@ func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role 
 	writePrompt(t, r.cfg, token)
 }
 
-// ---- the steps -----------------------------------------------------------------------------------
-
-// overlaysAreTheDeployments reads back, from the Oh My Pi each pane runs and under the overlays
-// each pane is told, the two settings the compaction rests on: keepRecentTokens, which is small
-// enough that a session of a few turns has something to hand off, and the model, which is the one
-// the pane's stand-in serves. Neither is asserted against a literal of this file's: each is read
-// with the same binary the panes run, under the same overlays, so a changed default fails the
-// proof.
 func (r *claimCompactionLive) overlaysAreTheDeployments() {
 	t := r.t
 	pane := r.seededPanes()[0]
@@ -448,8 +329,6 @@ func (r *claimCompactionLive) overlaysAreTheDeployments() {
 	r.note("compaction.keepRecentTokens on the pane is %d, from the operator's own overlay: at the shipped default a session "+
 		"of a few turns has nothing to hand off", kept)
 
-	// Every model role of the claim's own overlay names one selector, so that is the model the
-	// pane's session runs on; the profile's roster carries each pane's.
 	selector := standinModel(pane.provider)
 	listed := r.paneModels(token)
 	if !slices.ContainsFunc(listed, func(model paneModel) bool { return model.Selector == selector }) {
@@ -460,11 +339,6 @@ func (r *claimCompactionLive) overlaysAreTheDeployments() {
 		"and nothing of Legion's after them", r.overlays[token])
 }
 
-// operatorCompactsAPhaseWorker drives `legion claims compact` — the built binary against the
-// booted daemon — at an idle phase worker the provider-error ladder holds, and reads back what
-// the operation promises: the worker keeps its session, that session holds a compaction entry
-// Oh My Pi's handoff wrote, and the task the claim owes is sent once and only after the
-// compaction, inside the ladder's own first rung and so by the compaction and not the wait.
 func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 	t := r.t
 	token := r.token(r.ladder, claim.RolePlanner)
@@ -476,9 +350,6 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		t.Fatalf("%s records no session to compact: %+v", token, before)
 	}
 
-	// The mark is taken before the turn: the daemon writes the arming after the error record
-	// erroredTurn waits for, with a store write between them (supervise's providerErrorClears),
-	// so a single read of the arming the moment that record lands can fall between the two.
 	turn := r.daemon.count()
 	marker, errored := r.erroredTurn(token, 1)
 	armed := r.awaitLogFrom("the ladder's first rung to be armed", turn, time.Minute, func(record loggedRecord) bool {
@@ -529,10 +400,6 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 	if !again.at.After(ended.at) {
 		t.Fatalf("the owed task ran a turn at %s, before the compaction ended at %s", again.at, ended.at)
 	}
-	// Only after the compaction, and only once: the ladder's wait is what would otherwise have
-	// sent this task, and it sent nothing between the turn that armed it and this one. That is
-	// read from the daemon's own record of every such send rather than from the clock, so a
-	// compaction slower than the rung does not fail the proof for the wrong reason.
 	if sends := r.logs(func(record loggedRecord) bool {
 		return record.Message == "supervise: the wait after a provider error is over; the task goes again" &&
 			record.Attrs["claim"] == string(token) && record.at.After(errored.at) && record.at.Before(again.at)
@@ -543,9 +410,6 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		t.Fatalf("the turn after the compaction counts providerErrorRun %v, want 1: the compaction put the run back to zero",
 			again.Attrs["providerErrorRun"])
 	}
-	// Once: the daemon's own record of every turn this task's prompt ran. The stand-in's request
-	// count is the host's behaviour — a turn carries side requests of Oh My Pi's own, and a later
-	// release can carry others — where the send is the daemon's act and the daemon writes it down.
 	if turns := r.erroredTurns(token); len(turns) != 2 {
 		t.Fatalf("the daemon ran %d turns of the owed task, want 2: the first send and the compaction's own", len(turns))
 	}
@@ -556,12 +420,6 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		r.pane(token).stand.turnsHolding(marker))
 }
 
-// controllerCompactsAndIsToldTwice drives the controller's own door — a controller grant minted
-// from its registration, then `POST /legion/v1/claims/compact` naming the issue and the role —
-// and the one thing only a compaction that ran makes possible: a second notice. The run of
-// provider-error turns reaches six, the issue's architect and the project's controller are each
-// told once, the compaction puts that run back to zero, and six more such turns tell them again.
-// This step reads the controller's copies (controllerNotices).
 func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	t := r.t
 	token := r.token(r.notice, claim.RoleImplementer)
@@ -574,8 +432,6 @@ func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	r.awaitControllerNotices(r.notice, 1)
 	told := r.controllerNotices(r.notice)
 	r.note("the project's controller was told once on %s: %q", notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)), told[0])
-	// Six refused turns in a row, twice launch_failure_limit's default, fail no claim: a 529 can
-	// clear, so each turn's task went to the same session again (dispatch://INFRA-4508).
 	if held := r.claim(token); held.State == string(supervise.StateFailed) {
 		t.Fatalf("%s failed after six refused turns whose 529 can clear: %+v", token, held)
 	}
@@ -596,8 +452,6 @@ func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	if ended.Attrs["providerErrorRun"] != float64(0) {
 		t.Fatalf("the compaction left providerErrorRun %v, want it back to zero", ended.Attrs["providerErrorRun"])
 	}
-	// The owed task the compaction sent again is the first of the six turns that earn the second
-	// notice: it ends in the same 529, so the run starts over at one.
 	r.awaitErroredTurnFrom(token, 1, from, ladderDelays[0]+time.Minute)
 	r.note("the compaction put the run back to zero and sent the owed task again, whose turn starts the next run at 1")
 	for run := 2; run <= 6; run++ {
@@ -611,10 +465,6 @@ func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	r.note("after six more refused turns the controller was told a second time, which only the compaction's count reset allows")
 }
 
-// architectIsSentNothing compacts the one claim that owes no task — an idle root architect — and
-// holds that nothing is sent to it, through both doors; and that a second compaction of a session
-// nothing has changed since is reported to the caller in Oh My Pi's own words, with the operation
-// still answering 200 rather than a refusal.
 func (r *claimCompactionLive) architectIsSentNothing() {
 	t := r.t
 	token := r.token(r.root, claim.RoleArchitect)
@@ -652,8 +502,6 @@ func (r *claimCompactionLive) architectIsSentNothing() {
 	})
 	r.note("the controller's compaction of the same session answered 200 with compacted=false, reason %q", second.Reason)
 
-	// Nothing is owed, so nothing goes: watched for liveSettle, which is longer than the send a
-	// compaction's end makes takes to reach the stand-in.
 	time.Sleep(liveSettle)
 	if held := r.claim(token); held.Pending != nil {
 		t.Fatalf("%s was sent %+v after its compactions, and it owed nothing", token, held.Pending)
@@ -666,10 +514,6 @@ func (r *claimCompactionLive) architectIsSentNothing() {
 		token, liveSettle)
 }
 
-// heldSummaryOutlastsTheTimeout drives a compaction whose endpoint sits on the summary past
-// `worker_rpc_timeout_seconds` and past the ladder's first rung: the caller still gets the real
-// answer when it arrives, a fresh session asked for while it runs is refused through both doors,
-// and the task the claim owes goes at the compaction's end rather than at the ladder's.
 func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 	t := r.t
 	token := r.token(r.refusing, claim.RoleTester)
@@ -690,9 +534,6 @@ func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 	started := time.Now()
 	answered := make(chan compactRun, 1)
 	go func() {
-		// --wait past the held handoff: `legion claims compact` waits one minute by default, and
-		// Oh My Pi writes the handoff document in one request, held for compactHeldSummary, so
-		// the compaction answers after about 35 s.
 		out, err := r.legionClaimsTry("compact", "--claim", string(token), "--wait", (4 * compactHeldSummary).String())
 		answered <- compactRun{out: out, err: err}
 	}()
@@ -700,8 +541,6 @@ func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 		return record.Message == "supervise: the claim's session is being compacted; it is busy until the compaction ends" &&
 			record.Attrs["claim"] == string(token)
 	})
-	// Well past the RPC timeout, and while the compaction is still in flight: the fresh session
-	// is refused through both doors, and so is a second compaction, each in its own words.
 	time.Sleep(2 * r.cfg.WorkerRPCTimeout)
 	r.refusedThroughBothDoors("a fresh session asked for while the compaction runs", freshSessionDoors, token, r.refusing, claim.RoleTester,
 		http.StatusConflict, "CLAIM_IN_A_TURN", "is stored working: if a turn of it is running, a fresh session would cut that turn off")
@@ -731,8 +570,6 @@ func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 	again := r.awaitLogFrom("the owed task's next turn", from, 2*time.Minute, func(record loggedRecord) bool {
 		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token) && record.at.After(started)
 	})
-	// Once, and by the daemon's own count of the turns it ran: the ladder's own first rung came
-	// due while the compaction held the claim, and a claim being compacted is handed nothing.
 	if turns := r.erroredTurns(token); len(turns) != 2 {
 		t.Fatalf("the daemon ran %d turns of the owed task, want 2: the first send and the compaction's own", len(turns))
 	}
@@ -747,23 +584,14 @@ func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 		ladderDelays[0], again.at.Sub(errored.at).Round(time.Second))
 }
 
-// everyRefusalGetsItsMessage drives, through both doors, every case the compaction refuses before
-// it asks anything, and the two the operation reports to its caller instead. Each refusal is the
-// daemon's own, made from the claim's state, its role's backend or the role the request names,
-// and both doors give it word for word.
 func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	t := r.t
 	tester := r.token(r.refusing, claim.RoleTester)
 	stand := r.pane(tester).stand
 
-	// A handoff the endpoint refuses every time: reported to the caller, with the owed task sent
-	// again all the same, which is the operation's whole promise.
 	stand.refuseSummary()
 	from := r.daemon.count()
 	refused := r.compactedByController(r.refusing, claim.RoleTester)
-	// Oh My Pi puts the provider's own words after its prefix (createSummarizationError in
-	// packages/agent/src/compaction/compaction.ts at the pinned tag), so the prefix is matched
-	// rather than the whole sentence.
 	if refused.Compacted || !strings.Contains(strings.ToLower(refused.Reason), "handoff generation failed") {
 		t.Fatalf("a refused handoff answered %+v, want compacted=false carrying Oh My Pi's own reason", refused)
 	}
@@ -780,8 +608,6 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 		ended.Attrs["providerErrorRun"])
 	stand.answerSummary()
 
-	// A worker in a turn of its own: the stand-in holds the turn open, so the claim is working
-	// when the request arrives.
 	stand.holdTurn()
 	r.deliver(tester, "Say the word HELD-"+randomSuffix(t)+" and nothing else.")
 	r.await(string(tester)+" to be in a turn", 2*time.Minute, func() bool {
@@ -794,25 +620,16 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 		return r.claim(tester).State != string(supervise.StateWorking)
 	})
 
-	// A role the configuration runs on Claude Code, which keeps no Oh My Pi session at all. The
-	// claim runs nothing and never has: the refusal comes before the backend is used for anything.
 	r.refusedThroughBothDoors("a role worker_backends runs on Claude Code", compactDoors,
 		r.token(r.ladder, r.onClaude), r.ladder, r.onClaude,
 		http.StatusConflict, "CLAIM_NOT_ON_OMP", runtime.Backends[runtime.BackendClaude].Name, compactNamesFreshSession)
 
-	// The controller's own door, the only one that names a role at all, takes only the six
-	// workflow roles, so it refuses the project's controller by name, for both operations.
 	r.refusedByController("compact naming role controller", "/legion/v1/claims/compact",
 		api.ClaimRequest{Issue: r.refusing, Role: string(claim.RoleController)},
 		http.StatusBadRequest, "INVALID_ROLE", "the project's controller is none of them")
 	r.refusedByController("fresh_session naming role controller", "/legion/v1/claims/fresh-session",
 		api.ClaimRequest{Issue: r.refusing, Role: string(claim.RoleController)},
 		http.StatusBadRequest, "INVALID_ROLE", "the project's controller is none of them")
-	// The operator's door names a claim by its token, and this deployment launches no controller
-	// of its own (`controller: operator`, config.ControllerLaunchOperator, which is what the
-	// fixture boots with), so the daemon supervises no claim by the controller's token and the
-	// route answers that rather than freshSession's NOT_THE_CONTROLLER. Both ways the controller
-	// takes no fresh session.
 	status, body := r.d.request(http.MethodPost,
 		"/legion/v1/operator/claims/"+string(claim.ControllerToken(r.project))+"/retry",
 		api.RetryRequest{FreshSession: true}, true)
@@ -822,13 +639,6 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	r.note("the operator's door answers the controller's own token %d %s: this deployment launches no controller claim, and the "+
 		"controller's own door cannot name the role at all", status, strings.TrimSpace(string(body)))
 
-	// A suspended, a stopped and a failed claim: each runs no Oh My Pi session, so each is told
-	// what starts it again instead. For the stopped and the failed claim that is the fresh session,
-	// through both doors. The suspended claim is the operator's own suspension (`legion claims
-	// suspend`), which the controller may not get past: the controller's door names the operator's
-	// resume and no fresh session, since its fresh_session of that agent is refused
-	// SUSPENDED_BY_OPERATOR (api's holdSentences; TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension),
-	// while the operator's door names the fresh session.
 	implementer := r.token(r.notice, claim.RoleImplementer)
 	r.note("%s", r.legionClaims("suspend", "--claim", string(implementer)))
 	r.await(string(implementer)+" to be suspended", 2*time.Minute, func() bool {
@@ -840,8 +650,6 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 		[]string{string(supervise.StateSuspended), "`legion claims resume --claim " + string(implementer) + "`"},
 		"fresh_session")
 
-	// The ladder's planner is finished with: its kept task is answered first, so step 7 can read
-	// what its issue's phase owes a fresh session rather than the task the ladder held.
 	planner := r.token(r.ladder, claim.RolePlanner)
 	r.answeredTurn(planner, "CLEAR")
 	r.note("%s", r.legionClaims("stop", "--claim", string(planner)))
@@ -851,8 +659,6 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	r.refusedThroughBothDoors("a worker an operator stopped", compactDoors, planner, r.ladder, claim.RolePlanner,
 		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateRetired), compactNamesFreshSession)
 
-	// A failed claim: an HTTP 400 is a client error that is none of 401, 403, 408 and 429, so the
-	// turn fails the claim rather than going again (supervise's classifyProviderError).
 	stand.failTurn()
 	r.deliver(tester, "Say the word FAILING-"+randomSuffix(t)+" and nothing else.")
 	r.await(string(tester)+" to fail", 4*time.Minute, func() bool {
@@ -863,17 +669,6 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateFailed), compactNamesFreshSession)
 }
 
-// freshSessionsStartEachWorker drives `legion claims retry --fresh-session` and the controller's
-// own `fresh_session`, and reads back what each worker is given in the session it starts in: a
-// phase worker its issue's current phase task, and the root architect its catch-up.
-//
-// The phase worker is the one step 6 stopped, and the daemon does not start such a worker again
-// on its own: its issue holds a slot in a worker phase and its claim owes no task, but admission's
-// slot repair passes over a retired claim on purpose (internal/admit/admit.go's owedOf, under
-// resumeSlottedWorkers). This step asks for the fresh session through
-// retryFreshSession, which also waits out a claim the daemon is in the middle of starting, and
-// what it reads back afterwards is the fresh session the operator asked for, with the task the
-// issue's phase owes (api's restartWorkedPhase).
 func (r *claimCompactionLive) freshSessionsStartEachWorker() {
 	t := r.t
 	planner := r.token(r.ladder, claim.RolePlanner)
@@ -914,40 +709,12 @@ func (r *claimCompactionLive) freshSessionsStartEachWorker() {
 	r.note("`legion claims list` at the end reads:\n%s", indentOutput(r.legionClaims("list")))
 }
 
-// freshSessionStartsAWorkerWhoseProcessIsGone drives the recovery of a claim stored working that
-// no process stands behind, through both doors: the ladder's planner through the operator's own
-// `legion claims retry --claim <token> --fresh-session`, and the root architect through the
-// controller's `fresh_session`, which is the dead architect a project's controller has no other
-// recovery for. Both claims are the ones step 7 leaves live, and both panes are killed here, so
-// this step runs last.
-//
-// The window is the one a lifecycle refusal or a daemon restart leaves: a pane's process group
-// died and no report of that death ever reached the daemon, which is what makes the claim stand
-// stored working over nothing (supervise.Claim.ProcessGone). The daemon repairs a dead worker by
-// itself — the worker stream's connection closes, it probes the process, finds it gone and
-// relaunches it — so each half holds the runtime's own reports of its claim back while it kills
-// the pane (localRuntime.hold, killUnderTheRuntimesHold), and what finds the process gone is the
-// read the recovery itself makes at the request (supervise.Machine.ReadProcess). The control is
-// in each half: the same request, against the same pane while its process is alive and in a
-// turn, is refused 409 CLAIM_IN_A_TURN, so a daemon that opened the door for every claim stored
-// working fails this step rather than passing it.
 func (r *claimCompactionLive) freshSessionStartsAWorkerWhoseProcessIsGone() {
 	r.plannerComesBackThroughTheOperatorsDoor()
 	r.architectComesBackThroughTheControllersDoor()
 	r.note("`legion claims list` after both recoveries reads:\n%s", indentOutput(r.legionClaims("list")))
 }
 
-// plannerComesBackThroughTheOperatorsDoor kills the ladder's planner mid-turn with the daemon
-// held blind and starts it again with `legion claims retry --fresh-session`, the built binary
-// against the booted daemon.
-//
-// The turn the kill ends is a turn of the issue's own phase task, so what reaches the new
-// session can be read as that phase's work and not as an operator's errand. A fresh session
-// asked for while the claim is idle is what stages one: it restarts the worked phase, which is
-// how a planner is handed that task (api's restartWorkedPhase), and the stand-in holds the turn
-// that task starts open. The recovery itself restarts no phase — the claim comes back owing the
-// task of its dead turn, taken back unconfirmed and marked interrupted (supervise's
-// suspendOverADeadProcess, interrupted), and a claim that owes a task is handed no other.
 func (r *claimCompactionLive) plannerComesBackThroughTheOperatorsDoor() {
 	t := r.t
 	token := r.token(r.ladder, claim.RolePlanner)
@@ -977,8 +744,6 @@ func (r *claimCompactionLive) plannerComesBackThroughTheOperatorsDoor() {
 	})
 	r.note("%s runs a turn its stand-in holds open, on %s's own %s task %q", token, r.ladder, at, firstLine(phaseTask.Task))
 
-	// The control, before anything is killed: the process is alive and in a turn, and the read
-	// made at the request is what says so.
 	r.refusedThroughBothDoors("a worker whose process is alive and in a turn", freshSessionDoors, token, r.ladder, claim.RolePlanner,
 		http.StatusConflict, "CLAIM_IN_A_TURN", "is stored working: if a turn of it is running, a fresh session would cut that turn off")
 
@@ -1009,10 +774,6 @@ func (r *claimCompactionLive) plannerComesBackThroughTheOperatorsDoor() {
 	stand.releaseTurn()
 }
 
-// architectComesBackThroughTheControllersDoor kills the root architect mid-turn with the daemon
-// held blind and starts it again through the controller's own `fresh_session`. An architect
-// works no phase, so the turn the kill ends is one of a task of the operator's own, and what
-// says the new session is at work is its tree's catch-up, as step 7 reads it.
 func (r *claimCompactionLive) architectComesBackThroughTheControllersDoor() {
 	t := r.t
 	token := r.token(r.root, claim.RoleArchitect)
@@ -1055,16 +816,6 @@ func (r *claimCompactionLive) architectComesBackThroughTheControllersDoor() {
 	stand.releaseTurn()
 }
 
-// killUnderTheRuntimesHold stages the window both halves of step 8 recover from: the runtime's
-// hold taken over the claim, its pane's whole process group killed under it, and the two reads
-// that say the daemon learned nothing of that death — the read it did make answered uncertain,
-// which is no statement about a process, so it recorded nothing and armed its probe interval
-// (supervise's judge, probe), and it judged no death of the claim at all. The claim therefore
-// still stands stored working over the process it records, which is the state both recoveries
-// used to be refused 409 CLAIM_IN_A_TURN in.
-//
-// It answers the hold, which the caller releases at the moment it asks for the fresh session,
-// and the claim as it stood over its dead process.
 func (r *claimCompactionLive) killUnderTheRuntimesHold(token claim.Token) (*localHold, api.OperatorClaim) {
 	t := r.t
 	t.Helper()
@@ -1076,8 +827,6 @@ func (r *claimCompactionLive) killUnderTheRuntimesHold(token claim.Token) (*loca
 	from := r.daemon.count()
 	killed := time.Now()
 	pid := r.rt.killProcessGroup(*dead.Locator)
-	// The worker's connection closes with its process, which is what has the daemon read that
-	// process at all (supervise's closed); the hold is what the read answers.
 	uncertain := r.awaitLogFrom("the daemon's read of "+string(token)+"'s process to answer uncertain", from, time.Minute,
 		func(record loggedRecord) bool {
 			return record.Message == "supervise: process uncertain" && record.Attrs["claim"] == string(token)
@@ -1101,13 +850,6 @@ func (r *claimCompactionLive) killUnderTheRuntimesHold(token claim.Token) (*loca
 	return hold, dead
 }
 
-// releaseAtASweepsBoundary ends the hold just after the observation sweep's own pass over the
-// held claim, which is what leaves the caller's request the next thing to read that process. The
-// sweep reports every tracked process every localObserveInterval and the hold drops those
-// reports, counting them (localHold.sweeps); released in the middle of an interval, the sweep's
-// first truthful report could reach the daemon ahead of the request, and the daemon would then
-// relaunch the dead worker by itself — which is the repair this window is defined by the absence
-// of, and the request would meet a claim whose launch is in flight.
 func (r *claimCompactionLive) releaseAtASweepsBoundary(hold *localHold) {
 	r.t.Helper()
 	swept := hold.sweeps()
@@ -1117,9 +859,6 @@ func (r *claimCompactionLive) releaseAtASweepsBoundary(hold *localHold) {
 	hold.release()
 }
 
-// awaitNothingOwed waits until the claim holds no task and runs no turn, which is where a step
-// may put a turn of its own in front of it: the daemon refuses a second task while one is
-// pending, and a fresh session is refused a claim in a turn.
 func (r *claimCompactionLive) awaitNothingOwed(token claim.Token) {
 	r.t.Helper()
 	r.await(string(token)+" to hold no task and run no turn", 4*time.Minute, func() bool {
@@ -1128,15 +867,11 @@ func (r *claimCompactionLive) awaitNothingOwed(token claim.Token) {
 	})
 }
 
-// ---- what a step drives --------------------------------------------------------------------------
-
-// compactRun is one `legion claims compact` a step ran off the test's own goroutine.
 type compactRun struct {
 	out string
 	err error
 }
 
-// deliver gives the claim one task of the operator's own, which carries no phase.
 func (r *claimCompactionLive) deliver(token claim.Token, task string) {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
@@ -1146,9 +881,6 @@ func (r *claimCompactionLive) deliver(token claim.Token, task string) {
 	}
 }
 
-// answeredTurn gives the claim one task its stand-in answers, and waits for the turn to end with
-// the task retired. It is how a step puts turns in a session before compacting it — a session of
-// nothing has nothing to summarize — and how it clears a task a provider error kept.
 func (r *claimCompactionLive) answeredTurn(token claim.Token, what string) {
 	r.t.Helper()
 	marker := what + "-" + randomSuffix(r.t)
@@ -1160,11 +892,6 @@ func (r *claimCompactionLive) answeredTurn(token claim.Token, what string) {
 	})
 }
 
-// awaitStartTaskAnswered waits until the pane has answered the task its phase's start left
-// pending on the claim (seed) and the claim holds nothing. Only then is a task this step
-// delivers taken — the daemon refuses a second task while one is pending — and only then is the
-// claim idle and live, which is a state admission's repair of a slotted worker passes over
-// (workflow.StartFor).
 func (r *claimCompactionLive) awaitStartTaskAnswered(token claim.Token) {
 	r.t.Helper()
 	pane := r.pane(token)
@@ -1180,9 +907,6 @@ func (r *claimCompactionLive) awaitStartTaskAnswered(token claim.Token) {
 		token, task)
 }
 
-// erroredTurn gives the claim one task its stand-in answers 529, waits for the daemon to read the
-// turn's provider error, and holds that the claim's run of such turns is now run (0 asks for
-// none). It answers the task's marker and the record the daemon wrote.
 func (r *claimCompactionLive) erroredTurn(token claim.Token, run int) (string, *loggedRecord) {
 	r.t.Helper()
 	marker := "REFUSED-" + randomSuffix(r.t)
@@ -1192,9 +916,6 @@ func (r *claimCompactionLive) erroredTurn(token claim.Token, run int) (string, *
 	return marker, r.awaitErroredTurnFrom(token, run, from, 4*time.Minute)
 }
 
-// erroredTurns is every turn of the claim the daemon has read a provider error from, oldest
-// first: the daemon's own count of the times it put this claim's task in front of its agent and
-// the provider refused, which is what "the task was sent once" is a statement about.
 func (r *claimCompactionLive) erroredTurns(token claim.Token) []loggedRecord {
 	return r.logs(func(record loggedRecord) bool {
 		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
@@ -1215,18 +936,6 @@ func (r *claimCompactionLive) awaitErroredTurnFrom(token claim.Token, run, from 
 	return errored
 }
 
-// retryFreshSession runs `legion claims retry --claim <token> --fresh-session` — the built
-// binary against the booted daemon — and answers the claim as it stood when the command the
-// daemon accepted ran, together with what that command printed.
-//
-// It asks again while the daemon refuses: the operation reaches a claim whose agent is
-// registered, ready or idle and one that is suspended, failed or retired, and refuses one it is
-// in the middle of starting or one in a turn. A worker an operator stopped is one the daemon
-// starts again by itself — its issue holds a slot in a worker phase and its claim owes no task,
-// the state admission repairs (internal/admit/admit.go's resumeSlottedWorkers) — so the claim
-// this step asks about may be launching, and the refusal is the daemon's own word that it is
-// not there yet. Every refusal is printed with the failure, so a refusal for any other reason
-// is read rather than hidden behind the wait.
 func (r *claimCompactionLive) retryFreshSession(token claim.Token) (api.OperatorClaim, string) {
 	r.t.Helper()
 	deadline := time.Now().Add(paneReady)
@@ -1244,18 +953,12 @@ func (r *claimCompactionLive) retryFreshSession(token claim.Token) (api.Operator
 	}
 }
 
-// ---- the two doors -------------------------------------------------------------------------------
-
-// doorPair is one operation's two doors, each named as its caller knows it: `operator` is the
-// route `legion claims` posts to with the operator's bearer, `controller` the route the
-// controller's plugin posts to with a controller grant, naming the issue and the role.
 type doorPair struct {
 	operation  string
 	operator   func(r *claimCompactionLive, token claim.Token) (int, []byte)
 	controller func(r *claimCompactionLive, issue string, role claim.Role) (int, []byte)
 }
 
-// compactDoors and freshSessionDoors are the two operations' door pairs.
 var (
 	compactDoors = doorPair{
 		operation: "compact",
@@ -1278,17 +981,12 @@ var (
 	}
 )
 
-// controllerRequest posts one of the controller's own requests: a grant minted from the
-// registered controller's session and secret, as its plugin mints one per operation
-// (packages/pi-shared/src/daemon-client.ts), then the route with that grant in the body.
 func (r *claimCompactionLive) controllerRequest(path string, body api.ClaimRequest) (int, []byte) {
 	r.t.Helper()
 	body.GrantID = r.controllerGrant()
 	return r.d.request(http.MethodPost, path, body, false)
 }
 
-// controllerGrant mints one controller grant over the daemon's own route, the controller-session
-// form: the session the controller registered, proving the secret that registration issued.
 func (r *claimCompactionLive) controllerGrant() string {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
@@ -1303,8 +1001,6 @@ func (r *claimCompactionLive) controllerGrant() string {
 	return minted.GrantID
 }
 
-// compactedByOperator and compactedByController run one door's compaction and hold that it
-// answered 200, returning what became of the compaction.
 func (r *claimCompactionLive) compactedByOperator(token claim.Token) api.CompactResponse {
 	r.t.Helper()
 	status, body := compactDoors.operator(r, token)
@@ -1329,10 +1025,6 @@ func (r *claimCompactionLive) compactAnswer(whose string, status int, body []byt
 	return answer
 }
 
-// refusedThroughBothDoors drives one operation at one claim through both of its doors and holds
-// that each is refused with the same status, the same code and the same sentence: the effect and
-// its refusals are one piece of the daemon, and only the authentication differs (api's compact
-// and freshSession).
 func (r *claimCompactionLive) refusedThroughBothDoors(what string, doors doorPair, token claim.Token,
 	issue string, role claim.Role, status int, code string, phrases ...string) {
 	r.t.Helper()
@@ -1347,10 +1039,6 @@ func (r *claimCompactionLive) refusedThroughBothDoors(what string, doors doorPai
 	r.note("%s at %s is refused %d %s through both doors, word for word: %q", doors.operation, what, status, code, operator)
 }
 
-// refusedThroughEachDoor drives one operation at one claim through both of its doors where the
-// two refusals differ by design: the same status and code through each, each door's own phrases,
-// and none of the controller's naming notToController, which is a door the operator's suspension
-// refuses the controller (api's holdSentences).
 func (r *claimCompactionLive) refusedThroughEachDoor(what string, doors doorPair, token claim.Token,
 	issue string, role claim.Role, status int, code string, operatorPhrases, controllerPhrases []string, notToController string) {
 	r.t.Helper()
@@ -1365,8 +1053,6 @@ func (r *claimCompactionLive) refusedThroughEachDoor(what string, doors doorPair
 	r.note("%s at %s is refused %d %s through each door: the operator's %q, the controller's %q", doors.operation, what, status, code, operator, controller)
 }
 
-// refusedByController drives one request only the controller's door can make and holds its
-// refusal. The operator's door names a claim by its token, so it can name no role at all.
 func (r *claimCompactionLive) refusedByController(what, path string, body api.ClaimRequest, status int, code string, phrases ...string) {
 	r.t.Helper()
 	got, answered := r.controllerRequest(path, body)
@@ -1374,8 +1060,6 @@ func (r *claimCompactionLive) refusedByController(what, path string, body api.Cl
 	r.note("%s is refused %d %s: %q", what, status, code, refusal)
 }
 
-// heldRefusal holds that a route refused with status, code and every phrase, and answers the
-// refusal's own sentence.
 func (r *claimCompactionLive) heldRefusal(what string, got int, body []byte, status int, code string, phrases ...string) string {
 	r.t.Helper()
 	if got != status {
@@ -1396,9 +1080,6 @@ func (r *claimCompactionLive) heldRefusal(what string, got int, body []byte, sta
 	return failure.Error
 }
 
-// ---- reads the steps make --------------------------------------------------------------------------
-
-// awaitPendingTask waits until the claim holds a task, and answers it.
 func (r *claimCompactionLive) awaitPendingTask(token claim.Token) api.DeliveryView {
 	r.t.Helper()
 	var task api.DeliveryView
@@ -1413,8 +1094,6 @@ func (r *claimCompactionLive) awaitPendingTask(token claim.Token) api.DeliveryVi
 	return task
 }
 
-// awaitFreshPane waits until the claim runs in a session other than old, having been relaunched
-// with no recorded session to resume, and answers the claim as it stands then.
 func (r *claimCompactionLive) awaitFreshPane(token claim.Token, old string) api.OperatorClaim {
 	r.t.Helper()
 	var now api.OperatorClaim
@@ -1431,9 +1110,6 @@ func (r *claimCompactionLive) awaitFreshPane(token claim.Token, old string) api.
 	return now
 }
 
-// controllerNotices is the reason of every provider-errors notice the daemon has published to the
-// project's controller's role topic for issue, oldest first. The topic carries every claim's
-// notice, so the issue is read off the notice's own summary line (noticeSummary).
 func (r *claimCompactionLive) controllerNotices(issue string) []string {
 	r.t.Helper()
 	want := noticeSummary(record.ProviderErrorsNotice, issue)
@@ -1464,19 +1140,12 @@ func (r *claimCompactionLive) awaitControllerNotices(issue string, count int) {
 	}
 }
 
-// compactionEntry is a session's compaction record as this proof reads it back out of the pane's
-// own transcript (omp://session.md, "compaction"): the summary text and the method Oh My Pi used.
 type compactionEntry struct {
 	Type    string `json:"type"`
 	Summary string `json:"summary"`
 	Method  string `json:"method"`
 }
 
-// awaitCompactionEntry waits until the pane's transcript holds count compaction entries and
-// answers the newest, holding that Oh My Pi's handoff wrote it as text: its method is `handoff`
-// (compactHandoffMethod), which no `compact` writes. The transcript is the session file the
-// claim records, one JSON entry per line, which is how the plugins' own pane harness reads a
-// session back too (packages/pi-shared/test/omp-harness.ts:915-926).
 func (r *claimCompactionLive) awaitCompactionEntry(path string, count int) compactionEntry {
 	t := r.t
 	t.Helper()
@@ -1496,7 +1165,6 @@ func (r *claimCompactionLive) awaitCompactionEntry(path string, count int) compa
 	return entry
 }
 
-// readCompactionEntries is every compaction entry of the transcript at path, oldest first.
 func readCompactionEntries(t *testing.T, path string) []compactionEntry {
 	t.Helper()
 	file, err := os.Open(path)
@@ -1525,9 +1193,6 @@ func readCompactionEntries(t *testing.T, path string) []compactionEntry {
 	return entries
 }
 
-// paneSetting is what the Oh My Pi a pane runs answers for key, under that pane's own home,
-// profile and PI_CONFIG_FILES: the setting as the pane itself resolves it, not as this file
-// wrote it.
 func (r *claimCompactionLive) paneSetting(token claim.Token, key string) json.RawMessage {
 	t := r.t
 	t.Helper()
@@ -1544,13 +1209,11 @@ func (r *claimCompactionLive) paneSetting(token claim.Token, key string) json.Ra
 	return answer.Value
 }
 
-// paneModel is one model the pane's Oh My Pi serves, as `omp models --json` lists it.
 type paneModel struct {
 	Selector string   `json:"selector"`
 	Input    []string `json:"input"`
 }
 
-// paneModels is every model the pane's Oh My Pi has, which is the one its stand-in serves.
 func (r *claimCompactionLive) paneModels(token claim.Token) []paneModel {
 	t := r.t
 	t.Helper()
@@ -1567,8 +1230,6 @@ func (r *claimCompactionLive) paneModels(token claim.Token) []paneModel {
 	return listing.Models
 }
 
-// paneOmp is one Oh My Pi command under a pane's own environment: the run's home and profile, and
-// the claim's own PI_CONFIG_FILES in the order the runtime composes it.
 func (r *claimCompactionLive) paneOmp(token claim.Token, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(testwait.Context(r.t), r.omp, args...)
 	cmd.Dir = r.t.TempDir()
@@ -1579,10 +1240,6 @@ func (r *claimCompactionLive) paneOmp(token claim.Token, args ...string) *exec.C
 	return cmd
 }
 
-// ---- the Oh My Pi profile and the overlays -----------------------------------------------------------
-
-// writeOmpProfile writes the profile every pane of this proof shares: the four stand-in
-// providers, one model each, and the settings a pane needs to run unattended.
 func (r *claimCompactionLive) writeOmpProfile() {
 	t := r.t
 	t.Helper()
@@ -1594,10 +1251,6 @@ func (r *claimCompactionLive) writeOmpProfile() {
 	models.WriteString("# Written by packages/daemon/internal/daemon/claim_compaction_live_test.go.\nproviders:\n")
 	for _, seeded := range r.seededPanes() {
 		stand := r.panes[r.token(seeded.issue, seeded.role)].stand
-		// anthropic-messages, as provider_error_retry_live_test.go's overloaded stand-in is: a
-		// `retry-after` over the client's own cap for a retry delay declines the retry there, so
-		// one of the daemon's sends is one request and a turn that ends in a provider error ends
-		// at once rather than after the host's own round of retries.
 		fmt.Fprintf(&models, "  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
 			"    models:\n      - id: %s\n        name: %s\n        input: [text]\n        contextWindow: 200000\n        maxTokens: 8192\n",
 			seeded.provider, stand.url, seeded.provider+standinModelID, seeded.provider)
@@ -1607,28 +1260,9 @@ func (r *claimCompactionLive) writeOmpProfile() {
 	writeProofFile(t, filepath.Join(agent, "config.yml"),
 		"# Written by packages/daemon/internal/daemon/claim_compaction_live_test.go.\n"+
 			"enabledModels:\n"+enabled.String()+
-			// A fresh profile opens Oh My Pi's setup wizard, and a pane waiting on it never starts.
 			"startup:\n  setupWizard: false\n")
 }
 
-// writeOverlays writes the Oh My Pi overlays each pane is told through PI_CONFIG_FILES, in the
-// shape a deployment renders them (docs/kubernetes/operator-configuration.md, "Operator configuration"): the operator's
-// own, which every pane names first (`runtime.tmux.pi_config_files`, or the pod environment's
-// PI_CONFIG_FILES), then the claim's own (`role_config_files`), and nothing of Legion's after
-// them — Legion writes no overlay at all.
-//
-// The operator's overlay carries two keys and names no compaction method:
-//
-//   - `retry.enabled: false`, so the host walks no fallback chain of its own and every failed
-//     turn reaches the daemon, as provider_error_retry_live_test.go's does;
-//   - `compaction.keepRecentTokens: 1`, because Oh My Pi keeps that many tokens of the newest
-//     turns verbatim after the compaction entry, and a session of a few turns has no turn before
-//     that cut point at the shipped 20,000 (compactKeepRecentTokens).
-//
-// `compaction.methodOrder` is deliberately absent: the daemon's compaction is a handoff, which
-// reads no method order. The claim's own overlay names the single model its stand-in serves for
-// every model role (writeRoleOverlay), so no role of the session reaches a model this run does
-// not answer for.
 func (r *claimCompactionLive) writeOverlays(work string) map[claim.Token][]string {
 	t := r.t
 	t.Helper()
@@ -1649,45 +1283,23 @@ func (r *claimCompactionLive) writeOverlays(work string) map[claim.Token][]strin
 	return overlays
 }
 
-// ---- the pane stand-ins ------------------------------------------------------------------------------
-
-// turnAnswer is what a stand-in does with a turn's model request.
 type turnAnswer int
 
 const (
-	// turnAnswers streams one short assistant message and ends the turn.
 	turnAnswers turnAnswer = iota
-	// turnErrors answers 529 with a `retry-after` over Oh My Pi's own cap for a retry delay, so
-	// the host declines the retry and the status reaches the daemon untouched: one send is one
-	// request, and the turn ends in a provider error the ladder waits out.
 	turnErrors
-	// turnFails answers 400 with an `invalid_request_error` body: a client error that is none of
-	// 401, 403, 408 and 429, which fails the claim rather than going again.
 	turnFails
-	// turnHolds keeps the turn open until the step releases it, so the claim is working.
 	turnHolds
 )
 
-// summaryAnswer is what a stand-in does with a handoff's request, whose answer is the document
-// Oh My Pi commits as the compaction's summary.
 type summaryAnswer int
 
 const (
-	// summaryAnswers writes the document at once.
 	summaryAnswers summaryAnswer = iota
-	// summaryHolds writes it after a delay of the step's choosing.
 	summaryHolds
-	// summaryRefuses answers 400, which Oh My Pi reports as `Handoff generation failed: …` and
-	// does not retry: a 5xx it retries until the daemon's own ten-minute bound runs out.
 	summaryRefuses
 )
 
-// paneStandin is one pane's provider endpoint: it answers a turn's request and a handoff's
-// request apart (and a `compact`'s summary request as a handoff's, compactSummaryMarker), over
-// the stand-in every such proof shares (live_agent_proof_test.go),
-// which records each request. A step sets each behaviour before it drives the claim, and the two
-// counts of its own are what a step reads back. role_prompt_rule_live_test.go takes this
-// stand-in as it is, at its default, where every turn is answered and no step sets anything.
 type paneStandin struct {
 	*modelStandin
 
@@ -1700,8 +1312,6 @@ type paneStandin struct {
 	summaries  int
 }
 
-// newPaneStandin serves a pane's stand-in for the rest of t. A turn still held when t ends is let
-// go before the server's close, which waits for every handler.
 func newPaneStandin(t *testing.T, name string) *paneStandin {
 	t.Helper()
 	s := &paneStandin{modelStandin: &modelStandin{name: name}}
@@ -1715,8 +1325,6 @@ func (s *paneStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	// Only a Messages request is a turn or a summary. Oh My Pi asks the same base for a token
-	// count of its own, which is neither, and is answered a count rather than counted here.
 	if !strings.HasSuffix(req.URL.Path, "/v1/messages") {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
@@ -1739,8 +1347,6 @@ func (s *paneStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if isSideQuestion(body) {
-		// The plugin's own `<btw>` question, asked beside the task's turn: it is answered as the
-		// plugins' own pane harness answers it and counted as no turn of the task.
 		streamAnthropicText(w, s.name, "PROCEEDING")
 		return
 	}
@@ -1778,7 +1384,6 @@ func (s *paneStandin) setTurn(turn turnAnswer, release chan struct{}) {
 	s.turn, s.release = turn, release
 }
 
-// releaseTurn lets every held turn finish.
 func (s *paneStandin) releaseTurn() {
 	s.mu.Lock()
 	release := s.release
@@ -1792,7 +1397,6 @@ func (s *paneStandin) releaseTurn() {
 func (s *paneStandin) answerSummary() { s.setSummary(summaryAnswers, 0) }
 func (s *paneStandin) refuseSummary() { s.setSummary(summaryRefuses, 0) }
 
-// holdSummary sits on every summary answer for held before writing it.
 func (s *paneStandin) holdSummary(held time.Duration) { s.setSummary(summaryHolds, held) }
 
 func (s *paneStandin) setSummary(summary summaryAnswer, held time.Duration) {
@@ -1801,16 +1405,12 @@ func (s *paneStandin) setSummary(summary summaryAnswer, held time.Duration) {
 	s.summary, s.held = summary, held
 }
 
-// turns is how many of the pane's turns the stand-in has answered, a compaction's summary
-// requests excluded.
 func (s *paneStandin) turns() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.turnBodies)
 }
 
-// turnsHolding is how many of those turns carried marker, which is how many times the task that
-// names it was put in front of the agent.
 func (s *paneStandin) turnsHolding(marker string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1823,12 +1423,6 @@ func (s *paneStandin) turnsHolding(marker string) int {
 	return held
 }
 
-// isSideQuestion is whether a Messages request is the plugin's own side question rather than a
-// turn of the task: its newest message, past the host's own date/cwd reminders
-// (isDateCwdReminder), carries the `<btw>` tag, which is how the plugins' own pane harness tells
-// the two apart (packages/pi-shared/test/omp-harness.ts, `isSelfCheck`). Such a question rides
-// beside the task's turns, so a proof that counts how often a task was put in front of the agent
-// counts turns and not requests.
 func isSideQuestion(body string) bool {
 	var request struct {
 		Messages []json.RawMessage `json:"messages"`
@@ -1848,15 +1442,8 @@ func isSideQuestion(body string) bool {
 	return false
 }
 
-// dateCwdReminder is Oh My Pi's date/cwd reminder when it sends it as a message of its own: the
-// whole text of the message is the reminder. The host sends it so, after a request's newest
-// message, when the local date or the working directory has changed since the session's previous
-// request and that request holds no new user turn to prefix it to, as on a run that crosses
-// midnight; ownMessages in packages/pi-shared/test/omp-harness.ts says where that was measured.
 var dateCwdReminder = regexp.MustCompile(`^<system-reminder>\nToday: [^\n]*\n</system-reminder>$`)
 
-// isDateCwdReminder is whether a message's content is one of the host's own date/cwd reminders:
-// all of it is text, and that text is the reminder and nothing else.
 func isDateCwdReminder(content json.RawMessage) bool {
 	var plain string
 	if json.Unmarshal(content, &plain) == nil {

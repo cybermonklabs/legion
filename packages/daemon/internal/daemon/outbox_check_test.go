@@ -28,22 +28,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// checkRoot is a closed root whose tree lingers for another hour: the state a production check's
-// look runs in, where a phase start would finish without acting.
 func checkRoot() record.Issue {
 	until := time.Now().Add(time.Hour)
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}
 }
 
-// checkLookID is the look id of look 1 of openCheck's check, which checkStart's row gives: the
-// id workflow's startLook makes for a look (crypto/rand's Text, 26 base32 characters), stores
-// with the look and the check instance, and writes on the look's start row.
 const checkLookID = "M4XQ2RZK7TBV6NWJHC5DLP3YGA"
 
-// openCheck is issue's production check on acme/widgets#42 at merge, worked by the implementer —
-// the role every row open before the project could name one carries — opened an hour ago with
-// look 1 open since, woken by the merge, holding checkLookID as that look's id, and bound two
-// weeks out.
 func openCheck(issue record.Issue, merge string) record.ProductionCheck {
 	opened := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
 	return record.ProductionCheck{
@@ -68,7 +59,6 @@ func readProductionCheck(t *testing.T, pool *store.Pool, records record.Store, i
 	return readCheckOpenedAt(t, pool, records, record.ProductionCheck{Issue: issue})
 }
 
-// readCheckOpenedAt reads the named check, or the newest row for a fixture that supplies no opening.
 func readCheckOpenedAt(t *testing.T, pool *store.Pool, records record.Store, want record.ProductionCheck) record.ProductionCheck {
 	t.Helper()
 	var check *record.ProductionCheck
@@ -170,8 +160,6 @@ func TestTheLookBoundRowOfEachOfTwoChecksEndsThatChecksLook(t *testing.T) {
 	}
 }
 
-// suspendedImplementer is issue's implementer as the close or the linger left it: suspended by the
-// rule, its session kept, in the issue's tree.
 func suspendedImplementer(t *testing.T, sup *supervisor, issue record.Issue, by supervise.SuspendSource) (*supervise.Machine, claim.Token) {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
@@ -186,10 +174,6 @@ func suspendedImplementer(t *testing.T, sup *supervisor, issue record.Issue, by 
 	return machine, token
 }
 
-// checkStart is the start row of look of issue's production check: the implementer, no phase, the
-// issue's generation, fenced on the check (record.SuperviseRequest.CheckLook), naming no instance
-// (a row queued before starts carried one), and giving checkLookID, the id openCheck's look 1
-// holds.
 func checkStart(t *testing.T, issue record.Issue, look int) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: issue.Generation,
@@ -198,9 +182,6 @@ func checkStart(t *testing.T, issue record.Issue, look int) record.OutboxRow {
 	return row
 }
 
-// sameCheckFact says whether got is want, a fact of check: a check fact's OpenedAt is check's as
-// an instant (the executor reads it from Postgres, in a location of pgx's choosing, where want
-// names none) and every other field want's.
 func sameCheckFact(got, want intake.Fact, check record.ProductionCheck) bool {
 	switch got := got.(type) {
 	case intake.CheckLookEnded:
@@ -241,14 +222,11 @@ func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing
 		got.Pending.LookID != checkLookID {
 		t.Fatalf("implementer's pending delivery = %+v, want the look's task under outbox:57 with no phase at generation 1, keeping the row's look id", got.Pending)
 	}
-	// The same row again is the same delivery, not a second one.
 	if err := runner.execute(ctx, checkStart(t, root, 1)); err != nil {
 		t.Fatalf("the check start run again = %v, want its delivery accepted as the same", err)
 	}
 }
 
-// noLookIDReason is the outbox's log reason for a check start row that gives no look id, which an
-// older daemon queued (record.WhyLookDoesNotHold).
 const noLookIDReason = "the row gives no look id: an older daemon queued it"
 
 // A check start whose look id is not the one the check holds for its look finishes without acting,
@@ -459,20 +437,12 @@ func TestACheckStartOnAHeldImplementerEndsTheLook(t *testing.T) {
 	}
 }
 
-// olderDaemonsCheck is openCheck's check of issue as a daemon before dispatch://INFRA-3518 left
-// it: its look 1 open, with no look id at all.
 func olderDaemonsCheck(issue record.Issue) record.ProductionCheck {
 	check := openCheck(issue, "a1b2c3d4")
 	check.LookID, check.LookIDLook, check.LookIDOpenedAt = "", 0, time.Time{}
 	return check
 }
 
-// bootOpenChecks runs the daemon's boot step over the open production checks
-// (workflowRuntime.repairOpenChecks) on pool, as the boot runs it before the outbox runs any row,
-// with the workflow's clock at at, and answers the look id it gave issue's open look. The issue
-// holds no read of its checks, so the boot also asks for a fresh one (a close_read row, workflow's
-// lookChecks), which these runners hold no Dispatch client to run: the tests that call it count the
-// issue's supervise rows (outboxRowsOfKind), the starts they are about.
 func bootOpenChecks(t *testing.T, pool *store.Pool, records record.Store, at time.Time, issue string) string {
 	t.Helper()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
@@ -487,8 +457,6 @@ func bootOpenChecks(t *testing.T, pool *store.Pool, records record.Store, at tim
 	return id
 }
 
-// recordedBoot is the daemon_boot row of a boot of LEGION that names no release, as recordBoot
-// writes one before the boot's repair of the open production checks writes its release.
 func recordedBoot(t *testing.T, pool *store.Pool) int64 {
 	t.Helper()
 	var id int64
@@ -605,8 +573,6 @@ func TestABootThatStoppedBeforeTheOpenChecksRepairLeavesItToTheNextBoot(t *testi
 	}
 }
 
-// reissueRow is the id of the start row the boot queued for issue's open look, the one row marked
-// the new task of an open look (record.SuperviseRequest.LookReissue).
 func reissueRow(t *testing.T, pool *store.Pool, issue string) int64 {
 	t.Helper()
 	var id int64
@@ -689,8 +655,7 @@ func TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder(t *testing.T)
 	t.Parallel()
 	const olderTask = "Production check of LEGION-208: root.\nLook 1, woken by the merge. Then report with the legion tool's handoff_complete and a verdict."
 	for _, tc := range []struct {
-		name string
-		// after is how long after the boot's row the older row is due: below zero it runs first.
+		name  string
 		after time.Duration
 	}{
 		{name: "the older row first", after: -time.Minute},
@@ -814,7 +779,6 @@ func TestACheckStartOfAReplacedCheckFinishesWithoutActing(t *testing.T) {
 		t.Fatalf("the second check after the first check's start = look %d open %t, want its look 1 left open", got.Looks, got.LookOpen)
 	}
 
-	// The second check's own start row, naming it, resumes the implementer.
 	own := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer, Generation: root.Generation,
 		CheckLook: 1, CheckOpenedAt: second.OpenedAt, LookID: checkLookID, Task: "Production check of " + root.Key}, time.Now())
 	own.ID = 59
@@ -887,11 +851,9 @@ func TestCheckLookAndCheckBoundRowsApplyTheirFacts(t *testing.T) {
 func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-		// ready is the role's last ready after the pause's end, negative for one before the pause.
-		ready time.Duration
-		// at is when the row runs after the pause's end, and waits is when it runs again.
+		name      string
+		state     supervise.ClaimState
+		ready     time.Duration
 		at, waits time.Duration
 	}{
 		{name: "the role still launching", state: supervise.StateLaunching, ready: -4 * time.Hour,
@@ -1141,8 +1103,6 @@ func TestACheckLookRowOfALaterCheckEndsThatChecksLook(t *testing.T) {
 		t.Fatalf("the first check after its look bound = look open %t, closed %t; want the look ended and the check open", got.LookOpen, !got.Open())
 	}
 
-	// The first check closed at its bound as not run; the rerun's merge opened the second a day
-	// later, with its own look 1 and the look's own bound row.
 	closed := time.Now().UTC().Truncate(time.Microsecond)
 	first.ClosedAt, first.Outcome = &closed, record.CheckNotRun
 	putProductionCheck(t, pool, records, first)
@@ -1284,10 +1244,6 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 	}
 }
 
-// lookRetirement is the rig of a `retire_look` row: checkRoot's lingering root, its production
-// check worked by the tester (openCheck at look 1, open, holding checkLookID), and the outbox over
-// a supervisor whose look and phase fences are the daemon's own (workflowRuntime), as
-// daemon_supervision.go wires them. The tester's claim is made by each row in the state it needs.
 type lookRetirement struct {
 	t       *testing.T
 	ctx     context.Context
@@ -1321,21 +1277,15 @@ func newLookRetirement(t *testing.T) *lookRetirement {
 		runner: runner, token: mustClaimToken(t, root.Key, claim.RoleTester), logged: logged}
 }
 
-// look is look 1 of the rig's check.
 func (r *lookRetirement) look() supervise.CheckLook {
 	return supervise.CheckLook{Look: 1, OpenedAt: r.check.OpenedAt}
 }
 
-// lookTask is look 1's task as its start row delivers it: no phase, the issue's run, the look and
-// the look's id, unconfirmed.
 func (r *lookRetirement) lookTask() *supervise.Delivery {
 	return &supervise.Delivery{ID: "outbox:57", Task: "Production check of " + r.root.Key + ": root.\n" + intake.LookIDLine(checkLookID),
 		Generation: 1, CheckLook: r.look(), LookID: checkLookID, QueuedAt: time.Now()}
 }
 
-// claimIn makes the tester's claim in state, holding pending with budgets spent, as a claim a
-// daemon restored would stand: a session recorded, a process for the states that have one, and
-// who suspended it or why it failed.
 func (r *lookRetirement) claimIn(state supervise.ClaimState, by supervise.SuspendSource, pending *supervise.Delivery, budgets supervise.Budgets) *supervise.Machine {
 	r.t.Helper()
 	c := supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key, Role: claim.RoleTester, Generation: 1,
@@ -1355,14 +1305,12 @@ func (r *lookRetirement) claimIn(state supervise.ClaimState, by supervise.Suspen
 	return machine
 }
 
-// row is the `retire_look` row of look 1, marked reported or not.
 func (r *lookRetirement) row(reported bool) record.OutboxRow {
 	r.t.Helper()
 	return mustOutboxRow(r.t, r.root.Key, record.SuperviseRequest{Op: "retire_look", Tree: r.root.Tree, Role: claim.RoleTester,
 		CheckLook: 1, CheckOpenedAt: r.check.OpenedAt, Reported: reported}, time.Now())
 }
 
-// retire runs the row of look 1, marked reported or not, as the outbox executes it.
 func (r *lookRetirement) retire(reported bool) {
 	r.t.Helper()
 	if err := r.runner.execute(r.ctx, r.row(reported)); err != nil {
@@ -1370,14 +1318,12 @@ func (r *lookRetirement) retire(reported bool) {
 	}
 }
 
-// putCheck writes the rig's check as change leaves it.
 func (r *lookRetirement) putCheck(change func(*record.ProductionCheck)) {
 	r.t.Helper()
 	change(&r.check)
 	putProductionCheck(r.t, r.pool, r.records, r.check)
 }
 
-// stored is the tester's claim as the claim store last had it written.
 func (r *lookRetirement) stored() supervise.Claim {
 	claims := r.sup.deps.Store.(*outboxClaimStore)
 	claims.mu.Lock()
@@ -1385,7 +1331,6 @@ func (r *lookRetirement) stored() supervise.Claim {
 	return claims.claims[r.token]
 }
 
-// noSecretLogged fails the row where a line of the outbox's log carries the look id or the task.
 func (r *lookRetirement) noSecretLogged() {
 	r.t.Helper()
 	log := r.logged.String()

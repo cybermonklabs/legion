@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// holdInRuntime is a hook for the fake runtime's calls (fake.Runtime's OnSpawn and OnResume). The
-// hook stops each call inside the runtime until the test ends or the call's own context ends.
-// reached receives once a call stops there. The test's cleanup lets the held call go. That
-// cleanup runs ahead of the supervisor's stop, which waits for the held decision, because a test
-// runs its cleanups in the reverse order: make the hold after the rig, which registers its stop.
 func holdInRuntime(t *testing.T) (hold func(context.Context) error, reached <-chan struct{}) {
 	t.Helper()
 	let, holding := make(chan struct{}), make(chan struct{}, 1)
@@ -38,11 +33,6 @@ func holdInRuntime(t *testing.T) (hold func(context.Context) error, reached <-ch
 	}, holding
 }
 
-// heldStartUntilHeld runs the held start of role (heldStartRequest) where holdInRuntime's hold
-// stops the launch inside the runtime. The machine's handle of that start does not return while
-// the hold stands, so the start runs on its own goroutine, and its error is not read. It waits for
-// the launch to reach the runtime (reached, holdInRuntime's channel) with testwait.Receive, so a
-// launch a loaded machine makes slow is no failure.
 func (r *podUpdateRig) heldStartUntilHeld(role claim.Role, reached <-chan struct{}) {
 	r.t.Helper()
 	m, _ := r.sup.Machine(r.tokens[role])
@@ -53,13 +43,6 @@ func (r *podUpdateRig) heldStartUntilHeld(role claim.Role, reached <-chan struct
 	testwait.Receive(r.t, fmt.Sprintf("the %s's launch to reach the runtime", role), reached)
 }
 
-// scriptForgottenSession scripts the next launch of role to forget the role's session
-// (supervise's startFresh). No session store holds the session, so the resume fails
-// (runtime.ErrSessionFileMissing). The launch then forgets the session and spawns a fresh agent in
-// the same try. The runtime refuses that spawn, which is a charged launch failure, and the next
-// try spawns again. retry runs at the start of that spawn and of each spawn after it, as
-// fake.Runtime.OnSpawn does: holdInRuntime's hold keeps the launch in the runtime with no session
-// and no process. With a nil retry, those spawns take the runtime's next scripted answers.
 func (r *podUpdateRig) scriptForgottenSession(role claim.Role, retry func(context.Context) error) {
 	r.t.Helper()
 	r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: the session table holds no such session",
@@ -77,16 +60,6 @@ func (r *podUpdateRig) scriptForgottenSession(role claim.Role, retry func(contex
 	}
 }
 
-// forgottenOwedLaunch is a rig of its own, taken to the shape of the case "with its session
-// forgotten" of TestALiveRoundKeepsThePodForTheLaunchAPauseOwesWhetherOrNotItKeepsItsSession. A
-// project's pause stopped the implementer, suspended released, and its resume ended the hold of
-// the pod a minute before the round opened (recordPause), so the pause still owes the implementer
-// a launch (podHolds.owes). The tester runs in the pod. others are more members of the round, as
-// the rig makes them. The round opens over the pod and asks the tester. The implementer's held
-// start runs, and its launch forgets the role's session (scriptForgottenSession): the retry of the
-// fresh spawn stops inside the runtime until the test ends (holdInRuntime). The tester answers.
-// The rig is answered with the implementer launching, with no session and no process
-// (wantForgottenLaunch), and with no machine of the tester in a decision.
 func forgottenOwedLaunch(t *testing.T, others ...podUpdateRole) *podUpdateRig {
 	t.Helper()
 	const stopped = pauseStoppedRole
@@ -110,9 +83,6 @@ func forgottenOwedLaunch(t *testing.T, others ...podUpdateRole) *podUpdateRig {
 	return rig
 }
 
-// wantForgottenLaunch holds the implementer, the role the pause stopped (forgottenOwedLaunch), to
-// a member of the round that is launching with no session and no process: its launch forgot its
-// session, and the retry of the fresh spawn stops inside the runtime.
 func (r *podUpdateRig) wantForgottenLaunch() {
 	r.t.Helper()
 	m, _ := r.sup.Machine(r.tokens[pauseStoppedRole])
@@ -131,11 +101,6 @@ func (r *podUpdateRig) wantForgottenLaunch() {
 // the members that a gone pod took work from (lostClaims).
 func TestALiveRoundNamesTheLaunchAPauseOwesThatForgotItsSession(t *testing.T) {
 	t.Parallel()
-	// The bound ends the wait for the implementer. The replacement through the tester's process is
-	// made at the bound, and the bound's own line names the implementer as a claim that did not
-	// answer. Read through the round's sets alone, the implementer holds nothing, so the answers
-	// seem to end the round: no line of a bounded end is written, and the line of the replacement
-	// says that no bound made it.
 	t.Run("past the bound the replacement names it as unanswered", func(t *testing.T) {
 		rig := forgottenOwedLaunch(t)
 		rig.clockAt(podUpdateBound)
@@ -153,13 +118,6 @@ func TestALiveRoundNamesTheLaunchAPauseOwesThatForgotItsSession(t *testing.T) {
 		}
 	})
 
-	// The pod goes for a failure of its own before the round is over. The first sweep that reads
-	// it gone ends the round and writes one message on the issue. The implementer is a member of
-	// the round that did not answer: the round was posted to it while it had a session, and its
-	// launch forgot that session after the post. It had a worker, whose unpushed work was on the
-	// pod's disk, so the message names it, and it names the tester, which answered, nowhere. Read
-	// over the members with a session alone, the only member left is the tester, which answered,
-	// so the round ends with nothing lost and the issue is told nothing.
 	t.Run("a pod that goes names it as a member that did not answer", func(t *testing.T) {
 		rig := forgottenOwedLaunch(t)
 		rig.podGone()

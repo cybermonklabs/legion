@@ -177,9 +177,6 @@ func TestAChildARecoveryFoundNewerThanItsListingIsRecordedByTheNextPass(t *testi
 	if got := recordedIssue(t, w, child); got != nil {
 		t.Fatalf("%s is %s while its parent is unrecorded and GitHub does not answer for zeta/tools, want it unrecorded", child, recordedAs(t, w, child))
 	}
-	// GitHub answers for zeta/tools while the refresher is parked; its next turn reads zeta/tools
-	// again, which moves it among the repositories to recover, and the pass that recovers it holds
-	// the next listing, read before the two events below.
 	refresher.park(t, w)
 	installs.setFailing(nil, "implement zeta/tools")
 	release := client.holdListing()
@@ -195,21 +192,12 @@ func TestAChildARecoveryFoundNewerThanItsListingIsRecordedByTheNextPass(t *testi
 	if got := recordedIssue(t, w, child); got != nil {
 		t.Fatalf("%s is %s after its event at 2, applied while its parent was unrecorded, want it unrecorded", child, recordedAs(t, w, child))
 	}
-	// The next pass's listing is held as well. That pass asks for its listing only once the held
-	// pass has returned, since the refresher runs one pass at a time, and before its listing
-	// answers it records nothing and lets no repository go, so while it waits the check reads
-	// what the held pass left and nothing else.
 	releaseNext := client.holdListing()
 	t.Cleanup(releaseNext)
 	release()
 	testwait.Eventually(t, "the held recovery ended", func() bool {
 		return len(w.recoveringReasons()) == 0 || client.listingCount() > listed
 	})
-	// The recovery's end is read before the child's record. A pass commits its listing, the
-	// child's record with it, before it takes zeta/tools out of the repositories to recover
-	// (recoverRepositories), so a child read unrecorded after the end was read is one that pass
-	// let go. Read the other way round, the record can be read before the next pass commits and
-	// the end after it, and the test fails on a recovery that recorded the child.
 	if len(w.recoveringReasons()) == 0 && recordedIssue(t, w, child) == nil {
 		t.Fatalf("the held recovery let zeta/tools go with %s unrecorded: its listing, at 1, was older than the child's event at 2, and no later pass lists it", child)
 	}
@@ -220,10 +208,6 @@ func TestAChildARecoveryFoundNewerThanItsListingIsRecordedByTheNextPass(t *testi
 	}
 }
 
-// heldEditRecovery is the repository rig with a recovery pass held at its listing: key's todo
-// event on zeta/tools applied while GitHub answers for neither zeta/tools nor orbit/gadgets, and
-// the recovery that event's silence woke holding Dispatch's listing, which shows key on zeta/tools
-// at sequence 1. release lets that pass answer.
 type heldEditRecovery struct {
 	w        *workflowRuntime
 	client   *repositoryDispatch
@@ -236,9 +220,6 @@ func newHeldEditRecovery(t *testing.T, key string) heldEditRecovery {
 	installs := &installations{}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools", "implement orbit/gadgets")
 	w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads, heldUntilLetGo(t))
-	// No repository is unread before the event's preparation leaves zeta/tools so, which is what
-	// wakes the recovery, and deliver shows the issue before it prepares the event: the held listing
-	// is the first, and shows the issue at sequence 1.
 	release := client.holdListing()
 	t.Cleanup(release)
 	deliver(t, w, client, issue(key, "zeta/tools", "todo", true, "", 1))
@@ -249,12 +230,6 @@ func newHeldEditRecovery(t *testing.T, key string) heldEditRecovery {
 	return heldEditRecovery{w: w, client: client, installs: installs, release: release}
 }
 
-// heldUntilLetGo is a rig option for a row that holds a recovery pass's listing (holdListing): the
-// bound on each attempt of a call the daemon makes (appCallBounds.attempt), the listing among them,
-// is testwait.Remaining rather than the daemon's 15 s, so a held listing answers only once the row
-// lets it go, even where a loaded machine makes the row slow. Under 15 s, a row held up that long
-// had its listing end on its own: that pass failed, and a later pass listed with nothing held
-// while the row still read what it took for the held pass's doing.
 func heldUntilLetGo(t *testing.T) func(*workflowRuntime) {
 	t.Helper()
 	calls := productionAppCalls()
@@ -262,8 +237,6 @@ func heldUntilLetGo(t *testing.T) func(*workflowRuntime) {
 	return func(w *workflowRuntime) { w.appCalls = &calls }
 }
 
-// edit delivers a person's edit of key's own repository to repo, at seq: Dispatch sends an event
-// of it, which the daemon applies. GitHub does not answer for repo, so the event records nothing.
 func (h heldEditRecovery) edit(t *testing.T, key, repo string, seq int64) {
 	t.Helper()
 	deliver(t, h.w, h.client, issue(key, repo, "todo", true, "", seq))
@@ -272,8 +245,6 @@ func (h heldEditRecovery) edit(t *testing.T, key, repo string, seq int64) {
 	}
 }
 
-// letGo lets GitHub answer for zeta/tools, then lets the held pass answer, and returns once that
-// pass has ended: the refresher runs one pass at a time, and a later one has listed.
 func (h heldEditRecovery) letGo(t *testing.T) {
 	t.Helper()
 	h.installs.setFailing(nil, "implement zeta/tools")
@@ -282,8 +253,6 @@ func (h heldEditRecovery) letGo(t *testing.T) {
 	testwait.Eventually(t, "the held recovery ended", func() bool { return h.client.listingCount() > listed })
 }
 
-// recordedAs is what w holds of key, for a failure to name: unrecorded, or recorded on a
-// repository at a sequence, with the repository note the daemon last said on it.
 func recordedAs(t *testing.T, w *workflowRuntime, key string) string {
 	t.Helper()
 	got := recordedIssue(t, w, key)
@@ -297,7 +266,6 @@ func recordedAs(t *testing.T, w *workflowRuntime, key string) string {
 	return fmt.Sprintf("recorded on %s at sequence %d, with %s", got.Repo, got.LastDispatchSeq, said)
 }
 
-// repoNoteOf is the last repository note the daemon said on key (record.RepoNote), nil for none.
 func repoNoteOf(t *testing.T, w *workflowRuntime, key string) *record.RepoNote {
 	t.Helper()
 	var note *record.RepoNote

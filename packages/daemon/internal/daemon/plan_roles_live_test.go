@@ -45,8 +45,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// planRolesLive is one run of the proof: the rig over the run's issues and the person's CLI over the
-// same rig.
 type planRolesLive struct {
 	*planRolesRig
 	reads *stepRecordsLive
@@ -88,14 +86,6 @@ func TestPlanRolesLive(t *testing.T) {
 	})
 }
 
-// roleBlockStored is the owner's session, the architect's claim of the walk's issue, writing plan.md
-// on the issue (planWithProber: the role block prober of the type testing on prober-model, then task
-// a `implementer prober`) through the real `dispatch artifact` command, which prints the document's
-// reference `dispatch://<KEY>/artifact/plan-md`, and the daemon's own client reading it back at
-// version 1 with its blocks (GET /api/v1/artifacts/{id}/versions/1?blocks=true): the block
-// plan_role prober with type=testing, model=prober-model and the prompt as its body, and the block
-// plan_task a. The document's id, which register_plan takes, is the one the issue's own read of its
-// documents names for that slug (GET /api/v1/issues/{key}/summary). It answers that id.
 func (l *planRolesLive) roleBlockStored() string {
 	t := l.t
 	t.Helper()
@@ -151,12 +141,6 @@ func (l *planRolesLive) roleBlockStored() string {
 	return id
 }
 
-// planRoleRuns is the owner giving version 1 of plan, before the gate opens, with POST
-// /legion/v1/plans/register under the architect's grant: 200, the plan at version 1 with one task a
-// naming implementer and prober. The issue then walks `implementer prober` (walkImplementerProber),
-// and `dispatch steps --issue <KEY>`, run as the person, prints step 1 implementer of the type
-// implementation, then step 2 prober of the type testing with the model prober-model, then the
-// retro and the merge, each ended passed, and no other run.
 func (l *planRolesLive) planRoleRuns(plan string) {
 	t := l.t
 	t.Helper()
@@ -176,7 +160,6 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), and merging with the retro beside the merge, to done", l.key, planProberModel)
 	var out string
 	var err error
-	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
 	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
 		var code int
 		out, code = l.reads.steps()
@@ -196,11 +179,6 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 	}
 }
 
-// planRoleLinesHold says whether out, what `dispatch steps --issue <issue>` printed, is exactly the
-// four runs of task a under a header of one task (taskLinesHold): step 1 implementer of the type
-// implementation, step 2 prober of the type testing, the retro and the merge, each attempt 1, with
-// an agent, ended passed; and whether step 1 names the model stand-in/model and step 2 the model
-// prober-model. The error names the first run that is missing or wrong.
 func planRoleLinesHold(issue, out string) error {
 	want := []stepWant{
 		{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
@@ -223,8 +201,6 @@ func planRoleLinesHold(issue, out string) error {
 	return nil
 }
 
-// refused is the owner giving version 1 of a plan.md whose text is text with register_plan: 409
-// PLAN_REFUSED with the reason reason for task a, and no plan rows on the walk's issue.
 func (l *planRolesLive) refused(text, reason string) {
 	t := l.t
 	t.Helper()

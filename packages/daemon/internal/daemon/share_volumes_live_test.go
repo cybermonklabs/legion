@@ -73,8 +73,6 @@ func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 		}
 		fmt.Printf("== %s: %s loads %d volumes, %d mounts\n", tc.name, path, len(cfg.Runtime.Kubernetes.Pod.Volumes), len(cfg.Runtime.Kubernetes.Pod.VolumeMounts))
 		if tc.name != "shares" {
-			// The script's `legion probe-boot` runs on this file, and its probe pod mounts the
-			// project's providers Secret as every pod does.
 			putLiveProvidersSecret(ctx, t, cfg, log)
 			results = append(results, fmt.Sprintf("%s - %s", tc.name, path))
 			continue
@@ -120,7 +118,6 @@ func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 				}
 			}
 		}
-		// The one launched case: every earlier case only loads, and stops the run where it fails.
 		if !t.Failed() {
 			fmt.Printf("ok %s launched in %s\n", tc.name, time.Since(started).Round(time.Second))
 		}

@@ -16,18 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The cases here hold to one rule: what a prompt told counts, and folds, only in the run it was
-// rendered in. A clear of a generation deletes what the holders of each issue it covers took
-// (record.Postgres.clearGeneration), and the write beside it raises the issue's generation (a child
-// set back to todo, an issue moved into another tree) or its tree root's (a root set back to todo).
-// A delivery's copy of what its prompt carried outlives that clear: the claim is kept, and the turn
-// of a prompt sent before the clear can start, or end, after it. Counted by issue, audience, step
-// and version alone, that copy would tell the next run news nothing told it, write the next run's
-// row before its own baseline, and clear an opening the next run owes under a number its row holds
-// again. Each case runs through the daemon's own parts, as the newsPathRig cases do.
-
-// generationRig is a tree of a root in implementing and a child whose reviewer holds its phase
-// between turns, every audience having taken version 4 of the spec, which stands approved.
 func generationRig(t *testing.T) (*newsPathRig, *supervise.Machine, *fake.Conn, claim.Token) {
 	t.Helper()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing},
@@ -39,8 +27,6 @@ func generationRig(t *testing.T) (*newsPathRig, *supervise.Machine, *fake.Conn, 
 	return r, reviewer, conn, token
 }
 
-// approve is a writer saving version of the root's spec and a person approving it: the gate closes
-// at the save and opens at the approval, and the role messages either queued are run.
 func (r *newsPathRig) approve(version int) {
 	r.t.Helper()
 	r.dispatchEvent(intake.DispatchArtifactVersion, version)
@@ -48,9 +34,6 @@ func (r *newsPathRig) approve(version int) {
 	r.run(ofKind(record.OutboxKindRoleMessage))
 }
 
-// statusEvent is a Dispatch event of key carrying status and the label that hands the issue to
-// Legion, as a person's move of it in Dispatch reaches the daemon, applied through the engine and
-// then admission.
 func (r *newsPathRig) statusEvent(key, status string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
@@ -62,9 +45,6 @@ func (r *newsPathRig) statusEvent(key, status string) {
 	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("status-%s-%s-%d", key, status, fact.Seq), fact, r.engine, r.admission)
 }
 
-// reenter is a person setting key, a child of the rig's live tree, back to todo: its run starts
-// again as its next generation, and the clear of the last one empties what its holders took
-// (workflow's ReenterChild).
 func (r *newsPathRig) reenter(key string) {
 	r.t.Helper()
 	before := readIssue(r.t, r.pool, key)
@@ -75,8 +55,6 @@ func (r *newsPathRig) reenter(key string) {
 	}
 }
 
-// toldRows is how many rows the told table itself holds of issue, whatever a credit adds to the
-// read of them.
 func (r *newsPathRig) toldRows(issue string) int {
 	r.t.Helper()
 	var rows int
@@ -86,9 +64,6 @@ func (r *newsPathRig) toldRows(issue string) int {
 	return rows
 }
 
-// wantUntold fails the test unless issue's holder took no version of the spec and is owed no
-// opening, as every reader reads it: the state a clear of its generation leaves until its next
-// run takes its own baseline.
 func (r *newsPathRig) wantUntold(when, issue string) {
 	r.t.Helper()
 	row := r.toldOf(issue, record.AudienceHolder)
@@ -165,8 +140,6 @@ func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.
 	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 6, false)
 }
 
-// storedOpening is whether the told table itself holds issue's holder as owed the opening, and
-// under which number, whatever a standing credit takes off the read of it.
 func (r *newsPathRig) storedOpening(issue string) (bool, int) {
 	r.t.Helper()
 	var owed bool
@@ -246,8 +219,6 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	if root := readIssue(t, r.pool, pathRoot); !root.Lingers() {
 		t.Fatalf("%s = %+v after a person closed it, want its tree lingering: the case's own premise", pathRoot, root)
 	}
-	// The root closed with no merge in its record: a person's confirmation that its work never
-	// merged (D17) is what lets the todo take today's re-admission.
 	confirmOutboxNeverMerged(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, "todo")
 	root, child := readIssue(t, r.pool, pathRoot), readIssue(t, r.pool, pathChild)
@@ -288,8 +259,6 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
-	// The closed tree: its root finished, on its third generation, with no linger left to run, and
-	// a member that never started a phase.
 	ended := time.Now().Add(-time.Hour)
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Title: closedRoot, Tree: closedRoot, Phase: phase.Done, Generation: 3, LingerUntil: &ended,
@@ -303,8 +272,6 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 	}
 	holder := supervise.Claim{Token: mustClaimToken(t, closedRoot, claim.RoleArchitect), Project: "legion", Tree: closedRoot,
 		Issue: closedRoot, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking}
-	// The copy as the render wrote it in the tree the issue left: the member on generation 1, its
-	// tree's root on generation 3.
 	copied := []byte(`{"task":"Read the design.","items":[{"issue":"` + member + `","audience":"holder","step":"spec",` +
 		`"artifact":"artifact-900","from":null,"to":7,"generation":1,"tree_generation":3}]}`)
 	at := time.Now().UTC()

@@ -24,12 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// closeRun is one run of a close row: when it runs, after the first, and what it answers.
 type closeRun struct {
-	after time.Duration
-	// answers is "error" (a failure that is no wait), "wait" (a wait until the stored attempt and
-	// the settle wait, and no request after the read of the pull request), "refusal" (the rules'
-	// refusal) or "nil".
+	after   time.Duration
 	answers string
 }
 
@@ -45,14 +41,11 @@ func TestACloseCommentWhoseAnswerWasLostIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	settled := closeCommentSettle + time.Second
 	for _, tc := range []struct {
-		name         string
-		commentFault *closingFault
-		closeFault   *closingFault
-		// behind is how far GitHub's clock is behind the runner's.
-		behind time.Duration
-		// rules runs the fixture's private-name rules, and the comment names the fixture's host.
-		rules bool
-		// closedByAPerson closes #1 before the last run.
+		name            string
+		commentFault    *closingFault
+		closeFault      *closingFault
+		behind          time.Duration
+		rules           bool
 		closedByAPerson bool
 		runs            []closeRun
 		comments        int

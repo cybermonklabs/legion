@@ -26,20 +26,10 @@ import (
 )
 
 const (
-	// workingCopyIssue is the issue these cases correct, its implementer the worker whose task is
-	// sent across the correction, and workingCopyOwnersLine the line of the owner's text of its
-	// task's block that reads like the daemon's working copy line.
 	workingCopyIssue      = "LEGION-208"
 	workingCopyOwnersLine = " Working copy: branch legion/LEGION-208, directory /owners/own/LEGION-208."
 )
 
-// workingCopyRig is one issue's implementer under the parts main wires together for a worker's
-// task: the record over a database of its own with the issue's plan, the workflow engine that
-// composes the task under the directory the runtime gives the record's repository
-// (engineWorkspaceDir), the outbox runner that runs the start it writes, and a claim supervisor
-// whose Deps.WorkingCopy is the daemon's own answer (workflowRuntime.workingCopy), as
-// daemon_supervision.go wires it, and whose every launch is built from the issue's record as it
-// stands at that launch, as the daemon's own spec builder builds one (recordSpecs).
 type workingCopyRig struct {
 	t        *testing.T
 	ctx      context.Context
@@ -71,8 +61,6 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 		}
-		// The plan first, then the issue standing in implementing on it (seedIssueAt), its task
-		// running at its implementer's step.
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
@@ -104,15 +92,11 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 	}
 }
 
-// line is the working copy line of a task of the issue on repo (lineOn).
 func (r *workingCopyRig) line(repo string) string {
 	r.t.Helper()
 	return r.lineOn(ghrepo.MustParse(repo))
 }
 
-// lineOn is the working copy line of a task of the issue on repo, under the directory the rig's
-// runtime places that repository's workspace of the issue in: the pod's under Kubernetes, the
-// pane's under tmux. Every phase task opens with it.
 func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
 	r.t.Helper()
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
@@ -128,9 +112,6 @@ func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
 	return "Working copy: branch legion/" + workingCopyIssue + ", directory " + dir + "."
 }
 
-// start is the implementer's start the engine writes for the promotion's resume of its step
-// (workflow.Engine.StartPromotedWorker), composed from the record as it stands now, on composedOn:
-// the task the phases row keeps (record.PhaseRow.EntryTask) and the outbox row carries.
 func (r *workingCopyRig) start(composedOn string) entryStartRow {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, workingCopyIssue)
@@ -149,7 +130,6 @@ func (r *workingCopyRig) start(composedOn string) entryStartRow {
 	return start
 }
 
-// run runs the start row as the supervise lane runs it, and waits for every send it started.
 func (r *workingCopyRig) run(start entryStartRow) {
 	r.t.Helper()
 	if err := r.runner.execute(r.ctx, start.row); err != nil {
@@ -158,8 +138,6 @@ func (r *workingCopyRig) run(start entryStartRow) {
 	r.wait()
 }
 
-// launch starts the implementer's process, built from the record as it stands now, and makes its
-// agent ready.
 func (r *workingCopyRig) launch() {
 	r.t.Helper()
 	machine := startedClaim(r.t, r.sup, claim.RoleImplementer)
@@ -170,10 +148,6 @@ func (r *workingCopyRig) launch() {
 	r.wait()
 }
 
-// relaunch is the claim's next launch: its process ends by the daemon's own act, as the update
-// round's replacement ends every role of a pod, the claim is launched again on its session, built
-// from the record as it stands then, and its agent comes up ready, which sends it the task it
-// still holds.
 func (r *workingCopyRig) relaunch() {
 	r.t.Helper()
 	machine := r.machine()
@@ -209,14 +183,11 @@ func (r *workingCopyRig) wait() {
 	}
 }
 
-// corrects moves the issue's record onto zeta/tools, as the workflow's own pass does when Dispatch
-// names another repository for the issue.
 func (r *workingCopyRig) corrects() {
 	r.t.Helper()
 	correctRecord(r.t, r.pool, r.records, workingCopyIssue, "zeta/tools", "release/v9", time.Now())
 }
 
-// prompt is the nth prompt the implementer was sent, failing unless it was sent exactly n.
 func (r *workingCopyRig) prompt(n int) string {
 	r.t.Helper()
 	prompts := r.conn.Prompts()
@@ -226,13 +197,6 @@ func (r *workingCopyRig) prompt(n int) string {
 	return prompts[n-1].Message
 }
 
-// wantSent fails unless sent, a prompt of the implementer's task, and the task the claim holds
-// after it name the workspace of works in their working copy line and never the workspace of
-// other, with the owner's line inside the owner's text as the owner wrote it. The held task opens
-// with that line, then a line break and its continue line, and the prompt holds the same: notes
-// can stand before the task in a prompt, so the prompt is read for that text anywhere. A send that
-// left part of the composed directory after the line would hold text between the line and its
-// line break, and fails here.
 func (r *workingCopyRig) wantSent(sent, works, other string) {
 	r.t.Helper()
 	want, wrong := r.line(works), r.line(other)
@@ -300,7 +264,6 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 		r.run(r.start(moved))
 		r.wantSent(r.prompt(1), left, moved)
 
-		// The pod the update round builds in the old one's stead is built from the record.
 		r.rt.ScriptPodRepository(r.token, moved)
 		r.relaunch()
 		r.wantSent(r.prompt(2), moved, left)
@@ -323,8 +286,6 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 		r := newWorkingCopyRig(t, "tmux")
 		composed := r.start(left).request.Task
 		r.corrects()
-		// The claim as the store reads one whose process an earlier release launched: a process,
-		// and no repository recorded for it.
 		earlier := supervise.Claim{Token: r.token, Project: "legion", Tree: workingCopyIssue, Issue: workingCopyIssue,
 			Role: claim.RoleImplementer, State: supervise.StateReady, Locator: &runtime.Locator{
 				Runtime: runtime.RuntimeTmux, Claim: r.token, Incarnation: "31001:900001",

@@ -33,17 +33,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// ownerStepsRig is the walk's rig over issues whose owner gives their plan before their work
-// starts, with the id of each issue's spec, its primary document, by issue, and the role files its
-// GitHub serves for liveRepo, by role (servingRoleFile).
 type ownerStepsRig struct {
 	*stepRecordsRig
 	specs     map[string]string
 	roleFiles map[claim.Role]func() string
 }
 
-// stepAnswer is how the agent of one step of a walk answers: pass, or fail, a tester's verdict
-// fail or a review that requests changes, which returns the task to its implementer.
 type stepAnswer string
 
 const (
@@ -51,12 +46,6 @@ const (
 	answerFail stepAnswer = "fail"
 )
 
-// newOwnerStepsRig sets up dispatch, a running Dispatch, with the run's project, which runs as
-// project says (its production check, its default steps), its repository mapping and issues issues,
-// each created with a spec, seeds the daemon's store of proof with each issue at admitted with no
-// design gate and no pull request (seedAdmitted), boots the daemon at Dispatch and registers each
-// tree's architect. Nothing of an issue starts until its gate opens (firstStep). The walk's steps act
-// on the first issue until on moves them. configure runs before boot after all issues are seeded.
 func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, configure ...func(*ownerStepsRig)) *ownerStepsRig {
 	t.Helper()
 	r := seededOwnerStepsRig(t, proof, dispatch, issues, project, newStepRecordsGitHub(t))
@@ -68,11 +57,8 @@ func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	return r
 }
 
-// seededOwnerStepsRig prepares the issues before boot, with the supplied GitHub stand-in.
 func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, github *stepRecordsGitHub) *ownerStepsRig {
 	t.Helper()
-	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
-	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "OS" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: project}
 	proof.cfg.AdmissionCap = 8
@@ -112,13 +98,8 @@ func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatc
 	return r
 }
 
-// ownerStepsTitles are the titles of the issues this rig creates past the walk's own
-// (walkTitles), in order. Dispatch refuses a new issue whose title is a near copy of an open
-// one's, so no two of all of them share a word that counts.
 var ownerStepsTitles = []string{"Sixth ticket completes with its report", "Seventh entry idles until CI settles", "Eighth change retests a moved head"}
 
-// ownerStepsTitle is the title of the issue at place: the walk's own where walkTitles holds one,
-// else this rig's.
 func ownerStepsTitle(t *testing.T, place int) string {
 	t.Helper()
 	if place < len(walkTitles) {
@@ -131,8 +112,6 @@ func ownerStepsTitle(t *testing.T, place int) string {
 	return ""
 }
 
-// registerArchitects registers each tree's architect, whose launch the boot relaunched
-// (seedAdmitted), and moves the walk's steps to the first issue.
 func (r *ownerStepsRig) registerArchitects() {
 	r.t.Helper()
 	for _, issue := range r.issues {
@@ -142,10 +121,6 @@ func (r *ownerStepsRig) registerArchitects() {
 	r.on(r.issues[0].key)
 }
 
-// seedAdmitted records the walk's issue as the daemon holds a root its architect has just begun:
-// handed to Legion at admitted, its lifecycle under the workflow, no design gate registered, no
-// pull request, and its architect's claim a launch a previous daemon began and never recorded,
-// which the boot relaunches.
 func (r *ownerStepsRig) seedAdmitted(rank string, seq int64) {
 	t := r.t
 	t.Helper()
@@ -173,7 +148,6 @@ func (r *ownerStepsRig) seedAdmitted(rank string, seq int64) {
 	writePrompt(t, r.cfg, architect)
 }
 
-// title is the walk's issue's title.
 func (r *ownerStepsRig) title() string {
 	for _, issue := range r.issues {
 		if issue.key == r.key {
@@ -183,20 +157,15 @@ func (r *ownerStepsRig) title() string {
 	return ""
 }
 
-// planOf is the text of a plan.md with one task a whose steps attribute names steps, or names none
-// for no steps.
 func planOf(steps ...string) string {
 	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\nMake the change the issue asks for.\n:::\n"
 }
 
-// document uploads markdown as the document name onto the walk's issue (documentOf).
 func (r *ownerStepsRig) document(name, markdown string) string {
 	r.t.Helper()
 	return r.documentOf(r.key, name, markdown)
 }
 
-// documentOf uploads markdown as the document name onto issue, as a person through Dispatch's
-// route, and answers its id. Dispatch stores it at version 1.
 func (r *ownerStepsRig) documentOf(issue, name, markdown string) string {
 	r.t.Helper()
 	var created struct {
@@ -211,16 +180,11 @@ func (r *ownerStepsRig) documentOf(issue, name, markdown string) string {
 	return created.Artifact.ID
 }
 
-// registerPlan is the architect of the walk's issue giving Legion version of the document artifact
-// as the issue's plan (registerPlanOf).
 func (r *ownerStepsRig) registerPlan(artifact string, version int) (int, string) {
 	r.t.Helper()
 	return r.registerPlanOf(r.key, artifact, version)
 }
 
-// registerPlanOf is the architect of the walk's issue giving Legion version of the document
-// artifact as the plan of issue, an issue of its tree (register_plan), answered as the daemon's
-// status and body.
 func (r *ownerStepsRig) registerPlanOf(issue, artifact string, version int) (int, string) {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
@@ -228,8 +192,6 @@ func (r *ownerStepsRig) registerPlanOf(issue, artifact string, version int) (int
 	return status, string(body)
 }
 
-// givePlan writes plan.md on the walk's issue with one task a naming steps (planOf) and has its
-// architect give version 1 of it, which the daemon must take.
 func (r *ownerStepsRig) givePlan(steps ...string) string {
 	r.t.Helper()
 	artifact := r.document("plan.md", planOf(steps...))
@@ -239,7 +201,6 @@ func (r *ownerStepsRig) givePlan(steps ...string) string {
 	return artifact
 }
 
-// openGate is the opening of the walk's issue's gate (firstStep), which must start first.
 func (r *ownerStepsRig) openGate(first phase.Phase) {
 	r.t.Helper()
 	if got := r.firstStep(); got != first {
@@ -247,10 +208,6 @@ func (r *ownerStepsRig) openGate(first phase.Phase) {
 	}
 }
 
-// firstStep is a person approving the walk's issue's spec at version 1 and its architect
-// registering that version (register_gate), which carries the approval and so opens the issue's
-// gate; the waiting line then starts the issue's first step. It answers the phase the issue stands
-// in once it has left admitted.
 func (r *ownerStepsRig) firstStep() phase.Phase {
 	r.t.Helper()
 	spec := r.specs[r.key]
@@ -268,7 +225,6 @@ func (r *ownerStepsRig) firstStep() phase.Phase {
 	return phase.Phase(stands)
 }
 
-// stepPhase is the phase a step of a plan runs as, which a step word names by its role.
 func stepPhase(t *testing.T, step string) phase.Phase {
 	t.Helper()
 	switch step {
@@ -287,8 +243,6 @@ func stepPhase(t *testing.T, step string) phase.Phase {
 	return ""
 }
 
-// walkSteps drives each step's report, waiting for all reports of a stored join before a return.
-// With no stored join, including the no-plan-rows fallback, it walks the steps sequentially.
 func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 	r.t.Helper()
 	joined := map[int]bool{}
@@ -347,9 +301,6 @@ func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 	r.merge()
 }
 
-// runStep is one run of step on the walk's issue, its agent answering answer, and the wait for the
-// issue to stand in next. The implementer's completion is the first moment GitHub lists the issue's
-// pull request, so the daemon reads it on its own.
 func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -378,8 +329,6 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 	}
 }
 
-// launchesOfRole is every launch of role's claim on the walk's issue the daemon running now has
-// made, in order.
 func (r *ownerStepsRig) launchesOfRole(role claim.Role) []string {
 	token := r.token(role)
 	var methods []string
@@ -391,14 +340,11 @@ func (r *ownerStepsRig) launchesOfRole(role claim.Role) []string {
 	return methods
 }
 
-// stepStarts is each run of step_starts of the walk's issue, `<task> <kind> <place> starts <n>
-// run <run>`, in key order: by its place and its count.
 func (r *ownerStepsRig) stepStarts() []string {
 	r.t.Helper()
 	return r.stepStartsOf(r.key)
 }
 
-// stepStartsOf reads the persistent step starts of key in key order.
 func (r *ownerStepsRig) stepStartsOf(key string) []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts where issue = $1
@@ -423,7 +369,6 @@ func (r *ownerStepsRig) stepStartsOf(key string) []string {
 	return all
 }
 
-// stepStartsOfGeneration reads only the starts of the named generation.
 func (r *ownerStepsRig) stepStartsOfGeneration(key string, generation uint64) []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts
@@ -448,8 +393,6 @@ func (r *ownerStepsRig) stepStartsOfGeneration(key string, generation uint64) []
 	return all
 }
 
-// deletePlanRows deletes the walk's issue's rows from plan_steps, plan_tasks and issue_plans, at
-// every generation, from the daemon's store.
 func (r *ownerStepsRig) deletePlanRows() {
 	r.t.Helper()
 	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
@@ -457,7 +400,6 @@ func (r *ownerStepsRig) deletePlanRows() {
 	}
 }
 
-// planRows is how many rows the walk's issue holds in plan_steps, plan_tasks and issue_plans.
 func (r *ownerStepsRig) planRows() int {
 	r.t.Helper()
 	var count int

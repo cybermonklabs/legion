@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -112,7 +112,6 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 	attested := r.github.Commit(t, r.branch(t, "c"), map[string]string{"review.txt": "the attester's commit\n"}, "A attested with C's work")
 	git.Run(r.github.Dir(), "git", "branch", r.branch(t, "d"), a)
 	d := r.github.Commit(t, r.branch(t, "d"), map[string]string{"d.txt": "the dependent's own work\n"}, "D started early")
-	// D's join starts its real implementation run, whose nonzero entry fences the ancestry read.
 	r.run(t, "d")
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -161,9 +160,6 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 		t.Fatal(err)
 	}
 	row.ID = 9001
-	// Moving the branch is not a step pass. E's read still attests D at its old own-pass head, and the
-	// ancestry read reads D's joined head, the head of its last own pass, whatever the branch holds:
-	// the merge of C's branch is a join of another task's work, no merge of main, so it carries nothing.
 	tree := git.Run(r.github.Dir(), "git", "merge-tree", "--write-tree", d, attested)
 	merged := git.Run(r.github.Dir(), "git", "commit-tree", tree, "-p", d, "-p", attested, "-m", "include the attested input")
 	git.Run(r.github.Dir(), "git", "update-ref", "refs/heads/"+r.branch(t, "d"), merged, d)
@@ -172,8 +168,6 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 		t.Fatalf("unknown C1_ATTESTATION_HEAD_CONTROL %q", control)
 	}
 	if control == "promote-unpassed" {
-		// The old read-only result promoted joined_head without a new own-step pass.
-		// Reproduce that state change, leaving passed_head and E's old evidence untouched.
 		inputs := r.task(t, "d").JoinedInputs
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "d", merged, inputs)
@@ -189,8 +183,6 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 	git.Run(r.github.Dir(), "git", "merge-base", "--is-ancestor", d, merged)
 	git.Run(r.github.Dir(), "git", "merge-base", "--is-ancestor", attested, merged)
 
-	// At D's own-pass head the read finds that head lacks C's attestation of A, at the head C read.
-	// The head cannot change, so D goes back to its implementation step, whose start names that head.
 	if want := "inputs not contained: attestation:a:c:1=" + attested; !errors.Is(err, wait.ErrWaiting) || !strings.HasSuffix(err.Error(), want) {
 		t.Fatalf("D's read with its branch at %s = %v, want a wait that ends %q", merged, err, want)
 	}
@@ -222,21 +214,16 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 		{name: "merged head lacks the input", state: record.PullRequestMerged, lacksInput: true},
 		{name: "open at the joined head", state: record.PullRequestOpen},
 		{name: "merged at another head", state: record.PullRequestMerged, otherHead: true},
-		// The release before read this same head and applied the answer under its key, and the
-		// upgrade dropped the head:c marker that answer wrote, as the carried inputs here hold none.
 		{name: "merged head read by the release before", state: record.PullRequestMerged, readBefore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// E keeps the issue in the workflow while C's ancestry read settles.
 			r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}},
 				plannedTask{id: "e", needs: []string{"c"}})
 			aBranch := r.branch(t, "a")
 			a := r.github.Commit(t, aBranch, map[string]string{"a.txt": "input\n"}, "A's passed work")
 			ctx := t.Context()
 			place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			// A's pass is recorded before C's join, so the join reads A's passed head as it does
-			// in a run with task attestations.
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 					return err
@@ -273,8 +260,6 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 				if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, "c", head); err != nil {
 					return err
 				}
-				// C's pass carries its join's inputs to its new head, as the engine's pass does.
-				// Only the read's compare can say that this head still contains A.
 				if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "c", head, joined.JoinedInputs); err != nil {
 					return err
 				}
@@ -284,7 +269,6 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 				t.Fatal(err)
 			}
 			before := r.task(t, "c")
-			// The row names the run at C's own place, as the engine's queued read does.
 			var run record.Run
 			var found bool
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -366,8 +350,6 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 			if !tc.lacksInput {
 				return
 			}
-			// C stands as merged on the read that lacks A. A head is read once: the outbox's retry
-			// of the same row finishes without acting and asks GitHub nothing more.
 			if err := r.runner.execute(ctx, row); err != nil {
 				t.Fatalf("the retried read of a head whose read stands = %v, want it finished without acting", err)
 			}
@@ -395,7 +377,6 @@ func TestTaskAttestationReadsDropStaleEntriesAndPositions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// B keeps the issue in the workflow while A waits for its ancestry read.
 			r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
 			r.run(t, "a")
 			head := r.github.Head(t, r.branch(t, "a"))
@@ -475,8 +456,6 @@ func TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// move is what lands on the branch past the head of the pass: nothing, a merge of main, or a
-		// commit that is no merge of main.
 		move string
 	}{
 		{name: "control: the branch stands at the head of the pass"},
@@ -485,7 +464,6 @@ func TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// B keeps the issue in the workflow while A waits for its ancestry read.
 			r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
 			r.run(t, "a")
 			branch := r.branch(t, "a")

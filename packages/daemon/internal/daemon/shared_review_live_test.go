@@ -39,25 +39,13 @@ import (
 const sharedReviewLiveIssue = "REVIEW-1"
 const sharedReviewLiveWait = 30 * time.Minute
 
-// sharedReviewUnsupportedIssue is the issue whose pod a daemon below the task-branch-adoption
-// entry makes, for the unsupported route (unsupportedResumeDirectory).
 const sharedReviewUnsupportedIssue = "REVIEW-2"
 
-// The spec.Env marker of a launch whose agent is the image's Oh My Pi rather than the stand-in:
-// the path of the script's real-omp.sh in the pod, and what that wrapper does with the
-// --resume-in-cwd the runtime sends. resume-in-cwd passes it on; drop-resume-in-cwd takes it out,
-// the negative control; lacks-resume-in-cwd fails on it, as an Oh My Pi without the option does.
-// Every launch without the marker keeps the stand-in.
 const (
 	realOmpVariable     = "LEGION_E2E_REAL_OMP"
 	realOmpModeVariable = "LEGION_E2E_REAL_OMP_MODE"
 )
 
-// The stand-in retains its session in the test-owned issue checkout and records the actual
-// runtime argv. On ResumeByAgent it resolves the given id itself, as that runtime path requires,
-// refusing an absent/different session. It never opens the placeholder session DB. This proves
-// runtime session routing, not a real Oh My Pi conversation or a model's reasoning. A launch
-// whose spec.Env names realOmpVariable execs that wrapper instead, with the runtime's argv.
 const sharedReviewLiveAgent = `
 set -eu
 if [ -n "${LEGION_E2E_REAL_OMP:-}" ]; then exec sh "$LEGION_E2E_REAL_OMP" agent "$@"; fi
@@ -85,7 +73,6 @@ mv "$record.part" "$record"
 exec sleep infinity
 `
 
-// sharedReviewAgent is every runtime of the proof's agent: sharedReviewLiveAgent.
 func sharedReviewAgent(opts *sandbox.Options) {
 	opts.Agent = []string{"/bin/sh", "-c", sharedReviewLiveAgent, "shared-review-agent"}
 }
@@ -149,8 +136,6 @@ func TestSharedReviewerInKindLive(t *testing.T) {
 	awaitLiveFile(ctx, t, env["LEGION_E2E_DONE"], sharedReviewLiveWait, "the final reviewer observation at B")
 }
 
-// launchInPod uses the runtime's normal launch/resume path and independent identity checks. A
-// resumed generation replaces only its role in the same pod. No service/credential gate changes.
 func (l *liveRoots) launchInPod(pod *corev1.Pod, role claim.Role, generation uint64, head, base string, prev *runtime.Locator, session string) runtime.Locator {
 	l.t.Helper()
 	loc, err := l.startInPod(pod, podLaunch{rt: l.rt, issue: sharedReviewLiveIssue, role: role, generation: generation, head: head, base: base, prev: prev, session: session})
@@ -160,10 +145,6 @@ func (l *liveRoots) launchInPod(pod *corev1.Pod, role claim.Role, generation uin
 	return loc
 }
 
-// podLaunch is one launch startInPod makes: through rt, of role's claim of issue at generation,
-// told the recorded head and base, a Resume of prev by session when session is set, which the
-// agent's own command resolves (ResumeByAgent), and a Spawn otherwise, with env as its spec.Env
-// and InPlaceOfResume as supervise's startFresh sets it.
 type podLaunch struct {
 	rt              *sandbox.Runtime
 	issue           string
@@ -176,8 +157,6 @@ type podLaunch struct {
 	inPlaceOfResume bool
 }
 
-// startInPod makes launch in pod and answers its locator, or what refused it: a launch that ran
-// elsewhere than pod is refused here too.
 func (l *liveRoots) startInPod(pod *corev1.Pod, launch podLaunch) (runtime.Locator, error) {
 	l.t.Helper()
 	token, err := claim.NewToken(l.project, launch.issue, launch.role)
@@ -218,20 +197,6 @@ func (l *liveRoots) startInPod(pod *corev1.Pod, launch podLaunch) (runtime.Locat
 	return loc, nil
 }
 
-// resumeDirectoryInPod is the resume-directory stage in the issue pod, once the script has
-// observed the stand-in at B. As setup the script has recorded two reviewer sessions with the
-// image's Oh My Pi, through real-omp.sh in the reviewer's role shell: one in the former ordinary
-// workspace of another owner and repository for the issue, which stays on the volume, and one at
-// the retired review clone's path, under the empty filesystem the recording generation's
-// role-init covered the reviews directory with, which no later generation sees. Each stage is a
-// Resume of the reviewer through the runtime at the next generation, by the session's id with
-// ResumeByAgent, the one resume form a pod with no session database can make (the launcher is
-// told no session to look up), its agent the wrapper running the image's Oh My Pi. The driver
-// waits for that Oh My Pi to answer get_state on the worker stream, which it does once it runs
-// its session in the directory it runs it in, and then tells the script, which reads the
-// agent's /proc and HEAD as the reviewer. The former workspace is resumed first without the
-// option, the negative control that must run there, then with it; the retired clone with the
-// option and then without it, both of which run in the workspace.
 func (l *liveRoots) resumeDirectoryInPod(dir string, pod *corev1.Pod, prev runtime.Locator, head, base string) {
 	l.t.Helper()
 	sessions := filepath.Join(dir, "sessions")
@@ -264,30 +229,6 @@ func (l *liveRoots) resumeDirectoryInPod(dir string, pod *corev1.Pod, prev runti
 	}
 }
 
-// unsupportedResumeDirectory shows the unsupported route once: an Oh My Pi resume into a kept pod
-// that cannot show its Oh My Pi takes --resume-in-cwd is refused before anything starts, and the
-// fresh Spawn that supervise's startFresh makes in its place (SessionLossResumeDirectoryUnknown)
-// runs in the workspace. The kind driver runs no supervisor, so it makes that Spawn itself: the
-// same spec with no resume field and InPlaceOfResume set.
-//
-// A maker runtime whose contract is one below the task-branch-adoption entry, and whose floor is
-// no higher than its own contract, as every earlier release's was, makes the issue's pod on the
-// configured image, on a worker stream of its own, and starts the architect and a stand-in
-// reviewer there, so the template records that maker. The pod is below this daemon's floor too,
-// which only a supervisor's sweep reads, and the driver runs none.
-// The stage uses the issue's own branch and no merged heads, so merged-head handling holds no
-// launch (mergedHeadsDrift).
-// Then the daemon restarts as a later release configured on another worker image would: the
-// maker and its stream end, so the pod's launchers and shims dial again, and a resumer runtime,
-// with the daemon's own contracts (sandboxContracts) and the same image under another reference
-// (imageByAnotherReference), listens at the same address. It must read the pod as made below the
-// entry on another image. Every reviewer launch of the route runs the wrapper as an Oh My Pi that
-// lacks the option (lacks-resume-in-cwd), which fails on --resume-in-cwd. For the session the
-// script recorded in the launch directory and for the one it recorded in the issue's former
-// workspace, a Resume by the id must answer runtime.ErrResumeDirectoryUnknown and leave the
-// reviewer's connection as it was, and the Spawn after it must start an Oh My Pi that answers
-// get_state. The script reads that nothing started at the refusal and that the fresh agent runs
-// in the workspace.
 func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logger, dir, image string) {
 	t := l.t
 	t.Helper()
@@ -373,9 +314,6 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	}
 }
 
-// spawnRoot launches the root architect of issue through rt's Spawn, as launch does through the
-// proof's own runtime, and returns the issue pod as the API server holds it once the launch
-// returned.
 func (l *liveRoots) spawnRoot(rt *sandbox.Runtime, issue string) *corev1.Pod {
 	l.t.Helper()
 	token, err := claim.NewToken(l.project, issue, claim.RoleArchitect)
@@ -403,10 +341,6 @@ func (l *liveRoots) spawnRoot(rt *sandbox.Runtime, issue string) *corev1.Pod {
 	return nil
 }
 
-// listen is a worker stream at addr that admits the boot tokens l launches with, as
-// startLiveRoots's does, and a channel closed once its events have ended, after ctx ends. An
-// address another stream held a moment ago may still be held, so the bind is tried again for up
-// to 30 seconds.
 func (l *liveRoots) listen(ctx context.Context, cfg config.Config, log *slog.Logger, addr string) (*stream.Listener, <-chan struct{}) {
 	l.t.Helper()
 	resolve := func(presented string) (claim.Token, uint64, bool, bool, error) {
@@ -437,7 +371,6 @@ func (l *liveRoots) listen(ctx context.Context, cfg config.Config, log *slog.Log
 	}
 }
 
-// connSequence is the number of token's live connection on listener, and 0 where it has none.
 func connSequence(listener *stream.Listener, token claim.Token) uint64 {
 	if conn, ok := listener.Conn(token); ok {
 		return conn.Sequence()
@@ -445,8 +378,6 @@ func connSequence(listener *stream.Listener, token claim.Token) uint64 {
 	return 0
 }
 
-// awaitConn waits for a live connection of token on listener, for up to five minutes, and answers
-// its number.
 func awaitConn(ctx context.Context, t *testing.T, listener *stream.Listener, token claim.Token, what string) uint64 {
 	t.Helper()
 	waiting, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -458,10 +389,6 @@ func awaitConn(ctx context.Context, t *testing.T, listener *stream.Listener, tok
 	return conn.Sequence()
 }
 
-// awaitAgentState waits, for up to five minutes, for the shim of token's newest launch to connect
-// to listener after the connection numbered after, and for its Oh My Pi to answer get_state there,
-// which it does once it runs the session it started or resumed in the directory it runs it in. It
-// answers that connection's number.
 func awaitAgentState(ctx context.Context, t *testing.T, listener *stream.Listener, token claim.Token, after uint64, what string) uint64 {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Minute)
@@ -487,19 +414,12 @@ func awaitAgentState(ctx context.Context, t *testing.T, listener *stream.Listene
 	}
 }
 
-// handshake tells the script, in the file name under dir, the launch it is to observe, and waits
-// for its name.done once it has observed it.
 func (l *liveRoots) handshake(dir, name, line string) {
 	l.t.Helper()
 	writeSharedReviewLiveFile(l.t, filepath.Join(dir, name), line)
 	awaitLiveFile(l.ctx, l.t, filepath.Join(dir, name+".done"), sharedReviewLiveWait, "its observation of "+name)
 }
 
-// imageByAnotherReference is image, a reference by digest, as a reference to the same digest with
-// a tag beside it. A runtime configured with it reads every pod made on image as made on another
-// image (imageDrift), as a daemon of a later release configured on a later worker image reads a
-// pod an earlier one made. The resumer makes no pod: each of its launches keeps the pod the maker
-// made.
 func imageByAnotherReference(t *testing.T, image string) string {
 	t.Helper()
 	name, digest, ok := strings.Cut(image, "@sha256:")
@@ -509,7 +429,6 @@ func imageByAnotherReference(t *testing.T, image string) string {
 	return name + ":c53-resume-in-cwd@sha256:" + digest
 }
 
-// Write whole and rename, so a script never reads a partially written handshake.
 func writeSharedReviewLiveFile(t *testing.T, path, line string) {
 	t.Helper()
 	if err := os.WriteFile(path+".part", []byte(line+"\n"), 0o600); err != nil {

@@ -21,23 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// These tests make a write that keeps the daemon's record of a paced wake true fail at the real
-// database, on the daemon's own asynchronous path, and read what its retry (writeAgainUntilMade)
-// leaves behind: the stop and the start of a resume's stuck clock (projectPause.writeResumeClock),
-// and the let-out of a held catch-up (catchUpPacing.letOut).
-
-// testWriteRetry is the wait these tests give the retry of a failed wake write in place of the
-// daemon's wakeWriteRetry (projectPause.retry, catchUpPacing.retry), so a retry a test waits for
-// comes within milliseconds rather than fifteen seconds.
 const testWriteRetry = 20 * time.Millisecond
 
-// refuseWrites makes pool's database refuse every update of table for which when, a trigger's
-// WHEN condition over old and new, holds, as a database that cannot take a write refuses it, until
-// the open it returns is called. A write refused here is the daemon's own write through the store,
-// and so is each retry of it, which is refused as well while the gate stays shut. Whether the gate
-// is open is a row of a table of its own (<table>_gate), which a write reads at its statement's
-// start, so every write that begins after open lands. pool must be a database of the test's own
-// (isolatedOutboxPool), since the trigger stays on it.
 func refuseWrites(t *testing.T, pool *store.Pool, table, when string) (open func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -67,8 +52,6 @@ func refuseWrites(t *testing.T, pool *store.Pool, table, when string) (open func
 	}
 }
 
-// resumeClockWrite is one write of a resume's stuck clock that landed: whether it left the clock
-// stopped (pod_resumes.queued), and the clock it left (clock_at).
 type resumeClockWrite struct {
 	queued bool
 	clock  time.Time
@@ -81,11 +64,6 @@ func (w resumeClockWrite) String() string {
 	return "start at " + w.clock.UTC().Format(time.RFC3339Nano)
 }
 
-// recordResumeClockWrites makes pool's database keep each write of a resume's stuck clock that
-// lands, a stop or a start, in a table of its own (resume_clock_writes), which resumeClockWrites
-// reads in the order they landed: the writes of one resume update one row, so a later one waits
-// for the earlier one's commit and takes the higher id. pool must be a database of the test's own
-// (isolatedOutboxPool), since the trigger stays on it.
 func recordResumeClockWrites(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	for _, statement := range []string{
@@ -102,8 +80,6 @@ func recordResumeClockWrites(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// resumeClockWrites is every write of a resume's stuck clock that has landed since
-// recordResumeClockWrites, in the order they landed.
 func resumeClockWrites(t *testing.T, pool *store.Pool) []resumeClockWrite {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select queued, clock_at from resume_clock_writes order by id`)
@@ -143,8 +119,6 @@ func TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart(t *test
 	const issue = "LEGION-208"
 	role := claim.RoleImplementer
 	token := mustClaimToken(t, issue, role)
-	// An idle release suspended the implementer, and a wake an hour ago is bringing it back: an
-	// open resume of the pod's newest release, which the stranded report reads.
 	woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	release, _, err := w.idleStore.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: issue, Generation: 1,
 		Roles: []string{string(role)}, At: woke.Add(-time.Minute)})
@@ -252,7 +226,6 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 		defer wokenMu.Unlock()
 		woken = append(woken, issue+" "+string(kind))
 	}
-	// The fresh pacer's first turn is spent, so the held row waits for the next one.
 	pacing.pacer.Join(wakepace.Second)
 	id := pacedCatchUp(t, pool, records, root, 1, wakeOrigin, record.CatchUpHeldAt)
 	open := refuseWrites(t, pool, "outbox", "old.next_at is distinct from new.next_at")
@@ -282,8 +255,6 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 	if at := pacing.estimate(id); !at.Equal(turn) {
 		t.Fatalf("the held catch-up's place estimates %s; want the pacer's next turn, %s", at, turn)
 	}
-	// The let-out runs on the pacer's turn, here the test's own goroutine, and its first write is
-	// refused there.
 	letOutCatchUps(t, clock, 1)
 	const releaseFailed = "wake: could not let out a held catch-up; trying again"
 	if count(logs, releaseFailed) == 0 {

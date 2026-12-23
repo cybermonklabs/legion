@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// legionPullRequest says what is wrong with pull, the one pull request the fake holds, as the one
-// Legion opens for task of taskBranchIssue against base: "" where it is that one, on the task's
-// branch head, against base, titled `<issue>: <task>`, its body holding the line
-// `Dispatch: <issue>`, opened with the implement App's token.
 func legionPullRequest(pull githubtest.PullRequest, task, head, base string) string {
 	switch {
 	case pull.Head != head || pull.Base != base:
@@ -235,7 +231,6 @@ func TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest(t *testing.T) {
 					return err
 				}
 				if tc.lateOwn {
-					// Recording a pull request binds open runs but leaves the selection of an ended run intact.
 					if _, _, err := rig.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						return err
 					}

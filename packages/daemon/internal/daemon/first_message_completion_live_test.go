@@ -80,10 +80,6 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	}
 	testerCall.release()
 	answer := testerCall.awaitResult(t, 3*time.Minute)
-	// The daemon's record of the issue names no completionPhase for this tester's claim, which runs
-	// no run at the issue's generation, so the tester's own legion tool refuses its completion before
-	// it sends the completion request (completionPhaseOf, packages/pi-shared/src/handoff-record.ts);
-	// the daemon's HANDOFF_NO_RUN answers a caller that sends that request anyway.
 	if !answer.isError || !strings.Contains(answer.text, "names no completionPhase for this claim") {
 		t.Fatalf("future tester's completion = error %t, %s; want its legion tool's refusal of a record that names no completionPhase for its claim",
 			answer.isError, answer.text)

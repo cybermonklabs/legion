@@ -113,15 +113,11 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	}
 }
 
-// secondAgentToken is the token of a numbered agent of role on issue, the role's numbered name
-// `<role>-<n>` (claim.NumberedAgentName): a second claim of the role beside its own token (record.Run.Claim).
 func secondAgentToken(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	return agentClaimToken(t, issue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
 }
 
-// markReaches is whether a row of mark is a supervise row of op whose claim (record.SuperviseRequest.ClaimOf,
-// as the executor reads it) is want: the token the walk's row acts on.
 func markReaches(t *testing.T, mark store.IdleReleaseMark, op record.SuperviseOp, issue string, want claim.Token) bool {
 	t.Helper()
 	for _, row := range mark.Rows {
@@ -140,10 +136,6 @@ func markReaches(t *testing.T, mark store.IdleReleaseMark, op record.SuperviseOp
 	return false
 }
 
-// twoClaimView is the idle view of issue whose pod holds two claims of the implementer role: the
-// role's own token and a numbered agent's (second), which works the role's stored run. The record
-// fills the claims' work from that run (record.FillIdleClaims). decision names both in the order
-// the view read them, as IdleRelease and leftPodStops build it.
 func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView, workflow.IdleDecision) {
 	t.Helper()
 	own := mustClaimToken(t, issue, claim.RoleImplementer)
@@ -186,9 +178,6 @@ func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView
 	return view, decision
 }
 
-// idleReleaseRowsReachesSecondClaim checks that the idle release's role-stop rows (idleReleaseRows)
-// name the second claim of a role: a release row whose claim is the numbered agent's. A read narrowed
-// to the role's own token would name it in no row.
 func idleReleaseRowsReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -203,8 +192,6 @@ func idleReleaseRowsReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// leftPodStopRowsReachesSecondClaim checks that a left pod's close (leftPodStopRows) names the
-// second claim of a role in its suspend row.
 func leftPodStopRowsReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -219,10 +206,6 @@ func leftPodStopRowsReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// pauseStopRowReachesSecondClaim checks that a pause's stop of one claim (pause.StopRow) names the
-// second claim of a role in its pause_stop row: a pause asks one such row for every live claim, a
-// numbered agent's among them, and the row names the claim it stops. A read narrowed to the role's own
-// token would name it in no row.
 func pauseStopRowReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -245,10 +228,6 @@ func pauseStopRowReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// stopElsewhereReachesSecondClaim seeds two claims of the implementer of a child carried to a tree
-// of its own, both still running in the old tree, and checks that the start of the child in its own
-// tree (stopElsewhere) stops both: a read that named only the role's own token would leave the numbered
-// agent's claim running in the old tree, and the start would launch the new tree's pod beside it.
 func stopElsewhereReachesSecondClaim(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	until := now.Add(-time.Minute)
@@ -275,8 +254,6 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// secondAgentClaim launches a machine for a numbered agent of role on issue — the role's numbered name
-// (claim.NumberedAgentName), a second claim of the role beside its own token (record.Run.Claim).
 func secondAgentClaim(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token := secondAgentToken(t, issue, role)
@@ -294,8 +271,6 @@ func secondAgentClaim(t *testing.T, sup *supervisor, tree, issue string, role cl
 	return token
 }
 
-// outboxReaches is whether a supervise row of op in key's outbox resolves (record.SuperviseRequest.ClaimOf,
-// as the executor reads it) to want: the claim the walk's enqueued row acts on.
 func outboxReaches(t *testing.T, pool *store.Pool, key string, op record.SuperviseOp, want claim.Token) bool {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'supervise'`, key)
@@ -324,10 +299,6 @@ func outboxReaches(t *testing.T, pool *store.Pool, key string, op record.Supervi
 	return found
 }
 
-// retireLookReachesSecondClaim seeds a child whose numbered tester run has ended at done, with an
-// open production check. RetireOpenLook must enqueue retire_look for that run's claim, not the
-// role's own token. The negative control makes retireLook name the role's open run's claim, whose open-run read
-// misses the ended tester run.
 func retireLookReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -386,11 +357,6 @@ func retireLookReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// removeWorkspaceWaitsForSecondClaim seeds a lingering tree whose child holds two implementer
-// claims — the role's own, retired, and a numbered agent's, still running — and checks that the
-// workspace removal's guard (removeWorkspace, claimsOfIssue) waits while the second claim is not
-// retired and removes nothing. A guard narrowed to the role's own claim would see only the retired
-// own claim and remove the workspace while the second runs.
 func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -437,15 +403,6 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	}
 }
 
-// retireUnstartedReachesSecondClaim stores two claims of the implementer of an issue that has left
-// the workflow, done, before any start ran against either — the role's own and a numbered agent's,
-// each unstarted (supervise.Claim.Unstarted) — and runs a workflow start of another role of the
-// issue, as TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone does. The start's fence retires
-// each claim no start has run against of an issue that no longer stands
-// (retireUnstartedOfLeftIssue), as a tree close retires it, so both claims are retired. A read of
-// the issue's unstarted claims narrowed to the role's own token retires the own claim alone: the
-// numbered agent's claim, stored after the leave read the claims it closes, is left queued, and
-// the tree's cleanup waits for it.
 func retireUnstartedReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -490,10 +447,6 @@ func retireUnstartedReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// releaseReachesSecondClaim seeds a pod whose implementer role holds two idle claims — the role's
-// own and a numbered agent's — and checks that the idle release suspends the second as released
-// (idleReleaseRows names each claim, the executor releases it). A release that named only the role's
-// own claim would leave the second running.
 func releaseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -532,11 +485,6 @@ func releaseReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// twoReleasedImplementers stores, on the pause rig's issue in implementing, two claims of the
-// implementer left `released` by an idle release — the role's own and a numbered agent's, each
-// having served and been given the role's entry 1 — and records the numbered agent's claim on the
-// open run of the implementer's step (seedStepWorker), so the second claim is the step's worker and
-// the role's own claim works no step. It answers the two tokens.
 func twoReleasedImplementers(t *testing.T, r *pauseRig) (own, second claim.Token) {
 	t.Helper()
 	own, second = mustClaimToken(t, pauseIssue, claim.RoleImplementer), secondAgentToken(t, pauseIssue, claim.RoleImplementer)
@@ -549,14 +497,6 @@ func twoReleasedImplementers(t *testing.T, r *pauseRig) (own, second claim.Token
 	return own, second
 }
 
-// armBackstopsReachesSecondClaim seeds two released claims of the implementer, the numbered agent's
-// the worker of the open step (twoReleasedImplementers), and runs a completed release's arming of
-// its backstops (armBackstops), as TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt
-// does: each released claim of the issue (store.ReleasedClaimsIn) is read whole by its own token and
-// asked whether it works an open step and owes it (armBackstop, getsBackstop). So the second claim's
-// backstop is armed and the role's own claim, which works no step, gets none. A read of each
-// released claim narrowed to the role's own token asks the own claim's run for both, which works no
-// step, and arms no backstop: the second claim's pod would not come back for the work it owes.
 func armBackstopsReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
@@ -576,16 +516,6 @@ func armBackstopsReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// pausedCancelReachesSecondClaim seeds two released claims of the implementer, the numbered agent's
-// the worker of the open step (twoReleasedImplementers), both named in the issue's release mark,
-// and cancels that release once the project's pause has overtaken it, through the outbox's own
-// cancel (cancelRelease, with the rig's backstop). A paused cancel records the pause's stop of each
-// claim the release left released (stopReleasedForPause) and arms the backstop of each of those
-// claims that is the worker of one of the issue's open steps (pausedCancel's OpenWorkers: the claim
-// of each open step's open run, workflow.StepWorker) and owes it (getsBackstop). So both claims are
-// recorded stopped, and the second claim alone gets its backstop. A read of each open step's worker
-// narrowed to the role's own token names the own claim, which works no step, and arms no backstop:
-// the second claim's pod would not come back once the pause ends.
 func pausedCancelReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
@@ -610,13 +540,6 @@ func pausedCancelReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// removeTaskCopyWaitsForSecondClaim seeds the copy rig's issue with two claims of its
-// implementer: the role's own, queued and holding no delivery, and a numbered agent's, started on
-// the branch of task b by a start that names its claim, so its pending
-// delivery is on that branch. The removal of b's working copy (removeTaskCopy) waits while any
-// claim of the issue that is not retired holds a pending delivery on the branch, so it waits on
-// the second claim and removes nothing. A guard narrowed to the role's own token sees only the own
-// claim, which holds no delivery there, and removes the copy the second claim's turn works in.
 func removeTaskCopyWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -653,15 +576,6 @@ func removeTaskCopyWaitsForSecondClaim(t *testing.T) {
 	}
 }
 
-// pauseCatchUpReachesSecondClaim seeds the pause rig's issue with the role's own implementer
-// claim stored idle, so the pause's transaction asks its stop, and two live machines of the
-// implementer: the role's own and a numbered agent's, a launch that passed the gate before the
-// pause's flag was set and that the store does not hold, so the transaction names no stop of it.
-// The catch-up once the pause committed (projectPause.Paused) asks the stop of each live machine's
-// claim the transaction did not name, by its token, so it asks the second claim's stop, a stop row
-// and a `pause_stop` row naming the claim, and leaves the own claim with the one stop its
-// transaction asked. A read of the stops already asked by the role's own token reads the second
-// claim as asked, and it runs on through the pause.
 func pauseCatchUpReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleImplementer)
