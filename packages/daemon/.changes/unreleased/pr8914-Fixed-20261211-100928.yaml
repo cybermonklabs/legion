@@ -18,18 +18,20 @@ body: |-
   ask of a round found open at the boot, made before a walk has read its pod's drift, by the
   ask-only pass or while a standing record holds the issue, promises no keep and tells the role to
   push as if the pod goes, since that reading can still mark the drift as one that breaks the pod.
-  Where a round is open and no record of its pod needs a read, the walk decides the issue before
-  it hands the records of other targets on, and before the decision a finish reads each act of the
-  round's pod records once and at most one record of another target. Active operations keep their
-  durable records protected from recovery through completion and round-end posts. Existing holds,
-  pause clocks, opening limits and runtime last-word checks remain in force. While a project
-  release holds the project, the scheduler asks, opens, decides and replaces nothing, and the
-  release waits for a pass in flight and for each replacement and finish it started before it
-  records anything; a controller request that meets the release's mark while it waits answers 409
-  PROJECT_RELEASED, as the route does. Structured enqueue, decision, completed-pass step,
-  replacement-operation and standing-records finish logs distinguish the two-minute enqueue and
-  effective-bound decision deadlines from later replacement completion; a replacement that ends in
-  a keep logs its duration too.
+  A walk that tells the controller of a round held past its bound waits for no claim's machine
+  busy in a decision, such as a relaunch: the round counts as told, no second notice is queued,
+  and a later walk writes the told mark. Where a round is open and no record of its pod needs a
+  read, the walk decides the issue before it hands the records of other targets on, and before
+  the decision a finish reads each act of the round's pod records once and at most one record of
+  another target. Active operations keep their durable records protected from recovery through
+  completion and round-end posts. Existing holds, pause clocks, opening limits and runtime
+  last-word checks remain in force. While a project release holds the project, the scheduler
+  asks, opens, decides and replaces nothing, and the release waits for a pass in flight and for
+  each replacement and finish it started before it records anything; a controller request that
+  meets the release's mark while it waits answers 409 PROJECT_RELEASED, as the route does.
+  Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
+  finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
+  replacement completion; a replacement that ends in a keep logs its duration too.
 time: 2026-12-11T10:09:28Z
 custom:
     Issue: pr8914

@@ -201,6 +201,17 @@ type supervision struct {
 	podUpdateBootSwept  bool
 	podUpdateBootRounds map[string]bool
 	podUpdateRestated   map[string]string
+	// podUpdateToldMu guards podUpdateToldOwed: by round, the issue and the opening of each round
+	// whose late-round notice is queued while no told mark of it landed, because every claim that
+	// could carry the mark had a machine busy in a decision (markUpdateTold). Such a round counts as
+	// told (roundTold), so no second notice is queued, and each walk tries the mark again
+	// (markOwedTold). The entry goes once a walk's claims record the mark, or once no claim of its
+	// issue records the round at that opening. Nothing of it is in the store: a restart forgets it
+	// and tells the round once more, as a restart before an owed write of the mark does. A mutex of
+	// its own, because a replacement's refusal tells its round on the operation's goroutine beside
+	// the walk.
+	podUpdateToldMu   sync.Mutex
+	podUpdateToldOwed map[string]owedTold
 	// podUpdateLaunchMu guards podUpdateLaunchReplaced, what the launches into an issue's pod
 	// decided of the update round open over it (roundPodEndsAtLaunch, launchRound): by issue, the
 	// round, whether a launch replaced its pod as the round's own replacement and what that launch

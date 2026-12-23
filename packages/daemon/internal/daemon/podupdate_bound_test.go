@@ -1546,8 +1546,9 @@ func TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound(t 
 		t.Fatalf("at the bound the last word refused %d, the runtime replaced %d and the controller was told %d times, want 1, 0 and 0: the sweep waits one sweep for a busy member", refused, made, told)
 	}
 
-	// The sweep a sweep interval later tells the controller, and then marks the round told on the
-	// implementer's claim, which waits for the held decision: it runs beside the test until release.
+	// The sweep a sweep interval later tells the controller. Its mark of the round told on the
+	// implementer's claim finds the machine deciding, so the mark is owed (markUpdateTold), and no
+	// later sweep tells the round again.
 	rig.clockAt(podUpdateBound.Add(orphanSweepInterval))
 	claims, err := snapshotClaims(rig.ctx, rig.st, rig.sup.project)
 	if err != nil {

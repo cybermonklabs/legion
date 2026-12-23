@@ -452,6 +452,7 @@ Its `reason` names that hold, and the notice names the issue, the round, the pod
 No process in the round's pod holds a round past its bound only where a suspension that holds is over an agent of the round, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
 A pod the runtime cannot read decides nothing, so the round waits for a read that succeeds, and where a suspension that holds is over an agent of the same round, the notice names that suspension and its holder in place of the unread pod, since only a resume can end it.
 One round is told once, however many sweeps find it open.
+The mark that it was told goes on each claim of the round, and a machine busy in a decision, such as a relaunch waiting on the runtime, is not waited for: the walk goes on to the next issue, the round counts as told, and a later walk writes the mark (`markUpdateTold`).
 A round that waits for its roles before its bound is told to nobody, since the bound ends that wait by itself.
 A suspension that holds is the one hold the bound never steps over: the daemon replaces the pod only after a resume lifts each such suspension.
 Only the operator's needs the operator, who alone resumes it; the controller resumes its own.

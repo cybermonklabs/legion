@@ -270,6 +270,7 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	// or retired holds nothing (reviewRolePods.keepOnly).
 	s.reviewRolePods.keepOnly(byIssue)
 	s.forgetBootRounds(byIssue)
+	s.markOwedTold(ctx, byIssue)
 	// An issue whose claims are all retired has no group (podUpdateGroups), yet a pause's hold
 	// still makes its pod the walk's (walkOwnsHeldPod), so the fence tells nothing of a start that
 	// waits on it; visit it too so tellPodlessPauseHeldWait tells of that wait.
@@ -1073,7 +1074,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// has come and whether the round was told (lateRoundUntold), so a round before its bound
 		// costs no read of the machines. A sweep the daemon cancelled read nothing of the
 		// pod, and tells nothing.
-		if open != "" && ctx.Err() == nil && lateRoundUntold(group, open, clock) {
+		if open != "" && ctx.Err() == nil && s.lateRoundUntold(group, open, clock) {
 			told := s.noticeGroup(group)
 			s.tellUnreadPod(ctx, issue, told, open, pod, s.roundTerms(group, open), heldClaims(told, open, clock), clock)
 		}
@@ -4410,7 +4411,7 @@ func masked(read []supervise.Claim, deciding []int) []supervise.Claim {
 // role to name. A round that group already records as told is told nothing again and read no
 // further.
 func (s *supervision) tellLateRound(ctx context.Context, issue string, group []supervise.Claim, round, pod, reasons string, why stallReason, clock roundClock) {
-	if !lateRoundUntold(group, round, clock) {
+	if !s.lateRoundUntold(group, round, clock) {
 		return
 	}
 	told := s.noticeGroup(group)
@@ -4426,11 +4427,11 @@ func (s *supervision) tellLateRound(ctx context.Context, issue string, group []s
 }
 
 // lateRoundUntold is whether the late-round notice of round may be sent now: its bound has come
-// (roundClock.pastBound) and group does not record it as told (roundTold). It reads the sweep's
-// snapshot alone, so a writer that asks it before reading the machines reads none for a round
+// (roundClock.pastBound) and it is not told (roundTold). It reads the sweep's snapshot and the
+// owed marks alone, so a writer that asks it before reading the machines reads none for a round
 // before its bound or one told already (tellLateRound, tellPodlessRound).
-func lateRoundUntold(group []supervise.Claim, round string, clock roundClock) bool {
-	return clock.pastBound(group, round) && !roundTold(group, round)
+func (s *supervision) lateRoundUntold(group []supervise.Claim, round string, clock roundClock) bool {
+	return clock.pastBound(group, round) && !s.roundTold(group, round)
 }
 
 // podlessRound decides a round open over an issue whose claims record no pod at all. No locator
@@ -4537,7 +4538,7 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 		}
 		s.log.Error("supervise: read by the issue whether the pod of this update round, open at the daemon's boot, has drifted; nothing is decided of the round until a sweep reads it",
 			"issue", issue, "round", round, "error", err)
-		if lateRoundUntold(group, round, clock) {
+		if s.lateRoundUntold(group, round, clock) {
 			told := s.noticeGroup(group)
 			s.tellUnreadPod(ctx, issue, told, round, pod, s.roundTerms(group, round), heldClaims(told, round, clock), clock)
 		}
@@ -4587,7 +4588,7 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 // so a round before its bound costs no read of the machines. The rest is tellLateRound's, with no
 // pod to name.
 func (s *supervision) tellPodlessRound(ctx context.Context, issue string, group []supervise.Claim, round string, clock roundClock) {
-	if !lateRoundUntold(group, round, clock) {
+	if !s.lateRoundUntold(group, round, clock) {
 		return
 	}
 	told := s.noticeGroup(group)
@@ -5003,7 +5004,8 @@ func reasonOver(held []supervise.Claim, words func(held []supervise.Claim) strin
 // One round is told once however many ticks find it open: the telling is marked on every claim
 // of the round (UpdateToldAt), and a round already marked is told nothing more. The mark is
 // written after the row is enqueued, so a row the store refuses is written again at the next
-// tick rather than swallowed.
+// tick rather than swallowed. A mark that no busy machine took is owed in memory until a later
+// walk writes it (markUpdateTold), and the round counts as told meanwhile (roundTold).
 //
 // A round over the pod of a claim of another project's issue, which the operator's spawn makes,
 // queues no notice: its row would be keyed by that issue, which only that project's daemon runs
@@ -5011,7 +5013,7 @@ func reasonOver(held []supervise.Claim, words func(held []supervise.Claim) strin
 // is for a claim no owner can be told of (tellStallBackstopped), and says that the controller is
 // told nothing; the round is marked told, so the line is written once rather than at every tick.
 func (s *supervision) tellUpdateStalled(ctx context.Context, stall updateStall) {
-	if roundTold(stall.group, stall.round) {
+	if s.roundTold(stall.group, stall.round) {
 		return
 	}
 	reason := stall.reason()
@@ -5039,13 +5041,21 @@ func (s *supervision) tellUpdateStalled(ctx context.Context, stall updateStall) 
 		s.log.Warn("supervise: an update round is held past its bound; its issue is another project's, whose rows this daemon writes none of, so the controller is told nothing and this line is the whole of the telling",
 			"issue", stall.issue, "round", stall.round, "pod", stall.pod, "reason", reason, "waiting", stall.waiting)
 	}
-	s.markUpdateTold(ctx, stall.group, stall.round)
+	s.markUpdateTold(ctx, stall.issue, stall.group, stall.round)
 }
 
 // markUpdateTold records on every claim of the round that this round was told, so no later tick
 // tells it again. A claim whose machine the daemon no longer holds, or whose round has moved on,
-// marks nothing (supervise's Machine.PodUpdateTold).
-func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Claim, round string) {
+// marks nothing (supervise's Machine.PodUpdateTold). Nor does a machine busy in a decision, and
+// it is not waited for: a relaunch holds its lock through the runtime's resume for minutes, and
+// the walk that tells a round decides every issue after it. Where no mark landed and a machine was
+// busy, the mark is owed (podUpdateToldOwed): the round counts as told, and each later walk tries
+// the mark again (markOwedTold). A mark that lands on one claim reads the round as told for every
+// later walk (markedTold), so a busy machine beside it owes nothing; and where every mark failed
+// for another reason, this call owes nothing, so a round not owed already is told again at the
+// next tick.
+func (s *supervision) markUpdateTold(ctx context.Context, issue string, group []supervise.Claim, round string) {
+	landed, busy := false, false
 	for _, c := range group {
 		if c.UpdateRound != round {
 			continue
@@ -5054,9 +5064,75 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 		if !ok {
 			continue
 		}
-		if _, err := m.PodUpdateTold(ctx, round); err != nil && ctx.Err() == nil {
+		_, err := m.PodUpdateTold(ctx, round)
+		switch {
+		case err == nil:
+			landed = true
+		case errors.Is(err, supervise.ErrMachineBusy):
+			busy = true
+		case ctx.Err() == nil:
 			s.log.Error("supervise: record that this claim's update round was told", "claim", c.Token, "round", round, "error", err)
 		}
+	}
+	if busy && !landed {
+		s.oweToldMark(issue, group, round)
+	}
+}
+
+// owedTold is a round whose told mark is owed (podUpdateToldOwed): its issue, and its opening as
+// its claims recorded it when its notice was queued (roundOpenedAt).
+type owedTold struct {
+	issue  string
+	opened time.Time
+}
+
+// oweToldMark records round's told mark as owed, at the opening the group records for it. A round
+// with no opening recorded is owed nothing, so it is told again rather than counted as told.
+func (s *supervision) oweToldMark(issue string, group []supervise.Claim, round string) {
+	opened := roundOpenedAt(group, round)
+	if opened == nil {
+		return
+	}
+	s.podUpdateToldMu.Lock()
+	defer s.podUpdateToldMu.Unlock()
+	if s.podUpdateToldOwed == nil {
+		s.podUpdateToldOwed = map[string]owedTold{}
+	}
+	s.podUpdateToldOwed[round] = owedTold{issue: issue, opened: *opened}
+}
+
+// toldOwed is whether round's told mark is owed at the opening group records for it: a later
+// round over the same pod opens later, and is told afresh.
+func (s *supervision) toldOwed(group []supervise.Claim, round string) bool {
+	opened := roundOpenedAt(group, round)
+	if opened == nil {
+		return false
+	}
+	s.podUpdateToldMu.Lock()
+	defer s.podUpdateToldMu.Unlock()
+	owed, ok := s.podUpdateToldOwed[round]
+	return ok && owed.opened.Equal(*opened)
+}
+
+// markOwedTold tries again, at each walk, the told mark of each round whose mark is owed
+// (podUpdateToldOwed), over the claims of its issue the walk read. It forgets the round once the
+// walk's claims record the mark, or once no claim of its issue records the round at the opening it
+// was told at: it ended, and nothing is left to mark. A mark that lands in this walk keeps the
+// round owed until then, since the walk decides from claims it read before the mark.
+func (s *supervision) markOwedTold(ctx context.Context, byIssue map[string][]supervise.Claim) {
+	s.podUpdateToldMu.Lock()
+	owed := maps.Clone(s.podUpdateToldOwed)
+	s.podUpdateToldMu.Unlock()
+	for round, told := range owed {
+		if group := byIssue[told.issue]; s.toldOwed(group, round) && !markedTold(group, round) {
+			s.markUpdateTold(ctx, told.issue, group, round)
+			continue
+		}
+		s.podUpdateToldMu.Lock()
+		if s.podUpdateToldOwed[round] == told {
+			delete(s.podUpdateToldOwed, round)
+		}
+		s.podUpdateToldMu.Unlock()
 	}
 }
 
@@ -5178,9 +5254,13 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 	if s.roundOver(issue, group, round) {
 		return
 	}
+	// The mark is read before the terms: a boot reading writes the terms again, or ends the round,
+	// before it takes the mark (takeBootRound), so a mark read as taken means the terms read after
+	// it are the reading's, and a mark read as untaken asks with the text that promises no keep.
+	unread := s.bootRoundUnread(group, round)
 	terms := s.roundTerms(group, round)
 	text := supervise.UpdateTask(round, terms, *bound)
-	if s.bootRoundUnread(group, round) {
+	if unread {
 		text = supervise.UnreadUpdateTask(round, terms, *bound)
 	}
 	rows := make([]record.OutboxPayload, len(asking))
@@ -6189,14 +6269,16 @@ func heldClaims(group []supervise.Claim, round string, clock roundClock) []super
 	return held
 }
 
-// roundTold is whether this round was already told (tellUpdateStalled).
-func roundTold(group []supervise.Claim, round string) bool {
-	for _, c := range group {
-		if c.UpdateRound == round && c.UpdateToldAt != nil {
-			return true
-		}
-	}
-	return false
+// roundTold is whether this round was already told (tellUpdateStalled): a claim of the group
+// records the mark (markedTold), or the mark is owed after a notice whose claims' machines were all
+// busy (toldOwed).
+func (s *supervision) roundTold(group []supervise.Claim, round string) bool {
+	return markedTold(group, round) || s.toldOwed(group, round)
+}
+
+// markedTold is whether a claim of the group records this round told (UpdateToldAt).
+func markedTold(group []supervise.Claim, round string) bool {
+	return slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.UpdateRound == round && c.UpdateToldAt != nil })
 }
 
 // sessionClaims is every claim of the group with a session: an agent has run for it, and may hold

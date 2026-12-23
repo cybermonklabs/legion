@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -374,6 +375,114 @@ func TestPodUpdateSchedulerDoesNotWaitForAnotherRoundsStandingRecord(t *testing.
 		t.Fatalf("the issue whose record is being finished is active %t with records %+v, want it active with its record standing",
 			active, standing)
 	}
+}
+
+// unreadPodRuntime fails every read of the drift of one claim's pod, as an API server that does not
+// answer for that pod fails it.
+type unreadPodRuntime struct {
+	*fake.Runtime
+	unread claim.Token
+}
+
+func (r *unreadPodRuntime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
+	if k.Claim == r.unread {
+		return nil, errors.New("the API server did not answer the read of the pod")
+	}
+	return r.Runtime.PodDrift(ctx, k)
+}
+
+// A round the walk tells the controller of, whose one claim's machine is busy in a decision, holds
+// no other issue's decision and no later ask. The told mark takes the machine's lock without
+// waiting (supervise's Machine.PodUpdateTold), and a mark no machine took is owed rather than told
+// again (markUpdateTold). Here no read of A's pod is answered, so the walk past A's bound tells the
+// controller of A's round while A's architect's machine is held in a decision. The rig's clock
+// stands one minute past both rounds' bounds, so the same walk decides B's round within its two
+// minutes, and opens C's round, which the next ask pass asks. Another walk while the machine is
+// held tells nothing more; once it is free, a walk writes the mark, and still nothing more is told.
+//
+// The negative control is the mark taking the machine's lock with a wait (markRound's
+// m.mu.Lock()): the walk then waits at A's mark, and B's round is not decided while A's machine is
+// held.
+func TestPodUpdateABusyMachineOfARoundTheWalkTellsHoldsNoOtherIssue(t *testing.T) {
+	t.Parallel()
+	const fleetIssueC = "LEGION-421"
+	rig := newFleetRig(t, limitIssue(1, fleetIssueA), limitIssue(2, fleetIssueB), limitIssue(3, fleetIssueC))
+	rig.drifts(fleetIssueA, limitDrift)
+	rig.drifts(fleetIssueB, limitDrift)
+	rig.tick()
+	rig.awaitRounds("the first walk", fleetIssueA, fleetIssueB)
+	toldOf := func() []string {
+		var issues []string
+		for _, row := range rig.rows(record.OutboxKindControllerNotice) {
+			var notice record.ControllerNotice
+			if err := json.Unmarshal(row.Payload, &notice); err != nil {
+				t.Fatalf("decode controller notice %d: %v", row.ID, err)
+			}
+			if notice.Kind == record.UpdateStalledNotice {
+				issues = append(issues, row.Issue)
+			}
+		}
+		return issues
+	}
+	wantToldOnce := func(when string) {
+		t.Helper()
+		if told := toldOf(); !slices.Equal(told, []string{fleetIssueA}) {
+			t.Fatalf("%s the controller was told of the rounds of %v, want %s's alone, once", when, told, fleetIssueA)
+		}
+	}
+
+	held := rig.token(fleetIssueA, claim.RoleArchitect)
+	rig.s.runtime = &unreadPodRuntime{Runtime: rig.rt, unread: held}
+	rig.drifts(fleetIssueC, limitDrift)
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
+	if err != nil {
+		t.Fatalf("read the claims for the walk: %v", err)
+	}
+	walked, started := make(chan struct{}), false
+	t.Cleanup(func() {
+		if started {
+			<-walked
+		}
+	})
+	release := rig.holdInDecision(fleetIssueA, claim.RoleArchitect)
+	started = true
+	go func() {
+		defer close(walked)
+		rig.s.walkAndStart(pg.Worker(context.Background(), pg.ClassSupervise), claims, make(chan struct{}, 1), func(op func()) { op() }, true)
+	}()
+	testwait.Eventually(t, "B's round to be decided at its bound while A's machine is held", func() bool {
+		return len(rig.replacementsOf(rig.pods[fleetIssueB])) == 1
+	})
+	testwait.Receive(t, "the walk to end while A's machine is held", walked)
+	wantToldOnce("after the walk past the bounds,")
+
+	rig.awaitRound(fleetIssueC, claim.RoleArchitect)
+	if asks := rig.askRowsOf(fleetIssueC, claim.RoleArchitect); len(asks) != 0 {
+		t.Fatalf("C's architect has the asks %v before any pass read its round, want none", asks)
+	}
+	claims, err = rig.sup.EveryClaimOfProject(rig.ctx)
+	if err != nil {
+		t.Fatalf("read the claims for the ask pass: %v", err)
+	}
+	rig.s.settlePodUpdateAsks(rig.ctx, claims)
+	if asks := rig.askRowsOf(fleetIssueC, claim.RoleArchitect); len(asks) != 1 {
+		t.Fatalf("the ask pass while A's machine is held asked C's architect %d times, want once", len(asks))
+	}
+
+	rig.tick()
+	wantToldOnce("after another walk while A's machine is held,")
+	if c := rig.machineOf(fleetIssueA, claim.RoleArchitect).View().Claim; c.UpdateToldAt != nil {
+		t.Fatalf("A's architect records its round told at %v while its machine is held, want no mark yet", c.UpdateToldAt)
+	}
+
+	release()
+	rig.tick()
+	if c := rig.claimOf(fleetIssueA, claim.RoleArchitect); c.UpdateToldAt == nil {
+		t.Fatal("A's architect records no told mark after a walk with its machine free, want the mark the notice owed")
+	}
+	rig.tick()
+	wantToldOnce("after two walks with A's machine free,")
 }
 
 // sideBySideReads holds a connection of the store's pool, under the context the scheduler gave the
