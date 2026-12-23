@@ -85,6 +85,11 @@ var unreadHeaders = []struct {
 	{"Content-Length", "the length of the body, which the body's own comparison holds; an addition, or a member unreadMembers leaves out, changes it with that member", true},
 }
 
+// addedCallerHeader names the request's credential, not the version read. Across builds, this
+// build may send it where the previous release sends none; once the previous release sends it, the
+// comparison holds its value.
+const addedCallerHeader = "Dispatch-Caller"
+
 // readingBuilds is which builds gave the two readings a comparison holds: the base, which is the
 // previous release's reading, and the other, which the comparison holds to the base.
 type readingBuilds int
@@ -111,7 +116,8 @@ var jsonPointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 // both answers carry one or neither does, and its value is each build's own validator; and the
 // body, byte for byte where base is not JSON, and where it is, decoded and compared but for route's
 // unreadMembers (versionJSONDifference), and across builds a refusal of an undeclared query key
-// with its declared keys held as declaredKeysAdded holds them. No header is an addition.
+// with its declared keys held as declaredKeysAdded holds them. No header is an addition, except
+// addedCallerHeader across builds when the previous release's answer lacks it.
 func answerDifference(route string, base, other versionAnswer, builds readingBuilds) (string, []string) {
 	if base.status != other.status {
 		return fmt.Sprintf("it answered %d %s, where the manifest holds %d %s",
@@ -132,6 +138,9 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 		}
 		baseHeader.Del(unread.name)
 		otherHeader.Del(unread.name)
+	}
+	if _, sent := baseHeader[addedCallerHeader]; builds == acrossBuilds && !sent {
+		otherHeader.Del(addedCallerHeader)
 	}
 	etag := http.CanonicalHeaderKey("ETag")
 	baseTag, baseTagged := baseHeader[etag]
@@ -480,8 +489,9 @@ func changeVersionJSON(t *testing.T, answer *versionAnswer, change func(object m
 
 // The manifest stands for the previous release's answers and a later reading for this build's.
 // The comparison holds the status, headers and body equal, except for unreadHeaders and
-// unreadMembers, for their recorded reasons. An ETag is held to its presence, not its value, which
-// is each build's own validator. A member this build adds is an addition a deployed client ignores,
+// unreadMembers, for their recorded reasons, and addedCallerHeader where the previous build sends
+// none. An ETag is held to its presence, not its value, which is each build's own validator.
+// A member this build adds is an addition a deployed client ignores,
 // so the comparison names it by its read and JSON pointer and does not compare it, and so is a
 // query key this build's refusal of an undeclared key declares beside the previous release's keys.
 // Each change in the tables below fails the comparison with one line naming its read. Between two
@@ -651,6 +661,36 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		if len(lines) != 1 || !names(lines[0], change.read) {
 			t.Errorf("%s fails the comparison with %q; want one line naming %s, %s", change.name, lines, change.read.subject, change.read)
 		}
+	}
+
+	callerRead := reads[0]
+	withCaller := manifest.withAnswer(callerRead, func(answer *versionAnswer) {
+		answer.header.Set("Dispatch-Caller", `kind="user", person="alice"`)
+	})
+	changedCaller := withCaller.withAnswer(callerRead, func(answer *versionAnswer) {
+		answer.header.Set("Dispatch-Caller", `kind="user", person="bob"`)
+	})
+	for _, caller := range []struct {
+		name           string
+		base, other    versionManifest
+		builds         readingBuilds
+		wantDifference bool
+	}{
+		{"introduced across builds", manifest, withCaller, acrossBuilds, false},
+		{"introduced within one build", manifest, withCaller, oneBuild, true},
+		{"changed after introduction", withCaller, changedCaller, acrossBuilds, true},
+		{"removed after introduction", withCaller, manifest, acrossBuilds, true},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			line, _ := caller.base.difference(callerRead, caller.other, caller.builds)
+			if caller.wantDifference {
+				if !names(line, callerRead) || !strings.Contains(line, "Dispatch-Caller") {
+					t.Errorf("caller-header change differs with %q; want its read and header", line)
+				}
+			} else if line != "" {
+				t.Errorf("new caller header across builds differs with %q", line)
+			}
+		})
 	}
 
 	if lines, additions := manifest.differences(later, oneBuild); len(lines) != 3 ||

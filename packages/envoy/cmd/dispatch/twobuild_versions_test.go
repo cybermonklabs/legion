@@ -721,8 +721,9 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // build, and once every pass its boot started has run, every answer of this build equals the
 // manifest: its status; every header as the server sent it (readThrough), Content-Encoding and Vary
 // among them, its presence and its values, but the values of those a server makes again on each
-// read (unreadHeaders), of which Content-Length's presence is held, and an ETag's value, since both
-// builds send an ETag or neither does and its value is each build's own validator; and its body,
+// read (unreadHeaders), of which Content-Length's presence is held, an ETag's value, since both
+// builds send an ETag or neither does and its value is each build's own validator, and
+// Dispatch-Caller where the previous release sends none (addedCallerHeader); and its body,
 // decoded from its Content-Encoding, but the members a server makes again on each read
 // (unreadMembers) and each member the previous release does not send, an addition a deployed client
 // ignores, which the test names in its output and does not compare; a read at the cut of a route
