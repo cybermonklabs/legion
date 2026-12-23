@@ -2,7 +2,6 @@ type Scope = "issue" | "document" | "text" | "none";
 type Route = readonly [method: string, path: string, ...unknown[]];
 type TextRoute = readonly [method: string, path: string, scope: Scope, fields: readonly string[]];
 
-// POST creates a new key, so it is in the inventory but cannot target an existing X or Y.
 const PRIORITY_WRITE_ROUTES = [
   ["POST", "/api/v1/issues"],
   ["PATCH", "/api/v1/issues/{key}"],
@@ -29,7 +28,6 @@ export const CREDENTIAL_ROUTES = [
   ["DELETE", "/api/v2/me/agent-tokens/{id}"],
   ["PATCH", "/api/v2/me/agent-tokens/{id}"],
   ["DELETE", "/api/v2/me/signins/{id}"],
-  // Controller publication gives a session P0 authority.
   ["PUT", "/api/v1/projects/{key}/controller"],
   ["PUT", "/api/v2/projects/{key}/controller"],
 ] as const;
@@ -39,8 +37,6 @@ const ASK = ["question", "options"];
 const COMMENT = ["body", "suggestion.replace_with"];
 const REPLY = ["body", "error"];
 
-// The third column says how the route can tie a text to an issue. A handoff is a record for the
-// workflow, not a text to the owner on X; direct agent messages and broadcasts have no issue.
 export const TEXT_ROUTES = [
   ["POST", "/api/v1/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v1/artifacts/{id}/asks", "document", ASK],
@@ -71,7 +67,6 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/messages/{id}/replies", "text", REPLY],
 ] as const satisfies readonly TextRoute[];
 
-// These fields are read by people but do not constitute a browser ask on X.
 const BOTH_API_TEXT_FIELDS = [
   ["PATCH", "/artifacts/{id}", ["name"]],
   ["POST", "/artifacts/{id}/approval-requests", ["summary"]],
@@ -79,7 +74,13 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/artifacts/{id}/versions", ["summary"]],
   ["POST", "/issues", ["spec", "title", "components.reason", "labels"]],
   ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add"]],
+  [
+    "PUT",
+    "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+    ["attester_block_id", "task_block_id"],
+  ],
   ["POST", "/issues/{key}/lenses", ["findings.[]", "verdict"]],
+  ["PUT", "/issues/{key}/plans/{id}", ["tasks.[].block_id"]],
   ["POST", "/issues/{key}/results", ["negative_control", "observed", "run", "surface"]],
   ["PUT", "/issues/{key}/steps/{id}", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/experiment", ["report"]],
@@ -130,7 +131,6 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["PATCH", "/api/v2/session-groups/{id}", "none", ["name"]],
 ];
 
-// Project and agent documents can carry a credential ask, but are not documents of an issue.
 export const DOCUMENT_ROUTES = [
   ["POST", "/api/v1/agents/{session_id}/artifacts", "none", "upload"],
   ["POST", "/api/v1/artifacts/{id}/edits", "document", "edit"],
@@ -173,10 +173,9 @@ export function routes<T extends Route>(inventory: readonly T[]) {
 
 export function pathSegments(path: string): string[] {
   try {
-    // Split first: an encoded slash in a parameter is not another route segment.
     return path.split("/").map(decodeURIComponent);
   } catch {
-    return []; // A malformed URL escape is not a Dispatch route.
+    return [];
   }
 }
 

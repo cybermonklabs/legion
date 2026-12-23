@@ -1,14 +1,3 @@
-/** The ask card's browser checks: the question they
- *  are read against, its surfaces, and the stand-in model's answers for Rewrite and Define.
- *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-rewrite-instructions.e2e.ts`,
- *  `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts`, `ask-card-quote.e2e.ts` and
- *  `ask-card-badge.e2e.ts`.
- *
- *  Everything here is made up: this repository is public, so nothing names a real person, host or
- *  project. The question is the shape of a Legion finding: a short first line
- *  the controller finds the finding by, the question, a link, a `Ref:` line and a picture line,
- *  each of which a rewrite keeps.
- */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import type { Actor, Ask, AskOption } from "../web/src/api/types";
@@ -24,25 +13,18 @@ import {
 import { itemOf, waitingOf } from "./dashboard-support";
 import { blockId, indexedBlockAsk, setSheet } from "./editor";
 import type { FakeModelRule } from "./fake-model";
-import { modelRequests, releaseModelCalls } from "./fake-model-helpers";
+import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
 
-/** The deployment Rewrite and Define's model group names in the harness (`e2e/run-server.sh`),
- *  which every one of their calls to the stand-in carries as its model. */
 export const REWRITE_DEFINE_MODEL = "stand-in-rewrite-define";
 
-/** The first sentence of each of the component's system prompts
- *  (`packages/envoy/internal/dispatch/reviewer/prompts`), which tells its calls apart. */
 export const REWRITE_PROMPT = "You write a text again for its reader.";
 export const DEFINE_PROMPT = "You define words for a reader.";
 
 export const PROJECT = "DEMO";
 
-/** The session that asks: a Legion tester. Seeded into the fake Envoy only where a row reads a
- *  side question; unseeded, the listener knows no such session, so Rewrite and Define read the
- *  record alone and send it nothing. */
 export const TESTER: FakeSession = {
   capabilities: ["btw", "aside", "steer"],
   roles: [],
@@ -60,7 +42,6 @@ export const REF_LINE = `Ref: dispatch://${PROJECT}-1`;
 export const PICTURE_URL = "https://ci.example.test/flip-rate.png";
 export const PICTURE_LINE = `![Flip rate](${PICTURE_URL})`;
 
-/** The finding's question around `question`: every line a rewrite keeps, and the question. */
 export function fixtureQuestion(question = QUESTION): string {
   return [FIRST_LINE, question, `The run that found it: ${RUN_LINK}`, REF_LINE, PICTURE_LINE].join(
     "\n"
@@ -72,23 +53,16 @@ export const OPTIONS: readonly AskOption[] = [
   { description: "Audit after the move.", label: "Move first" },
 ];
 
-/** The paragraph of each issue's spec that says what a flip audit is: the block a definition's
- *  link cites. */
 export const DEFINING_PARAGRAPH =
   "The flip audit compares each ledger row with its mirror before a move.";
 const SPEC = `# Flip audit\n\n${DEFINING_PARAGRAPH}\n`;
 
-/** The decision block of the decision-block surface: the same finding, and an option line whose
- *  description holds markup, which the document's own edit path keeps whole. */
 export const BLOCK = "flip-order";
 export const MARKUP_OPTION_LINE = "- Move first: Audit **after** the move.";
 function blockSpec(question: string): string {
   return `${SPEC}\n:::ask{#${BLOCK} urgency="high" multiple="false"}\n${fixtureQuestion(question)}\n\n- Run it first: Audit before the move.\n${MARKUP_OPTION_LINE}\n:::\n`;
 }
 
-/** The surfaces an open question is answered on: the six card surfaces, and the two views
- *  main added to an issue's page since, which draw the ask by its body with no card around it -
- *  the Dashboard tab's waiting list, and the new issue page's opened thread record. */
 export type Surface =
   | "inbox row"
   | "reading pane"
@@ -99,7 +73,6 @@ export type Surface =
   | "dashboard tab"
   | "thread record";
 
-/** The six card surfaces, which every check of the card runs on. */
 export const SURFACES: readonly Surface[] = [
   "inbox row",
   "reading pane",
@@ -109,35 +82,18 @@ export const SURFACES: readonly Surface[] = [
   "decision block",
 ];
 
-/** The two views of an issue's page whose ask body draws the same split button and keys
- *  (`dashboard/DashboardAskBody.tsx`), and keeps the urgency word beside the kind. */
 export const ISSUE_PAGE_SURFACES: readonly Surface[] = ["dashboard tab", "thread record"];
 
-/** One question, seeded for one surface. */
 export interface Seeded {
   readonly askId: string;
   readonly issueKey: string;
-  /** The issue's spec, the document a margin ask and a decision block are on. */
   readonly artifactId: string;
 }
 
-/** The project every seed is in, which each row makes before its seeds; alice is its default
- *  assignee. */
 export async function seedProject(): Promise<void> {
   await createProject({ default_assignee: "alice", key: PROJECT, name: "Demo" });
 }
 
-/**
- * A question of the tester's on `surface`, on an issue of its own:
- *
- * - an Inbox row, the reading pane, an issue's Conversation, its Dashboard tab and its thread
- *   record: a question on an issue alice holds, so it waits on her;
- * - a reply thread: a question on an issue bob holds, in whose thread alice asked something back
- *   and the tester answered, so alice's Inbox lists it as her Reply row and as no question of
- *   hers;
- * - the margin: a question on the issue's spec;
- * - a decision block: the tester writes it into the issue's spec.
- */
 export async function seedSurface(
   surface: Surface,
   {
@@ -149,9 +105,7 @@ export async function seedSurface(
     title = "Flip audit",
     urgency = "high",
   }: {
-    /** A title stamped on these tester writes, without listing the session as live. */
     askerTitle?: string;
-    /** A personal token these tester writes carry, so the session acts for its person. */
     askerToken?: string;
     multiple?: boolean;
     options?: readonly AskOption[];
@@ -168,8 +122,6 @@ export async function seedSurface(
           actor: { ...tester, origin: { ...tester.origin, session_title: askerTitle } },
         };
   const asker = askerToken === undefined ? stamped : { ...stamped, token: askerToken };
-  // Every seed's spec is the one fixture, so a row's second issue is a near copy of its first,
-  // which the create's near-copy gate would refuse without `force`.
   if (surface === "decision block") {
     const issue = await createIssue(
       { assignee: "alice", force: true, project: PROJECT, spec: blockSpec(question), title },
@@ -188,7 +140,6 @@ export async function seedSurface(
   const ask = await createAsk(
     issue.key,
     {
-      // The margin's question is anchored to a word of the spec, which puts it in the margin.
       ...(surface === "margin" ? { anchor: { artifact: "spec", quote: "mirror" } } : {}),
       multiple,
       options: [...options],
@@ -204,35 +155,15 @@ export async function seedSurface(
   return { artifactId: issue.primary_artifact_id, askId: ask.id, issueKey: issue.key };
 }
 
-/** The card of one question where a surface draws it, and how a reader takes it in hand. */
 export interface Hand {
-  /** The card: its `data-ask-card` article, or on the issue page's two views the ask body
-   *  (`data-ask-body`), which no card stands around. */
   readonly card: Locator;
-  /** What draws the card and its badge: the card itself, or on a decision block the block's
-   *  frame, whose header carries the badge. */
   readonly frame: Locator;
-  /** The question's text as the reader reads it: the card's own, or the block's text in the
-   *  document. */
   readonly question: Locator;
-  /** Puts the card in hand: its row in focus in the Inbox's reading column, else a control of
-   *  its own. */
   readonly grab: () => Promise<void>;
 }
 
-/** The screen a surface is opened on: the desktop's, a 1440 px window, or the phone's own, the
- *  viewport of the project's device as it is, which nothing resizes. */
 export type SurfaceScreen = "desktop" | "phone";
 
-/** Opens `surface` on `seeded`'s question on `screen`, at 1440 px, or `width`, unless it is the
- *  phone's, and waits for its card. An Inbox row is a row of the Inbox's drawer, the one Inbox
- *  that draws each row as its own card: below 1280 px the Inbox page's row names the ask alone,
- *  and the reading view it opens draws the card as the reading pane does. On a phone the drawer
- *  covers the screen and keeps its cards; the reading pane and the reply thread are the reading
- *  view the address opens in place of the list; and the margin is a sheet over the document,
- *  which this opens. The thread record is the new issue page's, which this turns on for alice in
- *  the page's context before it loads. A surface that draws no card on `screen` fails here,
- *  named. */
 export async function openSurface(
   page: Page,
   surface: Surface,
@@ -269,8 +200,6 @@ export async function openSurface(
       const row = inboxRow(page, askId);
       const card = inboxPane(page).locator(cardSelector);
       await drawn(card);
-      // On a phone the reading view stands in place of the list, whose row is hidden under it,
-      // so the card takes the keys itself.
       if (screen === "phone") return ownHand(card);
       await expect(row).toHaveAttribute("data-inbox-selected", "true");
       const grab = async () => {
@@ -334,13 +263,10 @@ export async function openSurface(
   }
 }
 
-/** The badge a rewrite leaves on what `frame` draws, in whichever state it is. */
 export function badgeOf(frame: Locator): Locator {
   return frame.locator("[data-ask-rewrite]");
 }
 
-/** Selects `words` inside `scope` as a reader's drag would, the first text that holds them, and
- *  tells the page the selection changed. Nothing here moves the focus. */
 export async function selectWords(scope: Locator, words: string): Promise<void> {
   await scope.evaluate((root, wanted) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -360,11 +286,6 @@ export async function selectWords(scope: Locator, words: string): Promise<void> 
   }, words);
 }
 
-/** Selects `words` inside `scope` as a reader's drag across its elements would: the first
- *  reading of them in the scope's text nodes joined in order, each run of white space in `words`
- *  matching one run of white space there, so they may start in one node and end in another past
- *  an element that draws no text, such as an issue reference's status mark. Tells the page the
- *  selection changed; nothing here moves the focus. */
 export async function selectJoinedWords(scope: Locator, words: string): Promise<void> {
   await scope.evaluate((root, wanted) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -398,9 +319,6 @@ export async function selectJoinedWords(scope: Locator, words: string): Promise<
   }, words);
 }
 
-/** A rewrite's answer as the component's schema reads it: the wording, the options and the
- *  choice. An option is its label and description alone: the server keeps each option's own id,
- *  and compares a rewrite's options with the record's by their number, order and labels. */
 export function rewriteText(body: string, options: readonly AskOption[], multiple = false): string {
   return JSON.stringify({
     body,
@@ -412,14 +330,10 @@ export function rewriteText(body: string, options: readonly AskOption[], multipl
   });
 }
 
-/** The ask as Dispatch holds it now. */
 export async function askNow(askId: string) {
   return (await getAsk(askId)).ask;
 }
 
-/** A rewrite of the ask that keeps everything a rewrite keeps: its options as the record holds
- *  them, each description `describe` gives it where it gives one, and every line of its question
- *  but the question's own, which `change` rewrites. */
 export async function keptRewrite(
   askId: string,
   change: (question: string) => string = (question) => question.replace(QUESTION, REWRITTEN),
@@ -433,10 +347,6 @@ export async function keptRewrite(
   return rewriteText(change(await recordedQuestion(ask)), options, ask.multiple);
 }
 
-/** The question as the record of a Rewrite holds it: the ask's own, or a decision block's as the
- *  document holds it, in markdown with its picture and links, which the ask's row leaves out
- *  (the server's `docs.AskBlockQuestionMarkdown`): the paragraphs between the block's opening
- *  line and its options. */
 async function recordedQuestion(
   ask: Pick<Ask, "block_artifact" | "block_id" | "question">
 ): Promise<string> {
@@ -453,9 +363,6 @@ async function recordedQuestion(
     .trim();
 }
 
-/** The stand-in's answer to a Rewrite whose request holds `contains` (any rewrite where it is
- *  the prompt's own sentence), sent in pieces `chunkMs` apart where that is given, as a model
- *  writes its reply. */
 export function rewriteRule(
   text: string,
   {
@@ -468,24 +375,6 @@ export function rewriteRule(
   return { contains, model: REWRITE_DEFINE_MODEL, reply: { chunkMs, delayMs, held, text } };
 }
 
-/** Releases a Rewrite whose pending state the row has finished reading. The page can show that
- * state before the request reaches the stand-in, so wait for the request as well. */
-export async function releaseHeldRewrite(): Promise<void> {
-  await expect
-    .poll(async () =>
-      (await modelRequests()).some(
-        (call) =>
-          call.model === REWRITE_DEFINE_MODEL &&
-          call.text.includes(REWRITE_PROMPT) &&
-          call.answeredAt === undefined &&
-          call.releasedAt === undefined
-      )
-    )
-    .toBe(true);
-  expect(await releaseModelCalls(), "the stand-in held exactly one Rewrite").toBe(1);
-}
-
-/** The stand-in's Rewrite calls since the row began, oldest first. */
 export async function rewriteCalls() {
   return (await modelRequests()).filter((request) => request.text.includes(REWRITE_PROMPT));
 }
@@ -504,7 +393,6 @@ export function withKept(answer: string, kept: readonly string[] = []): string {
   return JSON.stringify({ ...(JSON.parse(answer) as object), kept });
 }
 
-/** The stand-in's definition of `words` for any Define, citing `links`. */
 export function defineRule(
   words: string,
   meaning: string,
@@ -517,21 +405,17 @@ export function defineRule(
   };
 }
 
-/** The address of the spec block that says what a flip audit is, which a definition cites. */
 export async function definingBlockLink(seeded: Seeded): Promise<{ block: string; link: string }> {
   const block = await blockId(seeded.artifactId, DEFINING_PARAGRAPH);
   return { block, link: `dispatch://${seeded.issueKey}/spec#b-${block}` };
 }
 
-/** How many calls of one purpose the stand-in got since the last reset: Rewrite's or Define's. */
 export async function callsOf(prompt: string): Promise<number> {
   return (await modelRequests()).filter(
     (request) => request.model === REWRITE_DEFINE_MODEL && request.text.includes(prompt)
   ).length;
 }
 
-/** One frame the fake Envoy was asked to deliver to a session: the message or definition id it
- *  carries, its words, who sent it and how. */
 export interface SentFrame {
   readonly id: string;
   readonly body: string;
@@ -539,7 +423,6 @@ export interface SentFrame {
   readonly mode: string;
 }
 
-/** Every frame the fake Envoy was sent for `session`, oldest first. */
 export async function framesTo(session: string): Promise<SentFrame[]> {
   const frames: SentFrame[] = [];
   for (const send of await getSentMessages()) {
@@ -555,14 +438,11 @@ export async function framesTo(session: string): Promise<SentFrame[]> {
         id: parsed.event?.payload?.id ?? "",
         mode: parsed.delivery?.mode ?? "",
       });
-    } catch {
-      // A send whose payload is no frame is no side question.
-    }
+    } catch {}
   }
   return frames;
 }
 
-/** The ask.edited event a rewrite appended, as `GET /api/v1/issues/{key}/events` returns it. */
 export interface RewriteEdit {
   readonly actor: Actor;
   readonly notify: boolean;
@@ -575,7 +455,6 @@ export interface RewriteEdit {
       readonly asked_by: Actor;
       readonly agent_answer: boolean;
       readonly reason?: string;
-      /** On a refine's edit alone: the wording before the run's first rewrite. */
       readonly original?: { readonly body?: string };
     };
   };
@@ -591,7 +470,6 @@ function isRewriteEdit(value: unknown): value is RewriteEdit {
   return "id" in value.payload && typeof value.payload.id === "string";
 }
 
-/** The newest ask.edited of the ask `askId` among `events` (`getIssueEvents`'s answer). */
 export function rewriteEditOf(events: readonly unknown[], askId: string): RewriteEdit | undefined {
   return events
     .filter(isRewriteEdit)
@@ -599,13 +477,10 @@ export function rewriteEditOf(events: readonly unknown[], askId: string): Rewrit
     .at(-1);
 }
 
-/** Every ask.edited of the ask `askId` among `events`, oldest first. */
 export function editsOf(events: readonly unknown[], askId: string): RewriteEdit[] {
   return events.filter(isRewriteEdit).filter((event) => event.payload.id === askId);
 }
 
-/** The items of the menu the card's split button opens by its chevron (`AskBody`'s
- *  `menuGroups`), by their `data-ask-menu-item`. */
 export type MenuItemId =
   | "ask-back"
   | "decline"
@@ -614,33 +489,22 @@ export type MenuItemId =
   | "rewrite"
   | "rewrite-with-instructions";
 
-/** Presses the item `item` of the menu the split button on `card` opens by its chevron, as a
- *  reader does with the pointer. */
 export async function pressMenuItem(card: Locator, item: MenuItemId): Promise<void> {
   await card.locator("[data-ask-menu-button]").click();
   await card.page().locator(`[data-ask-menu] [data-ask-menu-item="${item}"]`).click();
 }
 
-/** Sends what the answer box of `card` holds as a question back, in one press: the split button's
- *  action where it reads Ask back - an ask that offers options, with none picked - and the menu's
- *  Ask back otherwise, which sends it the same way. */
 export async function sendAskBack(card: Locator): Promise<void> {
   const action = card.locator("[data-ask-action]");
-  // The action's label is drawn with the card, from the ask's options and pick alone, never later.
   if ((await action.textContent())?.trim() === "Ask back") await action.click();
   else await pressMenuItem(card, "ask-back");
 }
 
-/** Asks the question `card` draws back with `text`: the text in the box, and the one press that
- *  sends it as a comment in the ask's thread (`sendAskBack`). */
 export async function askBack(card: Locator, text: string): Promise<void> {
   await card.locator("[data-ask-answer]").fill(text);
   await sendAskBack(card);
 }
 
-/** Opens the popover the asker's name opens on `card` (`PanelTrigger`, its chevron beside the
- *  name), which holds the session's copy handles and the Reaches list, and answers that list: the
- *  card itself carries no line of it. */
 export async function openAskRecipients(card: Locator): Promise<Locator> {
   await card.locator('[data-control="panel-trigger"]').click();
   return card.page().getByRole("dialog").getByRole("region", { name: "Recipients" });

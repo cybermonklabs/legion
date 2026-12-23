@@ -43,43 +43,18 @@ import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
 declare module "@tanstack/react-table" {
   interface ColumnMeta<TData extends RowData, TValue> {
-    /** A facet value as the reader sees it. */
     show?: (value: string) => string;
-    /** The facet values in the order the filter lists them; by count when absent. */
     order?: readonly string[];
-    /** The values the filter offers whatever the loaded rows hold. */
     always?: readonly string[];
-    /** Filter by typed text instead of picking values: for a column of free text. */
     text?: boolean;
-    /** A column of counts: its header's words stand at its right edge, over its numbers, and
-     *  wrap rather than be cut (`DataTable`'s header). */
     numeric?: boolean;
-    /** A header whose words wrap onto a second line rather than be cut, in a column narrower
-     *  than its words on one line. */
     wrap?: boolean;
-    /** The types for the declaration's own parameters, which it does not otherwise use. */
     value?: [TData, TValue];
   }
 }
 
-/** Whether every issue of the table's listing is in (`ListingRead.allIn`), which `IssuesTable`
- *  provides: the one channel its Queue cells, its rows' Start next and its selection bar read,
- *  and the one place the rule of what waits for it is written. A listing read in pages draws its
- *  first page while its whole read is out, and until that read is in nothing answers over part of
- *  the listing as if over all of it:
- *  - a view that sorts, filters, searches, groups, narrows the rows any other way or shows a page
- *    past the rows in draws no row, and every sort and filter says it waits (`IssuesTable`,
- *    `ISSUE_ROWS_WAIT`);
- *  - nothing counts the rows: the status bar, the pager, the filters' counts;
- *  - no Queue cell draws a place and no row draws Start next: a queue counted over part of the
- *    listing would name the wrong head, and the rows would gain or lose the button when the rest
- *    arrives;
- *  - the selection bar draws no "Select all N matching", which counts the rows the filters match,
- *    and its Start next, which places issues in Legion's whole queue, says it waits and cannot be
- *    pressed. */
 export const AllInContext = createContext(true);
 
-/** A row's place in Legion's queue, drawn once every issue is in (`AllInContext`). */
 function QueuePlace({ place }: { readonly place: number | undefined }): ReactNode {
   const allIn = useContext(AllInContext);
   return !allIn || place === undefined ? null : (
@@ -91,14 +66,6 @@ function QueuePlace({ place }: { readonly place: number | undefined }): ReactNod
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 
-/** How each column renders and sorts, for the reader `userState` describes, with each title
- *  in eight lines at most where the table wraps its titles (`wrapTitles`), ending in '…' with the
- *  whole of it in its tooltip where it runs longer, and in two lines that end in '…' otherwise,
- *  and each claim whole there too, its holder's name wrapping rather than cut (`ClaimChip`'s
- *  `wraps`). Keyed by the registry's own ids, so a typo or a column with no rendering fails to
- *  compile. Everything else about a column — whether it filters, what a row files under, what
- *  it groups by, how wide it starts and how narrow it may go — comes from `COLUMNS` in the
- *  model, so the two never disagree. A row's own checkbox tells `onMark` the row it marks. */
 const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
@@ -153,11 +120,6 @@ const renderings = (
     accessorFn: (item) => item.issue.key,
     sortingFn: (a, b) =>
       Number(issueNumber(a.original.issue.key)) - Number(issueNumber(b.original.issue.key)),
-    // The key whole: in a column too narrow for it on one line it wraps after its hyphen, so the
-    // project stands over the number that tells the rows apart, and a project key too long for
-    // the column breaks inside it. No column holds every key, so nothing cuts one. The link is
-    // named the key itself, whatever line it breaks on. The unread dot moves under the key where
-    // the two do not fit on one line.
     cell: ({ row }) => {
       const key = row.original.issue.key;
       const number = issueNumber(key);
@@ -259,11 +221,6 @@ const renderings = (
     header: "Created by",
     accessorFn: (item) => item.author,
     cell: ({ row }) => {
-      // A server of the release before the one that added `created_by` sends none, so the cell
-      // asks `createdBy`: an absent creator reads as the unknown one rather than reaching
-      // `AgentName` as undefined, which would throw and take the whole table with it. Without
-      // it, `IssuesTable.test.tsx`'s "a row a server sends without created_by or created_at
-      // renders, with no author and no time" fails in `AgentName`.
       const actor = createdBy(row.original.issue);
       return actor === null ? (
         <span className={textSecondaryOnCanvas}>Unknown</span>
@@ -294,18 +251,10 @@ const renderings = (
   created: {
     header: "Created",
     accessorFn: (item) => createdAt(item.issue),
-    // A server of the release before the one that added `created_at` sends none, and the table
-    // sorts such a row last in either direction: TanStack orders an undefined accessor value
-    // before it calls `sortingFn` and then reverses that for a descending sort, so a sorting
-    // function alone would put those rows first under `?sort=-created`. `priority` and `queue`
-    // say the same thing the same way. What `compareTimestamps` then compares is always a time
-    // it can parse. `IssuesTable.test.tsx` sorts a row without a time in both directions.
     sortUndefined: "last",
     sortingFn: (a, b) =>
       compareTimestamps(a.original.issue.created_at, b.original.issue.created_at),
     cell: ({ row }) => {
-      // The cell is empty for a row that server sent, which carries no time to show, which the
-      // same row of `IssuesTable.test.tsx` reads.
       const at = createdAt(row.original.issue);
       return at === undefined ? null : (
         <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
@@ -326,22 +275,8 @@ const renderings = (
   },
 });
 
-/** The columns only some listings have a use for: which project a row is in, which priorities
- *  it advances, and when it was moved into backlog or icebox and by whom. A table has each only
- *  where its listing gives the cell something true to say (`listingColumns`). */
 export type ListingColumnId = "project" | "advances" | "moved";
 
-/**
- * The listing columns a table of `listing` has, `titled` when its caller gives each priority's
- * title:
- *
- * - Project, on a listing of no project (an `advances` listing, the work of every project); a
- *   project's own table would name that one project on every row.
- * - Advances, where the titles are given: a title is the only name a reader knows a priority by,
- *   and without them the column could name each priority only by its id.
- * - Moved there, on a listing that asks for the move (`moved`): no other listing is answered with
- *   one, so its every cell would be empty, whatever the record holds.
- */
 export function listingColumns(listing: IssueListing, titled: boolean): ListingColumnId[] {
   const scoped = "advances" in listing;
   return [
@@ -351,18 +286,8 @@ export function listingColumns(listing: IssueListing, titled: boolean): ListingC
   ];
 }
 
-/** What the Advances column knows of one priority by its id: its place in the one order and its
- *  title, each absent for a priority the priorities read does not hold (`PriorityChip`). */
 type PriorityOf = (id: string) => { place: number | undefined; title: string | undefined };
 
-/**
- * The three listing columns. They name what R6 asks each fault row to name, and none of them
- * sorts, filters or groups - deliberately: the table's view in the address reads only the
- * columns `features/project/issues-table-model.ts` registers (`readUrl` drops any other id), and
- * these are the cells' own, kept out of that registry. Every registered column still sorts,
- * filters and groups on every table that shows these beside it. A table has only the ones its
- * listing gives a use (`listingColumns`).
- */
 const LISTING_COLUMNS: readonly {
   readonly id: ListingColumnId;
   readonly size: number;
@@ -383,9 +308,6 @@ const LISTING_COLUMNS: readonly {
   },
   {
     id: "advances",
-    // Each priority is its chip and its title after it, wrapped whole: the cell is where a fault
-    // row says which priority it stands under, and a phone has no tooltip to read a title in. A
-    // layout names its own width where its other columns leave this one more or less room.
     size: 200,
     min: 160,
     rendering: (priorityOf) => ({
@@ -408,9 +330,6 @@ const LISTING_COLUMNS: readonly {
     rendering: () => ({
       header: "Moved there",
       accessorFn: (item) => item.issue.moved_at ?? "",
-      // A row the listing answered with no move - it stands outside backlog and icebox, or the
-      // issue's events do not reach back to the move - draws an empty cell: absent is absent,
-      // and no cell claims a record is missing.
       cell: ({ row }) => {
         const { moved_at: at, moved_by: by } = row.original.issue;
         return at === undefined ? null : (
@@ -424,60 +343,20 @@ const LISTING_COLUMNS: readonly {
   },
 ];
 
-/** A column an issues table can open with shown, or give a width of its own: one of the
- *  registry's (`ColumnId`) or a listing column (`ListingColumnId`). */
 export type IssueTableColumnId = ColumnId | ListingColumnId;
 
-/** A column's width where a table's layout names one: where it starts, and the narrowest the
- *  reader may drag it (`size`, `min`); or what it holds (`fit`): as wide as its header or its
- *  widest cell on the page needs on one line, measured as the table draws them, and where `most`
- *  is given no wider than that, past which its cells wrap (`LayoutColumns.fits`) - until it is
- *  measured it stands at `most`, else its own width. Either, given `leaves`, gives Title, the
- *  column that fills the box, room in a desktop's box: where the others would leave Title less
- *  than that, it narrows - toward `min`, or toward the narrowest what it holds needs - to leave
- *  it that much (`LayoutColumns.yields`), each such column in turn in the order the layout names
- *  them. A column of set width that does so draws its header's words wrapped beside its filter
- *  once it is narrower than they are on one line (`DataTable`'s `wrap`), and is never narrower
- *  than its header needs as drawn, sorted or not (`LayoutColumns.wrappedHeaders`). */
 export type IssueTableColumnWidth =
   | { readonly size: number; readonly min: number; readonly leaves?: number }
   | { readonly fit: true; readonly most?: number; readonly leaves?: number };
 
-/** The widths a table's layout names, by column: each over the registry's or the listing
- *  column's own. */
 export type IssueTableWidths = Readonly<Partial<Record<IssueTableColumnId, IssueTableColumnWidth>>>;
 
-/** The width an issues table draws after its columns, for a row's actions, where its listing can
- *  hold a row they act on (`listsQueued`) and its layout does not leave them out (`rowActions`,
- *  `IssuesTable`). */
 export const ROW_ACTIONS_WIDTH = 104;
 
-/** The one column no reader can hide or show (`enableHiding: false`): the row's checkbox, which
- *  `x` selects with. A layout that names what it opens with keeps it whatever it names. */
 const ALWAYS_SHOWN: ColumnId = "select";
 
-/** Each layout `issueTableLayout` built, by its listing columns, the columns it opens with (or
- *  none, for a project's opening set), the widths it names, the row's actions' width and the
- *  columns it pins. */
 const layouts = new Map<string, LayoutColumns>();
 
-/**
- * The layout of an issues table with the listing columns `columns` (`listingColumns`): the
- * registry's own (`ISSUE_TABLE_COLUMNS`), with those listing columns at their widths. With no
- * `opens` it opens as a project's table always has: the registry's opening set, Updated hidden,
- * and every listing column hidden until the reader shows it. With `opens`, it opens with exactly
- * those columns shown, registry and listing columns alike, and every other one hidden until the
- * reader shows it from the column control; the row's checkbox stays (`ALWAYS_SHOWN`), and Title
- * fills a desktop box (`fills`, `useTableLayout`): it takes the width the other shown columns
- * and the row's actions (`actions`, none where the table draws none) leave.
- * `widths` puts a column's starting width and minimum in place of the registry's or the listing
- * column's, with the room it leaves Title where it names one (`yields`), or makes the column as
- * wide as what it holds (`fits`); and `pins` the columns pinned at the left of a desktop's box in
- * place of the registry's (`LayoutPins.wide`), where the registry's would count a column the
- * table opens hidden. A project's table names none of them; each fault list of the priorities
- * page and a priority's work table name their own. Built once for each set and kept, since the
- * stored layout is read again whenever this object changes (`useTableLayout`).
- */
 export function issueTableLayout(
   columns: readonly ListingColumnId[],
   opens?: readonly IssueTableColumnId[],
@@ -499,8 +378,6 @@ export function issueTableLayout(
   const yielding = named.flatMap(([id, { leaves }]) =>
     leaves === undefined ? [] : [[id, leaves] as const]
   );
-  // A column of set width that gives way can narrow below its header's words on one line, so its
-  // header's words wrap there, and the column is never narrower than its header needs as drawn.
   const wrapped = set.flatMap(([id, { leaves }]) => (leaves === undefined ? [] : [id]));
   const registryPins = ISSUE_TABLE_COLUMNS.pins;
   const layout: LayoutColumns = {
@@ -523,8 +400,6 @@ export function issueTableLayout(
         fitted.flatMap(([id, { most }]) => (most === undefined ? [] : [[id, most]]))
       ),
     },
-    // A column as wide as what it holds is never narrower than that (`useTableLayout`), and no
-    // minimum of its own holds it wider.
     minimums: {
       ...ISSUE_TABLE_COLUMNS.minimums,
       ...Object.fromEntries(listing.map(({ id, min }) => [id, min])),
@@ -543,27 +418,16 @@ export function issueTableLayout(
   return layout;
 }
 
-/** The List's columns, and a scoped table's listing columns beside them (`issueTableLayout`).
- *  `onMark` is told the row a row's own checkbox marks; it is a dependency of the columns, so a
- *  caller hands a stable one. */
 export function useIssueTableColumns(
   userState: UserState | undefined,
   compact: boolean,
   onMark: (key: string) => void,
-  /** The table's layout (`issueTableLayout`): which listing columns it has, and the narrowest
-   *  each column may be drawn at, its `widths` included. */
   layout: LayoutColumns,
   {
     priorityTitles,
     wrapTitles = false,
   }: {
-    /** Each priority's title by its id, in the order the priorities read answers them, which is
-     *  the one order: the Advances column names each priority by its place in this map (`#3`)
-     *  with its title. One this map does not hold, a priority deleted since it was read, is
-     *  named by its id. */
     readonly priorityTitles?: ReadonlyMap<string, string>;
-    /** Whether each title wraps onto up to eight lines, with the whole of it in its tooltip,
-     *  rather than two (`IssuesTable`'s `wrapTitles`). */
     readonly wrapTitles?: boolean;
   }
 ): ColumnDef<Item>[] {
@@ -595,10 +459,6 @@ export function useIssueTableColumns(
           ...(picks?.order === undefined ? {} : { order: picks.order }),
           ...(picks?.show === undefined ? {} : { show: picks.show }),
           ...(picks?.always === undefined ? {} : { always: picks.always }),
-          // A column of set width that gives Title its room may narrow below its header's words
-          // on one line, so they wrap there beside the filter rather than be cut, the column no
-          // narrower than they need (`wrappedHeaders`); where the column is as wide as one line,
-          // they stand on one.
           ...(layout.wrappedHeaders?.includes(column.id) === true ? { wrap: true } : {}),
         },
       };
@@ -615,7 +475,6 @@ export function useIssueTableColumns(
         enableGrouping: false,
       })
     );
-    // Beside the title, which is what a reader reads a row of every project's issues by.
     const after = registered.findIndex(({ id }) => id === "title") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
   }, [userState, compact, onMark, layout, priorityTitles, wrapTitles]);

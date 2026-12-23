@@ -1,32 +1,3 @@
-// Package revisionfence holds the rule that one writer asserts a document's revision: every
-// statement of the non-test Go files of internal/dispatch and cmd that writes a revision into the
-// version column of document_block_versions is the revision fence's statement,
-// RevisionFenceStatement (internal/dispatch/refs/block_stand.go), which BlockIndexing.queueStand
-// queues on a block-index pass's write phase only where the pass won the fence; and the item block
-// pass, refs.IndexOwedItemBlocks (internal/dispatch/refs/item_blocks.go), which the fence reads as
-// a writer outside it, carries no revision test.
-//
-// The fence decides, under the document's owner, whether a pass indexing a version may assert it,
-// against the revision the row already holds; a backfill or a repair that wrote a revision of its
-// own would assert one the fence never decided, and a writer outside the fence that compared a
-// revision it does not own would refuse a write the fence never meant to refuse, or claim the
-// fence's row for a set it does not compute. TestAStaleWriteCannotAssertAParentANewerEditReplaced
-// (internal/dispatch/docs/block_index_fence_test.go) proves the fence against Postgres.
-//
-// A statement is read as package sqltext reads it, its text as written, and each insert or update
-// of document_block_versions in it is held part by part (writesTheRevision): an insert writes a
-// revision where its column list names version, or it has no list the rule can read; an update's
-// set, and an insert's `on conflict ... do update set`, write one in each assignment to version of
-// anything but the literal null, in each parenthesized target list that names version whatever it
-// assigns, and where the set, an assignment or a parenthesized target list cannot be read. A
-// statement that sets version to null owes the document an index and asserts nothing, and one that
-// sets other columns alone asserts nothing either, so either may live anywhere. The fence's
-// statement is RevisionFenceStatement's declaration, an expression that names it, and a statement
-// written in BlockIndexing.queueStand itself; any other statement that writes a revision is
-// reported at its expression. In refs, a queueStand that queues no statement writing a revision is
-// reported at its declaration, a revision test in IndexOwedItemBlocks at its expression (a statement
-// that names document_block_versions, a call of queueStand or of IndexBlocks), and either function
-// gone at its file's package clause.
 package revisionfence
 
 import (
@@ -45,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each statement of a non-test file that writes a revision into
-// document_block_versions outside the revision fence, a fence that queues no such statement, and a
-// revision test in the item block pass.
 var Analyzer = &analysis.Analyzer{
 	Name:     "revisionfence",
 	Doc:      "reports a statement of a non-test file of internal/dispatch or cmd that writes a revision into the version column of document_block_versions and is not refs.RevisionFenceStatement, a BlockIndexing.queueStand that queues none, and a revision test in refs.IndexOwedItemBlocks",

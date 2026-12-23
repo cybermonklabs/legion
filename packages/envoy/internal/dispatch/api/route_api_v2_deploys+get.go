@@ -10,8 +10,6 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
-		// Each deploy names its writer, which can be a session of a private project: held until a
-		// slice masks that writer by what the caller sees.
 		Sight: sightUntilPrivate,
 		Read:  declaredRead("GET /api/v1/deploys"),
 		Description: "The programs' current deploys in the repository repo= names (owner/repo; any other value, " +

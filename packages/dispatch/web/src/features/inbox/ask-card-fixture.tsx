@@ -10,11 +10,6 @@ import type { Ask, AskAnswer, AskRead, TextRewrite } from "../../api/types";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { AskCard } from "./AskCard";
 
-// The card `AskCard.test.tsx`, `AskCard.stopped-writes.test.tsx`, `AskCard.r7.test.tsx`,
-// `AskCard.rewrite-draft.test.tsx` and `AskCard.instructions.test.tsx` render, and the reads every
-// render of it answers.
-
-/** Installs the mocks each file's cards read through: call once at module scope. */
 export function installAskCardApiMocks() {
   let whoAmI: Mock<typeof api.whoAmI>;
   let getReferences: Mock<typeof api.getReferences>;
@@ -30,8 +25,6 @@ export function installAskCardApiMocks() {
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
     });
-    // Every card with an issue names who the ask reaches, which reads the issue's subscribers;
-    // nobody is subscribed here, so the card lists its followers alone.
     getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   });
 
@@ -133,8 +126,6 @@ export function thread(
   };
 }
 
-/** A card `renderCard` drew: its view, the query client it reads through, and the way to draw
- *  the next ask in its place. */
 export interface DrawnCard {
   readonly queryClient: QueryClient;
   readonly rerender: (next: ReactNode) => void;
@@ -155,8 +146,6 @@ export function renderCard(
   const view = render(drawn(node));
   return {
     queryClient,
-    /** Draws `next` where the card was, as a host that draws one card for one ask after another
-     *  does: the same card, with its state, rendered for the next ask. */
     rerender: (next: ReactNode) => view.rerender(drawn(next)),
     view,
   };

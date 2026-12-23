@@ -28,34 +28,6 @@ import { inboxRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * The ask card's one control and its keys (check a48f52d8): the card on each surface. The card
- * has one split button
- * - its action, a thin divider and a chevron - and no other button that opens its menu. The action
- * reads Ask back on an ask that offers options while none is picked, and Answer once one is or
- * where the ask offers none; the chevron opens the menu even while the action cannot be pressed.
- * A question's menu holds Rewrite, Ask back where the question offers no options, Hand this
- * question to…, Decline to answer and Define selected words, in that order, in three groups, each
- * with its key, and Define is greyed until words of the question are selected; an approval
- * request's holds Hand this question to… and Define selected words. The card shows no
- * urgency label but on a decision block and on the two views of an issue's page whose ask body
- * keeps main's urgency word (the Dashboard tab's waiting list and the new page's thread record,
- * which draw the same split button), no Asked of label and no separate Decline button, names
- * whose turn it is only when it is not the reader's, and names who last handed the question on
- * and when. The chevron beside the asking agent's name opens the Reaches list, whose Unfollow and
- * Unsubscribe take a session off it. With the card, row or block in hand, `1`-`9`, Enter, `r`,
- * `b`, `n` and `a` act; inside the answer box they type.
- *
- * The check that reads the keymap registry is the web app's unit test
- * (`web/src/features/shell/keymap.test.ts`): it reads no page.
- *
- * At the commit before the change this file fails: the card has no split button, and `r`, `b`,
- * `n` and `a` do nothing.
- */
-
-/** The menu's groups in order, and in each its items, the label and the key each one shows. The
- *  fixture's question offers options, so Ask back is the split button's action while none is
- *  picked, and not an item of the menu. */
 const GROUPS = [
   [
     ["rewrite", "Rewrite", "r"],
@@ -72,11 +44,8 @@ function menu(page: Page): Locator {
   return page.locator("[data-ask-menu]");
 }
 
-/** Every surface of the card: the six card surfaces and the issue page's two views. */
 const ALL_SURFACES: readonly Surface[] = [...SURFACES, ...ISSUE_PAGE_SURFACES];
 
-/** The card's one split button: its action and its chevron, and no other control that opens a
- *  menu. */
 async function expectOneSplitButton(card: Locator): Promise<void> {
   await expect(card.locator('[data-control="split-button"]')).toHaveCount(1);
   await expect(card.locator("[data-ask-action]")).toHaveCount(1);
@@ -86,8 +55,6 @@ async function expectOneSplitButton(card: Locator): Promise<void> {
   await expect(card).not.toContainText("Asked of");
 }
 
-/** Opens the menu by the chevron and reads its groups in order, their items and their keys, and
- *  whether Define can be pressed. */
 async function expectMenu(
   page: Page,
   card: Locator,
@@ -111,7 +78,6 @@ async function expectMenu(
     await expect(item).toContainText(label);
     await expect(item.locator("kbd")).toHaveText(key);
   }
-  // Define is greyed until words of the question are selected.
   await expect(menu(page).locator('[data-ask-menu-item="define"]')).toHaveAttribute(
     "aria-disabled",
     String(defineRefused)
@@ -120,13 +86,10 @@ async function expectMenu(
   await expect(menu(page)).toHaveCount(0);
 }
 
-/** Takes away the reader's selection of words. */
 async function clearSelection(page: Page): Promise<void> {
   await page.evaluate(() => window.getSelection()?.removeAllRanges());
 }
 
-/** Menu and keys on one surface: the one split button and its menu, Define greyed until words
- *  are selected, what the card leaves out, and the keys 1 to the last option, r, b, n and a. */
 async function menuOn(page: Page, surface: Surface): Promise<void> {
   await seedProject();
   const seeded = await seedSurface(surface);
@@ -134,14 +97,10 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   const hand = await openSurface(page, surface, seeded);
   const { card } = hand;
   await expectOneSplitButton(card);
-  // The action - Ask back while no option is picked - cannot be pressed with an empty box, and
-  // the chevron opens the menu all the same.
   await expect(card.locator("[data-ask-action]")).toBeDisabled();
   await hand.grab();
   await expectMenu(page, card, GROUPS);
 
-  // With words of the question selected, the menu's Define can be pressed. A decision block's
-  // question is the document's text, outside its card, which holds the options.
   await selectWords(
     surface === "decision block" ? card.locator("fieldset") : hand.question,
     surface === "decision block" ? "Run it first" : "flip audit"
@@ -149,8 +108,6 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expectMenu(page, card, GROUPS, false);
   await clearSelection(page);
 
-  // The urgency is the card's edge alone, but a decision block keeps the header the design
-  // draws, and the issue page's two views keep the word beside the kind.
   if (surface === "decision block") {
     await expect(hand.frame).toContainText("High");
   } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
@@ -159,14 +116,12 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
     await expect(card.getByText("High", { exact: true })).toHaveCount(0);
     await expect(card).toHaveAttribute("aria-label", "Urgency: High");
   }
-  // Whose turn it is, only where it is not the reader's: the reply thread's question waits on bob.
   if (surface === "reply thread") {
     await expect(card.getByTestId(`turn-${seeded.askId}`)).toContainText("Waiting on bob");
   } else {
     await expect(card.getByTestId(`turn-${seeded.askId}`)).toHaveCount(0);
   }
 
-  // 1 picks the first option, and 2 the second, the fixture's last.
   const options = card.locator("[data-ask-option]");
   await expect(options).toHaveCount(2);
   await hand.grab();
@@ -177,18 +132,15 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expect(options.nth(1)).toBeChecked();
   await expect(options.first()).not.toBeChecked();
 
-  // b over an empty box refuses and sends nothing, and the action stays the answer's.
   await hand.grab();
   await page.keyboard.press("b");
   await expect(card.getByText("Write something first.")).toBeVisible();
   await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
 
-  // n opens Decline to answer; a opens Hand this question to.
   await hand.grab();
   await page.keyboard.press("n");
   const decline = page.getByRole("dialog", { name: "Decline to answer" });
   await expect(decline).toBeVisible();
-  // The new page's thread record takes the first Escape from the reason box itself.
   await closeDialog(page, decline, surface === "thread record");
   await hand.grab();
   await page.keyboard.press("a");
@@ -196,7 +148,6 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expect(picker).toBeVisible();
   await closeDialog(page, picker, false);
 
-  // r rewrites.
   await hand.grab();
   await page.keyboard.press("r");
   await expect(badgeOf(hand.frame)).toHaveText(/Rewriting…|Rewritten/);
@@ -206,7 +157,6 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
 
 for (const surface of ALL_SURFACES) {
   // SLOW(>=2s): a seed, a page, the menu read twice and five keys, each opening something and
-  // closing it.
   test(`on the ${surface} the card's one split button holds every action, and its keys act`, async ({
     browser,
   }) => {
@@ -242,13 +192,6 @@ for (const surface of ALL_SURFACES) {
   });
 }
 
-/** Closes a dialog the card's key opened, by Escape. The new issue page's thread record takes the
- *  first Escape from a text field itself, which takes the caret out of it (`ThreadRecord.tsx`):
- *  where `caretFirst`, the dialog stays open with the caret out of its field, and closes on the
- *  next Escape. A dialog gives the text field it names the focus in the commit that opens it, or
- *  in its first frame where the field could not take it then (`useDialog`), and a first frame
- *  drawn after the caret left the field does not put it back. So the first Escape waits for the
- *  field to hold it: one pressed before then finds no field in hand and closes the dialog. */
 async function closeDialog(page: Page, dialog: Locator, caretFirst: boolean): Promise<void> {
   if (caretFirst) {
     await expect(dialog.getByRole("textbox")).toBeFocused();
@@ -264,10 +207,6 @@ async function closeDialog(page: Page, dialog: Locator, caretFirst: boolean): Pr
   await expect(dialog).toHaveCount(0);
 }
 
-/** Puts the card itself in hand, which Enter reads: in the Inbox's drawer its row, the Inbox's own
- *  hand; in the Inbox's column its row as the reading pane's hand does; on a decision block, whose
- *  words are the document's and whose card holds its options, the card by its focus; elsewhere a
- *  press on the card's own words, which gives the card its focus. */
 async function holdCard(page: Page, surface: Surface, hand: Hand, seeded: Seeded): Promise<void> {
   if (surface === "inbox row") {
     const row = drawer(page).locator(`[data-inbox-row="${seeded.askId}"]`);
@@ -287,7 +226,6 @@ async function holdCard(page: Page, surface: Surface, hand: Hand, seeded: Seeded
   await expect(hand.card).toBeFocused();
 }
 
-/** The reading pane on one question of an issue alice holds. */
 async function paneSeed(
   browser: Parameters<typeof asUser>[0],
   seed: Parameters<typeof seedSurface>[1] = {}
@@ -300,8 +238,6 @@ async function paneSeed(
   return { alice, hand, page, seeded };
 }
 
-// An ask holds at most eight options (`maxAskOptions`, the server's `api/asks.go`), so `9` has no
-// option to pick.
 // SLOW(>=2s): a page, and nine keys each read on the options.
 test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks none", async ({
   browser,
@@ -341,18 +277,15 @@ test("b sends the box as a comment at once, and the action's own send takes eith
     await expect
       .poll(async () => ((await getAsk(seeded.askId)).replies ?? []).map((reply) => reply.body))
       .toEqual(["Which mirror do you mean?"]);
-    // The question stays open, and the turn is the agent's.
     expect((await askNow(seeded.askId)).state).toBe("open");
     await expect(hand.card.getByTestId(`turn-${seeded.askId}`)).toContainText("Waiting on");
 
-    // No option is picked, so the action asks back: its own modified Enter sends the next one.
     await expect(hand.card.locator("[data-ask-action]")).toHaveText("Ask back");
     await box.fill("And which ledger?");
     await page.keyboard.press("Meta+Enter");
     await expect.poll(async () => ((await getAsk(seeded.askId)).replies ?? []).length).toBe(2);
     expect((await askNow(seeded.askId)).state).toBe("open");
 
-    // `b` over an empty box refuses, and sends nothing.
     await hand.grab();
     await page.keyboard.press("b");
     await expect(hand.card.getByText("Write something first.")).toBeVisible();
@@ -377,8 +310,6 @@ test("with a definition open, Escape closes the definition, then goes back to th
 
     await page.keyboard.press("Escape");
     await expect(definition).toHaveCount(0);
-    // The box takes the focus, where no key of the card holds Escape any more: it is the list's
-    // way back to the row.
     await hand.card.locator("[data-ask-answer]").focus();
     await page.keyboard.press("Escape");
     await expect(inboxRow(page, seeded.askId)).toBeFocused();
@@ -413,7 +344,6 @@ test("on an issue page 2 picks the card's second option with the card in hand, a
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // Every change of the issue's fields the page sends, the priority's among them.
     const patches: string[] = [];
     page.on("request", (request) => {
       if (
@@ -427,8 +357,6 @@ test("on an issue page 2 picks the card's second option with the card in hand, a
     await hand.grab();
     await page.keyboard.press("2");
     await expect(hand.card.locator("[data-ask-option]").nth(1)).toBeChecked();
-    // The keys' handlers are synchronous, so a priority write the press let through had left
-    // before a request the page issues next is answered: that answer is the barrier.
     await page.evaluate(() => fetch("/auth/whoami").then(({ status }) => status));
     expect(patches).toHaveLength(0);
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -440,7 +368,6 @@ test("on an issue page 2 picks the card's second option with the card in hand, a
   }
 });
 
-/** The card's keys as the shortcut help and the command bar label them. */
 const CARD_KEYS = [
   "Pick an option",
   "Put the cursor in the answer box",
@@ -506,7 +433,6 @@ test("the shortcut help lists the card's keys under one heading, and the command
 });
 
 // SLOW(>=2s): an approval request, its menu, a key that must do nothing, New message and a
-// definition.
 test("an approval request's chevron opens Hand this question to and Define, and no Ask back; r does nothing, n opens New message, and d defines", async ({
   browser,
 }) => {
@@ -520,9 +446,6 @@ test("an approval request's chevron opens Hand this question to and Define, and 
   const id = approval.ask?.id ?? "";
   expect(id).not.toBe("");
   await setModelRules([defineRule("Approve", "Say whether the plan may go ahead.", [])]);
-  // The Inbox's reading column, and the reading view below its width, draw an approval request's
-  // document and the head above it rather than a card; the drawer draws every row as its own
-  // card, which is where the request's split button is.
   const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await alice.newPage();
@@ -549,14 +472,10 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     await grab();
     await page.keyboard.press("r");
     await page.keyboard.press("n");
-    // The keys' handlers are synchronous, so a write either let through had left before a
-    // request the page issues next is answered: that answer is the barrier.
     await page.evaluate(() => fetch("/auth/whoami").then(({ status }) => status));
     expect(rewrites).toHaveLength(0);
     await expect(page.getByRole("dialog", { name: "Decline to answer" })).toHaveCount(0);
     await expect(badgeOf(card)).toHaveCount(0);
-    // The card offers no Decline, so `n` is the Inbox's: New message. Escape closes it and gives
-    // the focus back to the card.
     const compose = page.getByRole("dialog", { name: "New message" });
     await expect(compose, "the n key").toBeVisible();
     await page.keyboard.press("Escape");
@@ -591,7 +510,6 @@ test("a question handed on names who handed it on and when, and whose turn it is
     const handedOn = hand.card.locator("[data-ask-handed-on]");
     await expect(handedOn).toContainText("handed on by alice");
     await expect(hand.card.getByTestId(`turn-${seeded.askId}`)).toContainText("Waiting on bob");
-    // When: the time the server stored for the hand-on.
     await expect.poll(async () => (await askNow(seeded.askId)).asked_of_by).toBe("alice");
     const at = (await askNow(seeded.askId)).asked_of_at ?? "";
     expect(at).not.toBe("");
@@ -627,10 +545,7 @@ test("the chevron beside the asking agent's name opens the Reaches list, whose U
   try {
     const page = await alice.newPage();
     const hand: Hand = await openSurface(page, "reading pane", seeded);
-    // No line of the card carries the list: it is behind the chevron.
     await expect(hand.card.getByRole("region", { name: "Recipients" })).toHaveCount(0);
-    // The asker's name is the trigger of the asker's popover (`PanelTrigger`), its chevron
-    // beside the name.
     const asker = hand.card.locator('[data-control="panel-trigger"]');
     await expect(asker).toHaveCount(1);
     await expect(asker).toHaveAttribute("aria-haspopup", "dialog");

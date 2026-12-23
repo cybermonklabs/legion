@@ -17,13 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// lensesResponse reads GET /api/v1/lenses?on= on as login.
 func (r reasoningRig) lensesResponse(on, login string) *httptest.ResponseRecorder {
 	r.t.Helper()
 	return dispatchRequest(r.t, r.handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(on), nil, login)
 }
 
-// lenses is the lens read of on as login, failing on anything but 200.
 func (r reasoningRig) lenses(on, login string) nodeLenses {
 	r.t.Helper()
 	response := r.lensesResponse(on, login)
@@ -33,8 +31,6 @@ func (r reasoningRig) lenses(on, login string) nodeLenses {
 	return decodeBody[nodeLenses](r.t, response)
 }
 
-// invokeChain invokes n lenses as alice, each after the first triggered by the one before it:
-// every one on on, or, stacked, the first on on and each after it on the lens before it.
 func (r reasoningRig) invokeChain(on string, n int, stacked bool) []lensInvoked {
 	r.t.Helper()
 	chain := make([]lensInvoked, 0, n)
@@ -52,7 +48,6 @@ func (r reasoningRig) invokeChain(on string, n int, stacked bool) []lensInvoked 
 	return chain
 }
 
-// readAddresses is the address of each lens read.
 func readAddresses(lenses []lensRead) []string {
 	addresses := make([]string, len(lenses))
 	for index, lens := range lenses {
@@ -61,7 +56,6 @@ func readAddresses(lenses []lensRead) []string {
 	return addresses
 }
 
-// invokedAddresses is the address of each lens invoked.
 func invokedAddresses(lenses []lensInvoked) []string {
 	addresses := make([]string, len(lenses))
 	for index, lens := range lenses {
@@ -70,7 +64,6 @@ func invokedAddresses(lenses []lensInvoked) []string {
 	return addresses
 }
 
-// lensNamed is the lens of lenses at address, failing where none is.
 func lensNamed(t *testing.T, lenses []lensRead, address string) lensRead {
 	t.Helper()
 	for _, lens := range lenses {
@@ -82,7 +75,6 @@ func lensNamed(t *testing.T, lenses []lensRead, address string) lensRead {
 	return lensRead{}
 }
 
-// lensKindWords is the words the catalogue's lens_kind node id carries.
 func lensKindWords(t *testing.T, rig reasoningRig, id string) string {
 	t.Helper()
 	node, found, err := graphstore.ReadNode[graphstore.LensKindAttributes](context.Background(), rig.database.Pool, graphstore.KindLensKind, id)
@@ -96,19 +88,6 @@ func lensKindWords(t *testing.T, rig reasoningRig, id string) string {
 	return words
 }
 
-// TestTheLensReadAnswersEveryLensInInvocationOrder is c-lens-page
-// of the verification document: two people, alice's trade-off analysis on the
-// spec and bob's pre-mortem on it triggered by hers, and then alice's trade-off analysis written
-// proposed and back to live through POST /api/v1/issues/{key}/nodes/{id}/state, so the lens
-// invoked first is the lens whose row was written last. One read of the spec holds both, in the
-// order of their part_of tuples, each with its part_of to the spec, its one has_kind with the
-// kind's words, its author through authored_by, and the chain from both ends: placement and
-// trigger kept apart.
-//
-// No lens of that read answers on null (spec requirement r-proposed). A lens on what a version or
-// a retirement takes out of an issue is TestALensOnARemovedBlockOrARetiredDocumentNamesItsParent's
-// (gone_subtree_test.go), and a lens on a block of a comment or a part of an ask that a revision
-// removes TestALensOnARemovedPartOrCommentBlockNamesItsLastRevision's.
 func TestTheLensReadAnswersEveryLensInInvocationOrder(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -150,22 +129,18 @@ func TestTheLensReadAnswersEveryLensInInvocationOrder(t *testing.T) {
 		{premortem, graphstore.LensKindPreMortem, "bob"},
 	} {
 		lens := read.Lenses[index]
-		// Its placement is one part_of tuple, to the spec, and nothing else: the pre-mortem's
-		// parent is the spec and not the lens that triggered it.
 		if got := rig.current(graphstore.KindLens, want.invoked.ID, graphstore.TuplePartOf); !slices.Equal(got, []string{"artifact/" + rig.issue + "/spec"}) {
 			t.Errorf("%s stands on %v, want one part_of tuple to the spec", lens.Address, got)
 		}
 		if lens.On == nil || *lens.On != rig.spec {
 			t.Errorf("%s answers it stands on %v, want %s", lens.Address, lens.On, rig.spec)
 		}
-		// Its kind is one has_kind tuple to a lens_kind node of the catalogue, with that node's words.
 		if got := rig.current(graphstore.KindLens, want.invoked.ID, graphstore.TupleHasKind); !slices.Equal(got, []string{"lens_kind/" + want.kind}) {
 			t.Errorf("%s holds has_kind %v, want one to lens_kind/%s", lens.Address, got, want.kind)
 		}
 		if words := lensKindWords(t, rig, want.kind); lens.Kind == nil || lens.Kind.ID != want.kind || lens.Kind.Words != words {
 			t.Errorf("%s answers the kind %+v, want %s with the words %q", lens.Address, lens.Kind, want.kind, words)
 		}
-		// Its author is the person its authored_by tuple names.
 		if got := rig.current(graphstore.KindLens, want.invoked.ID, graphstore.TupleAuthoredBy); !slices.Equal(got, []string{"person/" + want.author}) {
 			t.Errorf("%s holds authored_by %v, want person/%s", lens.Address, got, want.author)
 		}
@@ -177,7 +152,6 @@ func TestTheLensReadAnswersEveryLensInInvocationOrder(t *testing.T) {
 		}
 	}
 
-	// The chain, from both ends of the one triggered_by tuple.
 	if got := rig.current(graphstore.KindLens, premortem.ID, graphstore.TupleTriggeredBy); !slices.Equal(got, []string{"lens/" + tradeOff.ID}) {
 		t.Fatalf("the pre-mortem holds triggered_by %v, want the trade-off analysis", got)
 	}
@@ -201,9 +175,6 @@ func TestTheLensReadAnswersEveryLensInInvocationOrder(t *testing.T) {
 	requireEveryLensOn(t, "the read of the spec", read)
 }
 
-// requireEveryLensOn fails, naming each lens, where read answers a lens with on null: the node
-// itself where it is a lens, each lens on it and each lens of its chains. No read answers a lens
-// with on null (spec requirement r-proposed).
 func requireEveryLensOn(t *testing.T, what string, read nodeLenses) {
 	t.Helper()
 	lenses := slices.Clone(read.Lenses)
@@ -220,9 +191,6 @@ func requireEveryLensOn(t *testing.T, what string, read nodeLenses) {
 	}
 }
 
-// TestTheLensReadAnswersEachLensWithItsFindingsAndRisks: a lens's findings come in rank order and
-// a pre-mortem's risks in the order of their part_of tuples, each whole, a risk no check prevents
-// with an empty list; a finding or a risk reserved for its author is in its author's read alone.
 func TestTheLensReadAnswersEachLensWithItsFindingsAndRisks(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -309,12 +277,6 @@ func TestTheLensReadAnswersEachLensWithItsFindingsAndRisks(t *testing.T) {
 	}
 }
 
-// TestALensReadSkipsALensTheReaderMayNotSee: the walk of a chain passes through no lens the
-// reader may not see. alice's trade-off analysis A triggers her inversion H, reserved for her,
-// which triggers C on the spec and D on the requirement; C triggers E. For bob, H is in no list,
-// no chain and no count: A triggered nothing he may see, C was triggered by nothing, D - reached
-// only through H - is nowhere, and his one chain is C and E. alice reads the whole chain, D on the
-// requirement among it. A read on a lens's address answers its own trigger ends, each reader's.
 func TestALensReadSkipsALensTheReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -367,7 +329,6 @@ func TestALensReadSkipsALensTheReaderMayNotSee(t *testing.T) {
 		t.Errorf("D answers it stands on %v, want the requirement %s", on, rig.requirement)
 	}
 
-	// Either end of a trigger reads the other, each reader's as that reader may see it.
 	for _, read := range []struct {
 		login string
 		want  []string
@@ -388,13 +349,6 @@ func TestALensReadSkipsALensTheReaderMayNotSee(t *testing.T) {
 	}
 }
 
-// TestALensOnAFindingGoesGoneWithTheFinding: a lens invoked on a finding hangs under that finding
-// through its part_of, so a person's gone on the finding's lens, which takes the finding to gone,
-// takes the lens on the finding to gone with it in the same write (writeNodeState, spec requirement
-// r-proposed): no read answers it live with an on that names nothing. Its row reads gone; GET
-// /api/v1/lenses and GET /api/v1/references by its address answer what they answer for a lens
-// nobody wrote, 404 NOT_FOUND; and gone is final, so the state route's overtaken on it is 409
-// NODE_GONE naming it.
 func TestALensOnAFindingGoesGoneWithTheFinding(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -416,16 +370,6 @@ func TestALensOnAFindingGoesGoneWithTheFinding(t *testing.T) {
 		writeStateAs(t, rig.handler, rig.issue, onFinding.Address, graphstore.StateOvertaken, "alice"), onFinding.Address)
 }
 
-// TestATriggerPointsOnlyAtALensInvokedBefore: a lens is triggered only by a lens invoked before it
-// (R8, spec requirement r-lens-trigger), in the order the lens read answers, the seq
-// of each lens's first part_of. A, then B triggered by A, then C, on the spec. Through the pointer
-// route, a triggered_by from A to B, a retarget of B's trigger from A to C and a trigger of B by
-// itself are each 400 INVALID_POINTER naming the tuple and both lenses by address, the lens the
-// tuple goes out of before the lens it points at (the one lens twice for B by itself), and store
-// nothing. A then moves to the requirement and back to the spec through the store, so its newest
-// part_of is later than B's and C's: the read still answers A first and the same three writes are
-// refused the same way, so a move changes neither the order nor the rule. C triggered by B is
-// taken, and the spec answers the one chain A, B and C, starting at A.
 func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -450,8 +394,6 @@ func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 				b.Address, c.Address},
 			{"a trigger of B by itself", pointer(b, map[string]any{"action": pointerAppend, "to": b.Address}), b.Address, b.Address},
 		} {
-			// The answer names the near end of the refused tuple ("from") before its far end
-			// ("at"), and a lens that triggers itself once as each.
 			answer := requireRefusedNaming(t, refused.name+" "+when, refused.response, http.StatusBadRequest, "INVALID_POINTER",
 				graphstore.TupleTriggeredBy)
 			if !graphstoretest.NamesInOrder(answer.Error, refused.near, refused.far) {
@@ -506,14 +448,6 @@ func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 	}
 }
 
-// TestALensChainOfSixtyIsCutAtFifty: a chain of sixty triggered lenses, ten past the bound,
-// lists fifty and names the lens where the walk stopped, the fifty-first. Stacked, each lens on
-// the one before it, the requirement's read holds one lens on it and one chain of fifty, each
-// lens standing on the one before it. Flat, every lens on the paragraph, the paragraph's read
-// holds all sixty on it, and fifty of them in all across every chain it answers: one chain, the
-// first fifty, stopped at the fifty-first. A chain starts only at a lens triggered by no other
-// lens on the paragraph, so no lens past the cut begins one, and no chain holds the fifty-first or
-// any lens after it.
 func TestALensChainOfSixtyIsCutAtFifty(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -568,17 +502,6 @@ func TestALensChainOfSixtyIsCutAtFifty(t *testing.T) {
 	}
 }
 
-// TestABackwardLensChainOfAHundredAndTwentyAnswersFiftyInAll: a hundred and twenty lenses on the
-// paragraph, invoked in order, each but the last then triggered by the one invoked after it. The
-// store refuses such a tuple (graphstore's pointerRules), so the test writes them into
-// graph_tuples by SQL, to test on its own the walk's rule that a root alone begins a chain. The
-// chain's triggers run back against the order invoked, and its one root, the lens triggered by no
-// other on the paragraph, is the last. Its walk lists the last fifty and stops at the seventieth.
-// No lens but a root begins a walk, so the first lens, whose walk would list fifty lenses and meet
-// none the root's walk visited, begins no chain: the read answers one chain, fifty lenses in all,
-// and names where it stopped. TestALensChainOfSixtyIsCutAtFifty holds the same bound where the
-// root is the first lens invoked; here the lenses past the cut come first in the order the read
-// walks the lenses on the node, so only the rule that a root alone begins a chain keeps them out.
 func TestABackwardLensChainOfAHundredAndTwentyAnswersFiftyInAll(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -603,7 +526,6 @@ func TestABackwardLensChainOfAHundredAndTwentyAnswersFiftyInAll(t *testing.T) {
 	if got := readAddresses(read.Lenses); !slices.Equal(got, addresses) {
 		t.Fatalf("the paragraph holds %d lenses, want the %d in the order invoked", len(got), len(invoked))
 	}
-	// numbered is the place in the order invoked, from 1, of the lens at address; 0 for none.
 	numbered := func(address *string) int {
 		if address == nil {
 			return 0
@@ -628,8 +550,6 @@ func TestABackwardLensChainOfAHundredAndTwentyAnswersFiftyInAll(t *testing.T) {
 	}
 }
 
-// TestALensChainOfExactlyFiftyIsListedWhole: a chain of exactly fifty, flat on the spec or
-// stacked on the requirement, is listed whole with no stop reported.
 func TestALensChainOfExactlyFiftyIsListedWhole(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -650,10 +570,6 @@ func TestALensChainOfExactlyFiftyIsListedWhole(t *testing.T) {
 	}
 }
 
-// TestALensReadOfANodeNobodyMaySeeAnswersNotFound: on must name a node the caller may see. A
-// lens or a constraint reserved for alice, a lens and a constraint nobody holds, an issue nobody
-// holds and words that are no address each answer bob one 404, in the same words but the
-// address; alice reads her own lens. An empty on is 400.
 func TestALensReadOfANodeNobodyMaySeeAnswersNotFound(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -665,8 +581,6 @@ func TestALensReadOfANodeNobodyMaySeeAnswersNotFound(t *testing.T) {
 	constraint := decodeBody[constraintRead](t, written)
 	nobodys := "dispatch://lens/" + uuid.NewString()
 
-	// Each refusal names the address on named, and reads, once that address is set aside, as the
-	// refusal of the lens nobody holds.
 	bodies := map[string]string{}
 	for _, address := range []string{
 		hidden.Address, nobodys, constraint.Address, "dispatch://constraint/" + uuid.NewString(),
