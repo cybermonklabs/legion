@@ -41,7 +41,7 @@ private theorem enqueueEither (merge : OpaqueMerge.State) (duty : DispatchDuty)
       cases kind <;> contradiction
     · rintro _ ⟨kind, id⟩ impossible
       cases kind <;> contradiction
-  exact ⟨_, .fleet s (.native move) (by simp [s, twoReports, RuleRunner.State.keepsMode])
+  exact ⟨_, .fleet s (.native move) (by intro _ impossible; cases impossible)
     rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain, rfl, rfl⟩
 
 /-- Both ready payloads can use the same fresh ID. On the competing edge,

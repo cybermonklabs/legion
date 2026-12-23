@@ -225,7 +225,7 @@ private theorem witnessTerminalEdge (merge : OpaqueMerge.State) (s t : TimedFlee
     ∃ next, ComposedStep Original (fixtureState merge s) {} .dispatch (.fleet (terminalEvent id)) none next {} ∧
       next.fleet = t := by
   let before := fixtureState merge s
-  exact ⟨_, ⟨.fleet before (.native move) (by simp [before, fixtureState, RuleRunner.State.keepsMode])
+  exact ⟨_, ⟨.fleet before (.native move) (by intro _ impossible; cases impossible)
       rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ (NativeDrain.permitsBlank (.terminalAnswer _) modes),
     rfl, Or.inr (Or.inl trivial)⟩, rfl⟩
 
