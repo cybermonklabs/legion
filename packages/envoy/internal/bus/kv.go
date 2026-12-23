@@ -68,14 +68,15 @@ import (
 //
 // A handle whose connection a client owns waits for each request it makes beside that client's
 // watch of the connection (watched, watchedOn): Get, GetRevision, Put, PutString, Create, Update,
-// Delete, Purge, Status, ReadStreamState, tooLarge's read of the stream, the open of the jetstream
-// handle (wrapKeyValue) and a watcher's stop (KeyWatcher.Stop). nats.go's KV calls wait on its
-// shared response subscription until their own MaxWait and fail no request its connection drops,
-// so a call whose reply the drop lost answers ErrRequestLostWithConnection at the loss instead, and
-// a running client's close of its connection is that loss too, as is a call on a handle of a
-// connection the running client has since replaced (watchedOn); a stopped client's close stays
-// nats.ErrConnectionClosed. A call made inside BoundedOn or BoundedOnConnection takes that watch
-// too, and they read its loss as their own.
+// Delete, Purge, Status, ReadStreamState, GetWithin, CreateWithin, UpdateWithin, PutWithin,
+// DeleteWithin, DeleteWithHeader, tooLarge's read of the stream, the open of the jetstream handle
+// (wrapKeyValue) and a watcher's stop (KeyWatcher.Stop).
+// nats.go's KV calls wait on its shared response subscription until their own MaxWait and fail no
+// request its connection drops, so a call whose reply the drop lost answers
+// ErrRequestLostWithConnection at the loss instead, and a running client's close of its connection
+// is that loss too, as is a call on a handle of a connection the running client has since replaced
+// (watchedOn); a stopped client's close stays nats.ErrConnectionClosed. A call made inside
+// BoundedOn or BoundedOnConnection takes that watch too, and they read its loss as their own.
 //
 // EnsureKeyValue and OpenKeyValue are how the listener and Dispatch open their buckets, except the
 // known-session store's, which OpenKeyValueWaiting opens with a wait of its own, and WrapKeyValue
@@ -1690,8 +1691,10 @@ func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision ui
 	msg.Header.Set(kvOperationHeader, kvDeleteMarker)
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(revision, 10))
 	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
-		_, err := kv.streams.PublishMsg(sends, msg)
-		return struct{}{}, err
+		return watchedOn(sends, kv.owner, kv.Conn(), func() (struct{}, error) {
+			_, err := kv.streams.PublishMsg(sends, msg)
+			return struct{}{}, err
+		})
 	})
 	return kvAnswer(key, mapKVRevisionMismatch(legacyAnswer(err)))
 }

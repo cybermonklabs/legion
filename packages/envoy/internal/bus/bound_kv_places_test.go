@@ -52,9 +52,10 @@ func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *t
 // server while the proxy freezes its replies. The cut loses the answer, and the call must answer
 // ErrRequestLostWithConnection within 100 ms of nats.go's report of the drop, while the client is
 // still disconnected. At the base each call waits out its own bound instead: the legacy handle's
-// MaxWait (jetStreamPlaceWait), or RequestTimeout for ReadStreamState. The call inside BoundedOn
-// answers the loss at the base too, through BoundedOn's own watch; under the nested watch it must
-// answer it still, unanswered.
+// MaxWait (jetStreamPlaceWait), RequestTimeout for ReadStreamState, or its context's deadline, less
+// noStreamMargin, for a write under its caller's context (DeleteWithin, DeleteWithHeader). The call
+// inside BoundedOn answers the loss at the base too, through BoundedOn's own watch; under the
+// nested watch it must answer it still, unanswered.
 //
 // tooLarge's read of the bucket's largest value is the last row: the write the stream refuses
 // for its size must reach the client, so the proxy withholds only that read's request
@@ -96,6 +97,10 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 			return err
 		}},
 		{"Delete", keySubject, func(_ context.Context, kv KeyValue) error { return kv.Delete(kvPlaceKey) }},
+		{"DeleteWithin", keySubject, func(ctx context.Context, kv KeyValue) error { return kv.DeleteWithin(ctx, kvPlaceKey) }},
+		{"DeleteWithHeader", keySubject, func(ctx context.Context, kv KeyValue) error {
+			return kv.DeleteWithHeader(ctx, kvPlaceKey, 1, nats.Header{"Envoy-Holder-Epoch": []string{"1"}})
+		}},
 		{"Purge", keySubject, func(_ context.Context, kv KeyValue) error { return kv.Purge(kvPlaceKey) }},
 		{"Status", jsAPI("STREAM.INFO", stream), func(_ context.Context, kv KeyValue) error {
 			_, err := kv.Status()
