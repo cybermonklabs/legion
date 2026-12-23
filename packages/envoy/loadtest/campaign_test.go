@@ -661,15 +661,16 @@ var regexpClusterSeconds = regexp.MustCompile(`^[1-9][0-9]*[smh]$`)
 // "recall-unknown-verdict" prints a verdict word the check has none of, and "recall-no-verdict"
 // exits 0 with no V line. "recall-setup-stop" stops at setup on a head with no pass index, exit 4
 // and one STOPPED|not_ready line: setup_stop under --dry-run, else no result; "recall-not-ready"
-// finds the copy not ready within --ready-max and runs no check (exit 124). An exit 3 refuses the cap
-// as the check names it (cap to psql, CB_RECALL_CAP to the Go test) before any read
-// ("recall-input-fault") or after the M line ("recall-refused-after-m"), or in the other check's form
-// of it, which this one was not passed ("recall-refused-unpassed"); "recall-error-stop" is psql's own
-// stop on an error before any read, and "recall-error-after-readings" its stop once its readings
-// began, with no refusal. refused_input is the name on a REFUSED|input| line wherever it is.
+// finds the copy not ready within --ready-max and runs no check (exit 124). An exit 3 refuses the
+// documents' cap as the check names it (document_cap to psql, CB_RECALL_DOCUMENT_CAP to the Go
+// test) before any read ("recall-input-fault") or after the M line ("recall-refused-after-m"), or in
+// the other check's form of it, which this one was not passed ("recall-refused-unpassed");
+// "recall-error-stop" is psql's own stop on an error before any read, and
+// "recall-error-after-readings" its stop once its readings began, with no refusal. refused_input is
+// the name on a REFUSED|input| line wherever it is.
 func fakeRecallRecord(outcome string, args []string) map[string]any {
 	binary := slices.Contains(args, "--check-binary")
-	refusal := map[bool]string{true: "REFUSED|input|" + campaignGoTestEnv + "CAP", false: "REFUSED|input|cap"}
+	refusal := map[bool]string{true: "REFUSED|input|" + campaignGoTestEnv + "DOCUMENT_CAP", false: "REFUSED|input|document_cap"}
 	env, depths := map[string]string{}, map[string]float64{}
 	var argv []string
 	for k := range len(args) - 1 {
@@ -1056,11 +1057,12 @@ type testCampaign struct {
 	out     bytes.Buffer
 }
 
-// testCheckNames are the check's 24 inputs that the server build's constants set: its 20 depths, t,
-// the capped scan's cap and the filter pass's two row bounds.
+// testCheckNames are the check's 26 inputs that the server build's constants set: its 20 depths, and
+// the filter count bound T, the capped scan's cap and the filter pass's row bound R of documents and
+// of comments.
 var testCheckNames = []string{"issue_l", "issue_d", "issue_one", "issue_x", "ask_l", "ask_d", "ask_one", "ask_x",
 	"message_l", "message_d", "message_one", "message_x", "document_l", "document_d", "document_one", "document_x",
-	"comment_l", "comment_d", "comment_one", "comment_x", "t", "cap", "document_r", "comment_r"}
+	"comment_l", "comment_d", "comment_one", "comment_x", "document_t", "document_cap", "document_r", "comment_t", "comment_cap", "comment_r"}
 
 func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 	t.Helper()
@@ -1498,7 +1500,7 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 	// base's control never paused.
 	for _, cp := range st.Dumps[0].Copies {
 		rc := cp.Recall
-		if rc == nil || rc.Passed == nil || !*rc.Passed || len(rc.Attempts) != 1 || rc.ServerCommit != "0123456789abcdef" || rc.Depths["issue_l"] != 3000 || len(rc.Depths) != 24 {
+		if rc == nil || rc.Passed == nil || !*rc.Passed || len(rc.Attempts) != 1 || rc.ServerCommit != "0123456789abcdef" || rc.Depths["issue_l"] != 3000 || len(rc.Depths) != 26 {
 			t.Errorf("the copy %s's recall check is %+v, want one that passed on the head's commit at its depth", cp.Key, rc)
 			continue
 		}
@@ -2650,11 +2652,11 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "no dry run ran this check version"},
-		{"a dry run that passed no cap", func(c *testCampaign) {
+		{"a dry run that passed no documents' cap", func(c *testCampaign) {
 			path := argAfter(c.start, "-recall-dry-run")
 			proof, _, err := readStepFile[campaignCheckProof](path, "dry-run check", "a dry-run-check.json", false)
 			if err == nil {
-				proof.Inputs = slices.DeleteFunc(proof.Inputs, func(n string) bool { return n == "cap" })
+				proof.Inputs = slices.DeleteFunc(proof.Inputs, func(n string) bool { return n == "document_cap" })
 				var b []byte
 				if b, err = json.Marshal(proof); err == nil {
 					err = os.WriteFile(path, b, 0o644)
@@ -2663,11 +2665,22 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-		}, "passed its check no cap"},
-		{"no constant for the capped scan's cap", func(c *testCampaign) {
-			i := slices.Index(c.start, "cap=api.cap")
+		}, "passed its check no document_cap"},
+		{"the filter count bound and cap of no kind, as the old check took them", func(c *testCampaign) {
+			for _, name := range []string{"document_t", "document_cap", "comment_t", "comment_cap"} {
+				i := slices.Index(c.start, name+"=api."+name)
+				c.start = slices.Delete(c.start, i-1, i+1)
+			}
+			c.start = append(c.start, "-depth-constant", "t=api.t", "-depth-constant", "cap=api.cap")
+		}, "document_t"},
+		{"no constant for the documents' filter count bound", func(c *testCampaign) {
+			i := slices.Index(c.start, "document_t=api.document_t")
 			c.start = slices.Delete(c.start, i-1, i+1)
-		}, "cap"},
+		}, "document_t"},
+		{"no constant for the comments' cap", func(c *testCampaign) {
+			i := slices.Index(c.start, "comment_cap=api.comment_cap")
+			c.start = slices.Delete(c.start, i-1, i+1)
+		}, "comment_cap"},
 		{"no constant for the documents' row bound", func(c *testCampaign) {
 			i := slices.Index(c.start, "document_r=api.document_r")
 			c.start = slices.Delete(c.start, i-1, i+1)
@@ -3283,8 +3296,8 @@ func TestCampaignGivesThePsqlReferenceItsFilesEnvAndVariables(t *testing.T) {
 			}
 		}
 		if vars["neighbour_prefix"] != "example_neighbour_" || vars["instance_prefix"] != "example-scratch-" || cp.FrozenAt == nil ||
-			vars["frozen_at"] != cp.FrozenAt.UTC().Format(time.RFC3339Nano) || len(vars) != 27 {
-			t.Errorf("the copy %s's check takes the variables %v, want the 20 depths, t, cap, document_r, comment_r, the two prefixes and its frozen_at %v", cp.Key, vars, cp.FrozenAt)
+			vars["frozen_at"] != cp.FrozenAt.UTC().Format(time.RFC3339Nano) || len(vars) != 29 {
+			t.Errorf("the copy %s's check takes the variables %v, want the 20 depths, T, cap and R of documents and of comments, the two prefixes and its frozen_at %v", cp.Key, vars, cp.FrozenAt)
 		}
 	}
 	if derived == 0 {
@@ -3327,6 +3340,15 @@ func TestCampaignBuildsTheGoTestAtTheServerCommitAndRunsItAlone(t *testing.T) {
 			!slices.Contains(env, "CB_RECALL_ISSUE_L=3000") || !slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "CB_RECALL_FROZEN_AT=") }) ||
 			!slices.Equal(checkInputNames(args), recallVersionInputs(true, v)) {
 			t.Errorf("the copy %s's check took %q, want the binary built at %s with its DSN alone, its test and the given time", cp.Key, args, testGoTestServer)
+		}
+		for _, kv := range []string{"CB_RECALL_DOCUMENT_T=3000", "CB_RECALL_DOCUMENT_CAP=3000", "CB_RECALL_DOCUMENT_R=3000",
+			"CB_RECALL_COMMENT_T=3000", "CB_RECALL_COMMENT_CAP=3000", "CB_RECALL_COMMENT_R=3000"} {
+			if !slices.Contains(env, kv) {
+				t.Errorf("the copy %s's check took the env %q, want %s, the server build's value", cp.Key, env, kv)
+			}
+		}
+		if len(env) != 36 {
+			t.Errorf("the copy %s's check took %d env variables %q, want 36: the check's five, its DSN's apart, HEAD_SHA and MAIN_SHA after CB_RECALL_, and the 29 -v names after it", cp.Key, len(env), env)
 		}
 	}
 }
@@ -3540,12 +3562,19 @@ func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 			t.Errorf("the dry run's copy %s's check record says %s (%v), want every value's source the head", cp.Key, b, err)
 		}
 	}
-	// Where the head maps no constant the dry run passes check doc v2's stand-in values, named so: R,
-	// the filter pass's row bound, at its stand-in 9617.
+	// Where the head maps no constant the dry run passes check doc v2's stand-in values, named so:
+	// each kind's T 9617, cap 6488 and R 9617.
 	standIns := func(tc *testCampaign) {
 		tc.start = dropFlags(tc.start, "-depth-constant")
 		for _, name := range testCheckNames {
-			tc.start = append(tc.start, "-dry-run-stand-in", name+"="+map[bool]string{true: "9617", false: "1000"}[strings.HasSuffix(name, "_r")])
+			value := "1000"
+			switch {
+			case strings.HasSuffix(name, "_cap"):
+				value = "6488"
+			case strings.HasSuffix(name, "_t"), strings.HasSuffix(name, "_r"):
+				value = "9617"
+			}
+			tc.start = append(tc.start, "-dry-run-stand-in", name+"="+value)
 		}
 	}
 	tc, err = dry(nil, standIns)
@@ -3556,8 +3585,12 @@ func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 		args := tc.cluster.jobs[cp.Recall.Attempts[0].Job].args
 		b, _ := os.ReadFile(cp.Recall.File)
 		passed := checkArgs(args, "--check-arg")
-		if !slices.Contains(passed, "cap=1000") || !slices.Contains(passed, "document_r=9617") || !slices.Contains(passed, "comment_r=9617") || len(passed) != 54 ||
-			!strings.Contains(string(b), `"cap": "stand-in"`) || !strings.Contains(string(b), `"document_r": "stand-in"`) {
+		for _, kv := range []string{"document_t=9617", "document_cap=6488", "document_r=9617", "comment_t=9617", "comment_cap=6488", "comment_r=9617"} {
+			if !slices.Contains(passed, kv) {
+				t.Errorf("the dry run's copy %s's check with stand-ins took %q, want %s passed", cp.Key, passed, kv)
+			}
+		}
+		if len(passed) != 58 || !strings.Contains(string(b), `"document_t": "stand-in"`) || !strings.Contains(string(b), `"comment_cap": "stand-in"`) {
 			t.Errorf("the dry run's copy %s's check with stand-ins took %q and recorded %s, want each stand-in passed and named its source", cp.Key, passed, b)
 		}
 	}
@@ -3732,9 +3765,9 @@ func TestCampaignHoldsACheckThatExitsNamingAnInputUntilTheInputIsCorrected(t *te
 			b, _ := os.ReadFile(cp.Recall.File)
 			if rc := cp.Recall; len(rc.Attempts) != 1 || rc.Held != campaignRecallInputFault || !strings.Contains(string(b), `"fault": "campaign_input"`) ||
 				!strings.Contains(tc.out.String(), "post it for the architect, not the check's owner") {
-				t.Fatalf("the check that exited 3 refusing the cap it was passed is %+v with the record %s, want it held once as the campaign's inputs' fault for the architect; it printed:\n%s", rc, b, &tc.out)
+				t.Fatalf("the check that exited 3 refusing the documents' cap it was passed is %+v with the record %s, want it held once as the campaign's inputs' fault for the architect; it printed:\n%s", rc, b, &tc.out)
 			}
-			_ = tc.run("-state", tc.state, "-resume", "-depth-constant", "cap=api.cap", "-recall-fix", cp.Instance+"@"+stampUTC(testCampaignSnapshot)+"=dispatch://example/comment/cap-corrected")
+			_ = tc.run("-state", tc.state, "-resume", "-depth-constant", "document_cap=api.document_cap", "-recall-fix", cp.Instance+"@"+stampUTC(testCampaignSnapshot)+"=dispatch://example/comment/cap-corrected")
 			if rc := copyOfState(tc.stateNow(), 1, tableCopyPrepared).Recall; len(rc.Attempts) != 2 || rc.Attempts[1].Fix == "" || rc.Passed == nil || !*rc.Passed {
 				t.Errorf("after the corrected input the check is %+v, want it run once more by the fix route and passed; it printed:\n%s", rc, &tc.out)
 			}
@@ -4223,8 +4256,8 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 	}
 	tc, err = recallOnly(map[string][]string{"recall/prepared": {"recall-input-fault"}})
 	proof, perr = readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))
-	if err == nil || perr != nil || proof.Failure == "" || !strings.Contains(proof.InputFault, "cap") {
-		t.Errorf("the recall part's dry run whose check refused the cap it was passed ended with %v and left the record %+v (%v), want it failed and the refused input recorded", err, proof, perr)
+	if err == nil || perr != nil || proof.Failure == "" || !strings.Contains(proof.InputFault, "document_cap") {
+		t.Errorf("the recall part's dry run whose check refused the documents' cap it was passed ended with %v and left the record %+v (%v), want it failed and the refused input recorded", err, proof, perr)
 	}
 	// A head without the pass indexes stops the check at setup: neither a pass nor a failure, so the
 	// record proves nothing and fails nothing.

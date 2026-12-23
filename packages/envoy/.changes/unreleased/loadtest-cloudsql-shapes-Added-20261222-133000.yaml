@@ -23,7 +23,8 @@ body: |-
   runs each other database's statements scaled to its measured work and its writes at ten times,
   holds its CPU between its target and 10% above it over the hour and in the target's p95 and
   highest minutes, posts its comparison beside production's figures, and posts the tier of their
-  own instance. The judge reports the database's reads, the hot set, disk rates against their
+  own instance, which `cluster.sh calibrate` measures alone on a scratch instance of each tier of
+  production's series. The judge reports the database's reads, the hot set, disk rates against their
   limits, memory, the data cache, the resource that limits the shape, the related checks'
   cross-project leg, and counts every degraded search answer above every search limit. `loadgen
   shapes-report` decides the shared and alone cases with their ladders, the late-run and

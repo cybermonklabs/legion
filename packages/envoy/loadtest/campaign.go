@@ -2416,9 +2416,9 @@ func campaignDepthNames() []string {
 }
 
 // campaignCheckInputs are the check's other inputs from the server build's constants, mapped and
-// passed like its depths: the filter count bound, the capped scan's cap and the filter pass's row
-// bound of documents and of comments.
-var campaignCheckInputs = []string{"t", "cap", "document_r", "comment_r"}
+// passed like its depths, in the order the check refuses a missing one: the filter count bound T,
+// the capped scan's cap and the filter pass's row bound R of documents, then of comments.
+var campaignCheckInputs = []string{"document_t", "document_cap", "document_r", "comment_t", "comment_cap", "comment_r"}
 
 // campaignCheckNames are the names -depth-constant maps: the check's depths and its other inputs.
 func campaignCheckNames() []string {
@@ -2728,7 +2728,7 @@ func (c *campaign) recallBinary(ctx context.Context, server string, v *campaignR
 
 // recallVersionInputs are the names of the inputs a check of version v passes, as the check names
 // them: the env variables and the DSN's, and each psql -v name (the guard's prefixes, frozen_at, the
-// 24 constants, and v's own values and constants); to the Go test (goTest), the DSN's in
+// 26 constants, and v's own values and constants); to the Go test (goTest), the DSN's in
 // DISPATCH_BENCH_DATABASE_URL, and each -v name in capitals after CB_RECALL_ beside
 // CB_RECALL_HEAD_SHA and CB_RECALL_MAIN_SHA.
 func recallVersionInputs(goTest bool, v *campaignRecallVersion) []string {
@@ -6496,7 +6496,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start: each attempt's Job is bounded at it and 30 minutes until a later version brings its own (-recall-version-time), a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun do not fit an instance's life is refused before the first restore (required with a check)")
 	readyMax := fs.Duration("ready-max", 30*time.Minute, "how long a counted copy's recall Job waits for the copy's search_items fill and pass indexes before its check (cluster.sh recall --ready-max): each attempt's Job and the host's pause for it hold it beside the attempt's bound, and the instance's life is read for the sum; a dry run's check waits for none (--dry-run)")
 	depthConstants := map[string]string{}
-	fs.Func("depth-constant", "a depth or other input of the check as NAME=PKG.NAME: NAME <kind>_l, _d, _one or _x of issue, ask, message, document and comment, t (the filter count bound), cap (the capped scan's cap), document_r or comment_r (the filter pass's row bound), and PKG.NAME the server build's constant that sets it (PKG a directory under packages/envoy/internal/dispatch/), read by meaning-bounds -constant at each dump's server commit and passed to the check as -v NAME=VALUE (repeated; each of the 24 with a check)", func(v string) error {
+	fs.Func("depth-constant", "a depth or other input of the check as NAME=PKG.NAME: NAME <kind>_l, _d, _one or _x of issue, ask, message, document and comment, or <kind>_t (the filter count bound), _cap (the capped scan's cap) or _r (the filter pass's row bound) of document and comment, and PKG.NAME the server build's constant that sets it (PKG a directory under packages/envoy/internal/dispatch/), read by meaning-bounds -constant at each dump's server commit and passed to the check as -v NAME=VALUE (repeated; each of the 26 with a check)", func(v string) error {
 		name, constant, ok := strings.Cut(v, "=")
 		pkg, constName, dotted := strings.Cut(constant, ".")
 		if !ok || !dotted || pkg == "" || constName == "" || !slices.Contains(campaignCheckNames(), name) {
@@ -7199,10 +7199,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 
 // checkRecallInputs refuses a recall check given by halves: the psql reference with its files, their
 // source and full commit, or the Go test with its test's name, its pod's architecture and the build
-// lock, never both; with either, the check's given time and each of the 24 constants (the 20
-// depths, t, cap, document_r and comment_r), those unmapped named. The dry run, which runs the
-// check, needs one, and gives each name the head does not map its stand-in (-dry-run-stand-in); a
-// counted campaign takes none.
+// lock, never both; with either, the check's given time and each of the 26 constants (the 20
+// depths, and the T, cap and R of documents and of comments), those unmapped named. The dry run,
+// which runs the check, needs one, and gives each name the head does not map its stand-in
+// (-dry-run-stand-in); a counted campaign takes none.
 func checkRecallInputs(cfg campaignConfig) error {
 	psql, binary := cfg.RecallCommand != "", cfg.RecallTestPackage != ""
 	switch {

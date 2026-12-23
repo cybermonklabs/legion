@@ -1005,7 +1005,7 @@
 #       write_bytes_per_second, rate_multiple, warmup_seconds, window_seconds (every replay's window
 #       the claims hold) and past_60_size_seconds (--prewarm-past-60-size, null without it). In a
 #       run-job Job (LOADTEST_JOB_DEADLINE_SECONDS, which run-job sets to its
-#       --active-deadline-seconds), prepare, derive and shape give the runner's Job and each SQL
+#       --active-deadline-seconds), prepare, derive, shape and calibrate give the runner's Job and each SQL
 #       pod's and restore's Job that deadline in place of their own 12 and 24 hours.
 #       shape refuses a --flag of shared_buffers or effective_cache_size,
 #       and --zone, which set does not move. --base-build is the base's control run on a build of
@@ -1031,6 +1031,40 @@
 #       (replay_start null), down and the clone's delete (or, with --keep-instance, its delete
 #       command) follow as for a late run, and shape exits 75, a status no other end of shape
 #       gives, so a run-job Job of it ends Failed.
+#   cluster.sh calibrate --namespace NS --instance-part PART --delete-after TIME --tier TIER
+#                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
+#                  --prod-address IP --neighbour-profile FILE --neighbour-schema FILE --profile-wait D
+#                  [--warmup D] [--neighbour-conns N] [--keep-instance] <up's flags but the database's and --mix>
+#       The neighbour load's calibration alone on a scratch instance of its own, as one Job (run-job),
+#       each step timed in calibrate.json: the tool's create from PART at --tier, one of production's
+#       series (db-custom-32-212992, db-custom-48-319488, db-custom-64-425984 or db-custom-96-638976:
+#       32, 48, 64 or 96 vCPUs at 6,656 MiB each), Enterprise, zonal, on PD_SSD that holds the
+#       profile's relation sizes with 30% free in whole GiB, with --flag track_io_timing=on (the flag
+#       read from its answer, and set on through the tool where it is not, as prepare does); up
+#       --database cloudsql on it with --db-empty, which opens nothing there; the target guard on the
+#       instance's postgres in the runner (loadgen copy -check-target -restore-create: the instance
+#       holds no dispatch); create extension pg_stat_statements on postgres in the SQL pod, from
+#       which loadgen neighbour-drive reads the server's statements; the neighbour databases made as
+#       prepare makes them, by loadgen neighbour-seed on the instance's postgres DSN with
+#       --neighbour-schema (loadgen neighbour-schema's) and --neighbour-profile (loadgen
+#       neighbour-profile's); loadgen neighbour-drive -writes-only in the runner on that DSN with the
+#       profile, -warmup --warmup (default 30m), -duration that warm-up, the hour and 2 min, -conns
+#       --neighbour-conns (default 64), into neighbour-writes.json, which job-files ships at once with
+#       instance.json and neighbour-seed.json; then the pause: the runner's
+#       /work/steps/calibrate/paused holds one line, "calibrate <UTC time>", and every 10 s the run
+#       looks for /work/steps/calibrate/profile.json, for at most --profile-wait D (a whole number of
+#       s, m or h): the profile the issue pod makes again with loadgen neighbour-profile -writes-work
+#       from the writes' neighbour-cpu.json and copies in (kubectl cp to profile.json.part, then
+#       kubectl exec mv to profile.json, so the run never reads half a file). No file by then stops
+#       the run, and so does one whose writes_work.profile_sha256 is not --neighbour-profile's sha256,
+#       the profile the writes ran on. Then the whole load, loadgen neighbour-drive on that profile
+#       with the same warm-up, duration and connections, into neighbour.json; loadgen job-files of
+#       neighbour.json and calibrate.json (the instance's name, --tier, the relations' bytes and the
+#       disk sized from them, the track_io_timing flag as the tool answered it, the warm-up, duration
+#       and connections, --profile-wait, the sha256 of each profile driven and each step's start and
+#       end); down; and the tool's delete of the instance unless --keep-instance, which names its
+#       delete command. Any exit after the create runs down and that delete. calibrate takes no other
+#       SHAPE flag and no --dispatch-env: it starts no Dispatch.
 #   cluster.sh catalog --namespace NS --image REF@sha256:DIGEST --out FILE [--restore-service-account SA]
 #       Cloud SQL's SKU list from the Cloud Billing Catalog API into FILE, read by a Job of its own
 #       (manifests/catalog.yaml): one pod, backoffLimit 0, a deadline of 900 s, the copy's labels
@@ -1108,7 +1142,7 @@
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
 #       --file-store-sample),
 #       --webhook-rates, --background-base, --hot-set-relations, --embed-query-delays,
-#       --neighbour-profile, prepare's --neighbour-schema, --mark-sql, --guard-sql and --before-multiply-sql
+#       --neighbour-profile, prepare's and calibrate's --neighbour-schema, --mark-sql, --guard-sql and --before-multiply-sql
 #       (each of them, under keys
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
@@ -1617,11 +1651,12 @@ P=${RUN_NAME:+$RUN_NAME-}
 # deadline applies (job_pod_deadline).
 JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200
 # job_pod_deadline SECONDS: the activeDeadlineSeconds of a pod a run starts (its runner, its SQL pods
-# and its restore): in a run of the campaign's copies and shapes (prepare, derive, shape) inside a
-# run-job Job, that Job's own deadline, which outlasts the instance's life, so no pod of the run ends
-# before the run; else SECONDS, as a pod-database run's (tenfold, replay-mix) keeps.
+# and its restore): in a run of the campaign's copies, shapes and calibration (prepare, derive,
+# shape, calibrate) inside a run-job Job, that Job's own deadline, which outlasts the instance's
+# life, so no pod of the run ends before the run; else SECONDS, as a pod-database run's (tenfold,
+# replay-mix) keeps.
 job_pod_deadline() {
-  if [[ " prepare derive shape " == *" ${CMD:-} "* ]] && [ -n "$JOB_DEADLINE_SECONDS" ]; then
+  if [[ " prepare derive shape calibrate " == *" ${CMD:-} "* ]] && [ -n "$JOB_DEADLINE_SECONDS" ]; then
     [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
       die "$CMD: LOADTEST_JOB_DEADLINE_SECONDS '$JOB_DEADLINE_SECONDS' is not a whole number of seconds: the run-job Job's own deadline, which its pods take"
     echo "$JOB_DEADLINE_SECONDS"
@@ -1837,6 +1872,9 @@ SCRATCH_PART_MAX=39
 # name starts with; where a command records them, the file each verb's times go into; and the full
 # name of the instance the last create or clone made, from its instance line.
 SCRATCH_SQL_IMAGE="" SCRATCH_TOOL_CONFIGMAP="" SCRATCH_TOOL_KEY="" SCRATCH_PREFIX="" SCRATCH_SQL_RECORD="" SCRATCH_SQL_NAME=""
+# The scratch instance a run deletes as it exits, unless --keep-instance (scratch_delete_exit), what
+# the run's notes call it, and when the deployment's sweeper deletes it.
+SCRATCH_DELETE="" SCRATCH_DELETE_WHAT="" SCRATCH_DELETE_AFTER=""
 # The settings every shape run keeps at Cloud SQL's default, so the shapes compare at the defaults
 # each tier sets: prepare and shape refuse a --flag of either.
 SCRATCH_DEFAULT_FLAGS=" shared_buffers effective_cache_size "
@@ -1907,6 +1945,11 @@ NEIGHBOUR_DRIVING_LINE='neighbour-drive: driving '
 NEIGHBOUR_START_SECONDS=600
 NEIGHBOUR_AFTER_SECONDS=120
 NEIGHBOUR_STOP_SECONDS=120
+# calibrate: the tiers of production's series it runs on (32, 48, 64 and 96 vCPUs at 6,656 MiB
+# each), and the runner's step directory its files ship from, into which the issue pod copies the
+# profile made again from the writes' work.
+CALIBRATE_TIERS=" db-custom-32-212992 db-custom-48-319488 db-custom-64-425984 db-custom-96-638976 "
+CALIBRATE_DIR=/work/steps/calibrate
 # The counts of documents, comments and asks created on or before 2026-12-01 that a read of
 # production gave through the read-only login at 2026-12-18T20:07Z: tenfold's
 # defaults of --baseline-documents, --baseline-comments and --baseline-asks, ten times each of
@@ -4658,16 +4701,16 @@ runner_check() {
   ((rc == 0)) || die "$die_pre (exit $rc)$die_post"
 }
 
-# copy_guard WHAT DIE_POST [DBNAME]: the copy target guard, in the runner, before anything opens the
-# run's database for a write or starts a Dispatch on it. The runner composes the DSN of DBNAME
-# (default dispatch) from its own env (COPY_DSN_ENV_PREFIX) into a mode-600 file and runs loadgen
-# copy -check-target against it, so no part of the login is on a command line. A refused guard
-# ends the command with the guard's message, exit 1, and DIE_POST.
+# copy_guard WHAT DIE_POST [DBNAME [HEAD]]: the copy target guard, in the runner, before anything
+# opens the run's database for a write or starts a Dispatch on it. The runner composes the DSN of
+# DBNAME (default dispatch) from its own env (COPY_DSN_ENV_PREFIX) into a mode-600 file and runs
+# loadgen copy HEAD (default -check-target) against it, so no part of the login is on a command
+# line. A refused guard ends the command with the guard's message, exit 1, and DIE_POST.
 copy_guard() {
-  local what=$1 die_post=$2 db=${3:-dispatch} script
+  local what=$1 die_post=$2 db=${3:-dispatch} head=${4:--check-target} script
   copy_load_state
-  script=$(copy_script "" "$db" -check-target "")
-  runner_check "$what: checking the copy target guard in the runner (loadgen copy -check-target, $COPY_TARGET_NOTE, database $db)" \
+  script=$(copy_script "" "$db" "$head" "")
+  runner_check "$what: checking the copy target guard in the runner (loadgen copy $head, $COPY_TARGET_NOTE, database $db)" \
     "$what: the copy target guard refused the database $db" "$die_post" "$script"
 }
 
@@ -11286,15 +11329,7 @@ cmd_prepare() {
   parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
-  if [ -n "${OPT[neighbour-profile]:-}" ]; then
-    [ -f "${OPT[neighbour-profile]}" ] ||
-      die "prepare: --neighbour-profile '${OPT[neighbour-profile]}' is not a file: the profile loadgen neighbour-profile wrote, which loadgen neighbour-seed makes the neighbour databases from"
-    [ -n "${OPT[neighbour-schema]:-}" ] ||
-      die "prepare: --neighbour-profile needs --neighbour-schema FILE: the schemas loadgen neighbour-schema wrote, which loadgen neighbour-seed makes the neighbour databases' tables from"
-    [ -f "${OPT[neighbour-schema]}" ] || die "prepare: --neighbour-schema '${OPT[neighbour-schema]}' is not a file: the schemas loadgen neighbour-schema wrote"
-  elif [ -n "${OPT[neighbour-schema]:-}" ]; then
-    die "prepare: --neighbour-schema belongs to --neighbour-profile: loadgen neighbour-seed reads both"
-  fi
+  neighbour_seed_files
   scratch_target_opts prepare
   scratch_tool_opts prepare
   [ -n "${OPT[mark-sql]:-}" ] ||
@@ -11403,7 +11438,7 @@ prepare_run() {
   scratch_step hnsw-m10 "$started"
   prepare_largest_graph
   prepare_databases
-  [ -z "${OPT[neighbour-profile]:-}" ] || prepare_neighbour_seed "$name"
+  [ -z "${OPT[neighbour-profile]:-}" ] || neighbour_seed "$name" dispatch "$COPY_DIR"
   scratch_freeze
   prepare_ready
   prepare_ship
@@ -11960,23 +11995,39 @@ prepare_hnsw_count() {
   die "prepare: loadgen hnsw-count on $where at multiple $multiple ended with $rc (above)"
 }
 
-# prepare_neighbour_seed NAME: loadgen neighbour-seed in the runner on instance NAME (its DSN
-# composed there, COPY_DSN_ENV_PREFIX) from --neighbour-profile and --neighbour-schema, into the copy's
-# step directory's neighbour-seed.json: the test-owned databases loadtest_neighbour_* on which a
-# shared shape run's neighbour load runs, which each clone of the prepared copy then holds. Timed
-# into SCRATCH_STEPS; a failure stops prepare before the freeze.
-prepare_neighbour_seed() {
-  local started script output rc=0
-  runner_put "${OPT[neighbour-profile]}" "$COPY_DIR/neighbour-profile.json"
-  runner_put "${OPT[neighbour-schema]}" "$COPY_DIR/neighbour-schema.json"
+# neighbour_seed_files: --neighbour-profile FILE (loadgen neighbour-profile's) and --neighbour-schema
+# FILE (loadgen neighbour-schema's), which loadgen neighbour-seed reads together: each a file, and
+# each refused without the other.
+neighbour_seed_files() {
+  if [ -n "${OPT[neighbour-profile]:-}" ]; then
+    [ -f "${OPT[neighbour-profile]}" ] ||
+      die "$CMD: --neighbour-profile '${OPT[neighbour-profile]}' is not a file: the profile loadgen neighbour-profile wrote, which loadgen neighbour-seed makes the neighbour databases from"
+    [ -n "${OPT[neighbour-schema]:-}" ] ||
+      die "$CMD: --neighbour-profile needs --neighbour-schema FILE: the schemas loadgen neighbour-schema wrote, which loadgen neighbour-seed makes the neighbour databases' tables from"
+    [ -f "${OPT[neighbour-schema]}" ] || die "$CMD: --neighbour-schema '${OPT[neighbour-schema]}' is not a file: the schemas loadgen neighbour-schema wrote"
+  elif [ -n "${OPT[neighbour-schema]:-}" ]; then
+    die "$CMD: --neighbour-schema belongs to --neighbour-profile: loadgen neighbour-seed reads both"
+  fi
+}
+
+# neighbour_seed NAME DBNAME DIR: loadgen neighbour-seed in the runner on instance NAME (the DSN of
+# its database DBNAME composed there, COPY_DSN_ENV_PREFIX) from --neighbour-profile and
+# --neighbour-schema, both staged in the runner's DIR, into DIR/neighbour-seed.json: the test-owned
+# databases loadtest_neighbour_* the neighbour load runs on, which prepare's copy and so each of its
+# clones holds, and calibrate's instance alone. Timed into SCRATCH_STEPS; a failure stops the command
+# there, before prepare's freeze.
+neighbour_seed() {
+  local name=$1 db=$2 dir=$3 started script output rc=0
+  runner_put "${OPT[neighbour-profile]}" "$dir/neighbour-profile.json"
+  runner_put "${OPT[neighbour-schema]}" "$dir/neighbour-schema.json"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
-  script=$(printf '# neighbour-seed\nDSN_DBNAME=dispatch\n%s\n/work/loadgen neighbour-seed -dsn-file "$f" -profile %s -schema %s -instance %s -prod-address %s -instance-prefix %s -out %s\n' \
-    "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/neighbour-profile.json" "$COPY_DIR/neighbour-schema.json" "$1" "$(state .cloudsql.prod_address)" "$SCRATCH_PREFIX" "$COPY_DIR/neighbour-seed.json")
-  note "prepare: making the neighbour load's test-owned databases on instance $1 (loadgen neighbour-seed)"
+  script=$(printf '# neighbour-seed\nDSN_DBNAME=%s\n%s\n/work/loadgen neighbour-seed -dsn-file "$f" -profile %s -schema %s -instance %s -prod-address %s -instance-prefix %s -out %s\n' \
+    "$db" "$COPY_DSN_ENV_PREFIX" "$dir/neighbour-profile.json" "$dir/neighbour-schema.json" "$name" "$(state .cloudsql.prod_address)" "$SCRATCH_PREFIX" "$dir/neighbour-seed.json")
+  note "$CMD: making the neighbour load's test-owned databases on instance $name (loadgen neighbour-seed)"
   started=$(utc_ms)
   output=$(runner_exec -t 7200 sh -c "$script" sh 2>&1) || rc=$?
   [ -z "$output" ] || note "$output"
-  ((rc == 0)) || die "prepare: loadgen neighbour-seed on instance $1 ended with $rc (above); nothing was frozen"
+  ((rc == 0)) || die "$CMD: loadgen neighbour-seed on instance $name ended with $rc (above)"
   scratch_step neighbour-seed "$started"
 }
 
@@ -12190,6 +12241,190 @@ derive_ship() {
   step_job_files derive instance.json derive.json
 }
 
+# neighbour_conns_opt: the neighbour load's connections to each test-owned database,
+# --neighbour-conns (default NEIGHBOUR_CONNS_DEFAULT), into REPLAY_NEIGHBOUR_CONNS.
+neighbour_conns_opt() {
+  REPLAY_NEIGHBOUR_CONNS=${OPT[neighbour-conns]:-$NEIGHBOUR_CONNS_DEFAULT}
+  [[ $REPLAY_NEIGHBOUR_CONNS =~ ^[1-9][0-9]{0,3}$ ]] ||
+    die "$CMD: --neighbour-conns '$REPLAY_NEIGHBOUR_CONNS' is not a whole number above 0: the neighbour load's connections to each test-owned database"
+}
+
+# calibrate: the neighbour load's calibration alone on a scratch instance of its own, as one Job
+# (calibrate_run).
+cmd_calibrate() {
+  # calibrate replays nothing, so up's --mix is no flag of it.
+  local up_flags=" $UP_VALUE_FLAGS " part delete_after tier warmup
+  parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns" \
+    "$UP_BOOLEAN_FLAGS keep-instance" "$@"
+  positional 0 "no positional arguments"
+  part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} tier=${OPT[tier]:-}
+  scratch_target_opts calibrate
+  scratch_tool_opts calibrate
+  [ -n "${OPT[neighbour-profile]:-}" ] ||
+    die "calibrate: --neighbour-profile FILE is required: the profile loadgen neighbour-profile wrote, which loadgen neighbour-seed makes the neighbour databases from and the writes run on"
+  neighbour_seed_files
+  [ -n "$tier" ] || die "calibrate: --tier TIER is required: the tier of production's series the load is measured on,$CALIBRATE_TIERS"
+  [[ $CALIBRATE_TIERS == *" $tier "* ]] ||
+    die "calibrate: --tier '$tier' is not one of production's series (32, 48, 64 or 96 vCPUs at 6,656 MiB each):$CALIBRATE_TIERS"
+  [ -n "$part" ] ||
+    die "calibrate: --instance-part PART is required: the part of the new scratch instance's name, which the tool completes as $SCRATCH_PREFIX<PART>-<6 random characters>"
+  [ -n "$delete_after" ] ||
+    die "calibrate: --delete-after <time> is required: when the deployment's sweeper deletes the instance (UTC YYYY-MM-DDTHH:MM:SSZ, at most $SCRATCH_DELETE_AFTER_MAX_HOURS hours ahead)"
+  [ -n "${OPT[profile-wait]:-}" ] ||
+    die "calibrate: --profile-wait D is required: the longest the run waits after the writes for the profile the issue pod makes again with their work"
+  valid duration "${OPT[profile-wait]}" || die "calibrate: --profile-wait '${OPT[profile-wait]}' is not a whole number of s, m or h"
+  CALIBRATE_PROFILE_WAIT_S=$(duration_seconds "${OPT[profile-wait]}")
+  # The shared runs' neighbour load warms up for their replay's warm-up, at least this long.
+  warmup=${OPT[warmup]:-${SHAPE_WARMUP_MIN_SECONDS}s}
+  valid duration "$warmup" || die "calibrate: --warmup '$warmup' is not a whole number of s, m or h: each drive's warm-up before its hour"
+  CALIBRATE_WARMUP_S=$(duration_seconds "$warmup")
+  CALIBRATE_DURATION_S=$((CALIBRATE_WARMUP_S + 3600 + NEIGHBOUR_AFTER_SECONDS))
+  neighbour_conns_opt
+  calibrate_disk
+  CALIBRATE_SHAPE=(--tier "$tier" --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb "$CALIBRATE_STORAGE_GB" --flag track_io_timing=on)
+  scratch_sql_check calibrate create "$part" "$delete_after" "${CALIBRATE_SHAPE[@]}"
+  scratch_free calibrate
+  OPT[db-empty]=1
+  HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI HUB_CLAIM_WHY="; calibrate replays no load, so each hub claim is the floor"
+  RUN="" RUN_TAKEN="" SCRATCH_DELETE="" SCRATCH_DELETE_WHAT="the instance" SCRATCH_DELETE_AFTER=$delete_after
+  trap scratch_delete_exit EXIT
+  exit_on_signal
+  calibrate_run "$part" "$delete_after" "$tier"
+}
+
+# calibrate_disk: the neighbour databases' measured sizes, the sum of the bytes of every relation of
+# --neighbour-profile, into CALIBRATE_RELATIONS_BYTES, and the PD-SSD that holds them with 30% free
+# (PG_CLAIM_FILL), in whole GiB as the tool's --storage-gb takes it, into CALIBRATE_STORAGE_GB. A
+# profile that holds no size is refused.
+calibrate_disk() {
+  CALIBRATE_RELATIONS_BYTES=$(jq -r '[.databases[]?.relations[]?.bytes // 0] | add // 0' "${OPT[neighbour-profile]}") &&
+    [[ $CALIBRATE_RELATIONS_BYTES =~ ^[0-9]+$ ]] ||
+    die "calibrate: --neighbour-profile '${OPT[neighbour-profile]}' is no profile loadgen neighbour-profile wrote: its relations' bytes do not read as a whole number"
+  ((CALIBRATE_RELATIONS_BYTES > 0)) ||
+    die "calibrate: --neighbour-profile '${OPT[neighbour-profile]}' holds no relation's size, so no disk can be sized for the neighbour databases"
+  CALIBRATE_STORAGE_GB=$(awk -v b="$CALIBRATE_RELATIONS_BYTES" -v f="$PG_CLAIM_FILL" 'BEGIN { v = b / f / 1073741824; c = int(v); if (c < v) c++; printf "%d", c }')
+}
+
+# calibrate_run PART DELETE_AFTER TIER: calibrate's steps, each timed into SCRATCH_STEPS: the tool's
+# create of an instance named from PART with CALIBRATE_SHAPE, whose track_io_timing flag
+# scratch_track_io reads and sets on where it is not; up on it, which opens nothing (--db-empty); the
+# target guard on its postgres, which admits it while it holds no dispatch; pg_stat_statements there
+# (calibrate_statements); the neighbour seed on postgres (neighbour_seed); the writes alone
+# (calibrate_drive), shipped at once with instance.json and neighbour-seed.json; the pause for the
+# profile made again with their work (calibrate_profile_wait); the whole load on that profile;
+# calibrate.json and job-files (calibrate_ship); down; and the instance's delete unless
+# --keep-instance. Any exit after the create runs down and that delete (scratch_delete_exit).
+calibrate_run() {
+  local part=$1 delete_after=$2 tier=$3 name started
+  SCRATCH_STEPS='[]'
+  started=$(utc_ms)
+  scratch_sql_run create "$part" "$delete_after" "${CALIBRATE_SHAPE[@]}"
+  name=$SCRATCH_SQL_NAME SCRATCH_DELETE=$SCRATCH_SQL_NAME
+  scratch_track_io "$name"
+  scratch_step create "$started"
+  started=$(utc_ms)
+  scratch_up "$name"
+  scratch_step up "$started"
+  started=$(utc_ms)
+  copy_guard calibrate ", so nothing opened the instance; its message is above" postgres "-check-target -restore-create"
+  scratch_step guard "$started"
+  calibrate_statements
+  runner_exec mkdir -p "$CALIBRATE_DIR" || die "calibrate: mkdir $CALIBRATE_DIR in the runner failed"
+  neighbour_seed "$name" postgres "$CALIBRATE_DIR"
+  calibrate_drive writes-only "$CALIBRATE_DIR/neighbour-profile.json" neighbour-writes.json -writes-only
+  runner_put "$RUN_DIR/instance.json" "$CALIBRATE_DIR/instance.json"
+  note "calibrate: writing instance.json, neighbour-seed.json and neighbour-writes.json to the Job's log (loadgen job-files)"
+  step_job_files calibrate instance.json neighbour-seed.json neighbour-writes.json
+  calibrate_profile_wait
+  calibrate_drive whole "$CALIBRATE_DIR/profile.json" neighbour.json
+  calibrate_ship "$name" "$tier"
+  down_run
+  RUN_TAKEN=""
+  [ -z "${OPT[keep-instance]:-}" ] || return 0
+  scratch_sql_run delete "$name"
+  SCRATCH_DELETE=""
+}
+
+# calibrate_statements: pg_stat_statements made on the instance's postgres in a SQL pod, timed as
+# pg-stat-statements: the drives' DSN opens postgres, and loadgen neighbour-drive reads the server's
+# statements from the extension of its DSN's database, which neighbour-cpu takes where Query
+# Insights holds no series of the instance.
+calibrate_statements() {
+  local log=$RUN_DIR/logs/calibrate-statements.log started rc=0
+  started=$(utc_ms)
+  sql_pod_up "calibrate: pg_stat_statements"
+  sql_pod_psql 600 postgres -c 'create extension if not exists pg_stat_statements' >>"$log" 2>&1 || rc=$?
+  restore_delete
+  ((rc == 0)) || die "calibrate: create extension pg_stat_statements on postgres ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  scratch_step pg-stat-statements "$started"
+}
+
+# calibrate_drive KIND PROFILE OUT [FLAG]: loadgen neighbour-drive in the runner on the instance's
+# postgres (its DSN composed there, COPY_DSN_ENV_PREFIX) with PROFILE, -warmup CALIBRATE_WARMUP_S,
+# -duration CALIBRATE_DURATION_S (the warm-up, the hour and NEIGHBOUR_AFTER_SECONDS), -conns
+# REPLAY_NEIGHBOUR_CONNS and FLAG, into CALIBRATE_DIR/OUT, as the runner job calibrate-KIND, waited
+# for to its end and timed as drive-KIND; any end but 0 stops the run, naming the job's log.
+calibrate_drive() {
+  local kind=$1 profile=$2 out=$3 flag=${4:-} job=calibrate-$1 started rc
+  note "calibrate: driving the neighbour load${flag:+ ($flag)} alone on the instance (loadgen neighbour-drive -warmup ${CALIBRATE_WARMUP_S}s -duration ${CALIBRATE_DURATION_S}s -conns $REPLAY_NEIGHBOUR_CONNS) into $out"
+  started=$(utc_ms)
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  runner_start "$job" sh -c "$(printf '# %s\nDSN_DBNAME=postgres\n%s\n/work/loadgen neighbour-drive -dsn-file "$f" -profile %s -warmup %ss -duration %ss -conns %s%s -out %s\n' \
+    "$job" "$COPY_DSN_ENV_PREFIX" "$profile" "$CALIBRATE_WARMUP_S" "$CALIBRATE_DURATION_S" "$REPLAY_NEIGHBOUR_CONNS" "${flag:+ $flag}" "$CALIBRATE_DIR/$out")" sh
+  rc=$(runner_wait "$job" $((CALIBRATE_DURATION_S + RUNNER_RUN_SLACK_SECONDS)))
+  [ "$rc" = 0 ] || die "calibrate: loadgen neighbour-drive${flag:+ $flag} ended with $rc; see $RUN_DIR/logs/$job.log"
+  scratch_step "drive-$kind" "$started"
+}
+
+# calibrate_profile_wait: the pause between the drives, for the profile the issue pod makes again
+# with loadgen neighbour-profile -writes-work from the writes' neighbour-cpu.json: the runner's
+# CALIBRATE_DIR/paused holds one line, "calibrate <UTC time>", and every SHAPE_PAUSE_POLL_SECONDS the
+# run looks for CALIBRATE_DIR/profile.json, for at most --profile-wait. No file by then stops the
+# run, and so does one whose writes_work names another profile than --neighbour-profile, which the
+# writes ran on: its factors would leave out another run's writes. Timed as profile-wait; the
+# profile's sha256 goes into CALIBRATE_WHOLE_SHA256.
+calibrate_profile_wait() {
+  local started start left=$CALIBRATE_PROFILE_WAIT_S nap got want file=$RUN_DIR/calibrate-profile.json
+  started=$(utc_ms) start=$(hold_at "$(now)")
+  printf 'calibrate %s\n' "$start" >"$RUN_DIR/calibrate-paused" || die "calibrate: writing $RUN_DIR/calibrate-paused failed"
+  runner_put "$RUN_DIR/calibrate-paused" "$CALIBRATE_DIR/paused"
+  note "calibrate: paused after the writes at $start, for at most ${OPT[profile-wait]}, until the profile made again with their work is in the runner: kubectl -n $NS cp <profile> $RUNNER_POD:$CALIBRATE_DIR/profile.json.part -c runner, then kubectl -n $NS exec $RUNNER_POD -c runner -- mv $CALIBRATE_DIR/profile.json.part $CALIBRATE_DIR/profile.json"
+  until kube_read exec "$RUNNER_POD" -c runner -- test -e "$CALIBRATE_DIR/profile.json" 2>/dev/null; do
+    ((left > 0)) ||
+      die "calibrate: no profile made again with the writes' work reached $CALIBRATE_DIR/profile.json within ${OPT[profile-wait]}, so the whole load did not run"
+    nap=$((left < SHAPE_PAUSE_POLL_SECONDS ? left : SHAPE_PAUSE_POLL_SECONDS))
+    sleep "$nap"
+    left=$((left - nap))
+  done
+  kube_read exec "$RUNNER_POD" -c runner -- cat "$CALIBRATE_DIR/profile.json" >"$file" || die "calibrate: reading $CALIBRATE_DIR/profile.json from the runner failed"
+  want=$(sha256_of "${OPT[neighbour-profile]}")
+  got=$(jq -r '.writes_work.profile_sha256 // ""' "$file") || die "calibrate: $CALIBRATE_DIR/profile.json does not read as JSON"
+  [ "$got" = "$want" ] ||
+    die "calibrate: $CALIBRATE_DIR/profile.json is not made from these writes: its writes_work names the profile ${got:-none}, not --neighbour-profile's $want, which the writes ran on"
+  runner_exec rm -f -- "$CALIBRATE_DIR/paused" || die "calibrate: removing $CALIBRATE_DIR/paused from the runner failed"
+  CALIBRATE_WHOLE_SHA256=$(sha256_of "$file")
+  note "calibrate: the profile made again with the writes' work is in the runner (sha256 $CALIBRATE_WHOLE_SHA256)"
+  scratch_step profile-wait "$started"
+}
+
+# calibrate_ship NAME TIER: calibrate.json (the instance's name and TIER; the relations' bytes and
+# the disk sized from them; the track_io_timing flag as the tool answered it, set where it was not
+# on; the drives' warm-up, duration and connections; --profile-wait; the sha256 of the profile the
+# writes ran on and of the one the whole load ran on; each step's start and end), then loadgen
+# job-files of neighbour.json and calibrate.json from the runner's CALIBRATE_DIR to the Job's log.
+calibrate_ship() {
+  # shellcheck disable=SC2016 # $i, $t, $b, $g, $tio, $w, $d, $c, $pw, $ps, $ws and $steps are jq's variables
+  jq -n --arg i "$1" --arg t "$2" --argjson b "$CALIBRATE_RELATIONS_BYTES" --argjson g "$CALIBRATE_STORAGE_GB" --argjson tio "$SCRATCH_TRACK_IO" \
+    --argjson w "$CALIBRATE_WARMUP_S" --argjson d "$CALIBRATE_DURATION_S" --argjson c "$REPLAY_NEIGHBOUR_CONNS" --argjson pw "$CALIBRATE_PROFILE_WAIT_S" \
+    --arg ps "$(sha256_of "${OPT[neighbour-profile]}")" --arg ws "$CALIBRATE_WHOLE_SHA256" --argjson steps "$SCRATCH_STEPS" \
+    '{instance: $i, tier: $t, relations_bytes: $b, storage_gb: $g, track_io_flag: $tio, warmup_s: $w, duration_s: $d, conns: $c,
+      profile_wait_s: $pw, writes_profile_sha256: $ps, whole_profile_sha256: $ws, steps: $steps}' >"$RUN_DIR/calibrate.json" ||
+    die "calibrate: writing $RUN_DIR/calibrate.json failed"
+  runner_put "$RUN_DIR/calibrate.json" "$CALIBRATE_DIR/calibrate.json"
+  note "calibrate: writing neighbour.json and calibrate.json to the Job's log (loadgen job-files)"
+  step_job_files calibrate neighbour.json calibrate.json
+}
+
 # shape: one shape's run on a clone of the prepared copy, as one Job (shape_run).
 cmd_shape() {
   scratch_shape_split "$@"
@@ -12260,9 +12495,7 @@ cmd_shape() {
     [ -z "${OPT[drop-neighbours]:-}" ] ||
       die "shape: --neighbour-profile (a shared run) and --drop-neighbours (an alone run) are refused together: a shape is shared or alone"
     [ -f "${OPT[neighbour-profile]}" ] || die "shape: --neighbour-profile '${OPT[neighbour-profile]}' is not a file: the profile loadgen neighbour-profile wrote"
-    REPLAY_NEIGHBOUR_CONNS=${OPT[neighbour-conns]:-$NEIGHBOUR_CONNS_DEFAULT}
-    [[ $REPLAY_NEIGHBOUR_CONNS =~ ^[1-9][0-9]{0,3}$ ]] ||
-      die "shape: --neighbour-conns '$REPLAY_NEIGHBOUR_CONNS' is not a whole number above 0: the neighbour load's connections to each test-owned database"
+    neighbour_conns_opt
   elif [ -z "${OPT[drop-neighbours]:-}" ]; then
     die "shape: --neighbour-profile FILE (a shared run: loadgen neighbour-drive beside the measured replay) or --drop-neighbours (an alone run: the clone's neighbour databases dropped) is required"
   else
@@ -12303,8 +12536,8 @@ cmd_shape() {
     note "shape: each hub claim is ${HUB_CLAIM_GI}Gi, for the measured replay, each headroom step and each prewarm step: $HUB_NEED_WORDS"
   fi
   scratch_free shape
-  RUN="" RUN_TAKEN="" SHAPE_CLONE="" SHAPE_DELETE_AFTER=$delete_after
-  trap shape_exit EXIT
+  RUN="" RUN_TAKEN="" SCRATCH_DELETE="" SCRATCH_DELETE_WHAT="the clone" SCRATCH_DELETE_AFTER=$delete_after SHAPE_DELETE_AFTER=$delete_after
+  trap scratch_delete_exit EXIT
   exit_on_signal
   shape_run "$prepared" "$part" "$delete_after" "$reuse"
   [ -z "$SHAPE_OWN_LATE" ] || exit "$SHAPE_OWN_LATE_EXIT"
@@ -12493,7 +12726,7 @@ shape_prewarm_opts() {
 # (shape_prewarm). A graph wait that gives up voids its step and every later one, and the run goes
 # on to its end: the related checks of the measured window (shape_related_checks), verbs.json and
 # shape.json (shape_record) to the Job's log; down; and the tool's delete of the clone unless
-# --keep-instance. Any exit after the clone runs down and that delete too (shape_exit). Past
+# --keep-instance. Any exit after the clone runs down and that delete too (scratch_delete_exit). Past
 # --start-by before replay-mix shape, the run is late from its own steps (shape_own_late): no
 # replay, instance.json shipped alone, and the run goes on to its end as a late run does.
 shape_run() {
@@ -12503,7 +12736,7 @@ shape_run() {
   SCRATCH_SQL_RECORD=$CLUSTER_ROOT/instances/verbs-$part.json
   printf '[]\n' >"$SCRATCH_SQL_RECORD" || die "shape: writing $SCRATCH_SQL_RECORD failed"
   scratch_sql_run clone "$prepared" "$part" "$delete_after"
-  name=$SCRATCH_SQL_NAME SHAPE_CLONE=$SCRATCH_SQL_NAME
+  name=$SCRATCH_SQL_NAME SCRATCH_DELETE=$SCRATCH_SQL_NAME
   ((${#SHAPE_ARGS[@]} == 0)) || scratch_sql_run set "$name" "${SHAPE_ARGS[@]}"
   scratch_track_io "$name"
   scratch_up "$name"
@@ -12548,7 +12781,7 @@ shape_run() {
   RUN_TAKEN=""
   [ -z "${OPT[keep-instance]:-}" ] || return 0
   scratch_sql_run delete "$name"
-  SHAPE_CLONE=""
+  SCRATCH_DELETE=""
 }
 
 # shape_run_json PREPARED REUSE START: run.json in the shape step, the campaign command's read of
@@ -13321,27 +13554,29 @@ replay_arm_prewarm() {
   runner_put "$RUN_DIR/steps/$name/prewarm-arm-$id.json" "/work/steps/$name/prewarm-arm-$id.json"
 }
 
-# shape_exit: shape's trap: up's checker scratch removed and any prewarm log stream a failed graph
-# wait left ended; any exit after up took the lock runs down, and any exit after the clone deletes
-# it, after down, unless --keep-instance, which names its delete command.
-shape_exit() {
+# scratch_delete_exit: the trap of shape and calibrate, each of which deletes the instance it runs on
+# (SCRATCH_DELETE, which the notes call SCRATCH_DELETE_WHAT): up's checker scratch removed and any
+# prewarm log stream a failed graph wait left ended; any exit after up took the lock runs down, and
+# any exit after the instance's create or clone deletes it, after down, unless --keep-instance, which
+# names its delete command.
+scratch_delete_exit() {
   local rc=$?
   trap - EXIT
   checker_tmp_remove
   replay_prewarm_stream_stop
   if [ -n "${RUN_TAKEN:-}" ]; then
-    note "shape: exiting with status $rc; tearing run $RUN down"
+    note "$CMD: exiting with status $rc; tearing run $RUN down"
     isolated down_run
-    ((ISOLATED_RC == 0)) || note "shape: down failed; run: cluster.sh down --namespace $NS --run $RUN"
+    ((ISOLATED_RC == 0)) || note "$CMD: down failed; run: cluster.sh down --namespace $NS --run $RUN"
   fi
-  if [ -n "$SHAPE_CLONE" ]; then
+  if [ -n "$SCRATCH_DELETE" ]; then
     if [ -n "${OPT[keep-instance]:-}" ]; then
-      note "shape: the clone $SHAPE_CLONE is kept (--keep-instance) until $SHAPE_DELETE_AFTER, when the deployment's sweeper deletes it; delete it sooner with a Job (cluster.sh run-job) of: $(scratch_delete_command "$SHAPE_CLONE")"
+      note "$CMD: $SCRATCH_DELETE_WHAT $SCRATCH_DELETE is kept (--keep-instance) until $SCRATCH_DELETE_AFTER, when the deployment's sweeper deletes it; delete it sooner with a Job (cluster.sh run-job) of: $(scratch_delete_command "$SCRATCH_DELETE")"
     else
-      note "shape: exiting with status $rc; deleting the clone $SHAPE_CLONE"
-      isolated scratch_sql_run delete "$SHAPE_CLONE"
+      note "$CMD: exiting with status $rc; deleting $SCRATCH_DELETE_WHAT $SCRATCH_DELETE"
+      isolated scratch_sql_run delete "$SCRATCH_DELETE"
       ((ISOLATED_RC == 0)) ||
-        note "shape: the delete of the clone $SHAPE_CLONE failed; delete it with a Job (cluster.sh run-job) of: $(scratch_delete_command "$SHAPE_CLONE")"
+        note "$CMD: the delete of $SCRATCH_DELETE_WHAT $SCRATCH_DELETE failed; delete it with a Job (cluster.sh run-job) of: $(scratch_delete_command "$SCRATCH_DELETE")"
     fi
   fi
   exit "$rc"
@@ -13381,6 +13616,7 @@ main() {
     prepare) cmd_prepare "$@" ;;
     shape) cmd_shape "$@" ;;
     derive) cmd_derive "$@" ;;
+    calibrate) cmd_calibrate "$@" ;;
     _heartbeat) cmd__heartbeat "$@" ;;
     _sampler) cmd__sampler "$@" ;;
     *) usage ;;
