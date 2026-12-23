@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Run outside bun test, with the caller's LEGION_PROOF_DEADLINE_MS.
-# The supplied stamped build is started as-is. This script builds nothing.
 usage() {
   printf '%s\n' 'usage: capture.sh --server <stamped-build-dir> --out <dir>' >&2
   exit 2
@@ -20,8 +18,6 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/kind-at-cut.XXXXXXXX") || exit 1
 trap 'rm -rf -- "$work"' EXIT
 child=
 stopping=
-# Stops the capture with SIGTERM, which capture.ts answers with its one stop, and keeps $1 as this
-# script's status.
 stop_capture() {
   trap '' INT TERM
   stopping=$1
@@ -36,7 +32,6 @@ trap 'stop_capture 143' TERM
 [[ -z "$stopping" ]] || exit "$stopping"
 bun "$here/capture.ts" --server "$server" --out "$out" --work "$work" &
 child=$!
-# A signal that came before $! named the child found nothing to stop.
 if [[ -n "$stopping" ]]; then
   stop_capture "$stopping"
 fi

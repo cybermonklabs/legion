@@ -129,7 +129,6 @@ func (c *checker) load(path string) *file {
 	return f
 }
 
-// document is the one YAML document of data; an empty file is one empty document.
 func document(data []byte) (*yaml.Node, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	doc := &yaml.Node{}
@@ -168,9 +167,6 @@ func (c *checker) check(path string) []string {
 	return refusals
 }
 
-// badKeys names each mapping key written as an alias, which GitHub's parser cannot read, and each
-// key equal, when upper-cased, to an earlier key of its mapping: GitHub reads a mapping's keys
-// without regard to case and refuses the file.
 func badKeys(node *yaml.Node) []string {
 	var found []string
 	if node.Kind == yaml.MappingNode {
@@ -197,8 +193,6 @@ func badKeys(node *yaml.Node) []string {
 	return found
 }
 
-// callees returns each reusable workflow that the file at start reaches, once however many jobs
-// call it and however deep the calls that reach it, as GitHub counts them.
 func (c *checker) callees(start string) []string {
 	called := map[string]bool{}
 	queue := []string{start}
@@ -225,8 +219,6 @@ func (c *checker) callees(start string) []string {
 	return names
 }
 
-// jobCalls returns the uses: of each job of a workflow, the reusable workflows it calls; a step's
-// uses: names an action, which GitHub does not count.
 func jobCalls(doc *yaml.Node) []string {
 	jobs := value(doc, "jobs")
 	if jobs == nil || jobs.Kind != yaml.MappingNode {
@@ -241,9 +233,6 @@ func jobCalls(doc *yaml.Node) []string {
 	return calls
 }
 
-// value is the value of key in the mapping node, each written as an alias read as the node it
-// names. The parser gives an anchor to no alias, so one step reaches that node, and a lookup
-// reads no deeper than the key it asks for, so an anchor whose value holds its own alias ends.
 func value(node *yaml.Node, key string) *yaml.Node {
 	if node != nil && node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]

@@ -21,7 +21,6 @@ type fakeJob struct {
 	StartedAt  string `json:"started_at"`
 }
 
-// fakeAPI answers the jobs route of run 77, attempt 2, with pages of jobs.
 func fakeAPI(t *testing.T, pages [][]fakeJob) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,16 +111,12 @@ func TestFromEnvNeedsEveryValue(t *testing.T) {
 	}
 }
 
-// fakeProcess is one process of a fake /proc: its comm, its parent and its start in clock ticks
-// since boot.
 type fakeProcess struct {
 	comm  string
 	ppid  int
 	start int64
 }
 
-// fakeProc writes a /proc tree: the boot time in stat, and each process's stat line, whose start
-// is the 20th field after the comm, as Linux writes it.
 func fakeProc(t *testing.T, btime int64, procs map[int]fakeProcess) string {
 	t.Helper()
 	root := t.TempDir()
