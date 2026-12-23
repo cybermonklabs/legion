@@ -1069,11 +1069,15 @@ dispatch_build_test(
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
             "TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick",
+            "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
+            "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
+            "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
+            "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 20,
+    shard_count = 24,
     tag = "twobuild",
     tags = [
         "cpu:5",
