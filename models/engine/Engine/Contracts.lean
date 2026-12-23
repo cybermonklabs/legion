@@ -695,19 +695,26 @@ def LiveRelease {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKe
     (fleet (r.state n)).release = .active episode ∧ (timed (r.state n)).releaseActor = some actor ∧
     (∀ k, m < k → k ≤ n → (fleet (r.state k)).release = .active episode)
 
+/-- A tracked attempt need not wait for launch availability after send or
+after an observed authorized invalidation of that same ticket. -/
+def SettlementDue {rules : Rules} (r : Runner rules) (b : Boundary) (n id : Nat) (ticket : StartClock) : Prop :=
+  (timed (r.state n)).sent id = some () ∨
+  JointLaunchAvailability r b (.send id ticket) ∨
+  ∃ m ≥ n, PendingStart (r.state m) id ticket ∧ StartNoLongerOwed r b m id ticket.key
+
 def WakePendingStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) (ask : Nat) : Prop :=
   ∃ id ticket owed record, PendingStart (r.state n) id ticket ∧ ticket.key = key ∧
     ticket.role = .architect ∧ (r.state n).native.duties.sources owed = some (.answer ask, key) ∧
     (world (r.state n)).dispatch.obligations owed = some record ∧ record.key = key ∧
-    ∃ k ≥ n, PendingStart (r.state k) id ticket ∧ StartSettled r b k id ticket ∧
+    (SettlementDue r b n id ticket → ∃ k ≥ n, PendingStart (r.state k) id ticket ∧ StartSettled r b k id ticket ∧
       (Seen r k (.connected id) ∨ IssueReplaced r (k + 1) key ∨
         ((world (r.state (k + 1))).dispatch.obligations owed = some record ∧
           ((world (r.state (k + 1))).dispatch.decided owed ≠ none ∨
             (DutyOpen (r.state (k + 1)) key (.work owed) ∧
               (ArchitectOwed (r.state (k + 1)) key ∨
                 ∃ wait, CurrentWait (r.state (k + 1)) key wait ∧
-                  (world (r.state (k + 1))).dispatch.personAnswers wait = none)))))
+                  (world (r.state (k + 1))).dispatch.personAnswers wait = none))))))
 
 def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, CurrentWait (r.state n) key ask →
@@ -772,11 +779,12 @@ def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
   let s := r.state n
   PendingGrant r n key ∨
   (ArchitectOwed s key ∧ ∃ m ≥ n, IssueReplaced r m key ∨ LiveRelease r m key ∨
-    (∃ id ticket, SubmittedStart r b m id ticket ∧ ticket.key = key) ∨
+    (JointLaunchAvailability r b (.architect key) →
+      ∃ id ticket, SubmittedStart r b m id ticket ∧ ticket.key = key) ∨
     (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none)) ∨
   (∃ id ticket, (timed s).starts id = some ticket ∧ ticket.key = key ∧ (timed s).results id = none ∧
     (world s).daemon.attempts id = some ⟨key, ticket.role, .pending⟩ ∧
-    ∃ m ≥ n, StartSettled r b m id ticket) ∨
+    (SettlementDue r b n id ticket → ∃ m ≥ n, StartSettled r b m id ticket)) ∨
   (∃ ask, CurrentWait s key ask ∧ (world s).dispatch.personAnswers ask = some () ∧
     ∃ m ≥ n, IssueReplaced r m key ∨
       (Seen r m (.base (.engine (.engine (.wakePersonWait key.issue)))) ∧
@@ -798,11 +806,13 @@ def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     ((∃ id, DutyOpen s key id ∧ DeliveryOutcome r b n key id) ∨ (b.awaitingChoice n key ∧
       ∃ m ≥ n, b.choiceAction m key ∨ IssueReplaced r m key ∨
         LiveRelease r m key ∨
-        (ArchitectOwed (r.state m) key ∧ ∃ k ≥ m, ∃ id ticket,
-          ticket.key = key ∧ id ≠ attempt ∧ SubmittedStart r b k id ticket))) ∧ (timed s).current key) ∨
+        (ArchitectOwed (r.state m) key ∧ (JointLaunchAvailability r b (.architect key) →
+          ∃ k ≥ m, ∃ id ticket, ticket.key = key ∧ id ≠ attempt ∧ SubmittedStart r b k id ticket)))) ∧
+    (timed s).current key) ∨
   (∃ id, WorkerOwed s key id ∧ ∃ m ≥ n, IssueReplaced r m key ∨
-    ∃ ticket, Seen r m (.worker key id) ∧ SubmittedStart r b m id ticket ∧
-      ticket.key = key ∧ ticket.role = .worker) ∨
+    (JointLaunchAvailability r b (.worker key id) →
+      ∃ ticket, Seen r m (.worker key id) ∧ SubmittedStart r b m id ticket ∧
+        ticket.key = key ∧ ticket.role = .worker)) ∨
   PendingChoice r n key
 
 def ParentDue (s : RuleRunner.State) (b : Boundary) (k : ParentDutyKey) : Prop :=
@@ -876,8 +886,9 @@ def ArchitectDepartedWithDebt {rules : Rules} (r : Runner rules) (b : Boundary) 
   (ArchitectOwed (r.state (n + 1)) owed.key ∨ PermittedSilentWait r b (n + 1) owed.key id owed) ∧
   ∃ m > n, IssueReplaced r m owed.key ∨ (world (r.state m)).dispatch.decided id ≠ none ∨
     PermittedSilentWait r b m owed.key id owed ∨ LiveRelease r m owed.key ∨
-    ∃ next ticket, next ≠ attempt ∧ ticket.role = .architect ∧ ticket.key = owed.key ∧
-      SubmittedStart r b m next ticket
+    (JointLaunchAvailability r b (.architect owed.key) →
+      ∃ next ticket, next ≠ attempt ∧ ticket.role = .architect ∧ ticket.key = owed.key ∧
+        SubmittedStart r b m next ticket)
 
 def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key id d attempt, (world (r.state n)).dispatch.obligations id = some d → d.key = key →
