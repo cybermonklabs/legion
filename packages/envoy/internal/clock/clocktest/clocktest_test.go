@@ -168,6 +168,86 @@ func TestWithTimeoutCauseEndsAsTheContextPackagesDoes(t *testing.T) {
 	}
 }
 
+// WithDeadlineCause ends as context.WithDeadlineCause does, on the fake as on the real clock: at
+// its deadline with context.DeadlineExceeded as its error and the cause it was given, or
+// context.DeadlineExceeded as its cause too when that cause is nil; with context.Canceled as both
+// once its cancel runs first; and with its parent's error and cause where the parent's earlier
+// deadline ends it, also once its own deadline has passed, which is how mergewindow's ask tells
+// the pass's deadline from a parent's. The real clock's deadlines here are a millisecond or two,
+// each waited for on its own Done.
+func TestWithDeadlineCauseEndsAsTheContextPackagesDoes(t *testing.T) {
+	cause := errors.New("the pass's deadline")
+	type ending = contextEnding
+	ended := func(ctx context.Context) ending { return ending{ctx.Err(), context.Cause(ctx)} }
+	fake := clocktest.New(epoch)
+
+	realAtDeadline, cancel := clock.Real().WithDeadlineCause(context.Background(), time.Now().Add(time.Millisecond), cause)
+	defer cancel()
+	testwait.Receive(t, "the real clock's context at its deadline", realAtDeadline.Done())
+	fakeAtDeadline, cancel := fake.WithDeadlineCause(context.Background(), fake.Now().Add(time.Minute), cause)
+	defer cancel()
+	fake.Advance(time.Minute)
+	testwait.Receive(t, "the fake's context at its deadline", fakeAtDeadline.Done())
+	want := ending{context.DeadlineExceeded, cause}
+	if got := ended(realAtDeadline); got != want {
+		t.Errorf("the real clock's context at its deadline ended %+v, want %+v", got, want)
+	}
+	if got := ended(fakeAtDeadline); got != want {
+		t.Errorf("the fake's context at its deadline ended %+v, want %+v, as the real clock's does", got, want)
+	}
+
+	realCancelled, cancelReal := clock.Real().WithDeadlineCause(context.Background(), time.Now().Add(time.Hour), cause)
+	fakeCancelled, cancelFake := fake.WithDeadlineCause(context.Background(), fake.Now().Add(time.Hour), cause)
+	cancelReal()
+	cancelFake()
+	want = ending{context.Canceled, context.Canceled}
+	if got := ended(realCancelled); got != want {
+		t.Errorf("the real clock's context cancelled first ended %+v, want %+v", got, want)
+	}
+	if got := ended(fakeCancelled); got != want {
+		t.Errorf("the fake's context cancelled first ended %+v, want %+v, as the real clock's does", got, want)
+	}
+
+	realNoCause, cancel := clock.Real().WithDeadlineCause(context.Background(), time.Now().Add(time.Millisecond), nil)
+	defer cancel()
+	testwait.Receive(t, "the real clock's context of no cause at its deadline", realNoCause.Done())
+	fakeNoCause, cancel := fake.WithDeadlineCause(context.Background(), fake.Now().Add(time.Minute), nil)
+	defer cancel()
+	fake.Advance(time.Minute)
+	testwait.Receive(t, "the fake's context of no cause at its deadline", fakeNoCause.Done())
+	want = ending{context.DeadlineExceeded, context.DeadlineExceeded}
+	if got := ended(realNoCause); got != want {
+		t.Errorf("the real clock's context of no cause at its deadline ended %+v, want %+v", got, want)
+	}
+	if got := ended(fakeNoCause); got != want {
+		t.Errorf("the fake's context of no cause at its deadline ended %+v, want %+v, as the real clock's does", got, want)
+	}
+
+	start := time.Now()
+	realParent, cancel := context.WithDeadline(context.Background(), start.Add(time.Millisecond))
+	defer cancel()
+	realChild, cancel := clock.Real().WithDeadlineCause(realParent, start.Add(2*time.Millisecond), cause)
+	defer cancel()
+	realPast, cancel := context.WithDeadline(context.Background(), start.Add(2*time.Millisecond))
+	defer cancel()
+	testwait.Receive(t, "the real clock's context under a parent's earlier deadline", realChild.Done())
+	testwait.Receive(t, "the real clock's own deadline of that context", realPast.Done())
+	fakeParent, cancel := fake.WithDeadline(context.Background(), fake.Now().Add(time.Minute))
+	defer cancel()
+	fakeChild, cancel := fake.WithDeadlineCause(fakeParent, fake.Now().Add(2*time.Minute), cause)
+	defer cancel()
+	fake.Advance(time.Minute)
+	testwait.Receive(t, "the fake's context under a parent's earlier deadline", fakeChild.Done())
+	fake.Advance(time.Minute)
+	want = ending{context.DeadlineExceeded, context.DeadlineExceeded}
+	if got := ended(realChild); got != want {
+		t.Errorf("the real clock's context under a parent's earlier deadline ended %+v past its own, want the parent's %+v", got, want)
+	}
+	if got := ended(fakeChild); got != want {
+		t.Errorf("the fake's context under a parent's earlier deadline ended %+v past its own, want the parent's %+v, as the real clock's does", got, want)
+	}
+}
+
 // TestAMoveWhoseFunctionNeverReturnsChild is the child of
 // TestAMoveGivesUpNamingAFunctionThatNeverReturns, run under -timeout 30s: its move fires a
 // function that never returns, and gives up as it begins, 30 s before its deadline. It runs only
