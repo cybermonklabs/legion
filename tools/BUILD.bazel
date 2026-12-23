@@ -3,6 +3,8 @@ load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
+# gazelle:resolve go github.com/bazel-contrib/bazel-gazelle/v2/rule @gazelle//v2/rule
+
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
