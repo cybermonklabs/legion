@@ -6,7 +6,8 @@
 // real broker, the broker's own handlers on Postgres (ciphertest.NewRig), which skips without
 // BROKER_TEST_DATABASE_URL. Each credential opens its sockets on B and is revoked through A, the
 // database or the broker, and the row measures, on the wall clock, the time from the revocation's
-// commit to the socket's close on B and to the first request B refuses.
+// answer (GroupRule.End's, for the Membership row), or from the token's expiry for its row, to the
+// socket's close on B and to the first request B refuses.
 
 package main
 
@@ -215,8 +216,8 @@ func firstRefusal(t *testing.T, process *dispatchProcess, header func() http.Hea
 	return got.at, got.answer.code()
 }
 
-// revokeRow is what one row measured, for the table the test logs: the revocation's commit, the
-// close of each socket it opened, and B's first refusal.
+// revokeRow is what one row measured, for the table the test logs: the time of its revocation (its
+// answer, or the token's expiry), the close of each socket it opened, and B's first refusal.
 type revokeRow struct {
 	name    string
 	revoked time.Time
@@ -538,5 +539,5 @@ func logRevokeTable(t *testing.T, rows []*revokeRow) {
 				socket.at.Sub(row.revoked).Round(time.Millisecond), row.refused.Sub(row.revoked).Round(time.Millisecond), row.bound, hold)
 		}
 	}
-	t.Logf("c-c-revoke, the time from each revocation's commit (a token's expiry, for its row) to its socket's close on B and to B's first refused request:\n%s", table.String())
+	t.Logf("c-c-revoke, the time from each revocation to its socket's close on B and to B's first refused request, each row timed from its revocation's answer (A's to the sign-out and to the personal token's revoke, GroupRule.End's for the Membership row, the broker's to a broker token's revoke), or from the token's expiry for that row:\n%s", table.String())
 }
