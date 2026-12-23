@@ -1,20 +1,3 @@
-/**
- * host-stop-pane.ts — one Legion claim in an OS process of its own, under Oh My Pi's own exit
- * callbacks, for `src/host-stop.test.ts`, which sends it a real SIGTERM.
- *
- * Importing `@oh-my-pi/pi-utils` installs Oh My Pi's signal handlers (`postmortem`): a SIGTERM
- * runs the exit callbacks, waits for them, and ends the process with 143. One exit callback here
- * stands in for pi-envoy's stop (`pi-envoy-session-stop`). It writes `release` and lets the daemon
- * refuse the claim's ready. It waits until the claim's exit has asked for the host's stop
- * (`ompHostStop`), and then writes `delete`, which ends it. The claim's exit is `process.exit`, as
- * the Legion entry's is, and it writes `exit <code>` first. Each line is one synchronous write, so
- * no exit loses one.
- *
- * `HOST_STOP_PANE_KIND` is `pane`, a phase worker's claim boot (`createClaimSession`), or
- * `controller`, the daemon-launched controller's claim (`createControllerSession`).
- * `HOST_STOP_PANE_READY` is `at-stop`, where the daemon refuses the claim's ready once the stop has
- * begun, or `now`, where it refuses the ready at once and no stop begins.
- */
 import { writeSync } from "node:fs";
 import path from "node:path";
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
@@ -25,10 +8,6 @@ import { postmortem } from "@oh-my-pi/pi-utils";
 import { plugin } from "bun";
 import { ompHostStop } from "../src/host-stop";
 
-// The two claim modules import `@oh-my-pi/pi-coding-agent` through
-// `@legion/pi-shared/subagent-session`. The host supplies that package at run time, and this
-// workspace does not install it. A Bun runtime plugin stands in for it. A static import is resolved
-// before any line of this file runs, so the two modules are imported after the plugin is in.
 plugin({
   name: "oh-my-pi-host-stand-in",
   setup(build) {
@@ -68,8 +47,6 @@ const daemon = createLegionDaemonClient("http://daemon.test", {
       );
     }
     if (route === "/legion/v1/claims/ready") {
-      // The daemon's registration deadline retired this claim's process, stopped it, and refuses
-      // its ready.
       if (HOST_STOP_PANE_READY === "at-stop") await stopBegan.promise;
       return Response.json({ error: "this claim's process was retired" }, { status: 409 });
     }
@@ -77,7 +54,6 @@ const daemon = createLegionDaemonClient("http://daemon.test", {
   }) as typeof fetch,
 });
 
-// Envoy's one bound instance: every role claim and notice subscription lands.
 legionRoleClaimBridge().instances.push({
   claim: async () => undefined,
   subscribe: async () => undefined,
@@ -126,5 +102,4 @@ const claimed =
         persistedTranscript: async () => transcript,
       }).bootstrap(context);
 claimed.catch((error: unknown) => say(`failed: ${String(error)}`));
-// Nothing else keeps the process alive until its signal.
 setInterval(() => undefined, 2 ** 30);

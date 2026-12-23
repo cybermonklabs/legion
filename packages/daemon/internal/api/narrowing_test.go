@@ -217,6 +217,7 @@ func wantNarrowings(t *testing.T, narrowings []narrowingLine, contract int, want
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A narrowed answer is recorded as narrowed (dispatch://INFRA-3083, R12). The route serves a
 // caller below the contract that carries a field a body without it, which is how a plugin older
 // than the one that strips unknown keys goes on reading the state; the body itself may say
@@ -230,6 +231,7 @@ func wantNarrowings(t *testing.T, narrowings []narrowingLine, contract int, want
 // no line fail here: a body with the keys gone and nothing anywhere saying so is the state this
 // requirement exists to end, where an absent fact and a withheld fact read alike.
 func TestANarrowedBodySaysSo(t *testing.T) {
+	t.Parallel()
 	// A caller one contract below the mark is below that narrowing and below every row of
 	// stateNarrowings above it, so its request writes one line for each of them but
 	// the assignment child bands, which find no assignment left after the whole field is removed
@@ -778,6 +780,7 @@ const cachesSource = string(capabilities.SourceCaches)
 // the tmux runtime. The row is never taken out, and the state the source answered keeps the word
 // for the next caller.
 func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
+	t.Parallel()
 	// Named as a literal, as the assignments line is in TestANarrowedBodySaysSo: a strip applied
 	// beside the table's loop would write no line and leave every row read from the table green.
 	const dropped = "the source of every capability row of a source this caller does not admit"

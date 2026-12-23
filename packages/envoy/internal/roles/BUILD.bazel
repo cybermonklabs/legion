@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "roles_test",
+    size = "small",  # keep
     srcs = [
         "buckets_handshake_test.go",
         "buckets_loss_test.go",

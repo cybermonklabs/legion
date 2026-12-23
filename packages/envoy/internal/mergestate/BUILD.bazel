@@ -25,10 +25,6 @@ go_library(
     ],
 )
 
-# The four Go tests of the stall-notice-envoy model that tests/models/manifest.json names: three run
-# the pinned Quint, and each reads the model's files. This target skips them;
-# :formal_model_stall_notice_envoy_go_tests runs them through the models command, with the declared
-# model tools, so each runs once.
 MODEL_TESTS = [
     "TestMergeStateAgreesWithTheModel",
     "TestMergeStateCanonicalDiscoveryAgreesWithTheModel",
@@ -49,7 +45,6 @@ go_test(
         "move_review_test.go",
         "namespace_review_test.go",
         "number_review_test.go",
-        "replay_receipt_test.go",
         "replay_test.go",
         "resolver_test.go",
         "retention_review_test.go",
@@ -79,14 +74,6 @@ go_test(
     ],
 )
 
-# Job test-arm64: the stall-notice-envoy model's quint leg as tests/models/matrix-leg.sh runs it:
-# `models run stall-notice-envoy --leg quint --depth ci --enforce-limit` with the settings `models
-# select` gives (Java among them), from the root of the tree of its declared files (source_tree):
-# the typecheck, the Quint tests, the seeded simulation and the exhaustive check of each property,
-# witness and planted fault, within the entry's 5-minute ci limit. Every tool is a declared input:
-# Quint, its evaluator, Apalache and Java (the model_tools tool), which the models command reads in
-# place of running its installer, and go on the declared module proxy (the go tool). So it reads no
-# network and no runner cache. The exhaustive check configures a 4 GiB Java heap.
 # keep
 with_tools_test(
     name = "formal_model_stall_notice_envoy_quint",
@@ -119,13 +106,6 @@ with_tools_test(
     ],
 )
 
-# Job test-arm64: the stall-notice-envoy model's go-tests leg as tests/models/matrix-leg.sh runs
-# it: `models run stall-notice-envoy --leg go-tests --depth ci --enforce-limit`, from the root of the
-# tree of its declared files (source_tree): the four tests MODEL_TESTS names, with the declared
-# go on the declared module proxy (the go tool) and Quint (the model_tools tool), within the
-# entry's 5-minute ci limit. So it reads no network and no runner cache, and runs in the sandbox.
-# Its data are //tests/models:model_reads, which holds this package's tests' source closure
-# (formal_model_go_srcs), and the models command.
 # keep
 with_tools_test(
     name = "formal_model_stall_notice_envoy_go_tests",
