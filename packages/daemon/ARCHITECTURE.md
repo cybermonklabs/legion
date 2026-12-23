@@ -32,6 +32,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - One daemon serves a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   A second daemon on one state directory would take over the worker-stream socket, and `internal/issuelock` locks only within one process.
+  After the hold and the migrations, each boot takes its project's next leader epoch (`pg.Pool.TakeEpoch`), and each write's opening batch reads it under the gate's shared key: a write of an older epoch commits nothing, and its daemon exits with status 1, so a daemon that outlives its hold writes nothing after a newer boot.
+  Only the migrations, the epoch take and the claim index build write without that gate.
 
 - The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.

@@ -39,9 +39,10 @@ func DialSessionStore(ctx context.Context, config *pgx.ConnConfig, counts *Count
 	return &SessionStoreConn{conn: conn, counts: counts}, nil
 }
 
-// BeginTx opens a transaction on the connection.
+// BeginTx opens a transaction on the connection, a write included: the session database holds no
+// project's data, so no leader gate guards it (Conn.BeginTx refuses a write on the daemon's).
 func (c *SessionStoreConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	return c.conn.BeginTx(ctx, options)
+	return c.conn.conn.BeginTx(ctx, options)
 }
 
 // TxStatus is the transaction status the server last reported.

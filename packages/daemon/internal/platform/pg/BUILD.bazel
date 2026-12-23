@@ -7,6 +7,10 @@ _SOURCE_WALK = [
 
 _TYPE_WALK = ["TestNoFileOutsidePlatformPgOpensAConnection"]
 
+# The gate's type walk, which also opens databases: it needs the type walk's go and tree and
+# pg_test's server.
+_GATE_WALK = ["TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate"]
+
 go_library(
     name = "pg",
     srcs = [
@@ -17,10 +21,13 @@ go_library(
         "counts.go",
         "dial.go",
         "doc.go",
+        "first.go",
+        "gate.go",
         "keys.go",
         "locks.go",
         "migrate.go",
         "open.go",
+        "opening.go",
         "pool.go",
         "retry.go",
         "session.go",
@@ -50,16 +57,20 @@ go_test(
     srcs = [
         "class_test.go",
         "codecs_test.go",
+        "commit_first_test.go",
         "commit_guard_test.go",
         "commit_test.go",
         "distinct_test.go",
         "from_raw_test.go",
+        "gate_test.go",
         "guard_test.go",
         "keys_test.go",
         "lock_boundary_test.go",
         "lock_options_test.go",
         "open_boundary_test.go",
+        "opening_test.go",
         "query_refusal_test.go",
+        "readonly_test.go",
         "retry_test.go",
         "rewriter_test.go",
         "row_test.go",
@@ -72,16 +83,18 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SOURCE_WALK + _TYPE_WALK),
+        anchored(_SOURCE_WALK + _TYPE_WALK + _GATE_WALK),
     ],  # keep
     embed = [":pg"],
     services = ["postgres"],
     deps = [
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/commitfixture",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -136,6 +149,28 @@ go_test_part(
         "//packages/envoy:go_tree",
     ],
     services = [],
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# The gate's type walk: pg_type_walk_test's go, tree and sandbox, with pg_test's Postgres server
+# (services, inherited), since its test first refuses writes on a real database.
+# keep
+go_test_part(
+    name = "pg_gate_walk_test",
+    timeout = "long",
+    of = "pg_test",
+    args = [
+        "-test.run",
+        anchored(_GATE_WALK),
+    ],
+    data = [
+        "//packages/daemon:tree",
+        "//packages/envoy:go_tree",
+    ],
     tags = [],
     tools = [
         "go",

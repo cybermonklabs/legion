@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -30,6 +32,9 @@ type Tx interface {
 	// ReadOnly reports whether a recognized transaction began READ ONLY. An unrecognized raw
 	// transaction refuses all operations and reports false.
 	ReadOnly() bool
+	// Xid is the transaction's id, which a write's opening batch read; "" in a read-only
+	// transaction, and in one a pool that is not this layer's began (FromRaw).
+	Xid() string
 }
 
 // Isolation is a read-only transaction's isolation level (Pool.Read). A write transaction runs at
@@ -78,10 +83,42 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 	return p.transact(ctx, pgx.TxOptions{IsoLevel: level, AccessMode: pgx.ReadOnly}, fn)
 }
 
+// transact runs fn in one transaction of p, opened with options, as TransactRaw runs a store door's
+// body. A write transaction it opened, not joined, that commits with no Write, no Batch holding a
+// Write and no Copy sent, its declared first statements (WithFirst) included, counts in its
+// class's WriteNoWrite and is logged once for each calling stack (noteWroteNothing).
+// A raw join makes the transaction ineligible for that count: its statements have no class.
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
-	return TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: raw, readOnly: options.AccessMode == pgx.ReadOnly})
+	track := options.AccessMode != pgx.ReadOnly && !CommitScoped(ctx) && !declaresWrite(firstOf(ctx))
+	var tracked *storeTx
+	err := TransactRaw(ctx, typedBegins{begins{p}}, options, func(ctx context.Context, raw pgx.Tx) error {
+		tx := wrapTyped(raw)
+		if track && tx.raw != nil {
+			tracked = tx.raw
+			tracked.writeTracker = &tracked.wrote
+		}
+		return fn(ctx, tx)
 	})
+	if err == nil && tracked != nil && !tracked.wrote {
+		p.noteWroteNothing(ClassOf(ctx))
+	}
+	return err
+}
+
+func declaresWrite(statements []Statement) bool {
+	return slices.ContainsFunc(statements, func(s Statement) bool { return s.kind == KindWrite })
+}
+
+// noteWroteNothing counts a write transaction of class that committed with no write statement,
+// and logs it once for each calling stack of the pool (refusalSites.unseen): a write transaction
+// takes an id and a commit record whether it writes or not, so its work belongs in a read-only one.
+func (p *Pool) noteWroteNothing(class Class) {
+	counter, name := p.counts.of(class)
+	counter.wroteNothing.Add(1)
+	if p.wroteNothing.unseen() {
+		p.logger().Warn("legion: a write transaction committed with no write statement; open it read-only",
+			"class", name, "stack", string(debug.Stack()))
+	}
 }
 
 // begins is p as TransactRaw's pool: it begins on p (Pool.BeginRaw), and it is p to a join
@@ -94,6 +131,9 @@ func (b begins) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 
 func (b begins) PG() *Pool { return b.pool }
 
+// typedBegins distinguishes a typed opener from a raw door without changing its pool identity.
+type typedBegins struct{ begins }
+
 // ErrUnrecognizedRawTx refuses a raw transaction whose access mode this layer cannot know.
 var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not opened by this layer")
 
@@ -103,34 +143,31 @@ var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not open
 //
 // class is the class the call names, which dispatch://INFRA-8409/spec gives this call; it never
 // changes the connection's accounting, and nothing reads it yet.
-func FromRaw(tx pgx.Tx, class Class) Tx {
-	own, ok := tx.(*storeTx)
-	if !ok || own == nil {
-		return &typedTx{unrecognized: true}
-	}
-	return &typedTx{raw: tx, readOnly: own.readOnly}
+func FromRaw(tx pgx.Tx, class Class) Tx { return wrapTyped(tx) }
+
+func wrapTyped(tx pgx.Tx) *typedTx {
+	own, _ := tx.(*storeTx)
+	return &typedTx{raw: own}
 }
 
-// typedTx is Tx over a pgx transaction of this layer, or, unrecognized, over a raw transaction
-// FromRaw was given that this layer did not open, which refuses every statement and savepoint.
-type typedTx struct {
-	raw          pgx.Tx
-	readOnly     bool
-	unrecognized bool
-}
+// typedTx is the typed API over one transaction or savepoint of this layer. A nil raw refuses
+// every statement and savepoint because the layer cannot know the transaction's access mode.
+type typedTx struct{ raw *storeTx }
 
-// admit is the one rule a statement, a batch and a copy pass before anything of them is sent.
 func (t *typedTx) admit(kind Kind, refused error, what string) error {
+	writes := kind == KindWrite || kind == KindCopy
 	switch {
-	case t.unrecognized:
+	case t.raw == nil:
 		return ErrUnrecognizedRawTx
 	case refused != nil:
 		return refused
-	case t.readOnly && (kind == KindWrite || kind == KindCopy):
+	case t.raw.readOnly && writes:
 		return fmt.Errorf("%w: %s", ErrStatementClass, what)
-	default:
-		return nil
 	}
+	if writes && t.raw.writeTracker != nil {
+		*t.raw.writeTracker = true
+	}
+	return nil
 }
 
 func (t *typedTx) admitStatement(s Statement) error {
@@ -174,15 +211,22 @@ func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []stri
 }
 
 func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
-	if t.unrecognized {
+	if t.raw == nil {
 		return ErrUnrecognizedRawTx
 	}
 	return Savepoint(ctx, t.raw, func(ctx context.Context, savepoint pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: savepoint, readOnly: t.readOnly})
+		return fn(ctx, wrapTyped(savepoint))
 	})
 }
 
-func (t *typedTx) ReadOnly() bool { return t.readOnly }
+func (t *typedTx) ReadOnly() bool { return t.raw != nil && t.raw.readOnly }
+
+func (t *typedTx) Xid() string {
+	if t.raw != nil {
+		return t.raw.xid
+	}
+	return ""
+}
 
 // typedRows is pgx's rows of a typed statement, which give no connection: a statement sent on one
 // would pass none of the typed transaction's rules, and a commit sent there ends the transaction.

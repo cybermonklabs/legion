@@ -64,7 +64,8 @@ func (s *Session) Unlock(ctx context.Context, key Key) (bool, error) {
 
 // Transact runs write in one transaction on the session's connection through the pool's own
 // commit machinery (TransactRaw), so write's hooks and bounds are those of every other transaction.
-// Its statements pass the argument rule, and it counts in the session's class.
+// Its statements pass the argument rule, and it counts in the session's class. It begins as every
+// write of the pool begins (beginOn), so on a gated pool it holds the leader gate.
 func (s *Session) Transact(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return TransactRaw(ctx, &sessionBegin{session: s}, pgx.TxOptions{}, write)
 }
@@ -93,12 +94,17 @@ func (b *sessionBegin) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	if b.session.ended {
 		return nil, ErrSessionEnded
 	}
-	tx, err := b.session.conn.BeginTx(ctx, options)
+	first, err := b.session.pool.admitBegin(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := b.session.pool.beginOn(ctx, b.session.conn, options, first)
 	if err != nil {
 		return nil, err
 	}
 	// No conn: the transaction's end gives nothing back, since the session holds the connection.
-	return &storeTx{Tx: tx, handout: b.session.handout, readOnly: options.AccessMode == pgx.ReadOnly}, nil
+	tx.handout = b.session.handout
+	return tx, nil
 }
 
 // Release gives the connection back, once: it frees each session lock the session still holds,

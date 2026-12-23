@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -108,16 +109,32 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 	log.Info("legion daemon took its project's hold", "project", project, "host", lock.Host(), "pid", lock.PID(), "serverPid", lock.ServerPID())
 	hold := &projectHold{
 		lock: lock, project: project, log: log,
-		every: cmp.Or(o.projectLockCheck, projectLockCheck), exit: o.exitProcess, holdStep: o.holdStep,
+		every: cmp.Or(o.projectLockCheck, projectLockCheck), exit: o.exit(), holdStep: o.holdStep,
 		done: make(chan struct{}),
-	}
-	if hold.exit == nil {
-		hold.exit = func(code int, _ string) { os.Exit(code) }
 	}
 	var checking context.Context
 	checking, hold.cancel = context.WithCancel(ctx)
 	go hold.watch(checking)
 	return hold, nil
+}
+
+// deposed exits through the same hook as a lost hold (projectHold.check), so the old daemon
+// does not drain or write a stopped boot record after a newer leader has taken over.
+func deposed(o overrides, log *slog.Logger) func(*pg.DeposedError) {
+	exit := o.exit()
+	return func(e *pg.DeposedError) {
+		log.Error("legion daemon was deposed: another boot of its project took a newer leader epoch",
+			"project", e.Project, "epoch", e.Epoch, "storedEpoch", e.StoredEpoch, "storedBoot", e.StoredBoot)
+		exit(1, "")
+	}
+}
+
+// exit is the process's exit (overrides.exitProcess), os.Exit where the overrides set none.
+func (o overrides) exit() func(code int, holder string) {
+	if o.exitProcess != nil {
+		return o.exitProcess
+	}
+	return func(code int, _ string) { os.Exit(code) }
 }
 
 // watch checks the hold every h.every until ctx ends or a check finds another daemon holding the
