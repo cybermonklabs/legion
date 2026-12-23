@@ -122,4 +122,159 @@ theorem nativeReceiptHasExactOrigin (r : Runner Original) (input : InputTrace) (
 
 #print axioms nativeReceiptHasExactOrigin
 
+private def ParentMarksMatch (duties : NativeDuties.State) (f : TimedFleet.State) : Prop :=
+  ∀ parent id, (duties.reads (.parent parent, id)).isSome = (f.deliveries (parent, id)).isSome
+
+private theorem marksFrame {d d' : NativeDuties.State} {f f' : TimedFleet.State}
+    (before : ParentMarksMatch d f) (reads : d'.reads = d.reads) (delivered : f'.deliveries = f.deliveries) :
+    ParentMarksMatch d' f' := by
+  intro parent id
+  rw [reads, delivered]
+  exact before parent id
+
+private theorem timedParentMarks {s t : TimedFleet.State} {p event}
+    (step : TimedFleet.Step s p event t) (noReady : ∀ id, event ≠ .connected id)
+    (noParent : ∀ parent id, event ≠ .parentDelivered parent id) :
+    t.deliveries = s.deliveries := by
+  cases step <;> first | rfl | exact (noReady _ rfl).elim | exact (noParent _ _ rfl).elim
+
+private theorem configuredParentMarks {s : RuleRunner.State} {t : TimedFleet.State} {p event limits}
+    (configured : s.native.limits = some limits) (gate : Original.permitsNativeFleet s event t)
+    (step : TimedFleet.Step s.fleet p event t) : t.deliveries = s.fleet.deliveries := by
+  apply timedParentMarks step
+  · intro id label
+    subst event
+    simp [RuleRunner.Rules.permitsNativeFleet, configured] at gate
+  · intro parent id label
+    subst event
+    simp [RuleRunner.Rules.permitsNativeFleet, configured] at gate
+
+private theorem gapParentMarks {s : RuleRunner.State} {t : GapControls.State}
+    {cursor : GapControls.Cursor} {p event limits}
+    (configured : s.native.limits = some limits) (gate : Original.permitsNativeGap s event t.fleet)
+    (step : GapControls.Step Original.gap (cursor.withFleet s.fleet) p event t) :
+    t.fleet.deliveries = s.fleet.deliveries := by
+  cases step <;> try rfl
+  case native actual =>
+    simp only [RuleRunner.Rules.permitsNativeGap, configured] at gate
+    exact configuredParentMarks configured gate actual
+  case retire actual =>
+    exact timedParentMarks actual (by intro _ h; cases h) (by intro _ _ h; cases h)
+
+private theorem drainParentMarks {d d' : NativeDrain.State} {s t : TimedFleet.State} {p event issue}
+    (identified : event.cutoverIssue = some issue) (step : NativeDrain.Step d s p event d' t) :
+    t.deliveries = s.deliveries := by
+  cases step <;> first | rfl | cases identified
+
+private theorem intakeParentMarks {d d' : NativeDuties.State} {f f' : TimedFleet.State}
+    {z z' : NativeFinalization.State} {p duty attempt}
+    (before : ParentMarksMatch d f)
+    (step : NativeDuties.DutyIntake false d f z p duty attempt d' f' z') :
+    ParentMarksMatch d' f' := by
+  cases step with
+  | ignore => exact before
+  | drop => contradiction
+  | deliver move =>
+    obtain ⟨_, _, key, _, _, _, _, reads, delivered, _⟩ := move.deliveryExactly
+    rw [reads, delivered]
+    intro parent id
+    cases duty with
+    | work work =>
+      have different : (NativeDuties.Duty.parent parent, id) ≠ (.work work, attempt) := by
+        intro equality
+        cases equality
+      simpa [NativeDuties.deliver, put, different] using before parent id
+    | refusal refusal =>
+      have different : (NativeDuties.Duty.parent parent, id) ≠ (.refusal refusal, attempt) := by
+        intro equality
+        cases equality
+      simpa [NativeDuties.deliver, put, different] using before parent id
+    | parent received =>
+      by_cases same : (parent, id) = (received, attempt)
+      · obtain ⟨rfl, rfl⟩ := Prod.mk.inj same
+        simp [NativeDuties.deliver, put]
+      · have other : (NativeDuties.Duty.parent parent, id) ≠ (.parent received, attempt) := by
+          intro equality
+          have ⟨exactParent, exactId⟩ := Prod.mk.inj equality
+          have := NativeDuties.Duty.parent.inj exactParent
+          exact same (Prod.ext this exactId)
+        simpa [NativeDuties.deliver, put, same, other] using before parent id
+
+private theorem composedParentMarks {s t : RuleRunner.State} {p event limits}
+    (before : ParentMarksMatch s.native.duties s.fleet) (configured : s.native.limits = some limits)
+    (step : RuleRunner.Step Original s p event t) : ParentMarksMatch t.native.duties t.fleet := by
+  cases step <;> try exact before
+  case fleet =>
+    exact marksFrame before (captureKeepsReads _ _ _ _) (configuredParentMarks configured (by assumption)
+      (Audit.originalStep (by assumption)))
+  case admission =>
+    apply marksFrame before (captureKeepsReads _ _ _ _)
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+    | exact configuredParentMarks configured (by assumption) (by assumption)
+    | contradiction
+    | cases ‹AdmissionControls.DispatchObservation _ _ _› <;> rfl
+  case parent =>
+    apply marksFrame before (captureKeepsReads _ _ _ _)
+    rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
+    · exact configuredParentMarks configured (by assumption) actual
+    · cases observed <;> rfl
+  case gap =>
+    apply marksFrame before
+    · unfold RuleRunner.NativeState.captureGap
+      split <;> first | rfl | exact captureKeepsReads _ _ _ _
+    · exact gapParentMarks configured (by assumption) (by assumption)
+  case ingress => cases ‹RuleRunner.Ingress› <;> exact before
+  case acceptReady => exact marksFrame before (captureKeepsReads _ _ _ _) rfl
+  case recoverReady => exact marksFrame before (captureKeepsReads _ _ _ _) rfl
+  case expireQueue => exact marksFrame before (failedWorkerKeepsReads _ _ _ _ .queueExpiry) rfl
+  case drain => exact marksFrame before rfl (drainParentMarks (by assumption) (by assumption))
+  case dutyInput => exact intakeParentMarks before (by assumption)
+  case duties =>
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> first | exact before | contradiction
+    cases ‹NativeFinalization.Step _ _ _ _ _ _› <;> exact before
+  case finalization =>
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> first | exact before | contradiction
+  case trainInput =>
+    cases ‹NativeFinalization.Intake _ _ _ _ _ _› <;> exact before
+  case releaseEndInput =>
+    apply marksFrame before _ rfl
+    unfold RuleRunner.NativeState.recordReleaseEnd
+    split <;> rfl
+  case eligibility =>
+    apply marksFrame before (captureKeepsReads _ _ _ _)
+    rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact timedParentMarks (Audit.originalStep (by assumption))
+        (by intro _ h; cases h) (by intro _ _ h; cases h)
+    · rfl
+  case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+
+/-- On a configured run the timed parent marker and native read are
+one receipt. A legacy ready label cannot create an unaccounted marker. -/
+theorem configuredParentMarksMatch (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (n : Nat) :
+    ∀ parent id, ((r.state n).native.duties.reads (.parent parent, id)).isSome =
+      ((timed (r.state n)).deliveries (parent, id)).isSome := by
+  change ParentMarksMatch (r.state n).native.duties (timed (r.state n))
+  induction n with
+  | zero =>
+    rw [boot.2.2.2.2.2]
+    obtain ⟨_, _, _, fleetEq⟩ := boot.1
+    change ParentMarksMatch {} (r.state 0).fleet
+    rw [fleetEq]
+    exact fun _ _ => rfl
+  | succ n ih =>
+    have valid := r.valid n
+    cases found : r.senderEvent n with
+    | none =>
+      rw [found] at valid
+      have step : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := by
+        simpa [Runner.policy] using (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
+      exact composedParentMarks ih ((r.configurationIsImmutable n).trans configured) step
+    | some action =>
+      have same := ((r.senderMoveAt n action).mp found).2.1
+      rw [show timed (r.state (n + 1)) = _ from congrArg RuleRunner.State.fleet same, same]
+      exact ih
+
+#print axioms configuredParentMarksMatch
+
 end Engine.V7.Contracts.Proofs.R9ADelivery

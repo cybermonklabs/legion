@@ -94,13 +94,11 @@ theorem deliveryOrFirstReaderCut (r : Runner Original) (input : InputTrace)
   · exact (delivered (stableUnreadReaderSettles r input boot causal fair n key duty attempt
       (fun m after => Classical.byContradiction (fun h => bad ⟨m, after, h⟩)))).elim
 
-/-- For work and refusal, receipt history closes the stable-reader case.
-An old receipt is credited only with its original reader still accountable;
-otherwise the exact same unread attempt enables the handler. -/
-theorem stableWorkOrRefusalDelivers (r : Runner Original) (input : InputTrace)
+/-- An existing read counts only when its reader was accountable at
+the receipt. Otherwise the unread exact duty enables the handler. -/
+theorem stableAccountableReaderDelivers (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (causal : CausalInputs r input) (fair : DaemonService r)
     (n : Nat) (key : EscalationKey) (duty : DutyId) (attempt : SessionId)
-    (kind : ∀ parent, duty ≠ .parent parent)
     (stable : ∀ m ≥ n, (timed (r.state m)).current key ∧
       (world (r.state m)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state m) key attempt)
     (earlierActive : ∀ h < n, ReadDuty r (project r input) h duty key attempt →
@@ -133,9 +131,16 @@ theorem stableWorkOrRefusalDelivers (r : Runner Original) (input : InputTrace)
   cases duty with
   | work id => exact ⟨unread, trivial⟩
   | refusal id => exact ⟨unread, trivial⟩
-  | parent parent => exact (kind parent rfl).elim
+  | parent parent =>
+    refine ⟨unread, ?_⟩
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+    have matches := configuredParentMarksMatch r boot configured m parent attempt
+    rw [unread] at matches
+    cases marker : (timed (r.state m)).deliveries (parent, attempt) with
+    | none => rfl
+    | some receipt => rw [marker] at matches; cases matches
 
-#print axioms stableWorkOrRefusalDelivers
+#print axioms stableAccountableReaderDelivers
 
 /-- At an actual departure, any read during the uninterrupted accountable
 interval is already a delivery outcome. Otherwise the original duty is
