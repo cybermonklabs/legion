@@ -1414,6 +1414,7 @@ export function createLegionTool(deps: {
         "and for role controller. " +
         "The six agent actions are stop, retry, suspend, resume_agent, compact and fresh_session. Each takes `issue` and `role`. " +
         "When several agents on the issue share a role, add `planTask` (current plan task ID) or `claim` (agent token from `read_state`). " +
+        "If neither selector is present and the role is ambiguous, `CLAIM_REQUIRED` lists the claim tokens or `TASK_REQUIRED` lists the task IDs. " +
         "The four lifecycle actions are the operator's own. Each answers " +
         "the claim's state after it, with who holds a suspension over it: suspendedBy while the claim is " +
         "suspended, and suspensionHeld with suspensionHeldBy while a suspension waits for a turn to end. " +

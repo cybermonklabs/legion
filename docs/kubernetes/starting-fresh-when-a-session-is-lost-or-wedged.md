@@ -82,8 +82,11 @@ The compaction refuses three more: a claim that is suspended, failed or retired,
 The project's controller can call `compact` or `fresh_session` with `issue` and `role`.
 The daemon routes a `provider-errors on <KEY>` alert outside the controller, as it routes every other alert.
 The daemon serves both, and the four other actions on an agent, `POST /legion/v1/agents/stop`, `agents/retry`, `agents/suspend` and `agents/resume`, to the project's controller alone: every other grant, an architect's included, is refused `403 CONTROLLER_REQUIRED` before any claim is read (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
-All six actions also take `planTask`, the task ID in the issue's plan, or `claim`, the agent token shown by `read_state`.
-When several agents on an issue share a role, use the task ID for the agent that works that task or use the agent's claim token directly.
+Each action takes `issue` and `role`, with optional `planTask` (task ID in the issue's plan) or `claim` (agent token shown by `read_state`).
+Without a selector, `issue` and `role` select the worker on the role's sole open step, or the role's own claim if it has no open step.
+The daemon refuses that selection with `409 CLAIM_REQUIRED` and lists the tokens if several non-retired claims hold the role.
+Otherwise, if several tasks have an open step of the role, it returns `409 TASK_REQUIRED` and lists the task IDs.
+If `planTask` names no task of the plan with a planned or running step of the role, the daemon returns `409 PLAN_TASK_NOT_OF_ROLE`.
 A route refuses a `claim` that is not the token of an agent of that issue `400 INVALID_CLAIM`, answers a token of that form that no claim the daemon supervises holds `404 NO_CLAIM`, and refuses a claim that holds another role than `role` `409 CLAIM_NOT_OF_ROLE`.
 For the step's worker, compaction and fresh session check under the claim's lock that the claim still works the step.
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.
