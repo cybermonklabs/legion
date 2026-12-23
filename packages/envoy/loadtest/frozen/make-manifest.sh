@@ -29,6 +29,12 @@ part climits-lh c-limits "L-H: head-boot, the head's dry pass, the fill window a
   "bash $F/render/climits.sh lh" cloudlog '^IR-(DONE|FAILED) ' '{"evidence_re": "^IR-UPLOADED "}'
 part climits-lc c-limits "L-C: the head's dry pass and the delayed control's window, on the copy" 8190 2 true \
   "bash $F/render/climits.sh lc" cloudlog '^IR-(DONE|FAILED) ' '{"evidence_re": "^IR-UPLOADED "}'
+# c-v1-same's #6916 sentence: the limits harness's part L-6916 on the copy built at #6916's parent
+# 5ac82ddc (the architect's option B). est_secs: setup about 1,000 s, readback 610 s, both servers'
+# captures about 700 s and 570 s (infra-7290-freeze-v1same6916h-n9qlh), rounded to 2,900. Untimed: it
+# compares bodies.
+part v1same6916 c-v1-same "L-6916: #6916's merge 2fce6370 against its parent 5ac82ddc over the frozen head's route list, on the 5ac82ddc copy" 2900 2 false \
+  "bash $F/render/v1same6916.sh" cloudlog '^IR-(DONE|FAILED) ' '{"evidence_re": "^IR-UPLOADED "}'
 
 # c-shaped: the record, the second control and the calibration, each split as split.json splits it.
 for role in record control calibration; do

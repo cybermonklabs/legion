@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -177,7 +177,7 @@
+   rebuild "clag-$name" "$c"
+   echo "$name $rebuilt_tip" >> "$clag_ctl"
+ done < "$(param CLAG_CONTROLS)"
+-rebuild_measure "$(param LIMITS_MEASURE)"
++rebuild limits-measure "$(param LIMITS_MEASURE)"
+ measure=$rebuilt_tip
+ if [ "$stops" != 0 ]; then
+   echo "rebuild-on.sh: $stops STOP lines; nothing written or pushed"

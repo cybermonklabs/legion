@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -115,7 +115,7 @@
+@@ -171,7 +171,7 @@
  while read -r n name c; do
    rebuild "step1-$name" "$c"
    echo "$n $name $rebuilt_tip" >> "$step1_ctl"

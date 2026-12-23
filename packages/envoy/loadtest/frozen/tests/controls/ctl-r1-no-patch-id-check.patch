@@ -1,7 +1,7 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -56,7 +56,7 @@
-     g commit-tree "$tree" -p "$np" "${others[@]}" <<< "$msg") || { stop "$s: $c: git commit-tree failed"; return 1; }
+@@ -78,7 +78,7 @@
+   rb=$(make_commit "$s" "$c" "$np") || { stops=$((stops + 1)); echo "$rb"; return 1; }
    p_old=$(pid "$p1" "$c")
    p_new=$(pid "$np" "$rb")
 -  if [ "$p_old" != "$p_new" ]; then

@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -187,7 +187,7 @@
+ 
+ ref=legion/INFRA-7290.rebuilt-${N:0:8}
+ parents=()
+-for t in $(printf '%s\n' "${tips[@]#* }" | awk '!seen[$0]++'); do parents+=(-p "$t"); done
++for t in $(printf '%s\n' "${tips[@]#* }" | awk '!seen[$0]++' | head -1); do parents+=(-p "$t"); done
+ IFS=$'\t' read -r an ae cn ce < <(g log -1 --format='%an%x09%ae%x09%cn%x09%ce' "$N")
+ carrier=$({
+   echo "rebuild-on.sh: the rebuilt tips of $in on $N, one parent each (scratch, not for merge)"

@@ -1,11 +1,11 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -33,7 +33,7 @@
- g merge-base --is-ancestor "$(param BASE)" "$N" || { echo "rebuild-on.sh: BASE $(param BASE) is no ancestor of $N" >&2; exit 1; }
- date_n=$(g log -1 --format=%cd --date=raw "$N")
- stops=0
--stop() { echo "STOP $*"; stops=$((stops + 1)); }
-+stop() { echo "STOP $*"; exit 3; }
- pid() { g diff --no-color --no-ext-diff "$1" "$2" | g patch-id --stable | cut -d' ' -f1; }
- hunks() { g diff --no-color --no-ext-diff "$1" "$2" | sed -E '/^(diff --git|index |--- |\+\+\+ )/d; s/^@@ -[0-9,]+ \+[0-9,]+ @@/@@/'; }
- changed() { g diff --no-color --no-ext-diff "$1" "$2" | grep -E '^[-+]' | grep -vE '^(--- |\+\+\+ )'; }
+@@ -75,7 +75,7 @@
+ rebuild_commit() { # rebuild_commit <series> <commit> <rebuilt parent>: 1 after a STOP
+   local s=$1 c=$2 np=$3 p1 rb p_old p_new same
+   p1=$(g rev-parse "$c^1")
+-  rb=$(make_commit "$s" "$c" "$np") || { stops=$((stops + 1)); echo "$rb"; return 1; }
++  rb=$(make_commit "$s" "$c" "$np") || { stops=$((stops + 1)); echo "$rb"; exit 3; }
+   p_old=$(pid "$p1" "$c")
+   p_new=$(pid "$np" "$rb")
+   if [ "$p_old" != "$p_new" ]; then

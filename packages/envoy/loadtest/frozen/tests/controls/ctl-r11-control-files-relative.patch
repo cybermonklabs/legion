@@ -1,9 +1,9 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -93,7 +93,7 @@
-   rebuilt_tip=$np
+@@ -149,7 +149,7 @@
  }
  tips=()
+ routes=
 -stem=$(realpath -m "${out%.conf}")
 +stem=${out%.conf}
  rebuild cpage-harness "$(param CPAGE_HEAD)"

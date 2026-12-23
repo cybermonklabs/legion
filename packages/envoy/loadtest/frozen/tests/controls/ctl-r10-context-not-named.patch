@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -59,7 +59,7 @@
+@@ -81,7 +81,7 @@
    if [ "$p_old" != "$p_new" ]; then
      if [ "$(hunks "$p1" "$c")" = "$(hunks "$np" "$rb")" ]; then
        same="the same hunks at the paths [$(g diff --name-only "$p1" "$c" | paste -sd' ')] then [$(g diff --name-only "$np" "$rb" | paste -sd' ')]"

@@ -16,7 +16,11 @@ for c in "ctl-r1-no-patch-id-check.patch patch-id: exit 0" \
   "ctl-r8-stop-at-the-first.patch both: " \
   "ctl-r9-renames-not-named.patch rename: exit 3" \
   "ctl-r10-context-not-named.patch patch-id: exit 3" \
-  "ctl-r11-control-files-relative.patch clean: CPAGE_CONTROLS is"; do
+  "ctl-r11-control-files-relative.patch clean: CPAGE_CONTROLS is" \
+  "ctl-r12-measure-by-patch-id.patch inside: exit 3" \
+  "ctl-r13-outside-paths-allowed.patch outside: exit 0" \
+  "ctl-r14-routes-always-same.patch routes: " \
+  "ctl-r15-carrier-one-tip.patch clean: REBUILT-REF"; do
   patch=${c%% *} want=${c#* }
   copy=$(mktemp -d)
   cp "$tools/rebuild-on.sh" "$copy"/

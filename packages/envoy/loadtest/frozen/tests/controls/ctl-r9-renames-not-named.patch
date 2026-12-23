@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -57,7 +57,7 @@
+@@ -79,7 +79,7 @@
    p_old=$(pid "$p1" "$c")
    p_new=$(pid "$np" "$rb")
    if [ "$p_old" != "$p_new" ]; then
