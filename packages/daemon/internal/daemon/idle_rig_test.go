@@ -80,6 +80,10 @@ const idleRigLinger = 72 * time.Hour
 // the longer grace costs every other stop nothing.
 const idleRigStopGrace = 60 * time.Second
 
+// Stand-in roles do not load a saved session into memory. These fixtures can
+// keep the gate and registration handshake without the memory-settling delay.
+const idleRigFastPodLoadSettle = time.Millisecond
+
 // idleRigOutboxSweep is how often the rig's daemon sweeps its outbox lanes (overrides.outboxSweep,
 // outboxLease in production). A row the rig makes due or frees behind the daemon, such as a
 // teardown or a start whose slot opened, runs at the next sweep, and at outboxLease that is up to
@@ -197,6 +201,10 @@ type idleRigOptions struct {
 	// entrySweep is how often the daemon converges the phase entries with no fact arriving
 	// (overrides.entrySweep); zero is the daemon's minute.
 	entrySweep time.Duration
+	// podLoadSettle keeps the pod's start gate in use but omits the real session's memory
+	// settling delay for stand-in processes. Zero keeps the production delay.
+	podLoadSettle time.Duration
+	releaseTiming projectReleaseTiming
 	// workspaces gives each issue pod a workspace made with git and jj from a local remote, where a
 	// pod's provisioning puts one (idleRigWorkspaces), which the pod's role processes read and push.
 	workspaces bool
@@ -891,6 +899,8 @@ func (r *idleWakeRig) boot() {
 		// timer a settle after its registration (supervise.PodStarts), so on it the second role of
 		// a pod would never start. The gate runs on the wall clock, as in a deployment.
 		podStartClock: supervise.RealClock{},
+		podLoadSettle: r.options.podLoadSettle,
+		releaseTiming: r.options.releaseTiming,
 	}
 	if r.options.holdAPIPort {
 		o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
