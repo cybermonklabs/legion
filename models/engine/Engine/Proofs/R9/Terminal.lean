@@ -207,8 +207,12 @@ theorem fairDrainBoot (r : Runner Original) (dispatch : DispatchService r) (n : 
     have normal : (r.policy m).allowsNormal (r.state m).native := by
       simp [RuleRunner.Rules.allowsNormal, unbuffered]
     have owns : (r.state m).modeIssue ≠ some i := by rw [modeAttachmentFixed r m]; exact unattached
+    have pinned : r.policy m = Original := by simp [Runner.policy]
+    have urgency : RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) (.drain (.boot i)) := by
+      rw [pinned] at normal ⊢
+      exact Or.inr (Or.inl normal)
     exact ⟨m, after, _, _, rfl,
-      .drain (r.state m) rfl (.boot _ _ i crashed) mode (Or.inr (Or.inr owns)), Or.inr (Or.inl normal)⟩)
+      .drain (r.state m) rfl (.boot _ _ i crashed) mode (Or.inr (Or.inr owns)), urgency⟩)
   exact ⟨m, later, taken, bootFacts (r.nativeStepAt m _ taken (by intro a bad; cases bad))⟩
 
 private def fixtureState (merge : OpaqueMerge.State) (s : TimedFleet.State) : RuleRunner.State := {
