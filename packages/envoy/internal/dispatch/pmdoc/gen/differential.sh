@@ -75,7 +75,7 @@ if [ "$base_build_given" = 1 ] || [ "$head_test_given" = 1 ]; then
       ;;
     none) no_base=1 ;;
     unset)
-      echo "differential.sh: the change base's state is unset: Bazel's client environment held no LEGION_BASE_SHA and no CI_COMPARISON_KIND=none (bazel/change_base.bzl); CI's legs export one (.github/scripts/ci-leg.sh), and a run outside CI names its base with LEGION_BASE_SHA=<commit> bazel test <target>" >&2
+      echo "differential.sh: the change base's state is unset: set LEGION_BASE_SHA=<commit> or CI_COMPARISON_KIND=none before bazel test (bazel/change_base.bzl)" >&2
       exit 2
       ;;
     *)

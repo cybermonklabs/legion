@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The workspace status of the test runs that link the daemon API's contract order (bazel test
 # --stamp --workspace_status_command=bazel/go/contract-order-status.sh, which
-# .github/scripts/ci-leg.sh gives a CI leg that holds such a target):
+# the Bazel configuration for contract-order checks supplies):
 # STABLE_DAEMON_CONTRACT_ORDER, the daemon API's contract entries in main's first-parent merge
 # order as scripts/daemon-contract-order.sh --stamp HEAD prints them, which
 # //packages/daemon/internal/api:api_merge_order_test links into api.contractOrder (x_defs), as a

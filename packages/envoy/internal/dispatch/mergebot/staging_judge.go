@@ -17,8 +17,8 @@ const (
 
 const StagingRunEvent = "push"
 
-// judgeRun requires a whole-run verdict at the staged head. A partial job listing must not turn a
-// skipped or missing verdict into a pass.
+// judgeRun requires a whole-run verdict at the exact staged head. A partial job listing must
+// not turn a skipped or missing verdict into a pass.
 func judgeRun(jobs []RunJob, head string) RunState {
 	verdict := VerdictJobName(
 		slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == CIOKCheck }),

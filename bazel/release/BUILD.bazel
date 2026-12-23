@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# The replay test needs the explicit workflow and shell runfiles below.
+# gazelle:exclude release_concurrency_expressions_test.go
+# gazelle:exclude release_concurrency_receipts_test.go
+# gazelle:exclude release_concurrency_test.go
+# gazelle:exclude release_concurrency_workflows_test.go
+# keep
+go_test(
+    name = "release_concurrency_test",
+    srcs = [
+        "release_concurrency_expressions_test.go",
+        "release_concurrency_receipts_test.go",
+        "release_concurrency_test.go",
+        "release_concurrency_workflows_test.go",
+    ],
+    data = [
+        "//:.github/scripts/release-bump.sh",
+        "//:.github/scripts/release-push.sh",
+        "//:.github/scripts/release-tree-check.sh",
+        "//:.github/workflows/aws-provider.yaml",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/image-candidate.yaml",
+        "//:.github/workflows/release.yaml",
+        "//:.github/workflows/release-envoy-infra.yaml",
+        "//:.github/workflows/release-envoy-listener.yaml",
+        "//:.github/workflows/release-tree-tested.yaml",
+        "//:.github/workflows/worker-image.yaml",
+    ],
+    importpath = "github.com/sjawhar/legion/releaseconcurrency",
+    tools = [
+        "git",
+        "jq",
+    ],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+)

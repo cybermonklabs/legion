@@ -34,6 +34,7 @@ go_library(
 
 go_test(
     name = "files_test",
+    size = "medium",
     srcs = [
         "backfill_test.go",
         "bucket_name_length_test.go",
@@ -46,11 +47,13 @@ go_test(
     ],
     embed = [":files"],
     # Its tests use the Postgres and SeaweedFS servers its services start (DISPATCH_TEST_DATABASE_URL,
-    # TESTS3_ENDPOINT), not a container.
+    # TESTS3_ENDPOINT), not a container. tests3 runs one-collection.sh against that SeaweedFS, which
+    # asks its master with wget: the declared one, first on PATH.
     services = [
         "postgres",
         "seaweedfs",
     ],
+    tools = ["wget"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/store",

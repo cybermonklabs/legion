@@ -479,7 +479,7 @@ func firstParent(ctx context.Context, repo, head string) (string, error) {
 
 func requireCommit(ctx context.Context, repo, rev string) error {
 	if !gitx.HoldsCommit(ctx, repo, rev) {
-		return fmt.Errorf("the base %s is not in this clone, and the report fetches nothing: fetch it first (in CI, the job's step that runs .github/scripts/fetch-main-history.sh fetches HEAD's and main's whole history)", rev)
+		return fmt.Errorf("the base %s is not in this clone, and the report fetches nothing: fetch it first", rev)
 	}
 	return nil
 }

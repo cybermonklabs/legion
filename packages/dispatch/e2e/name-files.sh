@@ -10,9 +10,9 @@
 # that runs it. No name server answers there anyway: the target's sandbox has its loopback alone
 # (.bazelrc, --nosandbox_default_allow_network).
 #
-# A user namespace lets an unprivileged user make the mount namespace the two files are bound in
-# (CI's jobs allow one: .github/actions/setup-bazel). A second user namespace inside it maps this
-# user's uid and gid again, so the command runs as this user and not as the first namespace's root.
+# An unprivileged user namespace lets the test make a mount namespace for the two file binds.
+# A second user namespace maps the test's uid and gid again so the command runs as the test user,
+# not as root in the first namespace.
 # The script makes no network namespace: the command keeps the sandbox's. Where the host refuses an
 # unprivileged user namespace, unshare fails, and so does this script: it never runs the command
 # with the machine's name files instead.

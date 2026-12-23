@@ -999,7 +999,8 @@ for a new test's.
 `GO_TEST_SKIP` is go test's `-skip` pattern: the negative control
 `GO_TEST_SKIP='^(TestA|TestB)$/^memory$'` makes both lines read `memory=0` and the run exit 1.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
-The store-form test targets, `cipher_backend_count_test` and `api_backend_count_test`, run `backend-count-check.sh` as their `check` after their tests pass: it converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and passes the stream to `backend-count.sh --report` ([What the backend count counts](../../../.github/ci-notes/envoy-go-tests.md#what-the-backend-count-counts)).
+The store-form targets run `backend-count-check.sh` after their tests pass.
+It converts their logs with the Go SDK's `test2json` and checks the resulting store reports.
 Where `RUNNER_TEMP` is set, a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run.
 Elsewhere it deletes the temporary report on exit; `--report` writes no events file.
 
@@ -1014,7 +1015,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 ```
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
-`database-skips-check.sh`, the `check` of the Go targets [What the database skip counter tests](../../../.github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests) names, converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and reads it so, in the target's sandbox, with no `go` command.
+`database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox.
 To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
@@ -1027,8 +1028,6 @@ A report that is missing, empty or no test2json stream, one that holds no test o
 A failed test fails the count.
 It exits 0 only when tests ran, none skipped but the expected ones and none failed.
 A failure prints, on stderr, each failed test, each test a failed package never finished, that package's output from its first `panic: ` on, that of its tests that did not pass, and any line test2json files under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary's goroutine dump and a data race report among them), and the build output.
-
-Its CI callers are in [What the database skip counter tests](../../../.github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests).
 
 ## forced-order.sh
 
@@ -1111,7 +1110,6 @@ The v2.10.29 target runs `./consumernames/` alone. The session consumers and the
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
-`.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
@@ -1914,8 +1912,7 @@ command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 fo
 one, and for any run while a `group_<name>` function of the file is one the list does not name),
 and the loop that runs every group, each alone, is
 `failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
-CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in a `test-x86_64` leg of
-`.github/workflows/ci.yaml`, with one shard for each group.
+The Bazel target `//packages/envoy/scripts:legacy_subjects_gate_test` runs one shard for each group.
 
 ## Measuring search on a copy of the corpus
 
@@ -2159,10 +2156,8 @@ An existing `<file>.scripts`, a failed copy, or an unwritable receipt fails the 
 Without `--receipt` it writes neither a receipt file nor a snapshot, since callers that build in parallel must not share one.
 `--resolve` rejects `--receipt`.
 
-`--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
-sha the script would build, which `dispatch-build-prepare.sh resolve` prints for the steps with id
-`builds` of `.github/workflows/ci.yaml` and of `.github/workflows/ci-caches.yaml`'s `dispatch-builds`
-fill, which key each cache entry of the build by it.
+`--resolve` in place of `--out <dir>` builds nothing.
+It applies the same validation and prints the full commit that it would build.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
@@ -2189,8 +2184,7 @@ prepares them. `resolve` prints the full sha with `build-dispatch-build.sh --res
 `prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
 restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
-incomplete; with no such entry it builds. A CI leg fetches the history before its tests
-(`.github/scripts/fetch-main-history.sh`) and pins `origin/main` to `LEGION_BASE_SHA`.
+incomplete; with no such entry it builds.
 Each command locks the repository's common directory and reads one snapshot of origin's release-tag
 refs with `git ls-remote --refs`. With `LEGION_BASE_SHA` set, it uses that commit as the release
 base and never fetches main. Otherwise it also reads origin's main and fetches it, if needed, into
@@ -2210,10 +2204,8 @@ when all its refs are present: `build-dispatch-build.sh` refuses a shallow check
 
 `dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
 rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
-from. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workflows/ci.yaml` and of
-`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through `dispatch-build-prepare.sh
-resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
-`@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.
+from.
+`dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
 
 The held builds are Bazel outputs. Each pinned commit is fetched first: `dispatch_release_source`
 (`defs.bzl`) is a tar of that commit's tree (`git archive`), a tar of its install (`bun install

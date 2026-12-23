@@ -8,8 +8,7 @@
  * module so, since the root package does not depend on this one, and
  * `docs/site/generators/dispatch-api.ts` reads a type of `dispatch-api-core.ts`. Other files name
  * an area module's path without importing it, and a move that takes what they look for elsewhere
- * changes them too: among them, `.github/scripts/check-plugin-names.sh` lists
- * `dispatch-api-search.ts`, and in `packages/envoy`
+ * changes them too. In `packages/envoy`,
  * `internal/dispatch/outbox/expects_reply_never_false_test.go` globs `dispatch-api*.ts` for the
  * `DispatchEvent` union and a comment of `internal/dispatch/displaymodel/display_tree.go` names
  * `dispatch-api-core.ts`.

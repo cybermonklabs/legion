@@ -3,7 +3,7 @@
 // helper process, internal/eventstoreimage, which owns their start, their waits, their published
 // ports, the reader's log and their removal. The test binaries of cmd/dispatch and cmd/listener
 // start themselves again, so this package links no testcontainers-go, whose package init each
-// start would pay (.github/scripts/testcontainers_links.py): a test binary starts the helper at
+// start would pay. A test binary starts the helper at
 // most once, on its first start of a container, and calls it through Go's net/rpc
 // (net/rpc/jsonrpc) over its standard input and output. The helper removes every container and
 // network it started when its input ends, which it does when this test binary ends, also when it

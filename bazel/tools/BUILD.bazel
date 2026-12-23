@@ -15,6 +15,7 @@ exports_files(
         "prepush-strace/source.json",
         "race_memory.py",
         "tools.MODULE.bazel",
+        "test-docker.sh",
         "with-tools.sh",
         "zig-cc.sh",
     ],

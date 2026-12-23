@@ -40,11 +40,8 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// Image is the SeaweedFS image every S3-compatible test container runs: ghcr.io/cybermonklabs/legion/ci,
-// the copy of seaweedfs:3.97 (.github/ci-images.yaml). The test-arm64 legs of ci.yaml read this
-// declaration (the pull-test-images step) and pull the image before Bazel runs a test, so no test
-// reaches the registry mid-run; keep it a single-line string constant.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
+// Image is the pinned SeaweedFS image for Docker-backed runs.
+const Image = "docker.io/chrislusf/seaweedfs:3.97@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
 
 const (
 	weedEnv            = "TESTS3_WEED"

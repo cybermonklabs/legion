@@ -1,12 +1,12 @@
-/** `bun e2e/tools/selection-replay.ts --base <sha> --changes <json> [--via job|local]
+/** `bun e2e/tools/selection-replay.ts --base <sha> --changes <json> --driver <path> [--via job|local]
  *     [--suite <label>] [--population <json>] [--control-spec <spec>] [--set <name>]...
  *     [--first <n>] [--parallel <n>] [--deadline <seconds>] [--change-deadline <seconds>]
  *     [--out <dir>]`
  *
  *  What CI's own selection and Bazel's test cache would execute of the browser lane for each
  *  change of `changes.json` (BrowserSelect's `replay/changes.json`: the commits of a day and the
- *  last 100 merged pull requests), at `--base`. Every run goes through `e2e/tools/browser-job.sh`
- *  (`--via job`, a build Job each, the default; `--via local`, a container of the browser image).
+ *  last 100 merged pull requests), at `--base`. The explicit driver is `browser-job.sh` in
+ *  a checkout of the recorded CI, independent of the current workflow and the replay worktree.
  *
  *  1. The fill: one run of `--suite` (default `//packages/dispatch:e2e_all`) at `--base`, with a
  *     fresh output base and a fresh disk cache of its own name, which it keeps; it also builds
@@ -70,7 +70,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize } from "node:path";
+import { dirname, join, normalize, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { Subprocess } from "bun";
 
@@ -652,7 +652,7 @@ export function controlEdit(
 }
 
 const usage =
-  "usage: bun e2e/tools/selection-replay.ts --base <sha> --changes <json> [--via job|local] [--suite <label>]\n" +
+  "usage: bun e2e/tools/selection-replay.ts --base <sha> --changes <json> --driver <path> [--via job|local] [--suite <label>]\n" +
   "  [--population <json>] [--control-spec <spec>] [--set <name>]... [--first <n>] [--parallel <n>]\n" +
   "  [--deadline <seconds>] [--change-deadline <seconds>] [--out <dir>]";
 
@@ -777,6 +777,7 @@ async function main(argv: readonly string[]): Promise<number> {
         "control-spec": { type: "string" },
         "change-deadline": { type: "string" },
         deadline: { type: "string" },
+        driver: { type: "string" },
         first: { type: "string" },
         out: { type: "string" },
         parallel: { type: "string" },
@@ -798,11 +799,14 @@ async function main(argv: readonly string[]): Promise<number> {
   };
   const base = option("base");
   const changesPath = option("changes");
-  if (base === undefined || changesPath === undefined) {
+  const driver = option("driver");
+  if (base === undefined || changesPath === undefined || driver === undefined) {
     console.error(usage);
     return 2;
   }
   if (!fullSha.test(base)) return refuse(`--base ${base} is not a 40-hex commit`);
+  const script = resolve(driver);
+  if (!existsSync(script) || !statSync(script).isFile()) return refuse(`--driver ${driver}: not a file`);
   const via = option("via") ?? "job";
   if (via !== "job" && via !== "local") return refuse(`--via is job or local, not ${via}`);
   const suite = option("suite") ?? "//packages/dispatch:e2e_all";
@@ -836,7 +840,7 @@ async function main(argv: readonly string[]): Promise<number> {
   for (const set of sets) plannedBySet[set] = planned.filter((change) => change.set === set).length;
 
   const tools = dirname(new URL(import.meta.url).pathname);
-  const script = join(tools, "browser-job.sh");
+  // The replay worktree is separate from the historical driver's checkout.
   const repo = Bun.spawnSync(["git", "-C", tools, "rev-parse", "--show-toplevel"], {
     stdout: "pipe",
   })

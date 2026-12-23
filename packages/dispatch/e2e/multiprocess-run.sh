@@ -11,15 +11,10 @@
 #
 #   e2e/multiprocess-run.sh
 #
-# Where RUNNER_TEMP reaches the target (dispatch-browser.yaml's multiprocess job passes it with
-# --test_env), that job's steps prepared what the runs read: the previous release under
-# $RUNNER_TEMP/dispatch-previous, and the retention build and the stall directory it passes as
-# DISPATCH_E2E_RETENTION_BUILD and DISPATCH_E2E_PG_STALL_DIR. Otherwise the target prepares them
-# itself, under its own $TEST_TMPDIR, computing the same values that job's steps did: the previous
-# release with packages/envoy/scripts/dispatch-build-prepare.sh (the newest legion-envoy-v* release
-# in main's history; a verified copy of a DISPATCH_BUILD_CACHE entry, else the build), the retention
-# pair with e2e/tools/retention-pair.ts (the last line of its report), and a stall directory of
-# its own.
+# If the caller supplies RUNNER_TEMP, it prepares the previous release under
+# $RUNNER_TEMP/dispatch-previous and sets DISPATCH_E2E_RETENTION_BUILD and DISPATCH_E2E_PG_STALL_DIR.
+# Otherwise the target prepares all three under TEST_TMPDIR with
+# packages/envoy/scripts/dispatch-build-prepare.sh and e2e/tools/retention-pair.ts.
 #
 # Each run writes its Playwright output under e2e/test-results/e2e_multiprocess/<run> (--output,
 # which Playwright resolves from this package): a run empties its output directory when it starts.

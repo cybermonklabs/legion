@@ -8,10 +8,5 @@ if [[ -z $base ]]; then
 fi
 root=$(git rev-parse --show-toplevel)
 cd "$root"
-digests=$(yq -r '.images[] | select((.upstream // "") | test("^ghcr.io/sbdchd/squawk:")) | .digest' .github/ci-images.yaml)
-if [[ -z $digests || $digests == *$'\n'* ]]; then
-  echo "squawk-migrations-check.sh: .github/ci-images.yaml must hold exactly one ghcr.io/sbdchd/squawk row, and it holds: ${digests:-none}" >&2
-  exit 2
-fi
-image="$(yq -r '.registry' .github/ci-images.yaml)@$digests"
-BASE=$base SQUAWK="docker run --rm --network none -v $root:/data:ro $image" exec .github/scripts/squawk-migrations.sh
+image=ghcr.io/sbdchd/squawk@sha256:5c1fddeee26b652888ab773080539962ee39376a40b427be50109d973d167261
+BASE=$base SQUAWK="docker run --rm --network none -v $root:/data:ro $image" exec packages/envoy/scripts/squawk-migrations.sh

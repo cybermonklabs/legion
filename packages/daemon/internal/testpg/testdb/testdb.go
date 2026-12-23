@@ -49,7 +49,7 @@ import (
 // SkipMessage is what a test is skipped with when there is no Postgres to run it against, and
 // failed with on GitHub Actions (ServerDSN). It is exported for the packages whose own check says
 // the same thing (internal/daemon's state fixtures). It names the PostgreSQL 18 image with
-// pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+// pgvector and pg_textsearch 1.5.1 preloaded.
 // The daemon's CI services use the same image, and its extensions are available to the migrations
 // that run in a scratch Dispatch (docs/testing/the-server-legion_test_pg_dsn-names.md, "The server LEGION_TEST_PG_DSN names").
 const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to run the test against. Use an isolated database, never the sessions database that OMP_SESSION_SQL_DSN_FILE names.\n" +

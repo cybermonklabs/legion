@@ -39,5 +39,5 @@ file_store_ready() {
     DISPATCH_E2E_FILE_STORE_BUCKET="$bucket" \
     SEAWEED_MASTER_PORT="$dgv_master_port" SEAWEED_MASTER_GRPC_PORT="$dgv_master_grpc_port" \
     SEAWEED_FILER_PORT="$dgv_filer_port" SEAWEED_FILER_GRPC_PORT="$dgv_filer_grpc_port" \
-    bash .github/scripts/dispatch-browser-wait-for-store.sh "$pid" "$dgv_filer_collection,$bucket"
+    bash packages/dispatch/e2e/tools/dispatch-browser-wait-for-store.sh "$pid" "$dgv_filer_collection,$bucket"
 }

@@ -1,12 +1,9 @@
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")
-load("//bazel/tools:defs.bzl", "tool_step_test")
 load(":cipher_reference.bzl", "cipher_reference")
 
-# Job test-x86_64: the site's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
-# tsconfig.tools.json's scripts, generators and media scripts). The site's build and its screenshots
-# are a target of their own, :build below.
+# Check the site's TypeScript. The site build and screenshots run in :build.
 bun_script_test(
     name = "typecheck",
     data = glob(
@@ -27,65 +24,83 @@ bun_script_test(
     tools = ["node"],
 )
 
-# The screenshots run the prebuilt Dispatch server against the job's PostgreSQL and Chromium.
-# The site uses the same binaries as its CLI reference and takes the broker pages from refgen's
-# build action. The other data cover the site, dashboard build, and screenshot harness; they run
-# from the checkout, with the declared Bun install, to leave dist/ and screenshots for upload.
-# resources:memory: its processes held 3,395 MB at once (run 50601219288's test-x86_64 (2), its
-# leg's `ci-leg: machine` line at 08:29:27Z), with a tenth more (INFRA-6469).
-tool_step_test(
+# The screenshots run the prebuilt Dispatch server against the target's PostgreSQL and Chromium.
+# The site uses declared inputs for the Dispatch dashboard and the CLI and broker reference pages.
+bun_script_test(
     name = "build",
-    timeout = "eternal",
+    size = "medium",
+    archive_install = True,
     command = [
         "bash",
-        "-c",
-        "(cd packages/dispatch && bun run build:web) && " +
-        "DISPATCH_E2E_SERVER_BIN=\"$$TEST_SRCDIR/$$DOCS_BIN_RUNFILE/envoy-dispatch\" bun run docs:media && " +
-        "DOCS_REFERENCE_BINARIES=\"$$TEST_SRCDIR/$$DOCS_BIN_RUNFILE\" " +
-        "DOCS_BROKER_REFERENCE=\"$$TEST_SRCDIR/$$DOCS_REFERENCE_RUNFILE\" bun run docs:build && " +
-        "ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt",
+        "scripts/build-in-sandbox.sh",
     ],
     data = glob(
-        ["**"],
+        [
+            "generators/**",
+            "media/*/shots.config.ts",
+            "public/**",
+            "src/**",
+        ],
         exclude = [
-            ".astro/**",
-            "dist/**",
-            "media/.work/**",
+            "public/media/dispatch/**",
+            "public/media/legion/**",
+            "src/content/docs/*/reference/**",
         ],
     ) + [
+        "astro.config.mjs",
+        "media/harness.ts",
+        "media/legion/journey.ts",
+        "media/shot-runner.ts",
+        "media/shots.config.ts",
+        "media/shots.ts",
+        "repo-paths.ts",
+        "scripts/build-in-sandbox.sh",
+        "scripts/generate.ts",
+        "tsconfig.json",
         ":broker_reference",
         ":reference_binaries",
+        "//:.github/scripts/repo-paths.sh",
         "//:deploy_kubernetes",
-        "//.github/scripts:repo-paths.sh",
-        "//packages/contracts:api_documents",
-        "//packages/dispatch:build_inputs",
-        "//packages/envoy-client:srcs",
+        "//packages/contracts:srcs",
+        "//packages/daemon/internal/config:go_files",
+        "//packages/dispatch:docs_screenshot_inputs",
+        "//packages/dispatch:e2e/package.json",
+        "//packages/dispatch:web_dist",
+        "//packages/envoy-client:docs_reference_inputs",
+        "//packages/envoy/cmd/dispatch:go_files",
+        "//packages/envoy/internal/dispatch/api:go_files",
+        "//packages/envoy/internal/dispatch/delivery:go_files",
+        "//packages/envoy/internal/dispatch/processes:go_files",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:go_files",
+        "//packages/envoy/internal/pgmigrate:go_files",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//packages/test-fixtures:srcs",
+        "//scripts:third-party-notices.ts",
         "//scripts/e2e/lib:held-port.py",
-        # generators/legion-skills.ts reads each skill's SKILL.md, and no other file of skills/.
         "//skills:skill_files",
     ],
-    deadline = 3600,
+    deadline = 900,
     env = {
-        "DOCS_BIN_RUNFILE": "$(rlocationpath :reference_binaries)",
-        "DOCS_REFERENCE_RUNFILE": "$(rlocationpath :broker_reference)",
+        "ASTRO_TELEMETRY_DISABLED": "1",
+        "BUN_RUNNER_RUNFILE_ONLY_DOCS_BINARIES": "$(rlocationpath :reference_binaries)",
+        "BUN_RUNNER_RUNFILE_ONLY_DOCS_BROKER": "$(rlocationpath :broker_reference)",
+        "BUN_RUNNER_RUNFILE_ONLY_DOCS_WEB": "$(rlocationpath //packages/dispatch:web_dist)",
+        # Only the broker approval end-to-end spec uses the real broker and its issuer.
+        "DISPATCH_E2E_REAL_BROKER": "0",
     },
-    env_inherit = [
-        "HOME",
-        "LEGION_TEST_PG_DSN",
-    ],
+    # legion-config.ts lists the tracked examples, not untracked files in a developer's checkout.
+    git_index = "ids",
+    overlay = API_GENERATED,
+    services = ["postgres_bun"],
     tags = [
-        "leg-prepare:docs-chromium",
-        "no-sandbox",
-        "requires-network",
         "resources:memory:3800",
         "x86_64",
     ],
     tools = [
-        "bun",
-        "bun_checkout",
         "node",
+        "playwright_chromium",
+        "postgresql_server",
     ],
 )
 

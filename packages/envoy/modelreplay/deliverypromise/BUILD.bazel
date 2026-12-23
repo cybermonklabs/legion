@@ -36,8 +36,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -71,8 +71,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -106,8 +106,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -140,8 +140,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -174,8 +174,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -209,8 +209,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -244,8 +244,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -279,8 +279,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -315,8 +315,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -352,8 +352,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -390,8 +390,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -428,8 +428,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -466,8 +466,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -501,8 +501,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -537,8 +537,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -574,8 +574,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -611,8 +611,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -646,8 +646,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -681,8 +681,8 @@ step_test(
     data = [
         ":all_files",
         ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/listenerwire/native:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",

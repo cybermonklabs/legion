@@ -20,9 +20,11 @@ Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
 Both help forms accept `-h` and exit successfully without reading an API.
 
-- `staging` checks the merge bot's staging push run of `.github/workflows/ci.yaml`: a `push`
-  run on a two-level staging ref `automation/merge-bot/<staging>/<n>`, at the staging's SHA. It
-  reads attempt 1 only. The run's `actor` and attempt 1's `triggering_actor` must each be App
+- `staging` checks GitHub Actions evidence for a merge bot's staging push of
+  `.github/workflows/ci.yaml`: a `push` run on `automation/merge-bot/<staging>/<n>` at the staged
+  commit. The shipped `ci.yaml` runs only on `pull_request`; this command does not read the
+  deployment's `legion/full-suite` status.
+  The check reads attempt 1 only. The run's `actor` and attempt 1's `triggering_actor` must each be App
   5341240's bot user, `legion-implementer[bot]` with id 343353655, by login and id: any other
   identity fails, and a missing or unreadable one gives UNKNOWN. The run and its verdict job
   must pass. If the run has `ci-ok`, that job decides the verdict. Otherwise the run must
@@ -38,16 +40,16 @@ Both help forms accept `-h` and exit successfully without reading an API.
   The checker downloads each archive to a temporary file that it unlinks at once, and reads
   only the evidence entry. An archive over 2 GiB is UNKNOWN.
   Without `--sha`, it finds the staging whose push names the run.
-- `required-set` checks that ruleset 12331919 is active and that it matches the jobs in
-  `.github/workflows/ci.yaml` on `main`.
-  - For the one-job workflow, require App 15368's `ci` and App 5341240's `merge-bot`.
-    The ruleset may also require `private-names` from App 15368.
-  - For the split workflow, App 15368's `ci-ok` and `pr-title` and App 5341240's
-    `merge-bot` must be required. The ruleset must not require `private-names`.
+- `required-set` checks that ruleset 12331919 is active and matches `.github/workflows/ci.yaml`
+  on `main`:
+  - For the one-job workflow, require GitHub Actions' `ci` (App 15368). The ruleset may also
+    require `private-names` from App 15368 and `merge-bot` from App 5341240.
+  - For a recorded split workflow, require `ci-ok` and `pr-title` from App 15368 and `merge-bot`
+    from App 5341240.
 
-  Either layout may require `Dispatch verification` from App 5341305, the App named by
-  `DISPATCH_APP_ID`. An unlisted required check fails. So does a check pinned to another
-  App or no App. A record with no enforcement, no rules or no required checks gives UNKNOWN.
+  Either layout may require `Dispatch verification` from App 5341305. An unlisted required
+  check fails, as does a check pinned to the wrong App or no App. Missing enforcement, rules
+  or required checks give UNKNOWN.
   The ruleset must hold no `merge_queue` rule, set
   `strict_required_status_checks_policy` to false, keep its
   `required_linear_history` rule, and allow squash alone in its `pull_request`
@@ -74,11 +76,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   a 404 `Not Found` among them, gives UNKNOWN. GitHub sends `bypass_actors`
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
-  token. The one-job workflow must run on `pull_request` and `push`, not on `merge_group`.
-  The split workflow must retain `merge_group` for rollback to GitHub's merge queue.
-  The check resolves YAML aliases and verifies that the recorded file is `ci.yaml` at
-  `main` and its text matches its Git blob hash. A live hash mismatch or YAML the check
-  cannot read gives UNKNOWN.
+  token. The one-job workflow must run only on `pull_request`; a recorded split workflow must
+  have a `merge_group` trigger. The check resolves YAML aliases and verifies that the recorded
+  file is `ci.yaml` at `main` and its text matches its Git blob hash. A live hash mismatch or
+  YAML the check cannot read gives UNKNOWN.
 - `writer` checks that the merge bot made every merge of a UTC day into `main`, as its journal
   (`GET /api/v2/merge-bot/journal`) records it. Run it soon after the day, from a checkout whose
   `--main-ref` (default `origin/main`) was fetched after the day's end. It reads that ref's whole
@@ -258,7 +259,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   bot judged. A later attempt can replace its artifacts and makes the failed-test rule UNKNOWN.
   A group the bot stopped part way uses that run's evidence alone. The report names its merged members.
 
-  For the one-job workflow, a failed `ci` job must have a failed `Build and test` step.
+  For a recorded one-job staging push, a failed `ci` job must have a failed `Build and test` step.
   The checker reads only the root `bep.json` in `bazel-bep`, from the same run and head.
   A completed Bazel test stream can name a failed target, but it cannot prove the target's
   input key. The report names that target and leaves the rule UNKNOWN rather than claiming
@@ -520,22 +521,16 @@ fault (the group's call with a merge method, a post on the lowest layer, no move
 answered before the call, or no file only the staging holds) gives UNKNOWN, and so does one that
 holds a negative case.
 
-## In the split ci.yaml: a failure the group did not cause
+## Inspect a failed leg from a recorded split workflow
 
-Two commands run inside the split workflow, on a merge group and on the bot's staging push. Only a
-merge group lands on their pass: the bot still splits a staging group whose run concluded failure
-(`internal/dispatch/mergebot/staging.go`).
+`failed-targets` writes the leg's `failed-targets.json` from the recorded verdict, one Bazel
+query file per failed target and the workflow's executed file list. It follows symlinks in
+those inputs. The split workflow put the file in `bazel-failed-<check run id>`. The command
+exits 0 when it writes the file, even if some inputs are missing: the file records why it is
+incomplete, and incomplete evidence cannot authorize landing. The current pull-request
+workflow instead publishes `bazel-bep`.
 
-`failed-targets` runs in a test leg whose verdict failed (`.github/scripts/leg-failed-targets.sh`),
-built from the change base, so a group whose tree does not compile still gets its file.
-It writes the leg's failed-target file, the format `internal/dispatch/mergebot/cause.go` defines,
-from `bazel-cache verdict`'s report (each target's status and the packages the command deleted),
-one `bazel query` file per failed target and ci.yaml's executed files, following every symlink
-those paths cross or hold. The leg uploads it as `bazel-failed-<check run id>`. It exits 0 once the
-file is written, complete or not: a file that cannot show every failed target and the files it
-reads says why, and nothing lands on it.
-
-`untouched` runs in ci-ok (`.github/scripts/ci-ok-untouched.sh`):
+`untouched` reads the matching recorded group run:
 
 ```sh
 bazel run --config=ci //packages/envoy/cmd/merge-bot-check -- untouched --run <run id> \
@@ -545,8 +540,8 @@ bazel run --config=ci //packages/envoy/cmd/merge-bot-check -- untouched --run <r
 It reads the run's attempt-1 jobs, leaving out ci-ok's own, with the rules the bot reads a red
 group by (`mergebotgithub.RunFailuresOf`), each failed leg's file, and `git diff` from the base to
 the head in the checkout, and passes only when `mergebot.FindCause` finds the group's change
-reaching no failed target of a complete run with no job cancelled. ci-ok then passes the run with
-the test legs still failed. `--from-file untouched.json` replays a reading.
+reaching no failed target of a complete run with no job cancelled. `--from-file untouched.json`
+replays a reading.
 
 ## Record and replay
 

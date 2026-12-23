@@ -94,11 +94,11 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 		cmd := exec.CommandContext(ctx, "bash", filepath.Join(root, ".github", "scripts", "fetch-ci-tool.sh"), tool.fetch, path)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s: %v\n%s", tool.fetch, err, out)
+			return "", fmt.Errorf("scripts/fetch-ci-tool.sh %s: %v\n%s", tool.fetch, err, out)
 		}
 		m := fetchedVersion.FindSubmatch(out)
 		if m == nil || "v"+string(m[1]) != tool.version {
-			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s fetched another version than %s:\n%s", tool.fetch, tool.version, out)
+			return "", fmt.Errorf("scripts/fetch-ci-tool.sh %s fetched another version than %s:\n%s", tool.fetch, tool.version, out)
 		}
 		return path, nil
 	}
