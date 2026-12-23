@@ -25,8 +25,7 @@ const WorkflowRunFailed = "workflow-run-failed"
 // timeout, as it ends one a newer run replaced, and watchedRunNote tells the two apart.
 var failedConclusions = []string{"failure", "timed_out", "startup_failure", "cancelled"}
 
-// replacedReadBound bounds the read of whether a newer run replaced a cancelled one
-// (ConsumerSpec.WatchedRunReplaced), so a GitHub that does not answer delays the alert no longer.
+// replacedReadBound limits the whole replacement check, including the wait before a second read.
 const replacedReadBound = 20 * time.Second
 
 // replacedErrorRunes is how much of the read's error a cancelled run's alert keeps.
@@ -249,7 +248,7 @@ func watchedRunNote(ctx context.Context, spec ConsumerSpec, run WatchedRun) (str
 	defer cancel()
 	replaced, err := spec.WatchedRunReplaced(read, run)
 	if err != nil {
-		return unread + cutRunes(err.Error(), replacedErrorRunes), true
+		return "could not determine whether a newer run replaced it: " + cutRunes(err.Error(), replacedErrorRunes), true
 	}
 	if replaced {
 		spec.Logger.Info("intake: a cancelled run of a watched workflow was replaced by a newer run, whose own completion decides; it alerts nothing",

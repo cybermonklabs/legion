@@ -65,6 +65,11 @@ type workflowRuntime struct {
 	// alerts is the route shared by the outbox and watched-workflow intake. Alerts go to this
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
+	// watchedRunClock lets the test advance the time GitHub has to list a replacement.
+	// A nil clock uses wall time.
+	watchedRunClock interface {
+		Sleep(context.Context, time.Duration) error
+	}
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
