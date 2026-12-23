@@ -227,16 +227,7 @@ type window struct {
 	// runSources is the effective ranks of the ready layers of each pull request's landing run,
 	// each place once; nil where no layer of the run is ready.
 	runSources [][]int
-	// unreadLayer is the readiness of each pull request that may be ready though its readiness names
-	// a fact not read, zero for any other: no fact read settles it not ready, neither a required
-	// check that has not passed at its head (settledNotReady) nor its approval (approvalRefused), and
-	// it holds a queue place or the approval evidence of its repository's mode, either of them
-	// perhaps not read (approvalEvidence). A draft flag beside a state not read settles nothing,
-	// since a read of the state that fails leaves the flag of the last one: such a pull request's
-	// readiness here is the one without the flag.
 	unreadLayer []Readiness
-	// strictQueueUnread marks an otherwise ready subject that fails a strict head check, but
-	// could still be ready if queued. Only this readiness fact is completed for the subject itself.
 	strictQueueUnread []bool
 	// atHead is the places of the pull requests at each head.
 	atHead map[string][]int
@@ -270,7 +261,6 @@ func newWindow(s Snapshot) *window {
 		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
 			if name, failed := FirstUnsuccessfulCheck(p, required, s.Rules.CheckApps); failed {
 				if QueuePlaceUnread(p) {
-					// A queued pull request is ready whatever its checks say (ReadyWithChecks).
 					w.strictQueueUnread[i] = true
 					w.unreadLayer[i] = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
 				}
@@ -374,8 +364,6 @@ func (w *window) lend() {
 	}
 }
 
-// mayLendUnreadRank reports whether i could lend its rank to a holder if ready. The merge bot does not
-// ask for an offer while readiness is unread, so an absent offer does not rule out lending.
 func (w *window) mayLendUnreadRank(i int) bool {
 	p := &w.prs[i]
 	if p.Draft || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch {
@@ -385,7 +373,7 @@ func (w *window) mayLendUnreadRank(i int) bool {
 		return w.rankReady(i) && w.botUnread(i) != ""
 	}
 	if w.strictQueueUnread[i] || QueuePlaceUnread(*p) {
-		return true // An entry confirmed in the queue needs no offer or approval-rank check.
+		return true
 	}
 	if w.priority[i] == rankExcluded {
 		return false
@@ -680,7 +668,6 @@ func (w *window) queueEntry(q int) bool {
 	return w.queueHolder(q) || w.queueUnread(q)
 }
 
-// holderUnread is whether a fact that decides whether pull request q holds by rank or by queue
 // place was not read.
 func (w *window) holderUnread(q int) bool {
 	return w.unread(q) || w.queueUnread(q)
@@ -764,9 +751,6 @@ func (w *window) askQueueHead(i, x, q int) bool {
 	return w.queueUnread(q) && p.QueueHead != "" && p.QueueHead != p.Head && p.QueueHead != w.prs[i].Head && p.QueueHead != w.prs[x].Head
 }
 
-// questions reads every layer a merge lands at the run's ranks (runRanks), or at each layer's own
-// effective rank when the run has none. It asks about confirmed and unread entries of the merge
-// queue that may land on the default branch at any rank (ask, queueEntry).
 // A queued or broken landing run asks nothing, and no pull request in the run's stack, or in the
 // stack of another pull request at its head, is asked about. A pull request with no head commit
 // emits a noHead entry instead of a conflict question, so Needed skips it and judge reads its
@@ -883,7 +867,6 @@ type judgement struct {
 	lowerLayer    int
 }
 
-// Keep discovery order until the facts of different readiness completions are combined.
 type facts struct {
 	names  []string
 	causes map[string]string
@@ -937,7 +920,6 @@ func (w *window) unreadFact(q int) (string, string) {
 	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
 }
 
-// compareFacts uses text order except for pull request numbers after '#'.
 func compareFacts(a, b string) int {
 	for a != b {
 		ap, an, aHas := strings.Cut(a, "#")
@@ -968,10 +950,8 @@ func factNumberEnd(s string) int {
 	return i
 }
 
-// A change that conflicts with the base does so regardless of the head the question protects.
 type landingChange struct{ below, head string }
 
-// judgeRun judges the subject against one reading of the facts.
 func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool) judgement {
 	p := w.prs[i]
 	if w.queued(i) {

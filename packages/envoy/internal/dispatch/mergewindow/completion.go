@@ -39,8 +39,6 @@ type replayFact struct {
 	times   []time.Time
 }
 
-// completionIndex describes which changes can meet or compete for a place. It does not
-// decide any verdict: each assignment runs the ordinary window and cap instead.
 type completionIndex struct {
 	questions  [][]question
 	lenders    [][]int
@@ -50,8 +48,6 @@ type completionIndex struct {
 }
 
 func (w *window) stackFact(i int) bool {
-	// The unread-stack completion answers who can claim a cap place. Without a
-	// cap, the existing unread-stack hold and publication rules still apply.
 	return w.s.QueueCap > 0 && w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
 }
 
@@ -78,7 +74,7 @@ func (w *window) completionIndex() completionIndex {
 		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i) || w.stackFact(i) && mayJudge(i)) {
 			run := w.stackRun(i)
 			if w.stackFact(i) {
-				run = w.chain[i] // A read may confirm this run on the default branch.
+				run = w.chain[i]
 			}
 			for _, lower := range run[:max(0, len(run)-1)] {
 				x.lenders[lower] = append(x.lenders[lower], i)
@@ -103,8 +99,6 @@ func (w *window) completionIndex() completionIndex {
 		for _, q := range x.questions[i] {
 			seen[q.key] = true
 		}
-		// An unread rank or readiness may change which holder is above a run. Ask at
-		// both heads without assuming its rank; the replay still decides which count.
 		moves := slices.ContainsFunc(w.chain[i], func(layer int) bool { return mutable[layer] })
 		below := ""
 		for _, layer := range w.chain[i] {
@@ -151,9 +145,6 @@ func (w *window) completionQuestions() []conflicts.Question {
 	return questions
 }
 
-// capContends excludes a head only when a read-ready standalone subject is
-// strictly ahead of every rank the contender could take. A move or a shared
-// queued head can take seats before this order.
 func (w *window) capContends(x completionIndex, members []int, contender int) bool {
 	if len(members) != 1 || x.firstSeats[contender] {
 		return true
@@ -173,9 +164,6 @@ func (w *window) capContends(x completionIndex, members []int, contender int) bo
 	return false
 }
 
-// relevantFacts are the facts of the shared head's runs, contenders for the same scarce
-// places and their layers, and the possible holders of those runs with a conflict not
-// ruled out. Include upper lenders only through a run or holder they could give a rank.
 func (w *window) relevantFacts(x completionIndex, members []int, a Answers) ([]replayFact, []bool) {
 	var facts []replayFact
 	ids := map[replayKey]int{}
@@ -195,7 +183,6 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers) ([]r
 	}
 	addQueue := func(i int) {
 		p := &w.prs[i]
-		// A read entry at an old head does not establish a queue place for this head.
 		if w.trunkKnown[i] && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) {
 			add(replayKey{kind: replayQueue, name: fmt.Sprintf("the queue of #%d", p.Number)}, p.UnreadCauses[UnreadQueue], i)
 		}
@@ -213,7 +200,6 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers) ([]r
 		if r := w.unreadLayer[i]; r.Unread != "" && r.Fact != UnreadQueue {
 			kind := replayReady
 			if r.Fact == UnreadState && w.s.QueueCap > 0 && !p.Draft {
-				// A read draft state can remove an open request from the cap.
 				kind = replayState
 			}
 			add(replayKey{kind: kind, name: r.Unread}, r.Cause, i)
@@ -299,7 +285,6 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers) ([]r
 					if !at.IsZero() {
 						f.times = append(f.times, at.Add(-time.Nanosecond), at, at.Add(time.Nanosecond))
 					} else {
-						// A recorded readiness time sorts before a missing time.
 						for _, approval := range w.prs[i].Approvals {
 							if !approval.At.IsZero() {
 								f.times = append(f.times, approval.At)
@@ -392,7 +377,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 					if settledNotReady(v.prs[i], w.unreadLayer[i], checks, w.s.Rules.CheckApps, approval, w.s.BotHeadChecks) ||
 						approvalRefused(v.prs[i], approval, w.checkMode) {
 						v.priority[i] = rankExcluded
-						continue // A queue read of "not queued" restores the read refusal.
+						continue
 					}
 				}
 				r := value
@@ -446,9 +431,6 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	return &v, a
 }
 
-// Replay need only distinguish no stack, the relevant read stack identities on
-// the default trunk, and the equality patterns of as-yet unseen identities.
-// A non-default stack, like no stack on a non-default base, cannot enter.
 func (w *window) stackCompletions(relevant []bool, count int) []StackPlace {
 	var stacks []StackPlace
 	for i, needed := range relevant {
@@ -459,7 +441,6 @@ func (w *window) stackCompletions(relevant []bool, count int) []StackPlace {
 		}
 	}
 	for i := range count {
-		// Negative identities are distinct from the real ones and never published.
 		stacks = append(stacks, StackPlace{Number: -i - 1, Trunk: w.s.DefaultBranch})
 	}
 	return stacks
@@ -550,8 +531,6 @@ type replaySet struct {
 	worlds   []replayWorld
 }
 
-// reusableHeads retains the raw verdict, before the cap. A run can change if
-// a member, its layers, a possible holder, or one of their lenders changes.
 func (w *window) reusableHeads(x completionIndex, raw map[string]headJudgement, inputs []replayFact) func(string, []int) (headJudgement, bool) {
 	changed := make([]bool, len(w.prs))
 	var answers []ConflictKey
@@ -577,7 +556,6 @@ func (w *window) reusableHeads(x completionIndex, raw map[string]headJudgement, 
 		below := ""
 		for _, layer := range w.chain[i] {
 			head := w.prs[layer].Head
-			// A changed base-conflict answer applies even to a run that did not ask it.
 			if slices.ContainsFunc(answers, func(q ConflictKey) bool { return q.Below == below && q.Head == head }) {
 				return true
 			}
@@ -594,7 +572,7 @@ func (w *window) reusableHeads(x completionIndex, raw map[string]headJudgement, 
 	return func(head string, members []int) (headJudgement, bool) {
 		j, ok := reuse[head]
 		if ok && slices.Equal(j.members, members) {
-			j.judged = slices.Clone(j.judged) // admit writes cap decisions.
+			j.judged = slices.Clone(j.judged)
 			return j, true
 		}
 		return headJudgement{}, false
@@ -697,8 +675,6 @@ func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []Ver
 	return unread
 }
 
-// evaluateCompletions is the single replay for unread readiness, rank, and conflict facts.
-// Every assignment uses the same read judgement and cap allocation as a fully read pass.
 func (w *window) evaluateCompletions(a Answers) Evaluation {
 	base := w.baseConflicts(a)
 	judged := w.judgeHeads(a, base, nil)
@@ -739,8 +715,6 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			if h.judged[m].unanswered || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
 				continue
 			}
-			// Filling in the subject's own rank or approval can change a hold,
-			// but cannot by itself authorize a new passing check.
 			var subjectFacts facts
 			if !w.strictQueueUnread[i] {
 				w.addUnreadRanks(&subjectFacts, []int{i})
@@ -756,7 +730,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			agree := len(worlds) > 0
 			for k, world := range worlds {
 				pos := slices.IndexFunc(world.heads, func(j headJudgement) bool { return j.head == h.head })
-				classes[k] = -1 // no subject in this reading
+				classes[k] = -1
 				if pos >= 0 {
 					wh := world.heads[pos]
 					if j := slices.Index(wh.members, i); j >= 0 {
@@ -768,7 +742,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 						if k == 0 {
 							first = verdict
 							if first.kind == Queued {
-								first.kind = Free // Only a read queue entry keeps this title.
+								first.kind = Free
 							}
 						}
 					}
@@ -787,7 +761,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			if original, exists := byNumber[n]; h.judged[m].kind == first.kind && first.kind != NotJudged &&
 				(!exists || original.Kind == first.kind) {
-				continue // Keep read holder, wait and admission details.
+				continue
 			}
 			h.judged[m] = first
 			for _, c := range worlds[0].admissions {

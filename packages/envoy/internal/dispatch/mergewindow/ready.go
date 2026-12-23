@@ -81,7 +81,6 @@ func (pr PullRequest) unreadAs(fact, text string) Readiness {
 	return Readiness{Unread: text, Fact: fact, Cause: pr.UnreadCauses[fact]}
 }
 
-// stateUnread is whether pr's state, its draft flag among it, was not read at Head.
 func (pr PullRequest) stateUnread() bool {
 	return pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState)
 }
@@ -177,10 +176,6 @@ func reviewApproval(pr PullRequest) Readiness {
 	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))], Since: since}
 }
 
-// ownersStand is whether pr's approvals meet set, one set of owners of its change: an approval by
-// a member stands, dated at (zero where no record dates it), or set names a team and GitHub's
-// review decision at Head is APPROVED. Where none meets it, refusal is the fact not read that may
-// meet it, a team's review decision or an owner that is an email, or else the settled refusal.
 func ownersStand(pr PullRequest, set CodeOwnerSet, short string) (met bool, at time.Time, refusal Readiness) {
 	member := func(reviewer string) bool { return slices.Contains(set.Members, strings.ToLower(reviewer)) }
 	if n, dated := approvalsSince(pr.Approvals, 1, member); n == 1 {
@@ -372,14 +367,6 @@ func settledNotReady(pr PullRequest, r Readiness, checks []string, apps map[stri
 	return failed
 }
 
-// approvalRefused is whether a fact read refuses pr's approval, so that it stays not ready whatever
-// its facts not read say: its queue place was read and holds no entry, so no queued basis can make
-// it ready, and in check mode the approval check's run at Head was read and has not passed
-// (checkApproval); in review mode its reviews were read and a request for changes stands, or fewer
-// approvals stand than one, or than its base's review rules require where those were read, or its
-// code owners were read and a set of them no approval can meet stands unmet (ownersStand), whatever
-// another set or a rule Ready does not enforce leaves unread. Ready answers its first fact not read,
-// so its readiness can name that fact though such a refusal settles it.
 func approvalRefused(pr PullRequest, approval ApprovalCheck, checkMode bool) bool {
 	if pr.Queued || QueuePlaceUnread(pr) {
 		return false

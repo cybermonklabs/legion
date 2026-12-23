@@ -385,15 +385,13 @@ func TestQueueCapReplaysAnUnreadContendingStack(t *testing.T) {
 		}))
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: the stack of #2")
 	s.PullRequests[2].Unread = nil
-	s.PullRequests[2].StackKnown = false // A stack read at an older head is also unread.
+	s.PullRequests[2].StackKnown = false
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: the stack of #2")
 	s.PullRequests[2].StackKnown = true
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.WaitsForCap, "")
 	s.PullRequests[2].Stack = nil
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.Free, freeTitle(1))
 
-	// These four stacks have more than sixteen joint readings even though the
-	// budget allows four facts. No subset of those readings can authorize a pass.
 	s.PullRequests = s.PullRequests[:2]
 	var want []string
 	for n := 4; n <= 7; n++ {
@@ -693,7 +691,6 @@ func TestQueueCapAccountsForHeadsNotJudged(t *testing.T) {
 		requireKind(t, evaluate(s).Heads, 2, mergewindow.WaitsForCap, "")
 		changesRequested(&s.PullRequests[2])
 		requireKind(t, evaluate(s).Heads, 2, mergewindow.Free, freeTitle(2))
-		// With #1 missing, a read hold prevents its place regardless of the cap.
 		s.PullRequests[0].Approvals = nil
 		requireKind(t, evaluate(s).Heads, 2, mergewindow.WaitsForLayer, "")
 	})
@@ -726,7 +723,6 @@ func TestQueueCapAccountsForHeadsNotJudged(t *testing.T) {
 			pull(5, issueAt("ACME", 10), unread),
 			pull(6, issueAt("ACME", 1)),
 		)
-		// #6 always enters and holds the lender #2; #2 can lend rank, but cannot itself enter.
 		edge := edge{headOf(2), headOf(6)}
 		_, v := verdictOf(t, evaluate(s, edge).Heads, 3)
 		want := []string{"the code owners of #2", "the code owners of #5"}

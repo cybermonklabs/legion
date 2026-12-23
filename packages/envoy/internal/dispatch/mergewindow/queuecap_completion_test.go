@@ -122,7 +122,6 @@ type capOracle struct {
 	verdicts, depends, passes, waits, wrongPass, wrongWait, needlessUnread int
 }
 
-// check compares a read with concrete snapshots, not with the cap's own model of possibilities.
 func (o *capOracle) check(t *testing.T, trial, n int, got, completions capOutcome, requireJudged bool) {
 	t.Helper()
 	o.verdicts++
@@ -166,7 +165,6 @@ func (o capOracle) report(t *testing.T, dependent bool) {
 func TestQueueCapCompletionInvariant(t *testing.T) {
 	t.Parallel()
 	t.Run("stacks and holders", func(t *testing.T) {
-		// Preserve the review probe's legacy random stream, including its variable loop bounds.
 		r := rand.New(rand.NewSource(2331))
 		var oracle capOracle
 		for iter := range 20000 {
@@ -199,7 +197,6 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 			s := c.snapshot(nil)
 			var unread []int
 			for _, p := range s.PullRequests {
-				// The existing rule leaves a draft out even when its state was not read.
 				if len(p.Unread) != 0 && !p.Draft {
 					unread = append(unread, p.Number)
 				}
@@ -260,8 +257,6 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				if got == 0 || want == 0 {
 					t.Fatalf("UNKNOWN: %s trial %d did not compare #%d", scenario, iter, subject)
 				}
-				// These families have no way to change the subject's allocation. The bounded
-				// stack sampler can still leave a verdict unread on other facts, such as a draft.
 				requireJudged := scenario == "recorded entries" || scenario == "impossible heads" || scenario == "rank-only candidates"
 				oracle.check(t, iter, subject, got, want, requireJudged)
 				if scenario == "unread queue place" && want&(want-1) != 0 && got != capUnread {
@@ -273,9 +268,6 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 	}
 }
 
-// capCompletionSnapshots varies cases the stack sampler does not generate. Its subject #10 is
-// not itself a queued or moving member. Each branch varies cap pressure and uses read facts in
-// its completions, including unchanged controls where the extra place fits or is counted.
 func capCompletionSnapshots(r *randv2.Rand, scenario string) (mergewindow.Snapshot, []mergewindow.Snapshot) {
 	owners := capOwnersUnread.apply
 	low := r.IntN(2) == 0
@@ -332,8 +324,6 @@ func capCompletionSnapshots(r *randv2.Rand, scenario string) (mergewindow.Snapsh
 		}
 		return read, completions
 	case "two unread ranks":
-		// The queued #90 holds the upper layers but not their lowers. Either upper
-		// can lend a higher rank without taking a place of its own.
 		entries := inQueue(90)
 		limit := 3 + r.IntN(2)
 		snapshot := func(a, b mergewindow.DeliveryRank, edit func(*mergewindow.PullRequest)) mergewindow.Snapshot {
@@ -377,7 +367,6 @@ func capCompletionSnapshots(r *randv2.Rand, scenario string) (mergewindow.Snapsh
 			}
 			return capped(limit, nil, prs...)
 		}
-		// The missing approval of #1 makes every upper impossible in any completion.
 		return snapshot(owners), []mergewindow.Snapshot{snapshot(capReady.apply), snapshot(changesRequested)}
 	case "rank-only candidates":
 		limit := 1
@@ -468,7 +457,6 @@ func TestReplayCostAtTwoHundredHeads(t *testing.T) {
 		if best < limit {
 			break
 		}
-		// Do not repeat a multi-second regression just to take its minimum.
 		if best > 2*limit {
 			break
 		}

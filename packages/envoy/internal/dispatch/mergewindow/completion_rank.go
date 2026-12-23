@@ -7,23 +7,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-// completionRankDomains gives each unread source the same domain. The Cartesian
-// product preserves the outcomes of CompareRank and compareEffective, including
-// ties. Only compare the normalized ranks within a replay; they are not ranks
-// to publish. On overflow there is no partial domain to replay.
 func completionRankDomains(prs []PullRequest, relevant []bool, n, budget int) (read []DeliveryRank, values []DeliveryRank, ok bool) {
 	if budget < 1 {
 		return nil, nil, false
 	}
 
-	// No issue is always one class, below every issue rank, even if there
-	// are no read ranks in that class.
 	values = []DeliveryRank{{Known: true}}
 	canAdd := func(slots int) bool {
 		if slots > budget-len(values) {
 			return false
 		}
-		// Check (len(values)+slots)^n without overflowing an int.
 		size, left := len(values)+slots, budget
 		for range n {
 			if left < size {
@@ -44,12 +37,6 @@ func completionRankDomains(prs []PullRequest, relevant []bool, n, budget int) (r
 		return true
 	}
 
-	// Unread sources in a gap can form several effective groups, each with
-	// one or more distinct own ranks. To fit groups using at most k own
-	// ranks in total, put the first group whose cumulative count crosses
-	// k/2 at the middle effective slot. The groups to its left use at most
-	// k/2 own slots, and those to its right at most (k-1)/2. If no group
-	// crosses k/2, all groups fit on the left.
 	var addEffectiveGap func(int) bool
 	addEffectiveGap = func(slots int) bool {
 		if slots == 0 {
@@ -86,8 +73,6 @@ func completionRankDomains(prs []PullRequest, relevant []bool, n, budget int) (r
 		ranked = ranked[end:]
 		effective := first.Effective
 		effective.Board = completionRankBoard(len(values))
-		// At a read effective rank, all n sources may land in any one
-		// own-rank gap. Keep each read own-rank tie as a separate slot.
 		for len(group) != 0 {
 			if !addOwnGap(effective, n) || !canAdd(1) {
 				return nil, nil, false
@@ -110,8 +95,6 @@ func completionRankDomains(prs []PullRequest, relevant []bool, n, budget int) (r
 	return read, values, true
 }
 
-// Keep the read order unchanged outside the domain. These ranks need no
-// slots in a completion, but the ordinary evaluator can still compare them.
 func fillUnrelatedRanks(prs []PullRequest, relevant []bool, read []DeliveryRank) {
 	var ranked []int
 	for i := range prs {
@@ -161,7 +144,6 @@ func completionRank(effective, own deliveryrank.Base) DeliveryRank {
 	return DeliveryRank{Known: true, HasIssue: true, Ranked: deliveryrank.Ranked{Effective: effective, Own: own}}
 }
 
-// Fixed-width big-endian ordinals compare in the same order as board bytes.
 func completionRankBoard(slot int) string {
 	var board [8]byte
 	binary.BigEndian.PutUint64(board[:], uint64(slot))

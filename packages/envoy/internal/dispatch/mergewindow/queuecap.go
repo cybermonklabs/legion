@@ -76,11 +76,6 @@ func (caps QueueCaps) Apply(s Snapshot) Snapshot {
 	return s
 }
 
-// capCandidate is a head the queue cap ranks. Each subject every other rule frees takes one
-// place. ready is whether any of those subjects is ready; sources lists the effective rank
-// sources of the ready subjects, or of all subjects if none is ready. since is the earliest
-// recorded readiness time, and number is the lowest subject number. below lists the unqueued
-// lower layers at other heads, bottom first.
 type capCandidate struct {
 	head     int
 	subjects []int
@@ -91,7 +86,6 @@ type capCandidate struct {
 	below    []int
 }
 
-// candidate excludes heads with a Held or NotJudged subject, and heads with no Free subject.
 func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 	c := capCandidate{head: k}
 	for m, j := range h.judged {
@@ -181,15 +175,6 @@ func headKind(h headJudgement) VerdictKind {
 	return kind
 }
 
-// admit applies the queue cap to the supplied judgements and ranks. It does not fill in
-// unread facts. It charges queue entries, moves that may already have entered the queue,
-// and seats at heads whose checks the cap cannot hold. It logs those admissions first.
-//
-// When all unblocked heads fit, the cap does not compare ranks. Otherwise, heads with unread
-// ranks are not judged and take no seats. The cap gives seats in capOrder until the first
-// unblocked head cannot fit. The first head can exceed the cap if the queue is empty and no
-// seat is already taken. A head with an unsettled lower layer waits for that layer, not the
-// cap. It counts toward CapWait.Above only if every lower layer has a seat or is also counted.
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
@@ -296,7 +281,6 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		switch {
 		case lower >= 0:
 			waiting = w.waitForLayer(waiting, heads[c.head], c, w.prs[c.below[lower]].Number)
-			// Count this layer only if every lower layer has a seat or is already counted.
 			if slices.ContainsFunc(c.below, func(x int) bool { return !freed[x] && !counted[x] }) {
 				continue
 			}

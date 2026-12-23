@@ -156,7 +156,6 @@ func TestUnreadRankLoanLimit(t *testing.T) {
 					subjects := []int{1, 2}
 					stable := 1
 					if scenario == "queue cap" {
-						// Loans can change order between #1 and #2, but #3 outranks every loan.
 						s.QueueCap = 1
 						stable = 3
 					}
@@ -341,8 +340,6 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			pull(6, issueAt("ACME", 6), layerOf(6, "b5"), codeOwnersUnread),
 			pull(20, issueAt("ACME", 1)),
 		)
-		// #20 always takes a place and holds both lenders. Only their rank loans can
-		// change who takes the other two places.
 		s.QueueCap = 3
 		edges := []edge{{"h2", "h20"}, {"h6", "h20"}}
 		_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 3)
@@ -406,7 +403,6 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 				pull(2, issueAt("ACME", 20), layerOf(5, "b1"), codeOwnersUnread),
 				pull(3, issueAt("ACME", 25), reviewsUnread),
 			)
-			// #3 can hold only if #3 and #1 are ready and #2 is not.
 			_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{"h2", "h3"})).Heads, 2)
 			want := []string{"the code owners of #2", "the reviews of #1", "the reviews of #3"}
 			if v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) {
@@ -922,12 +918,6 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		s := window(pull(2, issueAt("ACME", 20), layerOf(7, "gone")), q)
 		requireKind(t, mergewindow.Evaluate(s, answer(s)).Heads, 2, mergewindow.NotJudged, "Not judged: the stack of #2")
 	})
-	// #2 (place 10) and #6 above it (place 50) stand on #1 (place 30), which stands on #4 (place
-	// 40), the pull request of branch release, so their run reaches main through #1 and #4, whether
-	// #1's own trunk is release or #1 is a layer of their stack. #3 (place 20) is ready, and #2's
-	// change adds a conflict to #3's head. Only #1 of the run may be ready. Read ready, #1 judges the
-	// run at its place, below #3's, so #3 holds #2 and #6; read not ready, each layer keeps its own
-	// place, and #2's is above #3's.
 	notReady := func(p *mergewindow.PullRequest) { p.PassedChecks = nil }
 	readyIf := func(ready bool) func(*mergewindow.PullRequest) {
 		if ready {
@@ -969,8 +959,6 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 	inConflictWithThree := func(s mergewindow.Snapshot) []mergewindow.HeadVerdict {
 		return mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(2), headOf(3))...)).Heads
 	}
-	// conflictsWithBase answers the questions of s, finding that the change at head, on below,
-	// conflicts with the base on the question that protects protected.
 	conflictsWithBase := func(s mergewindow.Snapshot, below, head, protected string) mergewindow.Answers {
 		a := answer(s)
 		for key, given := range a {
@@ -988,10 +976,6 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 			t.Fatalf("#%d is not judged on %q, causes %v; want only %q, cause %q", n, pv.Unread, pv.Causes, fact, cause)
 		}
 	}
-	// #2 is free only where it is free whatever #1's readiness turns out to be: with #1's code owners
-	// not read, #2's verdict is the one #1 read ready and #1 read not ready (a request for changes)
-	// agree on, and Not judged where they differ. The stacks are #1 on each trunk, #2 and #4 each
-	// ready or not, and each order of the places of #1, #2 and #3: 48 in all.
 	t.Run("an unread lower layer leaves the verdict that every readiness of it gives", func(t *testing.T) {
 		orders := [][3]int{{10, 20, 30}, {10, 30, 20}, {20, 10, 30}, {20, 30, 10}, {30, 10, 20}, {30, 20, 10}}
 		stacks, depends := 0, map[string]int{}
@@ -1029,10 +1013,6 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		}
 		t.Logf("%d stacks; those whose verdict of #2 #1's readiness decides: %v", stacks, depends)
 	})
-	// A fact of #1 not read that may make it ready leaves #2 and #6 above it Not judged on that
-	// fact: its code owners; its reviews, with the answer of the read that failed; its state beside
-	// a draft flag, which a read of the state that fails leaves in place; and, under the merge bot's
-	// head checks, its queue place beside a required check with no successful run.
 	t.Run("a lower layer whose readiness was not read", func(t *testing.T) {
 		const cause = "GitHub answered no pull request for page 2 of its reviews"
 		for _, trunk := range trunksOfOne {
@@ -1068,10 +1048,6 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 			}
 		}
 	})
-	// Where #1's readiness decides nothing, #1 not read changes no verdict: another layer of the run
-	// ready and nothing in conflict, a head #2 shares with a pull request held or passing whatever
-	// #1's readiness, and a change that conflicts with the base, #2's own or that of a pull request
-	// at the head of ready #2.
 	t.Run("an unread lower layer whose readiness decides nothing", func(t *testing.T) {
 		t.Run("another layer of the run ready and nothing in conflict", func(t *testing.T) {
 			s := stackOnOne(inStack, codeOwnersUnread, read)
@@ -1107,9 +1083,6 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 			requireKind(t, v, 7, mergewindow.ConflictsWithBase, "")
 		})
 	})
-	// What was read of #1 decides the run as before: #1 read ready or not, or its readiness not read
-	// where a read fact keeps it from being ready, a required check that failed at its head
-	// (settledNotReady), its approval (approvalRefused) or no approval evidence at all.
 	t.Run("a lower layer whose readiness was read", func(t *testing.T) {
 		for _, trunk := range trunksOfOne {
 			for _, row := range []struct {
@@ -1171,8 +1144,6 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 			}
 		})
 	})
-	// A draft flag a read of the state that failed left in place counts as before for a pull
-	// request that may hold another: #8, above #3, holds nothing of it.
 	t.Run("a draft whose state was not read holds nothing", func(t *testing.T) {
 		s := window(pull(3, issueAt("ACME", 20)), pull(8, issueAt("ACME", 5), func(p *mergewindow.PullRequest) {
 			p.Draft, p.Unread = true, []string{mergewindow.UnreadState}
@@ -2004,7 +1975,7 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 		lower    []func(*mergewindow.PullRequest)
 		holder   []func(*mergewindow.PullRequest)
 		own      string // #2's own title, which names its own unread fact
-		other    string // #1's unread fact when it differs from #2's
+		other    string
 		free     bool   // #1 is free; else Not judged on #2's fact (own)
 		heldBy   int    // #1 is held by this pull request
 	}{
