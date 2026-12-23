@@ -121,13 +121,15 @@ function comment(id: string, markId: string | null, createdAt: string, orphaned 
   };
 }
 
-function renderIssueMargin(visibleArtifact: Artifact | undefined) {
+function renderIssueMargin(
+  visibleArtifact: Artifact | undefined,
+  placements = new Map<string, { pos: number; top: number }>()
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["asks", "CORE-1"], []);
   client.setQueryData(["user-state"], {});
-  const placements = new Map();
   return renderHook(
     () =>
       useMarginItems(ISSUE_OWNER, "comments", visibleArtifact, placements, placements, undefined),
@@ -137,6 +139,25 @@ function renderIssueMargin(visibleArtifact: Artifact | undefined) {
     }
   );
 }
+
+test("the issue margin keeps descendants of scoped comment replies", async () => {
+  const at = "2026-09-09T00:00:00Z";
+  const root = comment("root", "mark", at);
+  const reply = { ...comment("reply", null, at), reply_to: root.id };
+  const nested = { ...comment("nested", null, at), reply_to: reply.id };
+  const reads = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [{ comment: root, last_activity_at: at, replies: [reply, nested] }],
+  });
+  const margin = renderIssueMargin(artifact);
+  try {
+    await waitFor(() => expect(margin.result.current.threads[0]?.replies).toEqual([reply, nested]));
+  } finally {
+    margin.unmount();
+    reads.mockRestore();
+  }
+});
 
 test("an issue margin with no artifact does not read comments", async () => {
   const flat = spyOn(api, "listComments").mockResolvedValue([]);
@@ -190,6 +211,33 @@ test("the issue margin follows only the displayed artifact's comment pages", asy
     margin.unmount();
     paged.mockRestore();
     flat.mockRestore();
+  }
+});
+
+test("a reply does not change the chronological order of threads on one mark", async () => {
+  const earlier = comment("earlier", "same-mark", "2026-09-09T00:00:00Z");
+  const later = comment("later", "same-mark", "2026-09-09T00:01:00Z");
+  const reply = {
+    ...comment("reply", null, "2026-09-09T00:02:00Z"),
+    reply_to: earlier.id,
+  };
+  const reads = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [
+      { comment: later, last_activity_at: later.created_at, replies: [] },
+      { comment: earlier, last_activity_at: reply.created_at, replies: [reply] },
+    ],
+  });
+  const margin = renderIssueMargin(artifact, new Map([["same-mark", { pos: 12, top: 72 }]]));
+  try {
+    await waitFor(() => expect(margin.result.current.threads.map(({ key }) => key)).toEqual([
+      earlier.id,
+      later.id,
+    ]));
+  } finally {
+    margin.unmount();
+    reads.mockRestore();
   }
 });
 
