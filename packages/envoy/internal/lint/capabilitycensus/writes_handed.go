@@ -1,6 +1,8 @@
 package capabilitycensus
 
 import (
+	"fmt"
+	"os"
 	"go/token"
 	"go/types"
 	"maps"
@@ -15,10 +17,10 @@ import (
 // handed, or that a value it is handed holds (program.Handed): the methods methodsRun narrows it
 // to, or every exported method of each value's type. The call is read where the program summary
 // keeps it, or from package api's syntax: a value it hands as itself, or holds through a pointee,
-// an element, a key or a field of a type outside the module, is of its own type; one it hands or
-// holds as an interface is of each type of the module a conversion gives that interface, whose
-// method set holds the interface's methods, once the gate admits it, and of every such type for
-// any.
+// an element, a key, a field, or a func's parameter or result, of a type outside the module, is of
+// its own type; one it hands or holds as an interface is of each type of the module a conversion
+// gives that interface, whose method set holds the interface's methods, once the gate admits it,
+// and of every such type for any.
 
 // runHanded enters, at n's call of call at where, what call runs of the values of the module it is
 // handed: the methods methodsRun lists for each of its keys (runList), or, where no key has an
@@ -42,6 +44,7 @@ func (w *writesWalk) runHanded(n *node, where place, call outsideCall) {
 		}
 		return
 	}
+	fmt.Fprintf(os.Stderr, "RUNHANDED %s | %s | types %v | ifaces %v\n", n.name, call.String(), call.handedTypes, call.handedInterfaces)
 	site := writeSite{caller: n, at: where, passed: true, byValue: true}
 	for _, key := range call.handedTypes {
 		w.runExported(n, where, key, site, false)
@@ -62,45 +65,58 @@ func (c *checker) typesHolding(names string) []string {
 	}
 	wanted := strings.Fields(strings.Trim(names, "{}"))
 	held := slices.DeleteFunc(slices.Clone(c.written.converted), func(key string) bool {
-		methods := c.methodNames(key)
+		methods := c.methodsOf(key).names
 		return methods != nil && slices.ContainsFunc(wanted, func(name string) bool { return !methods[name] })
 	})
 	c.written.holding[names] = held
 	return held
 }
 
-// methodNames is the name of each method of the type key ("<path>.<type>"), its pointer's method
-// set's, as the pass's packages hold the type, or its package's summary where they hold none,
-// which lists each method it keeps (program.Package.Types) and each other one (Package.Unkept,
-// Package.Idle); nil where neither holds the package, whose methods the census cannot tell.
-func (c *checker) methodNames(key string) map[string]bool {
-	if held, read := c.written.names[key]; read {
-		return held
+// typeMethods is what methodsOf reads of the methods of a type of the module: names the name of
+// each, nil where the census cannot tell them, and exported each exported one as the pass's
+// packages hold the type, nil where they hold no such type.
+type typeMethods struct {
+	names    map[string]bool
+	exported []*types.Func
+}
+
+// methodsOf is the methods of the method set of the type key's ("<path>.<type>") pointer, read
+// once. Where the pass's packages hold the type, names holds each, and exported each exported one
+// but one a test file of the pass's package declares, which is no method of the program. Where
+// they hold none, names is read from its package's summary, which lists each method it keeps
+// (program.Package.Types) and each other one (Package.Unkept, Package.Idle), and is nil where the
+// program holds no such package, whose methods the census cannot tell.
+func (c *checker) methodsOf(key string) typeMethods {
+	if methods, read := c.written.methods[key]; read {
+		return methods
 	}
-	var held map[string]bool
+	var methods typeMethods
 	if named := c.moduleNamed(key); named != nil {
-		held = map[string]bool{}
+		methods = typeMethods{names: map[string]bool{}, exported: []*types.Func{}}
 		for selection := range types.NewMethodSet(types.NewPointer(named)).Methods() {
-			held[selection.Obj().Name()] = true
+			methods.names[selection.Obj().Name()] = true
+			if fn, ok := selection.Obj().(*types.Func); ok && token.IsExported(fn.Name()) && !strings.HasSuffix(c.pass.Fset.Position(fn.Pos()).Filename, "_test.go") {
+				methods.exported = append(methods.exported, fn)
+			}
 		}
 	} else if pkg, name := c.typePackage(key); pkg != nil {
-		held = map[string]bool{}
+		methods.names = map[string]bool{}
 		for _, declared := range slices.Concat(pkg.Types, pkg.Generics) {
 			if declared.Name != name {
 				continue
 			}
 			for _, method := range declared.Methods {
-				held[method.ID[strings.LastIndex(method.ID, ".")+1:]] = true
+				methods.names[method.ID[strings.LastIndex(method.ID, ".")+1:]] = true
 			}
 		}
 		for _, listed := range slices.Concat(unkeptNames(pkg), pkg.Idle) {
 			if recv, method, ok := strings.Cut(listed, "."); ok && summaryReceiver(recv) == name {
-				held[method] = true
+				methods.names[method] = true
 			}
 		}
 	}
-	c.written.names[key] = held
-	return held
+	c.written.methods[key] = methods
+	return methods
 }
 
 // unkeptNames is the name of each function pkg's summary lists as not kept and running calls
@@ -161,7 +177,7 @@ func (w *writesWalk) runExported(n *node, where place, key string, site writeSit
 		w.handed[key+"."+name] = true
 		return true
 	}
-	if methods, held := w.c.exportedMethods(key); held {
+	if methods := w.c.methodsOf(key).exported; methods != nil {
 		for _, fn := range methods {
 			if first(fn.Name()) {
 				w.runHandedMethod(n, where, key, fn, site, gated)
@@ -196,25 +212,6 @@ func (w *writesWalk) runExported(n *node, where place, key string, site writeSit
 			w.unkeptCalls(n, where, program.Ref{Path: pkg.Path, Name: fn.Name}, pkg.Name+"."+fn.Name)
 		}
 	}
-}
-
-// exportedMethods is each exported method of the method set of the type key's pointer, as the
-// pass's packages hold the type, but one a test file of the pass's package declares, which is no
-// method of the program; held is false where they hold no such type.
-func (c *checker) exportedMethods(key string) (methods []*types.Func, held bool) {
-	if methods, read := c.written.exported[key]; read {
-		return methods, methods != nil
-	}
-	if named := c.moduleNamed(key); named != nil {
-		methods = []*types.Func{}
-		for selection := range types.NewMethodSet(types.NewPointer(named)).Methods() {
-			if fn, ok := selection.Obj().(*types.Func); ok && token.IsExported(fn.Name()) && !strings.HasSuffix(c.pass.Fset.Position(fn.Pos()).Filename, "_test.go") {
-				methods = append(methods, fn)
-			}
-		}
-	}
-	c.written.exported[key] = methods
-	return methods, methods != nil
 }
 
 // runHandedMethod enters fn, a method of the method set of the type key's pointer, at n's call at

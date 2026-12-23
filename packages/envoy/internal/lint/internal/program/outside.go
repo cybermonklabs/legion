@@ -1,15 +1,16 @@
 package program
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -142,7 +143,30 @@ func (b *builder) handedOf(c *call, sig *types.Signature) handedValues {
 // module carries to each call of its methods. Each is sorted: held, each type of the module a value
 // it hands is or holds (handedIn), and ifaces the method names of each interface a value it hands
 // is or holds ("{Read Write}"), "{}" for any or a type parameter of the caller's.
+var debugNoFuncs = types.NewNamed(types.NewTypeName(token.NoPos, nil, "debugNoFuncs", nil), types.Typ[types.Int], nil)
+
+func debugSeen(noFuncs bool) namedSeen {
+	seen := namedSeen{}
+	if noFuncs {
+		seen[debugNoFuncs] = nil
+	}
+	return seen
+}
+
 func Handed(info *types.Info, call *ast.CallExpr, sig *types.Signature) (held, ifaces []string) {
+	held, ifaces = handedWith(info, call, sig, false)
+	oldHeld, oldIfaces := handedWith(info, call, sig, true)
+	if !slices.Equal(held, oldHeld) || !slices.Equal(ifaces, oldIfaces) {
+		var args []string
+		for _, a := range call.Args {
+			args = append(args, types.TypeString(info.TypeOf(a), nil))
+		}
+		fmt.Fprintf(os.Stderr, "HANDEDDIFF %s | args %v | types %v -> %v | ifaces %v -> %v\n", types.ExprString(call.Fun), args, oldHeld, held, oldIfaces, ifaces)
+	}
+	return held, ifaces
+}
+
+func handedWith(info *types.Info, call *ast.CallExpr, sig *types.Signature, noFuncs bool) (held, ifaces []string) {
 	if sig == nil {
 		return nil, nil
 	}
@@ -168,7 +192,7 @@ func Handed(info *types.Info, call *ast.CallExpr, sig *types.Signature) (held, i
 				arguments = arguments[1:]
 			}
 			if recv := selection.Obj().(*types.Func).Signature().Recv().Type(); !types.IsInterface(recv) {
-				handedIn(recv, keys, interfaces)
+				handedInWith(recv, keys, interfaces, noFuncs)
 			}
 		}
 	}
@@ -184,8 +208,8 @@ func Handed(info *types.Info, call *ast.CallExpr, sig *types.Signature) (held, i
 		case at < params.Len():
 			param = params.At(at).Type()
 		}
-		if param != nil && argument != nil && holdsValue(param) {
-			handedIn(argument, keys, interfaces)
+		if param != nil && argument != nil && !eachHeld(param, debugSeen(noFuncs), func(types.Type) bool { return false }) {
+			handedInWith(argument, keys, interfaces, noFuncs)
 		}
 	}
 	return slices.Sorted(maps.Keys(keys)), slices.Sorted(maps.Keys(interfaces))
@@ -200,7 +224,11 @@ func holdsValue(t types.Type) bool {
 // handedIn adds to held each type of the module a value of type t is or holds, and to ifaces the
 // method names of each interface it is or holds, "{}" for a type parameter (eachHeld).
 func handedIn(t types.Type, held, ifaces map[string]bool) {
-	eachHeld(t, namedSeen{}, func(each types.Type) bool {
+	handedInWith(t, held, ifaces, false)
+}
+
+func handedInWith(t types.Type, held, ifaces map[string]bool, noFuncs bool) {
+	eachHeld(t, debugSeen(noFuncs), func(each types.Type) bool {
 		if key := moduleTypeKey(each); key != "" {
 			held[key] = true
 			return true
@@ -221,11 +249,12 @@ func handedIn(t types.Type, held, ifaces map[string]bool) {
 }
 
 // eachHeld hands visit, until it answers false, each type of the module (moduleTypeKey), interface
-// and type parameter that a value of type t is, or holds as a pointee, an element, a key or a field,
-// embedded or not and exported or not, of a type outside the module; a value of a type of the
-// module is held as itself, whose methods reach what it holds. It answers false where visit did.
-// seen is each named type outside the module it read, by origin, so a type that holds itself is
-// read once.
+// and type parameter that a value of type t is, or holds as a pointee, an element, a key, a field,
+// embedded or not and exported or not, or a parameter or a result of a func, of a type outside the
+// module. A func carries values both ways: the code that calls it gets what it returns, and a func
+// that code passes it gets what the module's code passes that func. A value of a type of the module
+// is held as itself, whose methods reach what it holds. It answers false where visit did. seen is
+// each named type outside the module it read, by origin, so a type that holds itself is read once.
 func eachHeld(t types.Type, seen namedSeen, visit func(types.Type) bool) bool {
 	if moduleTypeKey(t) != "" {
 		return visit(t)
@@ -255,6 +284,17 @@ func eachHeld(t types.Type, seen namedSeen, visit func(types.Type) bool) bool {
 		for field := range t.Fields() {
 			if !eachHeld(field.Type(), seen, visit) {
 				return false
+			}
+		}
+	case *types.Signature:
+		if _, off := seen[debugNoFuncs]; off {
+			break
+		}
+		for _, tuple := range []*types.Tuple{t.Params(), t.Results()} {
+			for each := range tuple.Variables() {
+				if !eachHeld(each.Type(), seen, visit) {
+					return false
+				}
 			}
 		}
 	}
