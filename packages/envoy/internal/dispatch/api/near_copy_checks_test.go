@@ -45,8 +45,6 @@ func sha256Hex(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Every state of the gate leaves its row: the refusal, which writes nothing else anywhere, keeps
-// the text it refused and what it named; each create that went in names its issue.
 func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
@@ -139,7 +137,6 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 	}
 }
 
-// A nudge is recorded as one, with the closest issue below the refusal bar.
 func TestNearCopyChecksRecordANudge(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
@@ -162,9 +159,6 @@ func TestNearCopyChecksRecordANudge(t *testing.T) {
 	}
 }
 
-// A create whose check did not answer is recorded as not made, with why; a create naming a
-// GitHub issue runs no gate and leaves no row. Only the near-copy read is held: a lock
-// on search_term_stats also stalls the later related-item check, which is not under test.
 func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
@@ -226,11 +220,6 @@ func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Stor
 	return pid
 }
 
-// A read that does not answer names the step it was waiting at. The server clock is held and
-// the test keeps its long statement_timeout so it can cancel the statement itself.
-// It holds search_term_stats, sees the term pick wait for it, and cancels that statement
-// (SQLSTATE 57014, nearCopyBoundHit). It releases the lock once the cancelled term pick has
-// ended; the related-item check's term pick waits for the lock until then.
 func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	t.Parallel()
 	trace := &statementTrace{}
@@ -298,11 +287,6 @@ func createWaitsForNearCopyChecks(t *testing.T, ctx context.Context, database *s
 	return waiting
 }
 
-// A refusal is answered only once its row is written, so a count of refused rows misses no 409.
-// While near_copy_checks cannot take a row, a near copy that would be refused goes in instead,
-// unchecked: its answer names the issue the refusal would have named, and its row, written in the
-// create's own transaction, waits for the table and commits with the create. The test moves
-// the server's clock to the refusal write's bound while the write is blocked.
 // If this test fails because it is brittle, delete it.
 func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) {
 	t.Parallel()
@@ -369,11 +353,6 @@ func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) 
 	}
 }
 
-// A refusal whose insert landed though the server never learned it did is not answered: the create
-// goes in, and its row, written in its transaction under the same id, replaces the refused one. So
-// a committed create never keeps a refused row. The refused row put in place under the create's
-// own id stands for that insert, and the refusal's write, which errs, for an answer the server
-// could not read (putUnseenRefusal).
 func TestNearCopyChecksARefusalRowTheServerCannotConfirmGivesWayToTheCreate(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, nearCopyVerdictOptions(t))
@@ -434,9 +413,6 @@ func putUnseenRefusal(t *testing.T, database *store.Store, id, title string) {
 	}
 }
 
-// The create let in past a refusal it could not confirm writes its row in its own transaction:
-// when that row cannot replace the refused one, the create is not admitted at all, and the refused
-// row stands beside no issue. So the refusal and the issue never both stand.
 func TestNearCopyChecksACreateWhoseRowCannotReplaceTheRefusalIsNotAdmitted(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, nearCopyVerdictOptions(t))
@@ -482,7 +458,6 @@ func TestNearCopyChecksACreateWhoseRowCannotReplaceTheRefusalIsNotAdmitted(t *te
 	}
 }
 
-// The route pages by id, refuses a cursor that is no row of the project, and needs a project.
 // If this test fails because it is brittle, delete it.
 func TestNearCopyChecksPagesAndRefusesBadQueries(t *testing.T) {
 	t.Parallel()
@@ -607,10 +582,6 @@ func awaitNearCopyInsertCancelled(t *testing.T, database *store.Store, first nea
 	})
 }
 
-// A create's row held up past its second, here by a lock on near_copy_checks such as a migration
-// takes on a table the insert locks, is tried once more in the background: the create answers at
-// once, and the row is written once the lock is released. The test moves the server clock to
-// the first attempt's deadline and holds the lock until that insert is cancelled.
 func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
@@ -649,8 +620,6 @@ func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *
 	}
 }
 
-// A write that finds a row under its id holding the very answer it writes - an earlier attempt that
-// landed though nobody read its answer - has landed. Another answer under that id has not.
 func TestNearCopyChecksAWriteThatFindsItsOwnRowHasLanded(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -680,8 +649,6 @@ func TestNearCopyChecksAWriteThatFindsItsOwnRowHasLanded(t *testing.T) {
 	}
 }
 
-// A create's row that cannot be written for a reason no retry cures is logged and dropped: the
-// create still answers 201 and stands, with no row and no retry.
 func TestNearCopyChecksARowThatCannotBeWrittenIsLoggedAndTheCreateStands(t *testing.T) {
 	t.Parallel()
 	_, logger := serverLog()

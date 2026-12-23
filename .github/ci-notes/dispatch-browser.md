@@ -1181,45 +1181,41 @@ fails fails the leg, and the trace it carries is of its one attempt, which the c
 
 The complete nesting-layout specs run apart from the spec groups, in a target and a job of their own.
 Deep-document rows live in `packages/dispatch/e2e/deep-layout.e2e.ts`.
-The margin regression lives in `packages/dispatch/e2e/margin-ask-layout.e2e.ts`.
 Shallow comparisons live in `packages/dispatch/e2e/shallow-layout.e2e.ts`.
 They run in the Playwright project `chromium-layout` (`packages/dispatch/e2e/playwright.config.ts#nestingLayoutProject`), which runs no other file.
 `chromium`, `iphone`, `webkit` and `firefox` ignore those files, and the full lane's projects in `.github/scripts/dispatch-browser-shard-suite.sh` do not include the project, so no spec group runs one of their rows.
-`packages/dispatch/e2e/browser-step-specs.bzl` lists the three files in `E2E_OTHER_STEP_SPECS`, so no group target declares them, and in `E2E_LAYOUT_SPECS`, which the layout target declares.
+`packages/dispatch/e2e/browser-step-specs.bzl` lists both files in `E2E_OTHER_STEP_SPECS`, so no group target declares them, and in `E2E_LAYOUT_SPECS`, which the layout targets declare.
 The project stays in Playwright's default selection.
 
-The target is `//packages/dispatch:e2e_layout`, a step target of the `browser` class with the identity `e2e-project:chromium-layout`.
-Its command is `.github/scripts/dispatch-browser-alone-suite.sh chromium-layout 4`: the alone legs' script, with a worker count of 4, since these rows call no `measureDraw`, which refuses a run of more than one worker.
-It runs the project over four workers, one stack each, in the browser image the alone targets run in.
+`//packages/dispatch:e2e_layout` runs two Bazel targets, `e2e_layout_shard_1` and `e2e_layout_shard_2`.
+Each uses `packages/dispatch/e2e/layout-shard-run.sh` with four workers and its Playwright shard index.
 The project sets `retries: 0`.
 `packages/dispatch/e2e/harness-real-broker.ts` lists `chromium-layout` among the projects that select their own files alone, so a run of it starts no real broker.
 No file store runs, and no stack gets a bucket (`packages/dispatch/e2e/harness-pool.ts#stackBucket`).
-The script names its blob report `report-alone-chromium-layout.zip` and its row count `rows/alone-chromium-layout.txt`, the files ci-ok's browser row accounting owes a project target (`packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts`).
+Each shard publishes its own `report-layout-shard-<n>.zip` and `rows/layout-shard-<n>.txt`.
+The shards carry `exclusive-if-local` so no other local test competes for the resources they use.
 
-In ci.yaml every merge group, train, daily run and named `test-browser` dispatch selects the target ([routes and events](ci-job-targets.md#routes-and-events)); a pull request leaves it out, as its timeout is long ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
-`.github/ci/test-times.json` holds [its reading](#layout-budget) as the target's `uncached_seconds`, so the packing weighs its leg by it rather than by the job's 90th percentile.
-`exclusive-if-local` runs it alone in its `test-browser` leg, and a failed or missing record of it fails ci-ok ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
-
-The nightly's `layout` job takes the alone job's steps, in the same container, with the PostgreSQL reading counting four copies, and runs the target by name.
+The nightly's `layout` job takes the alone job's steps in the same container, counts four PostgreSQL copies, and runs the layout test suite by name.
+Each Bazel sandbox records a different root, so the layout job combines the shards' blobs using the checkout's test directory in `packages/dispatch/e2e/playwright.merge.config.cjs`.
+The final merge and the per-leg failure summary use the same config.
 Its blob, record and traces artifacts carry the same leg name, `<job>-blob-alone-chromium-layout-<attempt>` and the like; `.github/scripts/dispatch-browser-run-reads.sh` gives the job the leg `alone-chromium-layout`, so reading one holds its blob and row count against the merged report.
 The merge job needs it and its verdict reads its result; it carries no `continue-on-error`.
 
 ## Layout budget
 
-The budget follows this file's rule, from the one completed reading of the target on CI's runners.
-The reading is pull-request run 50108911372 at 06f0e5898d00, from before its deadline took the target off pull requests: in its `test-browser (2)` leg (job 154504851854), on the browser image `ci@sha256:16a42335` that ci.yaml then pinned, the BEP records `testAttemptDurationMillis` 681251 for `//packages/dispatch:e2e_layout`, one attempt of 681.251 s (17:21:24Z to 17:32:46Z), 46 rows passed and 2 failed.
-The two failed rows are the shallow parts that met two corpus documents the server refuses; they ran every other document of their parts, and the refused documents are left out of every run, so the reading holds the work a passing run does.
-681.251 x 1.15 = 783.4 s, rounded up to 14 minutes: the target's `deadline` is 840 s, which takes Bazel's `long` timeout of 900 s, so a pull request leaves the target out.
-The nightly step's bound also holds Bazel's start before the attempt: in the same leg (job 154504851854), the step "Run this leg's ordinary bazel test" began at 17:19:31Z and its first test attempt, a spec group's, at 17:20:33Z, 62 s later.
-Those 62 s also built or fetched the leg's data, which the nightly job builds in an earlier step, so they can only over-state the nightly step's start.
-So the step's longest is read as 62 + 681.251 = 743.3 s, and 743.3 x 1.15 = 854.7 s, rounded up to 15 minutes.
-The deadline counts the attempt alone, so it fires before the step's bound wherever Bazel's start takes under the minute between them, and its failure names the target.
-
-The nightly `layout` job never ran at that head, since the nightly runs main's tip, so its ceiling stands on measured steps of the alone and shard jobs, which run the same commands in the same container.
+The layout job has a 29-minute timeout, and the step that runs `//packages/dispatch:e2e_layout` has a 15-minute one.
+The step's 15 minutes come from the one reading of the suite before it ran in shards: pull-request run 50108911372 at 06f0e5898d00, job 154504851854, a 681.251 s attempt after 62 s of Bazel start, so (62 + 681.251) x 1.15 = 854.7 s, rounded up to 15 minutes.
+The first reading of the two shards is nightly run 51290549094, job 158449707785: the step took 373 s (09:18:42Z to 09:24:55Z), which this file's rule would round up to 8 minutes; the step's bound has not been derived again from it.
+The job's ceiling counts that step at 900 s.
 440 s for the steps without a budget: the 433 s that [the alone job's budget](#alone-budget) counts for them (its nine legs of nightly runs 42481269619, 42483357068 and 42487610878, the image pull at the 355 s of run 44213916667, and checkout and install at the 26 s and 18 s of run 48960447382), less the 3 s of its one-copy PostgreSQL reading, plus the 10 s of the shard job's four-copy reading of the same script (run 44495468251, job 135462529348, [the shard job's table](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
 2 s for `Build contracts for dispatch e2e`, the shard job's maximum (the same job of run 44495468251).
 360 s for the three Bazel steps at their maxima, 32 + 32 + 296 s ([the Bazel steps' section](#bazel-budgets), whose cold run is 49238021681).
-900 + 440 + 2 + 360 = 1,702 s, 28 min 22 s, rounded up to a ceiling of 29 minutes, 38 s above the sum.
+900 + 440 + 2 + 360 = 1,702 s, 28 min 22 s, rounded up to a ceiling of 29 minutes.
+
+The collection step queries `tests(//packages/dispatch:e2e_layout)` so a shard still owes a report even when its output directory is missing.
+It merges the available blobs with `packages/dispatch/e2e/playwright.merge.config.cjs` so Playwright uses the checkout's test directory instead of the sandbox roots.
+It writes the merged blob before it checks the counts so that a failed shard can still leave a report.
+It reports the shard and withholds the total if an expected blob or usable row count is missing.
 
 ## Multiprocess rows
 

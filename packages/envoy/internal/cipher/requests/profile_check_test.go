@@ -1,15 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_check_test.go
-// The check mint Machine.Create makes of each GitHub profile a request names before it writes a
-// row or asks anybody to approve the request (profile_check.go), driven against the GitHub
-// stand-in the airlock's own checks are driven against and through the broker's real github-app
-// minter: each refusal read here is one GitHub itself makes, or the minter's own cut of the
-// profile to what the installation holds, and each is read where the policy would have sent the
-// request to a person.
-//
-// These rows are an external test package, unlike the rest of this directory's: the stand-in
-// lives in proxyrulestest, which imports requests, so a test inside the package could not reach it.
-// Everything below therefore drives the broker through its exported surface alone, which is the
-// surface the broker's own callers have. The fixture is this file's and profile_check_trouble_test.go's.
 package requests_test
 
 import (

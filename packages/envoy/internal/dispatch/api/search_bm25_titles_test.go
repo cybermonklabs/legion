@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// Where many names score alike, their texts order the title list (searchBM25ReadSQL): of twenty
-// issues titled Orrery and a number, each name the issue's key and its title
-// (store.SearchNameOfIssue), four words of which orrery is one, and so each name's score the same,
-// the one whose text holds the word most leads the answer, though it is the oldest. A title list
-// that took tied names in a scan's order and broke the tie by recency placed it last there, and
-// the newer issues, each in both lists, stood above it.
 func TestTheBestTextLeadsAmongNamesThatScoreAlike(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -48,10 +42,6 @@ func TestTheBestTextLeadsAmongNamesThatScoreAlike(t *testing.T) {
 	}
 }
 
-// The title list reads the query as a name is written: the ranked words put through
-// store.SearchNameWords, the function that writes every name, so a query that writes a key, a
-// hyphenated or a dotted word, or two words apart at a space other than ASCII's, finds the name
-// that holds it (searchBM25ReadArguments).
 func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -90,18 +80,6 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 	}
 }
 
-// The title list reads the names that hold every word of the query and no others
-// (searchBM25RankedTitleScan, searchBM25FewTitlesScan). Of three hundred issues whose titles hold
-// orrery, two hold gears too: a search for `orrery gears` answers those two as its title list, and
-// its title scans read those two names and hold back none, through the few names' Boolean scan. The
-// control is the read with its ordered title scans alone: each reads
-// the names that hold any of the words in score order and holds back each that lacks one, so it
-// reads all three hundred to answer two, and the check fails it. On production's shape that scan
-// read 25,907 document names for `write the spec for legion` to answer 3, 11.8 s from a cold cache.
-// A search for `orrery` alone, which every one of those names holds, takes the ordered scan, which
-// stops at the depth it keeps. Every
-// name the fixture writes meets the read's other conditions, so a name a title scan holds back is
-// one that lacks a word.
 func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

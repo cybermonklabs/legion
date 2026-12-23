@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// An orphan admitted again carries its run to its new generation (record.Store.CarryPlan,
-// carried), and a task of that run whose step waited for its agent still starts, once, telling its
-// worker what its start kept: b's tester step waited for its agent at generation 1, keeping a's
-// report (record.WaitedStart), and the hand-over that admits the orphan again leaves no step of the
-// new generation on that agent. After the hand-over and the admission pass it owes, b's tester has
-// started once at generation 2, and its task carries the report b's start kept.
 func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

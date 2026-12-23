@@ -53,13 +53,6 @@ func v2StepsOf(t *testing.T, handler http.Handler, issue string) []model.StepRec
 	return decodeBody[page[model.StepRecord]](t, listed).Items
 }
 
-// A run's record takes its commits through their route, each once, at either path: the start at X
-// and the end at Y land beside the run's own start and end, a second end at Z changes nothing, and
-// the same commits sent again answer the record as it stands. Both reads, GET
-// /api/v1/issues/{key}/steps and GET /api/v2/issues/{key}/steps, list X and Y. The fix, the step's
-// second run, takes the check it fixes, and the reads list it on that run alone. A record written
-// with none of the three serves each as null. The step route takes no commit: a body that names
-// one is written without it.
 func TestTheCommitsRouteWritesEachFieldOnce(t *testing.T) {
 	t.Parallel()
 	daemon := daemonSessionOf("LEG")
@@ -131,14 +124,6 @@ func TestTheCommitsRouteWritesEachFieldOnce(t *testing.T) {
 	}
 }
 
-// A commit is 40 lowercase hexadecimal digits, and only a run of kind step names a fix_check, by
-// the kind the body names and by the kind the record holds: each other value is 400 STEP_INPUT
-// naming the field, with nothing written. A fix_check holding U+0000 is refused by the body's
-// decoder, 400 NUL_CHARACTER. Both paths answer each of these refusals too: an
-// undeclared query key, an issue that does not exist, a writer other than the issue's daemon, a
-// run of another issue, and commits that name no identity sent to an id no record has, 404
-// STEP_NOT_FOUND. The same writes with each value in its form land, which is the control: a block
-// id holding a space and a colon is a fix_check, and a retro takes its commits.
 func TestACommitsWriteRefusesItsBadValues(t *testing.T) {
 	t.Parallel()
 	daemon := daemonSessionOf("LEG")
@@ -206,11 +191,6 @@ func TestACommitsWriteRefusesItsBadValues(t *testing.T) {
 	}
 }
 
-// Only the daemon of the issue's project writes a run's commits, as only it writes the run's
-// record, at either path: a person, an agent's session and the daemon of another project, each
-// sending the body the daemon's own write lands with, are refused 403 STEP_WRITER, whether the
-// record exists or not, and the record stays without a commit; the daemon's write of the same body
-// lands, which is the control.
 func TestTheCommitsRouteRefusesAnotherWriter(t *testing.T) {
 	t.Parallel()
 	commits := map[string]any{"start_commit": headX, "fix_check": "k-ci"}
@@ -241,13 +221,6 @@ func TestTheCommitsRouteRefusesAnotherWriter(t *testing.T) {
 	}
 }
 
-// The reads of a project count each finished issue's fixes, its step records that name a
-// fix_check, beside its failed steps: an issue whose implementer's step ran twice more as a fix of
-// k-ci, after its tester failed once, reads fixes 2 and failed_steps 1. The control is the same
-// issue with the second fix written without its check, which reads fixes 1: a count of the step's
-// runs, of its later attempts or of the commits alone would read 2 there too. An issue with no fix
-// reads fixes 0. The first fix's commits are written at /api/v1 and the second's at /api/v2, and
-// GET /api/v2/projects/{key}/plans counts as GET /api/v1/projects/{key}/plans does.
 func TestTheProjectReadCountsFixes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -39,6 +39,7 @@ go_library(
 
 go_test(
     name = "prompts_test",
+    size = "small",
     srcs = [
         "composition_test.go",
         "profile_test.go",
@@ -50,7 +51,6 @@ go_test(
         "roles/mechanics/interactive.md",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":prompts"],
     tags = ["x86_64"],
     deps = [

@@ -178,13 +178,6 @@ func ghRelaySocket(t *testing.T, config string) string {
 	return settings.Socket
 }
 
-// The relay of the guard's visibility read serves from the moment runGh makes it
-// (ghVisibilityReadChild), and runGh then records the read on the call (guardReads), which sets
-// the call's kind, while every request a relay observes reads that kind (countRequest). The
-// request here is sent from a goroutine started before guardReads runs, so nothing but the
-// record's own lock orders the relay's read of the kind against guardReads' write of it: under
-// -race, a write outside that lock fails this test, as it failed the built `legion gh` of the
-// gh-relay tests with exit 66.
 func TestARequestTheRelayObservesWhileTheReadIsRecordedIsNoDataRace(t *testing.T) {
 	t.Parallel()
 	_, routed := gitCredentialBundle(t)
@@ -360,7 +353,6 @@ func TestTheRelayDirectoryIsRemovedWhenTheCallEnds(t *testing.T) {
 }
 
 func TestTheRelayDoesNotReadTheCallersProxyWhenTheChildHasNone(t *testing.T) {
-	// Not parallel: t.Setenv changes the process's proxy variables.
 	t.Setenv("HTTPS_PROXY", "http://caller-proxy.invalid:3128")
 	t.Setenv("https_proxy", "http://caller-proxy.invalid:3128")
 	transport, err := ghRelayTransport(nil)
@@ -606,12 +598,6 @@ func ghRelayCheckBody(t *testing.T, reader string, read, want []byte) {
 	t.Errorf("%s read %d bytes of gh's %d, the first that differs at offset %d", reader, len(read), len(want), at)
 }
 
-// GitHub's HTTP/2 server may refuse a stream with RST_STREAM REFUSED_STREAM, which says it
-// processed none of it. Go's HTTP/2 transport then sends the request again by itself, but only
-// when it can replay the body: without GetBody, a POST (every GraphQL read is one) fails with
-// "http2: Transport: cannot retry err [...] after Request.Body was written". The relay reads a
-// body with a Content-Length into exactly that many bytes and one without it up to the bound, so
-// the POST is sent both ways, a body of exactly ghRelayReplayBound bytes too.
 func TestTheRelayResendsAPostWhoseStreamTheUpstreamRefused(t *testing.T) {
 	t.Parallel()
 	query := []byte(`{"query":"query { viewer { login } }"}`)
@@ -664,10 +650,6 @@ func TestTheRelayResendsAPostWhoseStreamTheUpstreamRefused(t *testing.T) {
 	}
 }
 
-// A body past the relay's replay bound (ghRelayReplayBound) is not held whole. With its length
-// unknown, the relay sends the bytes it read up to the bound first and then the rest of gh's body;
-// with a Content-Length past the bound, it reads none of it ahead. Either way the upstream reads
-// every byte in order, in one stream.
 func TestTheRelayStreamsABodyPastItsReplayBoundWhole(t *testing.T) {
 	t.Parallel()
 	body := ghRelayPatternBody(2*ghRelayReplayBound + 7)
@@ -704,12 +686,6 @@ func TestTheRelayStreamsABodyPastItsReplayBoundWhole(t *testing.T) {
 	}
 }
 
-// Past the replay bound, the transport reads the rest of gh's body itself as it sends it upstream,
-// its trailer too. gh stays connected while a chunked body past the bound fails to read at a
-// trailer line with no colon, which Go's reader refuses by quoting the whole line: the relay
-// records one failure, errGhRelayBodyUnread, holding no part of that line (ghroutetest.Canary),
-// and neither does stderr once gh has failed nor the call's log line (ghRelayCheckNoTrailerLine).
-// gh's connection closes with no answer, and the upstream reads no request to its end.
 func TestTheRelayRecordsNoTrailerLineOfABodyPastItsReplayBound(t *testing.T) {
 	t.Parallel()
 	body := ghRelayPatternBody(2*ghRelayReplayBound + 7)
@@ -717,10 +693,6 @@ func TestTheRelayRecordsNoTrailerLineOfABodyPastItsReplayBound(t *testing.T) {
 	ghRelayCheckNoTrailerLine(t, relays)
 }
 
-// One byte past ghRelayReplayBound, the relay sets no GetBody even if the detection read holds the
-// whole body, so Go's HTTP/2 transport cannot resend the refused stream: gh gets no
-// answer, and the relay records the transport's "cannot retry" error. The upstream read the whole
-// body once.
 func TestTheRelayCannotResendARefusedBodyPastItsReplayBound(t *testing.T) {
 	t.Parallel()
 	body := ghRelayPatternBody(ghRelayReplayBound + 1)
@@ -782,9 +754,6 @@ func ghRelaySendUnreadable(t *testing.T, chunked string) *ghRelays {
 	return relays
 }
 
-// gh stays connected while its chunked body fails to read (a chunk length that is not hex): the
-// relay records one failure, errGhRelayBodyUnread, and sends nothing upstream. It is gh staying
-// connected that makes this a failure: the relay records nothing for a gh that went away.
 func TestTheRelayRecordsABodyThatFailsToReadAndSendsNothingUpstream(t *testing.T) {
 	t.Parallel()
 	relays := ghRelaySendUnreadable(t, "5\r\nhello\r\nzz\r\n")
@@ -793,12 +762,6 @@ func TestTheRelayRecordsABodyThatFailsToReadAndSendsNothingUpstream(t *testing.T
 	}
 }
 
-// gh stays connected while its chunked body, far under the replay bound, fails to read at its
-// trailer: the last chunk is followed by a trailer line with no colon, which Go's reader refuses
-// by quoting the whole line. The relay records one failure, errGhRelayBodyUnread, holding no part
-// of that line (ghroutetest.Canary), and neither does what it prints on stderr once gh has failed
-// (reportFailures) nor the call's log line (ghRelayCheckNoTrailerLine). gh's connection closes
-// with no answer, and nothing goes upstream.
 func TestTheRelayRecordsNoTrailerLineOfABodyThatFailsToRead(t *testing.T) {
 	t.Parallel()
 	ghRelayCheckNoTrailerLine(t, ghRelaySendUnreadable(t, "5\r\nhello\r\n0\r\nX-Canary "+ghroutetest.Canary+"\r\n\r\n"))

@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// While the project is paused, the agent door's resume and retry are refused PROJECT_PAUSED for
-// the controller, with the pause that stands and a sentence that names the controller's resume
-// operation as what lifts the pause, and nothing of the claim changes: no agent action undoes the
-// pause (resumeAgent's event builder, retryAgent). The door's stop and suspend start nothing and
-// still run: the test asks the controller's suspend and stop. The controller's pod update is
-// refused PROJECT_PAUSED as well, before the daemon is asked anything (issuePodUpdate,
-// refusedForPause).
-//
-// The negative control is the pause check undone (the refusedWhilePaused calls of resumeAgent's
-// event builder and of retryAgent, and issuePodUpdate's refusedForPause): the resume and the
-// retry reach the agent and are answered 200, and the pod update is answered 404 NO_POD by this
-// daemon, which runs no pod update rounds.
 func TestWhilePausedTheAgentDoorRefusesResumeAndRetryAndStillStopsAndSuspends(t *testing.T) {
 	t.Parallel()
 	h := newPauseHarness(t, pauseCapable())

@@ -8,11 +8,6 @@ import (
 const theDecisionBlock = ":::ask{urgency=\"med\"}\n" +
 	"Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n:::"
 
-// A caller outside this module refuses its own caller differently for an ask block than for
-// a bound — the text is not too long, and shortening it changes nothing — so it must read the
-// two apart. IsDecisionBlock answers the ask block alone: not a block over the unit bound,
-// not a body of more blocks than the count bound, not a body Dispatch takes, and not the nil
-// Check answers that one with.
 func TestIsDecisionBlockAnswersTheDecisionBlockRefusalAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
@@ -39,9 +34,6 @@ func TestIsDecisionBlockAnswersTheDecisionBlockRefusalAlone(t *testing.T) {
 	}
 }
 
-// The refusal the reader reads is the server's own, worded by itemblocks and nowhere else, over
-// the field name every Dispatch body route passes. A caller quotes it whole, so it is pinned
-// whole here: the block it names is the body's second, the one the ask block stands at.
 // If this test fails because it is brittle, delete it.
 func TestCheckAnswersTheServersOwnDecisionBlockRefusal(t *testing.T) {
 	err := Check("Lead text.\n\n" + theDecisionBlock + "\n")

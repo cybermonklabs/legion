@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/requests/target_test.go
-// A request's target: the GitHub account, or repositories of one account, that its signed
-// locations narrow its one GitHub profile to (record.AuthorizationDetail.Target). The record a
-// person approves holds it, request_secrets records it, a live grant or a pending request is used
-// again only for the same profile and the same target, and a release mints the target's scope.
 package requests
 
 import (

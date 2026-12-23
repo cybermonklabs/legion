@@ -308,10 +308,6 @@ func assertNoAwaitingEffects(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-// A registration of a closed gate whose approval request waits on the person is the architect
-// handing the spec to the person: the root keeps the row it took at its admission, so the root
-// waiting behind it waits on, its architect stays live after its turn, and the controller is
-// told nothing, since its skill does nothing for the wait (#4065).
 func TestAClosedRegisteredGateKeepsItsRootsRowWhileTheNextRootWaits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -347,11 +343,6 @@ func TestAClosedRegisteredGateKeepsItsRootsRowWhileTheNextRootWaits(t *testing.T
 	}
 }
 
-// An approval that opens a waiting root's gate answers its wait and resumes it in that same
-// fact, with the cap full: the root holds the row it took at its admission and kept through
-// the wait, so its promotion takes no second row and nothing holds the resume back. Its own
-// first phase starts on that same row, in the same fact, because the gate the approval opened
-// is what the line reads for it.
 func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -429,9 +420,6 @@ func TestAClosedGateDoesNotReleaseASlotWhileATreeMemberIsMidPhase(t *testing.T) 
 	assertSlots(t, pool, []record.Slot{{Issue: root.Key, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A changes request resumes the root; its architect takes the resume task, revises the spec, asks
-// again, and registers the new version. That registration, closed like the first, starts a new
-// wait, and the root keeps its row through that one as through the first.
 func TestAResumedRootThatRegistersANewClosedVersionKeepsItsRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -479,10 +467,6 @@ func TestAResumedRootThatRegistersANewClosedVersionKeepsItsRow(t *testing.T) {
 	assertNoArchitectSuspension(t, pool, "LEGION-100")
 }
 
-// An approved gate that answers a root's wait resumes the root and then starts the root and its
-// admitted children at slots of their own, the root first: its first phase is work coming back
-// and stands in the line's first part, and the child follows in the second. Neither starts
-// before a slot is free, which the admitted child below the full cap pins.
 func TestAResumeWithTheGateOpenAdvancesTheAdmittedChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -525,10 +509,6 @@ func TestAResumeWithTheGateOpenAdvancesTheAdmittedChildren(t *testing.T) {
 	}
 }
 
-// The architect asks Q1 and Q2 in one turn, the person answers Q1, and the root resumes with Q2
-// still with the person. Neither the architect's own claim event nor a parked child sends the
-// resumed root back to awaiting_person: the resume is a handout, and only a hand-back after it
-// starts the next wait.
 func TestAResumedRootIsNotSentBackByAClaimEventOrAMemberLeave(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -569,10 +549,6 @@ func TestAResumedRootIsNotSentBackByAClaimEventOrAMemberLeave(t *testing.T) {
 	}
 }
 
-// A changes request answers a gate wait and is recorded as told for the resume task. While the
-// resume's start is queued, its claim is launching, or its task is not yet taken, a member's leave
-// and a fresh hand-back do not start the next wait. Once the task is taken, the next fact starts
-// the wait the hand-back declared.
 func TestAResumeKeepsItsHandBackUntilItsTaskIsTaken(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -615,9 +591,6 @@ func TestAResumeKeepsItsHandBackUntilItsTaskIsTaken(t *testing.T) {
 	}
 }
 
-// Round 21 second-review P2-2, same-model P3-1: a hand-back a guard kept from starting a wait starts
-// it on whatever path clears the guard, since each such path reaches admission's pass (the pass
-// rule, Admission.Apply).
 func TestAHandedBackWaitStartsOnEveryGuardClearingPath(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -698,12 +671,6 @@ func TestAHandedBackWaitStartsOnEveryGuardClearingPath(t *testing.T) {
 	}
 }
 
-// Round 21 second-review P2-1, rewritten for round 22's newest hand-back: a member of the tree is
-// mid-phase while the architect hands the approval request back and opens a question, and a person
-// answers another question; then the member leaves. The wait begins at the newest hand-back, so
-// only a person's act Dispatch recorded after it is told to the architect where it stands. An act
-// between the two hand-backs is one the architect read before it handed the turn back the second
-// time: it answers nothing, and the root waits on its gate from the newest hand-back.
 func TestAGateWaitHeldByAGuardIsToldDespiteAnActOnAnotherAsk(t *testing.T) {
 	t.Parallel()
 	t.Run("the act after the newest hand-back", func(t *testing.T) {
@@ -751,9 +718,6 @@ func TestAGateWaitHeldByAGuardIsToldDespiteAnActOnAnotherAsk(t *testing.T) {
 	})
 }
 
-// Round 21 second-review P2-1: the hand-back, the question and the person's act on another ask,
-// delivered in any order while a member runs, give the architect the same task once the member
-// leaves.
 func TestTheSameEventsInAnyOrderGiveTheArchitectTheSameTask(t *testing.T) {
 	t.Parallel()
 	events := []intake.Fact{requestHandedBack(10), openedBy("ask-q", 11), answeredBy("ask-q0", 12)}
@@ -785,9 +749,6 @@ func TestTheSameEventsInAnyOrderGiveTheArchitectTheSameTask(t *testing.T) {
 	}
 }
 
-// Round 21 outside-whole P3-D, second-review P3-3, same-model P3-2: a registration whose read began
-// at the sequence of a question's own event keeps both: the root waits on the gate, and the
-// question is still named once the person approves.
 func TestAQuestionAndARegistrationAtOneSequenceAreBothKept(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -809,8 +770,6 @@ func TestAQuestionAndARegistrationAtOneSequenceAreBothKept(t *testing.T) {
 	}
 }
 
-// Round 21 outside-whole P3-B: a question delivered after a later one, while the root waits, is
-// still named at the resume.
 func TestAnOutOfOrderQuestionIsListedAtTheResume(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -829,11 +788,6 @@ func TestAnOutOfOrderQuestionIsListedAtTheResume(t *testing.T) {
 	}
 }
 
-// Round 21 outside-whole P3-A: a root waits on its question while its gate's request is with the
-// person. The person's answer of the request is a review, which its artifact.approved event
-// applies: the root resumes with the gate open, never ahead of it with the old gate state, in
-// either order of the two events. The approval opens the gate, so the resume it answers needs
-// no slot and runs in the approval's own fact (assertResumed).
 func TestAnApprovalAnswerWaitsForItsReview(t *testing.T) {
 	t.Parallel()
 	answer := intake.DispatchAskClosed{Key: "LEGION-100", Ask: "ask-approval", Kind: "approval", State: "answered", Actor: alice, Mark: seqMark(21)}
@@ -864,9 +818,6 @@ func TestAnApprovalAnswerWaitsForItsReview(t *testing.T) {
 	}
 }
 
-// Round 20 same-model P2-1: a person's answer of the root's approval request answers a wait on a
-// question when no request of the gate's document it is; when it is, its review event answers it.
-// A gate already open answers the wait at once, whatever opened it.
 func TestAPersonsAnswerOfTheApprovalRequest(t *testing.T) {
 	t.Parallel()
 	answer := intake.DispatchAskClosed{Key: "LEGION-100", Ask: "ask-approval", Kind: "approval", State: "answered", Actor: alice, Mark: seqMark(11)}
@@ -903,9 +854,6 @@ func TestAPersonsAnswerOfTheApprovalRequest(t *testing.T) {
 	}
 }
 
-// Round 21 second-review P3-5: a session's progress note that moves the question a root waits on to
-// the agent's turn leaves nothing with the person there, so it answers the wait, and the resume
-// task says so.
 func TestANoteHandingTheAwaitedAskToTheAgentAnswersTheWait(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -919,11 +867,6 @@ func TestANoteHandingTheAwaitedAskToTheAgentAnswersTheWait(t *testing.T) {
 	assertResumed(t, pool, "to your turn", "ask-q")
 }
 
-// Round 21 second-review P3-4 and the resume-text items: with the gate open at the resume the
-// root moves to planning, where a hand-back starts no wait, so the task names what is still with
-// the person without telling the architect to hand it back (round 20 same-model P3-2: the question
-// is still named). Once a changes request closed the approval request, the task no longer offers
-// an answer in the request's thread.
 func TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice(t *testing.T) {
 	t.Parallel()
 	t.Run("the gate open", func(t *testing.T) {
@@ -962,10 +905,6 @@ func TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice(t *testing.T) {
 	})
 }
 
-// Round 21 second-review P3-1: a changes request read with no sequence (a Dispatch that predates
-// it), on a root waiting from a sequenced start, can be placed neither before nor after the wait:
-// the gate seed's read and a registration's read neither tell it nor record it as told, and its
-// sequenced event then answers the wait, told once, in the resume task.
 func TestAnUnsequencedChangesReadNeitherTellsNorRecords(t *testing.T) {
 	t.Parallel()
 	unsequenced := record.EventMark{At: handedBackAt.Add(time.Minute)}
@@ -1008,9 +947,6 @@ func TestAnUnsequencedChangesReadNeitherTellsNorRecords(t *testing.T) {
 	}
 }
 
-// Round 18 outside-whole P1-1: the architect resolves the question its root waits on while another
-// of its questions is still with the person. Nobody will answer the closed one, so the wait moves to
-// the other, unanswered; the person's answer of that one answers it.
 func TestASessionsCloseOfTheAwaitedAskMovesTheWait(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1028,8 +964,6 @@ func TestASessionsCloseOfTheAwaitedAskMovesTheWait(t *testing.T) {
 	assertResumed(t, pool, "ask-q2")
 }
 
-// Round 18 outside-whole P1-1: a person's reply on the approval request, handing it to the agent,
-// answers a root waiting on its question: the person acted on an ask of the root.
 func TestAPersonsReplyOnTheRequestAnswersAQuestionWait(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1040,9 +974,6 @@ func TestAPersonsReplyOnTheRequestAnswersAQuestionWait(t *testing.T) {
 	assertResumed(t, pool, "ask-approval")
 }
 
-// Round 18 outside-whole P1-1: the architect's edit replaces its question's ask block with
-// another, so Dispatch opens the new ask and settlement retracts the old one. The root keeps
-// waiting, on the new ask.
 func TestARetractionThatOpensAnotherAskKeepsTheRootWaiting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1059,11 +990,6 @@ func TestARetractionThatOpensAnotherAskKeepsTheRootWaiting(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A root that handed its approval request back waits on its gate; the person then reviews the
-// spec before the architect's register_gate reads Dispatch, so the review arrives with the
-// registration. The live artifact event and the gate seed that follow find the gate as the
-// registration left it, so only the registration can answer the wait: it does, and the root
-// resumes on the row it held through the wait, whatever the cap.
 func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1114,12 +1040,6 @@ func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
 	}
 }
 
-// A registration's read writes the approval request's mirror row as the read found it, at the
-// issue's sequence the read began at, so a hand-back at or below that sequence, delivered after it,
-// is older than the row and changes nothing (the round-21 gate fence, now the row's own sequence).
-// The architect hands the request back at seq 9; at seq 10 a session's note moves the turn to the
-// agent; register_gate reads seq 10, sees the request waiting on the agent, and keeps the slot. The
-// seq-9 hand-back, delivered now, declares nothing.
 func TestARegistrationReadOutranksAnOlderHandBackOfItsRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1144,10 +1064,6 @@ func TestARegistrationReadOutranksAnOlderHandBackOfItsRequest(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// Only a person's own act answers a wait. A registration whose approval request Dispatch shows
-// waiting on the agent carries no author, and a session's progress note hands an open ask to the
-// agent as a person's reply does, so that registration answers nothing: the root waits on, as it
-// does for the session's note itself.
 func TestARegistrationWhoseRequestWaitsOnTheArchitectAnswersNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1168,11 +1084,6 @@ func TestARegistrationWhoseRequestWaitsOnTheArchitectAnswersNothing(t *testing.T
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A registration whose read of Dispatch shows a document version newer than the one the root waits
-// on answers the wait whoever wrote that version, as the live artifact.version would: Dispatch then
-// waits on the agent, and the version's own event may never reach the daemon, so nothing else
-// would resume the root. The version the caller names proves nothing: a registration naming v5
-// while Dispatch still shows v4 waiting on the person answers nothing.
 func TestARegistrationOfANewerVersionAnswersTheWaitWhenItsEventIsLost(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1201,12 +1112,6 @@ func TestARegistrationOfANewerVersionAnswersTheWaitWhenItsEventIsLost(t *testing
 	}
 }
 
-// The architect writes version 5 (seq 9), then hands the approval request back (seq 10); the
-// version's event reaches the daemon late, so the wait starts on version 4. Neither that version
-// event nor the architect's register_gate of version 5, whose read shows the request waiting on
-// the person, answers the wait: Dispatch asks the person to review version 5, and the wait moves to
-// it. A version written after the hand-back answers it, and so does a registration whose read
-// shows a newer version moved the request to the agent.
 func TestTheArchitectsOwnEarlierVersionNeverAnswersItsWait(t *testing.T) {
 	t.Parallel()
 	late := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactVersion, Version: 5,
@@ -1237,8 +1142,6 @@ func TestTheArchitectsOwnEarlierVersionNeverAnswersItsWait(t *testing.T) {
 	}
 }
 
-// A review of a version older than the one the root waits on, applied late, answers nothing: the
-// person has not reviewed the version the root waits on.
 func TestAnOlderReviewAppliedLateLeavesTheNewerWaitUnanswered(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []intake.DispatchArtifactKind{intake.DispatchArtifactChangesRequested, intake.DispatchArtifactApproved} {
@@ -1258,9 +1161,6 @@ func TestAnOlderReviewAppliedLateLeavesTheNewerWaitUnanswered(t *testing.T) {
 	}
 }
 
-// The gate seed's own read of a changes request answers a wait a registration started before the
-// request reached the root, without telling the architect a second time; on a gate a racing
-// registration opened, it closes the gate again and tells the architect.
 func TestASeededChangesRequestAnswersAWaitAndClosesAGateARaceOpened(t *testing.T) {
 	t.Parallel()
 	seeded := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested,
@@ -1301,12 +1201,6 @@ func TestASeededChangesRequestAnswersAWaitAndClosesAGateARaceOpened(t *testing.T
 	})
 }
 
-// A changes request Dispatch recorded before the root's wait began answers nothing: the person gave
-// it before the request was handed back to them. One recorded after it answers the wait, also when
-// its transaction began before the hand-back's and committed after it, so that its time is the
-// earlier one: the issue's event sequence, not Dispatch's time, orders the two. A review carrying
-// no sequence was recorded before Dispatch kept one (its migration 0118), so before every wait,
-// whatever its time says.
 func TestAChangesRequestGivenBeforeTheWaitBeganAnswersNothingOnTheLivePath(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1336,8 +1230,6 @@ func TestAChangesRequestGivenBeforeTheWaitBeganAnswersNothingOnTheLivePath(t *te
 	}
 }
 
-// A registration's read of a changes request Dispatch recorded before the root's wait began
-// answers nothing either, while one recorded after it answers the wait.
 func TestAChangesRequestARegistrationCarriesAnswersOnlyAWaitItFollows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1367,12 +1259,6 @@ func TestAChangesRequestARegistrationCarriesAnswersOnlyAWaitItFollows(t *testing
 	}
 }
 
-// register_gate reads the issue's event sequence, then the approval, then applies the fact: a
-// person who requests changes between that read and the apply has written a review the read did
-// not show, whose transaction may even have begun before the read. The wait the registration starts
-// begins at the sequence its read began at, so that review's own event, or the gate seed's read of
-// it, answers the wait; begun at the daemon's clock when the fact applies, it would have answered
-// nothing, and the root would wait on with nobody to wake it.
 func TestAChangesRequestBetweenARegistrationsReadAndItsApplyAnswersTheWait(t *testing.T) {
 	t.Parallel()
 	registered := intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
@@ -1399,13 +1285,6 @@ func TestAChangesRequestBetweenARegistrationsReadAndItsApplyAnswersTheWait(t *te
 	}
 }
 
-// An approval answers a wait whenever it opens the gate, given before the wait began or not: a root
-// can wait on a gate the record still shows closed after an approval whose own event was lost, and
-// were that approval skipped when the gate seed or the boot catch-up applies it, the root would stay
-// waiting with its architect live, its gate open and nothing left to answer it. Applied again, it
-// answers nothing more, and the architect receives its task once the root takes a slot. An approval of an older version opens
-// nothing. (A gate already open answers a waiting root by itself: the question-wait slice's
-// answerOpenGates.)
 func TestAnApprovalThatOpensTheGateAnswersAWaitWhateverItsTime(t *testing.T) {
 	t.Parallel()
 	approval := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
@@ -1458,10 +1337,6 @@ func TestAnApprovalThatOpensTheGateAnswersAWaitWhateverItsTime(t *testing.T) {
 	}
 }
 
-// A person's reply on any ask of a root waiting on its gate hands the turn to its architect, the
-// tree's only agent while it waits, and so does a person's answer to a question on it: the root is
-// answered. A session's reply, whatever turn it leaves, a person's hand-back, and a person's review
-// (answering the approval request, whose artifact event answers the gate after it) leave it waiting.
 func TestAPersonsReplyOnTheRootWakesARootWaitingOnItsGate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1491,11 +1366,6 @@ func TestAPersonsReplyOnTheRootWakesARootWaitingOnItsGate(t *testing.T) {
 	}
 }
 
-// The architect hands an ask on its admitted root back to the person: on a registered closed
-// gate the root waits on that gate's latest version, otherwise on the ask itself, and keeps the
-// row it took at its admission either way. The question here is one the architect's tree opened
-// before its last handout and the person moved to the agent's turn, so only the reply hands it
-// back. A hand-back by a session outside the tree, or by a person, changes nothing.
 func TestAnArchitectsHandBackKeepsItsRowAndWaitsOnThePerson(t *testing.T) {
 	t.Parallel()
 	since := record.EventMark{Seq: 10}
@@ -1547,11 +1417,6 @@ func TestAnArchitectsHandBackKeepsItsRowAndWaitsOnThePerson(t *testing.T) {
 	}
 }
 
-// A root waiting on its architect's question is answered by the person's review of its spec too:
-// an approval that opens its gate, or a changes request of its latest version, given after the
-// wait began, live or read by a registration. The root takes the next slot, and the architect's
-// task names the review: the approval, or the changes request with its version and reason. A newer
-// version answers no question, nor does a changes request given before the question was opened.
 func TestAPersonsReviewOfTheSpecAnswersARootWaitingOnItsQuestion(t *testing.T) {
 	t.Parallel()
 	after := record.EventMark{Seq: 11, At: handedBackAt.Add(time.Minute)}
@@ -1609,8 +1474,6 @@ func TestAPersonsReviewOfTheSpecAnswersARootWaitingOnItsQuestion(t *testing.T) {
 	}
 }
 
-// The task resuming a root answered on its design gate names what answered it: a changes request
-// with its version and reason, a newer version, or a reply in a thread.
 func TestTheResumeTaskNamesWhatAnsweredTheGateWait(t *testing.T) {
 	t.Parallel()
 	after := record.EventMark{Seq: 11, At: handedBackAt.Add(time.Minute)}
@@ -1642,10 +1505,6 @@ func TestTheResumeTaskNamesWhatAnsweredTheGateWait(t *testing.T) {
 	}
 }
 
-// A person's act answers only a wait it follows. Dispatch's intake retries a delivery, so an
-// answer or a reply given before the architect handed the work back can reach the daemon after
-// the wait began; it is the act the architect already read, and the root waits on the person's
-// next one, which answers.
 func TestAPersonsActRecordedBeforeTheWaitBeganAnswersNoWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1679,14 +1538,6 @@ func TestAPersonsActRecordedBeforeTheWaitBeganAnswersNoWait(t *testing.T) {
 	}
 }
 
-// Dispatch's intake retries a delivery and the daemon naks a failed fact while its consumer moves
-// on, so a person's act can reach the daemon before the event that starts the wait it answers. The
-// root records the act, and the late event starts no wait: the root keeps its slot and its running
-// architect, which already has the act. That holds for a person's reply before the question it
-// replies to, and for a reply, an answer of another ask, or a changes request before the hand-back
-// of the approval request; a changes request the architect was told of while the root ran is never
-// waited on, where no later read would ever answer that wait. An act Dispatch recorded before the
-// wait's start leaves the wait to start.
 func TestAPersonsActDeliveredBeforeTheEventThatStartsItsWaitStartsNoWait(t *testing.T) {
 	t.Parallel()
 	act := record.EventMark{Seq: 11, At: handedBackAt.Add(time.Minute)}
@@ -1740,9 +1591,6 @@ func TestAPersonsActDeliveredBeforeTheEventThatStartsItsWaitStartsNoWait(t *test
 	}
 }
 
-// A registration reads the approval and nothing else: the mirror row it writes is its request's,
-// so it fences no question (second-review round-21 P3-2, same-model P3-2). An ordinary question its
-// read never saw, delivered late, still puts the root in a wait on the person, keeping its slot.
 func TestARegistrationFencesNoQuestion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1768,11 +1616,6 @@ func TestARegistrationFencesNoQuestion(t *testing.T) {
 	}
 }
 
-// A review the gate has already applied, or one of a version below its latest, changes no gate
-// state, and a newer version can reach the gate before the review's own event is redelivered. The
-// review still answers the wait it follows: the person reviewed the spec after the architect
-// handed the work back, and a root left waiting for a review the gate already holds would wait for
-// good.
 func TestAReviewTheGateAlreadyAppliedStillAnswersTheWaitItFollows(t *testing.T) {
 	t.Parallel()
 	changes := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested,
@@ -1796,10 +1639,6 @@ func TestAReviewTheGateAlreadyAppliedStillAnswersTheWaitItFollows(t *testing.T) 
 	assertResumed(t, pool, "requested changes")
 }
 
-// The architect registers another document for its root while the root waits on the first: the
-// wait moves to the new document at the version Dispatch shows, and that document's own approval
-// answers it. Comparing the two documents' version numbers would wait on a number the new one may
-// never reach.
 func TestARegistrationOfAnotherDocumentMovesTheWaitToIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1823,10 +1662,6 @@ func TestARegistrationOfAnotherDocumentMovesTheWaitToIt(t *testing.T) {
 	assertResumed(t, pool, "was approved")
 }
 
-// The gate seed reads Dispatch rather than an event, so its version carries no place in the event
-// log. It answers a wait only when that read also shows the approval request waiting on the agent,
-// which is what a newer version does to it; otherwise the person is still being asked, and the
-// wait moves to that version.
 func TestASeedVersionAnswersOnlyWhenDispatchShowsTheRequestWithTheAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1853,11 +1688,6 @@ func TestASeedVersionAnswersOnlyWhenDispatchShowsTheRequestWithTheAgent(t *testi
 	}
 }
 
-// Round 22 same-model P2-1, the gate's version: a person opens an ask to the architect, the
-// architect replies leaving the turn with the person, and the person replies handing it back —
-// an ask the root could never wait on, so the architect's reply declared nothing. The architect
-// then hands its approval request to the person: the wait begins at that hand-back, on the gate,
-// and the person's earlier reply, which the architect already had, answers nothing.
 func TestAnAnsweredHandBackDoesNotStartTheNextGateWait(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1878,12 +1708,6 @@ func TestAnAnsweredHandBackDoesNotStartTheNextGateWait(t *testing.T) {
 	}
 }
 
-// Round 22 second-review P2-1: the architect hands its approval request back and opens a question;
-// a person answers the request with a changes request. Whatever order the events arrive in, and
-// whether a member of the tree holds the slot meanwhile, the architect hears of that changes
-// request once: by the design-changes-requested notice when the root holds its slot, a handout
-// that takes in what it handed back before, or by the resume task when the request answered the
-// root's wait — never both.
 func TestAChangesRequestToldByNoticeIsNotToldAgainInPlace(t *testing.T) {
 	t.Parallel()
 	request := intake.DispatchAskClosed{Key: "LEGION-100", Ask: "ask-approval", Kind: "approval", State: "answered", Actor: alice, Mark: seqMark(12)}
@@ -1927,12 +1751,6 @@ func TestAChangesRequestToldByNoticeIsNotToldAgainInPlace(t *testing.T) {
 	}
 }
 
-// Round 22 outside-whole P2, the claim-holder flow: a person holds the root's claim, so the root
-// keeps its slot while its architect asks them a question; the person answers it and releases the
-// claim. Nothing the architect handed back is still with the person, so the hand-back is taken in.
-// The architect then requests approval and registers the version: the root waits on its gate from
-// the registration, and the person's answer before it, which the architect already had, is not
-// told to it again in place.
 func TestTheClaimHoldersAnswerBeforeARegistrationIsNotToldInPlace(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1957,8 +1775,6 @@ func TestTheClaimHoldersAnswerBeforeARegistrationIsNotToldInPlace(t *testing.T) 
 	}
 }
 
-// A wait on the gate begins at the request's hand-back, its sequence and Dispatch's time of it,
-// which the root's record keeps and `legion state` shows as the wait's since.
 func TestARequestHandBackRecordsWhenTheGateWaitBegins(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1970,9 +1786,6 @@ func TestARequestHandBackRecordsWhenTheGateWaitBegins(t *testing.T) {
 	}
 }
 
-// A person's approval that opens the gate a root waits on answers the wait once, by that
-// approval, and the architect hears of it once, from its resume: no design-approved notice beside
-// it, and the admission pass that also finds the gate open answers nothing more.
 func TestAnApprovalOpeningTheGateARootWaitsOnIsToldOnceByItsResume(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -2001,10 +1814,6 @@ func TestAnApprovalOpeningTheGateARootWaitsOnIsToldOnceByItsResume(t *testing.T)
 	}
 }
 
-// A changes request delivered after a newer hand-back of the approval request takes in only what
-// was handed back at or before its review: the request handed back after the review still stands,
-// so once the member holding the slot leaves, the root waits on its gate from that hand-back, as
-// it would had the events arrived in order.
 func TestALateChangesRequestKeepsANewerRequestHandBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
