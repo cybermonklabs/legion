@@ -207,6 +207,8 @@ private def stopReq : TerminalRequest := .stop root (.person 0) 0 0
 private def submittedFleet : TimedFleet.State := { originalFleet with fleet := { originalFleet.fleet with
   finalRequests := put originalFleet.fleet.finalRequests 2 (some stopReq) } }
 private def submitted := disconnected.afterFleet .agent submittedFleet
+noncomputable section StopFixtures
+
 private def stoppedWorld := originalFleet.fleet.engine.world.stopFamily root issue (.person 0)
 private def stoppedFleet : TimedFleet.State := { submittedFleet with fleet := { submittedFleet.fleet with
   finalReplies := put submittedFleet.fleet.finalReplies 2 (some .committed)
@@ -455,6 +457,8 @@ theorem nativeReadmissionWithoutFeed :
       (List.mem_cons_self ..) rfl noWait (Nat.le_refl _)) trivial ⟨⟨0, rfl⟩, slot⟩)
       (Nat.le_refl _) noLive rfl rfl
   exact ⟨_, _, _, _, withoutCursor trace, rfl, allOld, ⟨againRow, rfl, rfl⟩, nativeOnFleet startNext, launch⟩
+
+end StopFixtures
 
 structure Cursor where
   observed : Snapshot

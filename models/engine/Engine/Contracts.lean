@@ -1105,7 +1105,7 @@ def NoGitRead {rules : Rules} (r : Runner rules) : Prop :=
 def ParentStop {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n p a stopped, (world (r.state n)).dispatch.issues p = some a →
     (world (r.state (n + 1))).dispatch.issues p = some stopped → stopped.stopped ≠ a.stopped →
-    ∀ child row actor, child ≠ p → (world (r.state n)).dispatch.parents child = some p →
+    ∀ child row actor, child ≠ p → Descendant (world (r.state n)).dispatch.parents child p →
       (world (r.state n)).dispatch.issues child = some row → row.row.status ≠ .done →
       stopped.stopped = some ⟨a.key p, actor, (a.key p).epoch + 1⟩ →
       (world (r.state (n + 1))).dispatch.issues child = some (row.withStop (row.key child) actor)

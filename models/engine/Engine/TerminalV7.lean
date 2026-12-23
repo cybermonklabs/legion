@@ -61,13 +61,21 @@ theorem TerminalCommit.stopKeepsActor {s t : World} {key : EscalationKey} {actor
   cases commit
   simp [World.stopFamily, Issue.withStop, put]
 
+theorem TerminalCommit.stopAlsoStopsDescendant {s t : World} {key : EscalationKey} {actor : StopActor}
+    {mode session : Nat} (commit : TerminalCommit (.stop key actor mode session) s t)
+    (i : IssueId) (child : Issue) (different : i ≠ key.issue)
+    (linked : Descendant s.dispatch.parents i key.issue)
+    (found : s.dispatch.issues i = some child) (openChild : child.row.status ≠ .done) :
+    t.dispatch.issues i = some (child.withStop (child.key i) actor) := by
+  cases commit
+  exact World.stopFamilyCommitsDescendant _ _ _ _ _ _ different linked found openChild
+
 theorem TerminalCommit.stopAlsoStopsChild {s t : World} {key : EscalationKey} {actor : StopActor}
     {mode session : Nat} (commit : TerminalCommit (.stop key actor mode session) s t)
     (i : IssueId) (child : Issue) (different : i ≠ key.issue) (linked : s.dispatch.parents i = some key.issue)
     (found : s.dispatch.issues i = some child) (openChild : child.row.status ≠ .done) :
-    t.dispatch.issues i = some (child.withStop (child.key i) actor) := by
-  cases commit
-  exact World.stopFamilyCommitsChild _ _ _ _ _ _ different linked found openChild
+    t.dispatch.issues i = some (child.withStop (child.key i) actor) :=
+  commit.stopAlsoStopsDescendant i child different (.child linked) found openChild
 
 theorem readyTerminalCommit (req : TerminalRequest) (s : World) (ready : req.ready s) :
     ∃ t, TerminalCommit req s t := by
@@ -280,5 +288,50 @@ theorem r9C_durableFinalRequestTerminates (run : TerminalRun) (id n : Nat) (req 
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_lt later)
   have impossible := received.symm.trans (unchanged k).2
   cases impossible
+
+section DescendantStop
+
+private def stopRoot : Issue := { row := ⟨.in_progress, true, ⟨31, 2⟩⟩ }
+private def stopMiddle (closed : Bool) : Issue :=
+  { row := ⟨if closed then .done else .in_progress, true, ⟨47, 7⟩⟩ }
+private def stopLeaf : Issue := { row := ⟨.in_progress, true, ⟨61, 11⟩⟩ }
+private def stopUnrelated : Issue := { row := ⟨.in_progress, true, ⟨77, 13⟩⟩ }
+private def stopClosed : Issue := { row := ⟨.done, true, ⟨83, 17⟩⟩ }
+
+private def stopTree (closedMiddle : Bool) : World :=
+  { dispatch := {
+    issues := fun
+      | 0 => some stopRoot
+      | 1 => some (stopMiddle closedMiddle)
+      | 2 => some stopLeaf
+      | 3 => some stopUnrelated
+      | 4 => some stopClosed
+      | _ => none
+    parents := fun
+      | 1 | 4 => some 0
+      | 2 => some 1
+      | _ => none } }
+
+/-- Dispatch stops the root, middle and leaf with their own old epochs and
+one actor. A done middle row does not hide the open leaf. -/
+theorem terminalStopCascadesAllLayers (closedMiddle : Bool) :
+    ∃ after : World, TerminalCommit (.stop ⟨0, 2⟩ (.person 0) 0 0) (stopTree closedMiddle) after ∧
+      after.dispatch.issues 0 = some (stopRoot.withStop ⟨0, 2⟩ (.person 0)) ∧
+      after.dispatch.issues 1 =
+        some (if closedMiddle then stopMiddle true else (stopMiddle false).withStop ⟨1, 7⟩ (.person 0)) ∧
+      after.dispatch.issues 2 = some (stopLeaf.withStop ⟨2, 11⟩ (.person 0)) ∧
+      after.dispatch.issues 3 = some stopUnrelated ∧ after.dispatch.issues 4 = some stopClosed ∧
+      after.dispatch.parents = (stopTree closedMiddle).dispatch.parents := by
+  have commit : TerminalCommit (.stop ⟨0, 2⟩ (.person 0) 0 0) (stopTree closedMiddle)
+      ((stopTree closedMiddle).stopFamily ⟨0, 2⟩ stopRoot (.person 0)) :=
+    .stop _ _ _ _ _ _ rfl rfl (Or.inl rfl) rfl rfl (by intro who actor; cases actor)
+  refine ⟨_, commit, rfl, ?_, ?_, rfl, rfl, rfl⟩
+  · cases closedMiddle <;> rfl
+  · exact (stopTree closedMiddle).stopFamilyCommitsDescendant _ _ _ _ 2 (by decide)
+      (.through (p := 1) rfl (.child rfl)) rfl (by decide)
+
+#print axioms terminalStopCascadesAllLayers
+
+end DescendantStop
 
 end Engine.V7

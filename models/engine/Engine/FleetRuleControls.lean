@@ -999,8 +999,8 @@ theorem lastSlotCannotBeSpentTwiceControl :
 private def parkedRow : Issue := { todoIssue with
   row := todoIssue.row.edit .backlog true
   stopped := some ⟨root, .controller, 1⟩ }
-private def stoppedReserved : State := withWorld (start reserved) { reserved.engine.world with dispatch := {
-  reserved.engine.world.dispatch with issues := put reserved.engine.world.dispatch.issues 0 (some parkedRow) } }
+private noncomputable def stoppedReserved : State :=
+  withWorld (start reserved) (reserved.engine.world.stopFamily root todoIssue .controller)
 
 theorem stopRacingReservationControl :
     Reachable stoppedReserved ∧

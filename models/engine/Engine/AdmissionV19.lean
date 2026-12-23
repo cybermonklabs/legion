@@ -152,10 +152,7 @@ inductive Step : State → Part → Action → State → Prop where
   | stopWaiting (s : State) (i : IssueId) (x : Issue) (actor : StopActor)
       (found : s.world.dispatch.issues i = some x) (todo : x.row.status = .todo)
       (authorized : x.custody.authorizesStop actor) :
-      Step s .dispatch (.stopWaiting i) { s with world := { s.world with dispatch := { s.world.dispatch with
-        issues := put s.world.dispatch.issues i (some { x with
-          row := x.row.edit .backlog true
-          stopped := some ⟨x.key i, actor, x.row.basis.epoch + 1⟩ }) } } }
+      Step s .dispatch (.stopWaiting i) { s with world := s.world.stopFamily (x.key i) x actor }
   | worldEvent (s : State) (act : Event) (after : World) (p : Part)
       (move : Move s.world p act after)
       (allowed : match act with | .admit _ | .reserve _ | .release _ | .intent .. => False | _ => True) :
@@ -164,6 +161,14 @@ inductive Step : State → Part → Action → State → Prop where
       (frame : ∀ f : Fact, p ≠ f.owner → after.read f = s.world.read f) :
       Step s p .external { s with world := after }
   | reboot (s : State) : Step s .daemon .reboot s
+
+theorem Step.stopWaitingAlsoStopsDescendant {s t : State} {i : IssueId}
+    (move : Step s .dispatch (.stopWaiting i) t) (j : IssueId) (child : Issue)
+    (different : j ≠ i) (linked : Descendant s.world.dispatch.parents j i)
+    (found : s.world.dispatch.issues j = some child) (openChild : child.row.status ≠ .done) :
+    ∃ actor, t.world.dispatch.issues j = some (child.withStop (child.key j) actor) := by
+  cases move
+  exact ⟨_, World.stopFamilyCommitsDescendant _ _ _ _ _ _ different linked found openChild⟩
 
 private theorem answerFramesWorld (s : State) (r : Reservation) (f : Fact)
     (other : .dispatch ≠ f.owner) : (s.answer r).2.read f = s.world.read f := by
@@ -314,9 +319,8 @@ private def stoppedTodo : Issue := { todo with
   row := todo.row.edit .backlog true
   stopped := some ⟨key, .controller, 1⟩ }
 
-private def stoppedBeforeReply : State := { unanswered with world := { unanswered.world with
-  dispatch := { unanswered.world.dispatch with
-    issues := put unanswered.world.dispatch.issues 0 (some stoppedTodo) } } }
+private noncomputable def stoppedBeforeReply : State :=
+  { unanswered with world := unanswered.world.stopFamily key todo .controller }
 
 theorem stopRacingGrantRefusesAndReleases :
     Step unanswered .dispatch (.stopWaiting 0) stoppedBeforeReply ∧

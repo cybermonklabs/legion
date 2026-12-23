@@ -127,19 +127,70 @@ structure World where
 def Issue.withStop (row : Issue) (key : EscalationKey) (actor : StopActor) : Issue :=
   { row with row := row.row.edit .backlog true, stopped := some ⟨key, actor, key.epoch + 1⟩ }
 
-def World.stopFamily (s : World) (key : EscalationKey) (row : Issue) (actor : StopActor) : World :=
+/-- A nonempty chain of links in the pre-commit Dispatch parent table. -/
+inductive Descendant (parents : Table IssueId IssueId) : IssueId → IssueId → Prop where
+  | child {i p} : parents i = some p → Descendant parents i p
+  | through {i p root} : parents i = some p → Descendant parents p root → Descendant parents i root
+
+theorem Descendant.trans {parents : Table IssueId IssueId} {i p root}
+    (lower : Descendant parents i p) (upper : Descendant parents p root) : Descendant parents i root := by
+  induction lower with
+  | child edge => exact .through edge upper
+  | through edge _ ih => exact .through edge (ih upper)
+
+noncomputable def World.stopDescendant (s : World) (root i : IssueId) : Bool :=
+  match s.dispatch.parents i with
+  | none => false
+  | some parent =>
+    if parent = root then true else @decide (Descendant s.dispatch.parents parent root) (Classical.propDecidable _)
+
+theorem World.stopDescendant_exact (s : World) (root i : IssueId) :
+    s.stopDescendant root i = true ↔ Descendant s.dispatch.parents i root := by
+  cases linked : s.dispatch.parents i with
+  | none =>
+    rw [World.stopDescendant, linked]
+    constructor
+    · intro impossible; cases impossible
+    · intro chain
+      cases chain with
+      | child h => rw [linked] at h; cases h
+      | through h _ => rw [linked] at h; cases h
+  | some parent =>
+    rw [World.stopDescendant, linked]
+    by_cases immediate : parent = root
+    · subst parent
+      simp [Descendant.child linked]
+    · simp only [ite_eq_right immediate, decide_eq_true_eq]
+      constructor
+      · exact Descendant.through linked
+      · intro chain
+        cases chain with
+        | child h => exact (immediate (Option.some.inj (linked.symm.trans h))).elim
+        | through h upper =>
+          have same := Option.some.inj (linked.symm.trans h)
+          exact same.symm ▸ upper
+
+noncomputable def World.stopFamily (s : World) (key : EscalationKey) (row : Issue) (actor : StopActor) : World :=
   let children i :=
-    if s.dispatch.parents i = some key.issue then
+    if s.stopDescendant key.issue i then
       (s.dispatch.issues i).map fun child =>
         if child.row.status = .done then child else child.withStop (child.key i) actor
     else s.dispatch.issues i
   { s with dispatch := { s.dispatch with issues := put children key.issue (some (row.withStop key actor)) } }
 
+theorem World.stopFamilyCommitsDescendant (s : World) (key : EscalationKey) (row child : Issue) (actor : StopActor)
+    (i : IssueId) (different : i ≠ key.issue) (descendant : Descendant s.dispatch.parents i key.issue)
+    (found : s.dispatch.issues i = some child) (openChild : child.row.status ≠ .done) :
+    (s.stopFamily key row actor).dispatch.issues i = some (child.withStop (child.key i) actor) := by
+  have affected := (s.stopDescendant_exact key.issue i).mpr descendant
+  simp [stopFamily, put, different, affected, found, openChild]
+
+
 theorem World.stopFamilyCommitsChild (s : World) (key : EscalationKey) (row child : Issue) (actor : StopActor)
     (i : IssueId) (different : i ≠ key.issue) (parent : s.dispatch.parents i = some key.issue)
     (found : s.dispatch.issues i = some child) (openChild : child.row.status ≠ .done) :
-    (s.stopFamily key row actor).dispatch.issues i = some (child.withStop (child.key i) actor) := by
-  simp [stopFamily, put, different, parent, found, openChild]
+    (s.stopFamily key row actor).dispatch.issues i = some (child.withStop (child.key i) actor) :=
+  s.stopFamilyCommitsDescendant key row child actor i different (.child parent) found openChild
 
 def IssueCustody.authorizesResume (custody : IssueCustody) : StopActor → Prop
   | .architect _ => False
