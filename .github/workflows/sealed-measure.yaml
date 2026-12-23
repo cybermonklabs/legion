@@ -1,0 +1,81 @@
+name: INFRA-8350 prebuilt split programs measurement, #13034
+on:
+  push:
+    branches:
+      - "legion/INFRA-8350-sealed-measure-*"
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: "false"
+      - name: Measure
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/measure
+          mkdir -p "$out"
+          git checkout -q --detach HEAD^
+          export LEGION_BASE_SHA=$(git rev-parse HEAD^1) REGISTRY_MODE=head REGISTRY_HEAD_SHA=$(git rev-parse HEAD)
+          echo "base $LEGION_BASE_SHA head $REGISTRY_HEAD_SHA" | tee "$out/base.txt"
+          nproc > "$out/nproc.txt"
+          status=0
+          start=$(date +%s)
+          bazel build --config=ci --execution_log_json_file="$out/programs-exec.json" @registry_inputs//:programs > "$out/programs-build.log" 2>&1 || status=$?
+          echo "programs build: exit $status, $(( $(date +%s) - start )) s wall" | tee -a "$out/summary.txt"
+          python3 - "$out/programs-exec.json" <<'PY' | tee -a "$out/summary.txt" || true
+          import json, sys
+          raw = open(sys.argv[1]).read()
+          dec, i = json.JSONDecoder(), 0
+          while i < len(raw):
+              while i < len(raw) and raw[i].isspace():
+                  i += 1
+              if i >= len(raw):
+                  break
+              e, i = dec.raw_decode(raw, i)
+              if "program-" in e.get("targetLabel", ""):
+                  print("spawn", e.get("targetLabel"), e.get("mnemonic"), "walltime", e.get("walltime"), "metrics", json.dumps(e.get("metrics", {})))
+          PY
+          bazel build --config=ci //tools/moves/registry:registry_test > "$out/build.log" 2>&1 || { tail -40 "$out/build.log"; exit 1; }
+          for pass in cold warm; do
+            start=$(date +%s)
+            bazel test --config=ci --nocache_test_results --test_output=errors --build_event_json_file="$out/$pass.bep.json" \
+              //tools/moves/registry:registry_test > "$out/$pass.log" 2>&1 || status=$?
+            echo "registry_test $pass: $(( $(date +%s) - start )) s wall, $(grep -h -o '"testAttemptDurationMillis":"[0-9]*"' "$out/$pass.bep.json")" | tee -a "$out/summary.txt"
+            cp "$(bazel info --config=ci bazel-testlogs)/tools/moves/registry/registry_test/test.log" "$out/$pass-test.log" || true
+            grep -E -- '^\s*--- (PASS|FAIL|SKIP)|checked registry maps|no program built' "$out/$pass-test.log" | tee -a "$out/summary.txt" || true
+          done
+          run_only() {
+            local name=$1
+            bazel test --config=ci --nocache_test_results --test_output=errors '--test_arg=-test.run=^TestRegistryMoves$' --test_env=GOFLAGS=-toolexec=/bin/false \
+              --build_event_json_file="$out/$name.bep.json" //tools/moves/registry:registry_test > "$out/$name.log" 2>&1
+            echo "$name: bazel test exit $?, $(grep -h -o '"testAttemptDurationMillis":"[0-9]*"' "$out/$name.bep.json")" | tee -a "$out/summary.txt"
+            cp "$(bazel info --config=ci bazel-testlogs)/tools/moves/registry/registry_test/test.log" "$out/$name-test.log" || true
+            grep -E -- '^\s*--- (PASS|FAIL|SKIP)|checked registry maps|no program built|toolexec|/bin/false|exit status' "$out/$name-test.log" | cut -c1-400 | head -12 | tee -a "$out/summary.txt" || true
+          }
+          run_only toolexec-false
+          python3 - <<'PY'
+          p = "tools/moves/registry/declared_test.go"
+          s = open(p).read()
+          start = s.index("\t\tctx = transform.WithPrograms(ctx")
+          end = s.index("\t\t})\n", start) + len("\t\t})\n")
+          s = s[:start] + "\t\t_ = transform.WithPrograms\n" + s[end:]
+          open(p, "w").write(s)
+          PY
+          git diff --stat | tee -a "$out/summary.txt"
+          run_only control-no-finder
+          exit $status
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: m13034-measure
+          path: ${{ runner.temp }}/measure
+          if-no-files-found: error
