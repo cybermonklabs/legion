@@ -169,7 +169,10 @@ func TestJournalSettledThousandShrinkAndOwedSurvives(t *testing.T) {
 // message, keeping the withdrawn record, or once its attempt is settled. A marked one, the only
 // record of its attempt that carries receipt_required, stays past its withdrawal while the refused
 // line it owes waits for its ack, so the plugin still gets that line, and goes once that ack is
-// durable. A held record without its exact frame or its message is refused.
+// durable. So does a marked one whose handoff record Dispatch refused for good: its held,
+// undecided and refused records stay while that refused line waits for its ack, and a rewrite
+// drops every record of its attempt once the ack is durable, so the journal keeps no given-up Send
+// for good. A held record without its exact frame or its message is refused.
 func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
 	t.Parallel()
 	held := func(id string) JournalRecord {
@@ -181,10 +184,13 @@ func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
 	marked := held("marked")
 	marked.ReceiptRequired = true
 	refused := JournalRecord{Kind: JournalRefused, ID: "marked", UUID: "attempt-marked", Count: 1, Reason: "withdrawn by a stop of turn t"}
+	handoff := held("handoff")
+	handoff.ReceiptRequired, handoff.HandoffRecord = true, true
+	handoffRefused := JournalRecord{Kind: JournalRefused, ID: "handoff", UUID: "attempt-handoff", Count: 1, Reason: errHandoffRefused.Error(), Outcome: receiptHandoffRefused}
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) { return a.ID == "taken", nil }}
 	j := journalOpen(t, opts)
 	journalAppend(t, j, held("waiting"), held("withdrawn"), held("taken"), marked, journalRow(JournalUndecided, "marked"),
-		withdrawn("withdrawn"), withdrawn("marked"), refused)
+		withdrawn("withdrawn"), withdrawn("marked"), refused, handoff, journalRow(JournalUndecided, "handoff"), handoffRefused)
 	for _, bad := range []JournalRecord{{Kind: JournalHeld, ID: "x", UUID: "attempt-x", DispatchMessageID: "message-x"}, {Kind: JournalHeld, ID: "x", UUID: "attempt-x", Line: []byte("stdin x\n")}} {
 		if err := j.Append(bad); err == nil {
 			t.Fatalf("a held record was taken without its frame or message: %+v", bad)
@@ -204,19 +210,28 @@ func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
 		return kept
 	}
 	got := kept()
-	owed := []JournalReceipt{{Attempt: JournalAttempt{ID: "marked", UUID: "attempt-marked"}, Of: JournalAckRefused, Count: 1, Reason: "withdrawn by a stop of turn t"}}
+	handoffOwed := JournalReceipt{Attempt: JournalAttempt{ID: "handoff", UUID: "attempt-handoff"}, Of: JournalAckRefused, Count: 1, Reason: errHandoffRefused.Error(), Outcome: receiptHandoffRefused}
+	owed := []JournalReceipt{{Attempt: JournalAttempt{ID: "marked", UUID: "attempt-marked"}, Of: JournalAckRefused, Count: 1, Reason: "withdrawn by a stop of turn t"}, handoffOwed}
 	if receipts := j.Receipts(); !reflect.DeepEqual(receipts, owed) {
-		t.Fatalf("receipts after the rewrite = %+v, want the withdrawn marked line's refused line %+v", receipts, owed)
+		t.Fatalf("receipts after the rewrite = %+v, want the withdrawn marked line's and the refused handoff's refused lines %+v", receipts, owed)
 	}
-	if want := []string{"held waiting", "held marked", "undecided marked", "withdrawn withdrawn", "withdrawn marked", "refused marked"}; !slices.Equal(got, want) {
+	handoffKept := []string{"held handoff", "undecided handoff", "refused handoff"}
+	if want := append([]string{"held waiting", "held marked", "undecided marked", "withdrawn withdrawn", "withdrawn marked", "refused marked"}, handoffKept...); !slices.Equal(got, want) {
 		t.Fatalf("the rewrite kept %q, want %q", got, want)
 	}
 	journalAppend(t, j, JournalRecord{Kind: JournalAck, ID: "marked", UUID: "attempt-marked", Of: JournalAckRefused, Count: 1})
-	if got, want := kept(), []string{"held waiting", "withdrawn withdrawn", "withdrawn marked"}; !slices.Equal(got, want) {
+	if got, want := kept(), append([]string{"held waiting", "withdrawn withdrawn", "withdrawn marked"}, handoffKept...); !slices.Equal(got, want) {
 		t.Fatalf("the rewrite after the refused line's ack kept %q, want %q", got, want)
 	}
+	if got := j.Receipts(); !reflect.DeepEqual(got, []JournalReceipt{handoffOwed}) {
+		t.Fatalf("receipts after the withdrawn line's ack = %+v, want the refused handoff's %+v", got, handoffOwed)
+	}
+	journalAppend(t, j, JournalRecord{Kind: JournalAck, ID: "handoff", UUID: "attempt-handoff", Of: JournalAckRefused, Count: 1})
+	if got, want := kept(), []string{"held waiting", "withdrawn withdrawn", "withdrawn marked"}; !slices.Equal(got, want) {
+		t.Fatalf("the rewrite after the refused handoff's ack kept %q, want no record of its attempt: %q", got, want)
+	}
 	if got := j.Receipts(); len(got) != 0 {
-		t.Fatalf("receipts after the ack = %+v, want none", got)
+		t.Fatalf("receipts after both acks = %+v, want none", got)
 	}
 }
 
