@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1543,39 +1542,38 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 		o.Pod.VolumeMounts = []corev1.VolumeMount{{Name: volume.Name, MountPath: "/etc/legion-operator/" + volume.Name, ReadOnly: true}}
 	}))
 	var eventReads atomic.Int32
+	firstRead := make(chan struct{})
 	g.kube.PrependReactor("list", "events", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-		eventReads.Add(1)
+		if eventReads.Add(1) == 1 {
+			close(firstRead)
+		}
 		return false, nil, nil
 	})
 	g.waits("ContainerCreating")
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	result := make(chan error, 1)
+	go func() { result <- g.probe(probeOptions(t)) }()
+	ended := func() bool { return len(result) > 0 }
+	testwait.Receive(t, "the probe's first read of its pod's events", firstRead)
+	g.step(fc, ended)
+	if n := eventReads.Load(); n != 1 {
+		t.Fatalf("read the pod's events %d times by a check of the wait with the clock still short of mountRecheck, want the first pass's read alone", n)
+	}
 	message := `MountVolume.SetUp failed for volume "operator-route" : configmap "legion-operator-route" not found`
-	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	go func() {
-		// The kubelet's turn: after the first read, the event, then time passes.
-		for eventReads.Load() == 0 {
-			select {
-			case <-stop:
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
-		}
-		time.Sleep(50 * time.Millisecond) // a few passes of the wait loop with the clock still
-		if _, err := g.kube.CoreV1().Events(testNamespace).Create(g.ctx, &corev1.Event{
-			ObjectMeta:     metav1.ObjectMeta{Name: probeSandboxName + ".mount", Namespace: testNamespace},
-			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: probeSandboxName, Namespace: testNamespace},
-			Reason:         "FailedMount", Type: corev1.EventTypeWarning, Message: message,
-		}, metav1.CreateOptions{}); err != nil {
-			t.Error(err)
-			return
-		}
-		g.advance(mountRecheck)
-		if pod := g.pod(probeSandboxName); pod != nil {
-			g.update(pod, func(*corev1.Pod) {}) // nudge the wait loop rather than waiting on its tick
-		}
-	}()
-
-	err := g.probe(probeOptions(t))
+	if _, err := g.kube.CoreV1().Events(testNamespace).Create(g.ctx, &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: probeSandboxName + ".mount", Namespace: testNamespace},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: probeSandboxName, Namespace: testNamespace},
+		Reason:         "FailedMount", Type: corev1.EventTypeWarning, Message: message,
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	g.advance(mountRecheck)
+	g.step(fc, ended)
+	if !ended() {
+		t.Fatal("the probe still waits after a check of its wait once the clock moved past mountRecheck, want the FailedMount found on that read")
+	}
+	err := <-result
 
 	wantContains(t, err, `cannot mount volume "operator-route"`, `ConfigMap "legion-operator-route"`, message)
 	if err != nil && strings.Contains(err.Error(), "never completed within its retry budget") {
@@ -2267,20 +2265,6 @@ func TestProbeManifestGoldenAndSchema(t *testing.T) {
 	}
 	if !bytes.Equal(buffer.Bytes(), want) {
 		t.Fatalf("%s is stale\n got: %s\nwant: %s", path, buffer.Bytes(), want)
-	}
-}
-
-// The probe pod carries Karpenter's `do-not-disrupt` annotation alone; probeManifest says why.
-func TestTheProbePodCarriesNoGKEExtendedDurationAnnotation(t *testing.T) {
-	t.Parallel()
-	r, err := configure(goldenOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{doNotDisruptAnnotation: "true"}
-	manifest := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Date(2026, 9, 23, 12, 5, 30, 0, time.UTC))
-	if got := manifest.Spec.PodTemplate.Metadata.Annotations; !maps.Equal(got, want) {
-		t.Errorf("probe pod annotations = %v, want exactly %v", got, want)
 	}
 }
 
