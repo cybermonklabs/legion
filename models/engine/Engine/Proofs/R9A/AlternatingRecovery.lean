@@ -161,7 +161,8 @@ theorem trackedReleasePrefix (merge : OpaqueMerge.State) :
   have noReader : ¬ LiveOrReplacing (world (released merge)) root := by
     rintro ⟨_, _, impossible, _⟩
     cases impossible
-  exact ⟨.next (.next (.next (trackedGrantPrefix merge) on) raw) off, rfl, offered, noReader⟩
+  exact ⟨.next (.next (.next (trackedGrantPrefix merge) on) raw) off, rfl, offered, noReader,
+    _, rfl, rfl, rfl, rfl, rfl⟩
 
 private def gapState (s : RuleRunner.State) (e : GapControls.Event) (g : GapControls.State) : RuleRunner.State :=
   { s with fleet := g.fleet, gap := some g.cursor, native := s.native.captureGap s.fleet e g.fleet }
@@ -286,6 +287,8 @@ private structure OfflineWindow where
   configured : state.native.limits.isSome = true
   quiet : state.native.pendingInput = none
   live : (state.native.drain.ledger state.fleet 0).process ≠ .crashed
+  active : (state.native.drain.ledger state.fleet 0).phase = .active .a2
+  epoch : (state.native.drain.ledger state.fleet 0).epoch = 0
 
 private def offlineFromRelease (merge : OpaqueMerge.State) : OfflineWindow :=
   let cursor := { baseCursor merge with published := 3 }
@@ -296,7 +299,9 @@ private def offlineFromRelease (merge : OpaqueMerge.State) : OfflineWindow :=
     unattached := rfl
     configured := rfl
     quiet := rfl
-    live := (show OpaqueModeDrain.Process.running ≠ .crashed by decide) }
+    live := (show OpaqueModeDrain.Process.running ≠ .crashed by decide)
+    active := rfl
+    epoch := rfl }
 
 private def downCursor (w : OfflineWindow) : GapControls.Cursor := published w.cursor .dispatch
 private def crashState (w : OfflineWindow) : RuleRunner.State := processState w.state .crashed
@@ -363,6 +368,32 @@ private theorem ledgerCrashed (s : RuleRunner.State) (w : OfflineWindow)
   rw [keeps, crashedControl]
   rfl
 
+private theorem inheritsMode (s : RuleRunner.State) (w : OfflineWindow)
+    (keeps : s.native.drain.control = (crashState w).native.drain.control) :
+    (s.native.drain.ledger s.fleet 0).phase = .active .a2 ∧
+    (s.native.drain.ledger s.fleet 0).epoch = 0 := by
+  unfold NativeDrain.State.ledger
+  rw [keeps, crashedControl]
+  exact ⟨w.active, w.epoch⟩
+
+private theorem crashMode (w : OfflineWindow) :
+    ((crashState w).native.drain.ledger (crashState w).fleet 0).phase = .active .a2 ∧
+    ((crashState w).native.drain.ledger (crashState w).fleet 0).epoch = 0 := inheritsMode _ w rfl
+
+private theorem onlineMode (w : OfflineWindow) :
+    ((onlineState w).native.drain.ledger (onlineState w).fleet 0).phase = .active .a2 ∧
+    ((onlineState w).native.drain.ledger (onlineState w).fleet 0).epoch = 0 := inheritsMode _ w (onlineControl w)
+
+private theorem tickMode (w : OfflineWindow) :
+    ((tickState w).native.drain.ledger (tickState w).fleet 0).phase = .active .a2 ∧
+    ((tickState w).native.drain.ledger (tickState w).fleet 0).epoch = 0 :=
+  inheritsMode _ w ((tickControl w).trans (onlineControl w))
+
+private theorem lostMode (w : OfflineWindow) :
+    ((lostState w).native.drain.ledger (lostState w).fleet 0).phase = .active .a2 ∧
+    ((lostState w).native.drain.ledger (lostState w).fleet 0).epoch = 0 :=
+  inheritsMode _ w ((lostControl w).trans ((tickControl w).trans (onlineControl w)))
+
 private def nextOffline (w : OfflineWindow) : OfflineWindow where
   state := recoveredState w
   cursor := published { onlineCursor w with connected := false } .dispatch
@@ -379,6 +410,12 @@ private def nextOffline (w : OfflineWindow) : OfflineWindow where
   live := by
     change (((lostState w).native.drain.setControl 0 _).ledger _ 0).process ≠ .crashed
     simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]
+  active := by
+    change (((lostState w).native.drain.setControl 0 _).ledger _ 0).phase = .active .a2
+    simpa only [NativeDrain.State.ledger, NativeDrain.State.setControl, put, ite_true] using (lostMode w).1
+  epoch := by
+    change (((lostState w).native.drain.setControl 0 _).ledger _ 0).epoch = 0
+    simpa only [NativeDrain.State.ledger, NativeDrain.State.setControl, put, ite_true] using (lostMode w).2
 
 private def windows (merge : OpaqueMerge.State) : Nat → OfflineWindow
   | 0 => offlineFromRelease merge
@@ -434,6 +471,16 @@ private theorem phaseNoOverlap (w : OfflineWindow) (phase : Nat) : ¬ jointlyUp 
   · exact fun up => up.2 (ledgerCrashed _ w ((tickControl w).trans (onlineControl w)))
   · exact offlineNotJoint rfl rfl
 
+private theorem phaseMode (w : OfflineWindow) (phase : Nat) :
+    let s := phaseState w phase
+    (s.native.drain.ledger s.fleet 0).phase = .active .a2 ∧ (s.native.drain.ledger s.fleet 0).epoch = 0 := by
+  rcases phase with _ | _ | _ | _ | rest
+  · exact ⟨w.active, w.epoch⟩
+  · exact crashMode w
+  · exact onlineMode w
+  · exact tickMode w
+  · exact lostMode w
+
 private theorem phaseKeepsFleet (w : OfflineWindow) (phase : Nat) : (fleet (phaseState w phase)) = fleet w.state := by
   rcases phase with _ | _ | _ | _ | rest <;> rfl
 
@@ -475,17 +522,19 @@ theorem alternatingTailFacts (merge : OpaqueMerge.State) :
     (∀ n, ¬ jointlyUp (tail.state n) ∧ ArchitectOwed (tail.state n) root ∧
       (fleet (tail.state n)).release = .ready 1) ∧ ClockRuns tail := by
   let tail := alternatingRecoveryTail merge
-  obtain ⟨_, isReady, wanted, absent⟩ := trackedReleasePrefix merge
+  obtain ⟨_, isReady, wanted, absent, _⟩ := trackedReleasePrefix merge
   refine ⟨?_, ?_⟩
   · intro n
     have same := (phaseKeepsFleet (windows merge (n / 5)) (n % 5)).trans (windowFacts merge (n / 5)).1
     refine ⟨phaseNoOverlap _ _, ?_, ?_⟩
-    · change (fleet (tail.state n)).admission.wanted root ∧ ¬ LiveOrReplacing (world (tail.state n)) root
-      change fleet (tail.state n) = fleet (released merge) at same
-      rw [← same] at wanted
-      have sameWorld : world (tail.state n) = world (released merge) :=
+    · have sameWorld : world (tail.state n) = world (released merge) :=
         congrArg (fun f : Fleet.State => f.engine.world) same
-      exact ⟨wanted, fun live => absent (sameWorld ▸ live)⟩
+      let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+      have found : (world (tail.state n)).dispatch.issues root.issue = some row :=
+        (congrArg (fun w => w.dispatch.issues root.issue) sameWorld).trans rfl
+      have mode := phaseMode (windows merge (n / 5)) (n % 5)
+      exact ⟨(congrArg (fun f : Fleet.State => f.admission.wanted root) same).mpr wanted,
+        fun live => absent (sameWorld ▸ live), row, found, rfl, rfl, mode.1, mode.2⟩
     · exact (congrArg Fleet.State.release same).trans isReady
   · intro n due
     refine ⟨5 * (n + due), by omega, ?_⟩
@@ -882,10 +931,13 @@ private theorem offeredThroughoutCycle (merge : OpaqueMerge.State) (k : Nat) :
   let r := joinedAlternation merge
   let n := 11 + k
   have same := joinedCycleFleet merge k
-  obtain ⟨_, release, owed, noLive⟩ := trackedReleasePrefix merge
-  have duringOwed : ArchitectOwed (r.state n) root :=
-    ⟨(congrArg (fun f : Fleet.State => f.admission.wanted root) same).mpr owed,
-      fun running => noLive ((congrArg (fun f : Fleet.State => LiveOrReplacing f.engine.world root) same).mp running)⟩
+  obtain ⟨_, release, _⟩ := trackedReleasePrefix merge
+  have stateEq : (joinedAlternation merge).state (11 + k) = (alternatingRecoveryTail merge).state k :=
+    FairContinuation.Prefix.joinStateAtTail (alternatingPrefix merge) (alternatingSettledTail merge) rfl rfl rfl k
+  have duringOwed : ArchitectOwed (r.state n) root := by
+    change ArchitectOwed ((joinedAlternation merge).state (11 + k)) root
+    rw [stateEq]
+    exact ((alternatingTailFacts merge).1 k).2.1
   have duringRelease : (fleet (r.state n)).release = .ready 1 := (congrArg Fleet.State.release same).trans release
   have due : ((fleet (r.state n)).engine.retries root |>.getD {}).nextAt ≤ (timed (r.state n)).now := by
     change ((fleet ((joinedAlternation merge).state (11 + k))).engine.retries root |>.getD {}).nextAt ≤ _
@@ -896,7 +948,7 @@ private theorem offeredThroughoutCycle (merge : OpaqueMerge.State) (k : Nat) :
     (congrArg (fun f : Fleet.State => f.engine.world.dispatch.issues root.issue) same).trans rfl
   refine ⟨⟨duringOwed, ⟨1, duringRelease⟩, due, row, found, rfl, ?_⟩, ?_⟩
   · intro id attempt present exactKey live _ architect
-    apply duringOwed.2
+    apply duringOwed.2.1
     refine ⟨id, attempt, present, exactKey, architect, ?_⟩
     cases status : attempt.phase with
     | running => exact Or.inl rfl
