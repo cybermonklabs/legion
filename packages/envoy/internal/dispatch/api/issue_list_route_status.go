@@ -4,7 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -58,4 +62,30 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 		return nil, nil, false
 	}
 	return &roster, encoded, true
+}
+
+func (s *server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (routeRoster, bool) {
+	roster, err := s.readRouteRoster(r.Context())
+	switch {
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+	case roster.answered:
+		return roster, true
+	case roster.reason == model.RouteReasonRefilling:
+		writeEnvoyRefilling(w, r, roster.retryAfter)
+	default:
+		writeError(w, r, apicode.EnvoyUnavailable,
+			"the Envoy listener did not answer, so Dispatch cannot tell which issue claims can be taken")
+	}
+	return routeRoster{}, false
+}
+
+func filterTakeableIssues(issues []displaymodel.IssueSummary, roster routeRoster, now time.Time) []displaymodel.IssueSummary {
+	return slices.DeleteFunc(issues, func(issue displaymodel.IssueSummary) bool {
+		if issue.Claim == nil {
+			return false
+		}
+		id := issueClaimSession(issue.Claim)
+		return id == "" || !roster.claimJudgement(id, now).takeable
+	})
 }

@@ -303,9 +303,18 @@ const issueListFilterTerms = `
 
 const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
 		  and ($18::timestamptz is null or i.updated_at < $18)
-		  and ($19::text[] is null or i.key = any($19::text[]))`
+		  and ($19::text[] is null or i.key = any($19::text[]))
+		  and ($20::text = '' or strpos(lower(i.key), lower($20)) > 0 or strpos(lower(i.title), lower($20)) > 0)
+		  and (not $21::boolean or (i.closed_at is null and exists (
+		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
+		  )))
+		  and ($22::text is null or i.last_seq > coalesce((
+		    select mark.last_read_seq from user_issue_state mark
+		    where mark.issue_key = i.key and mark.login = $22
+		  ), 0))
+		  and (not $23::boolean or i.parent_key is null)`
 
-const issueListFiltersV2Parameters = 19
+const issueListFiltersV2Parameters = 23
 
 const (
 	issueListProjectFilter   = `($1 = '' or i.project_key = $1)`

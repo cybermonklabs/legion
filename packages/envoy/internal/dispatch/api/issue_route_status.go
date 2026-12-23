@@ -313,13 +313,8 @@ func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model
 	if !r.answered {
 		return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
 	}
-	held := r.state(claim.Actor.ID)
-	var lastSeen int64
-	if index, found := r.entries[claim.Actor.ID]; found {
-		lastSeen = r.sessions[index].LastSeen
-	}
-	judged := judgeClaim(held, lastSeen, now)
-	liveness := model.IssueClaimLiveness{HolderState: new(held)}
+	judged := r.claimJudgement(claim.Actor.ID, now)
+	liveness := model.IssueClaimLiveness{HolderState: new(r.state(claim.Actor.ID))}
 	if !judged.lastSeen.IsZero() {
 		liveness.LastSeen = &judged.lastSeen
 	}
@@ -327,6 +322,14 @@ func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model
 		liveness.TakeableAt = &judged.takeableAt
 	}
 	return liveness
+}
+
+func (r routeRoster) claimJudgement(id string, now time.Time) claimTakeability {
+	var lastSeen int64
+	if index, found := r.entries[id]; found {
+		lastSeen = r.sessions[index].LastSeen
+	}
+	return judgeClaim(r.state(id), lastSeen, now)
 }
 
 func parseRouteStatusFilter(raw string) (string, error) {
