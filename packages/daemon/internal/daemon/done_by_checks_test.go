@@ -1754,12 +1754,11 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 
 // A person's todo on a merged issue whose branch holds a commit after its merged head starts the
 // next change with the branch left where it stands. The owning architect is told once that the
-// branch was left and that the base is to be merged into it, though the admission and the gate's
+// branch was left, though the admission and the gate's
 // opening each queue a branch row that finds the branch left. The planner's first task names the
 // start of its working copy at the branch, `legion working-copy --branch legion/<KEY> --base main
-// --merged-head <head>`, whose run tells the worker to merge main first where the branch is behind
-// it; no daemon prompt carries that hint itself.
-func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testing.T) {
+// --merged-head <head>`.
+func TestANextChangesBranchWithLaterCommitsTellsTheOwner(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
 		issues: []doneByChecksIssueSpec{
@@ -1777,7 +1776,7 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 	planner := r.worker(claim.RolePlanner)
 	prompt := r.taskOf(planner)
 	if start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead); !strings.Contains(prompt.Message, start) {
-		t.Fatalf("the planner's first task of the next change does not name `%s`, whose run tells it to merge main first: %q", start, prompt.Message)
+		t.Fatalf("the planner's first task of the next change does not name `%s`: %q", start, prompt.Message)
 	}
 	if head := r.standIn.head(branch); head != later {
 		t.Fatalf("%s on GitHub at the next change's first task stands at %s, want %s, the commit after its merged head", branch, head, later)
@@ -1808,8 +1807,8 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 	}
 	ownerSentences := noticeSentences(notices[0].Payload)
 	ownerLast := ownerSentences[len(ownerSentences)-1]
-	if !strings.Contains(ownerLast, "main") || !strings.Contains(ownerLast, branch) {
-		t.Fatalf("the last sentence of the owner's notice = %q, want it to name both main and %s", ownerLast, branch)
+	if !strings.Contains(ownerLast, "main") {
+		t.Fatalf("the last sentence of the owner's notice = %q, want it to name main", ownerLast)
 	}
 }
 

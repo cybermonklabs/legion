@@ -9168,7 +9168,7 @@ func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 // branch made there, a tip that already holds the base left. GitHub's GraphQL updateRefs moves
 // only the tip read by the row, so a concurrent push stays. A missing base falls back to the
 // recorded default branch. Any other tip is left as someone's work. The architect is told once
-// per generation (branchLeftSource), and the task is told to merge the base forward. Only a
+// per generation (branchLeftSource). Only a
 // write GitHub took (Moved, Made) clears refusals. An unknown outcome is an error.
 func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, issue record.Issue, from record.BranchFrom) error {
 	base := from.Base
@@ -9363,8 +9363,7 @@ func noStartMergedHeadNotice(issue record.Issue, payload record.SuperviseRequest
 }
 
 // branchLeftNotice is the owning architect's notice of a next change's branch left where it
-// stands (startBranchAtBase): where its tip is, why Legion did not move it, and that the task of
-// the next change that starts the working copy at the branch is told to merge the base forward.
+// stands (startBranchAtBase): where its tip is, why Legion did not move it.
 // A start merge that names only its pull request gives no merged head (record.BranchFrom,
 // Issue.NextChangeStart), and then the notice says Legion does not know it rather than print an
 // empty commit.
@@ -9377,8 +9376,8 @@ func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Resu
 			result.Head, result.Base)
 	}
 	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Legion left branch %s where it stands, at %s. %s The next change's task that starts the working copy at the branch is told to merge %s into %s.",
-			branch, result.Tip, why, result.Base, branch)}
+		Reason: fmt.Sprintf("Legion left branch %s where it stands, at %s. %s",
+			branch, result.Tip, why)}
 }
 
 // branchRefusedNotice is the owning architect's notice of a branch row GitHub refused for good

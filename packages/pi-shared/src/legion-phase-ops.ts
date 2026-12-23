@@ -411,7 +411,7 @@ export const PHASE_OP_SENTENCES = {
     "posts your review as the review App on your task's pull request, or on the one `pull_request` names where the issue links it to your task or a review assignment names it. " +
     "For your task's own pull request, the tool sends the head your pane read (`LEGION_REVIEW_HEAD`). " +
     "With `pull_request`, `head` is the full commit you read on that pull request. If you omit it, the daemon uses its recorded head. " +
-    "The answer gives the review's `reviewId` and `head`. REVIEW_HEAD_MOVED refuses a head the record has left. Read the new head before submitting again. " +
+    "The answer gives the review's `reviewId` and `head`. REVIEW_HEAD_MOVED refuses a head the record has left. " +
     "The daemon records whose review it is and the head it read, so the review's body carries no marker of either. " +
     "Only an approval may leave `body` out. Submit the review first, then call handoff_complete with your report. " +
     "The daemon refuses a role that submits no review this way (REVIEW_ROLE_FORBIDDEN: only the reviewer and a role whose step is of the review type do), " +

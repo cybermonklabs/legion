@@ -148,7 +148,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Head != "" && req.Head != target.HeadSHA {
 		s.writeFailure(w, r, http.StatusConflict, "REVIEW_HEAD_MOVED", fmt.Sprintf(
-			"the pull request head moved from %s, which you read, to %s; nothing was posted or recorded. Read the new head and submit the review again",
+			"the pull request head moved from %s, which you read, to %s; nothing was posted or recorded.",
 			req.Head, target.HeadSHA))
 		return
 	}

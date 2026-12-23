@@ -282,8 +282,7 @@ func TestAMissingBranchIsMadeAtTheBase(t *testing.T) {
 
 // A branch that holds commits after the merge, which the merged head does not hold, is someone's
 // work: the row leaves it where it stands, writes nothing, and tells the owning architect, naming
-// the branch's tip, that the next change's task that starts the working copy at the branch is told
-// to merge the base forward.
+// the branch's tip.
 func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextLater},
@@ -299,8 +298,8 @@ func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	}
 	sentences := noticeSentences(told[0][1])
 	last := sentences[len(sentences)-1]
-	if !strings.Contains(last, "main") || !strings.Contains(last, nextBranch) {
-		t.Fatalf("the last sentence of the owner's notice = %q, want it to name both main and %s", last, nextBranch)
+	if !strings.Contains(last, "main") {
+		t.Fatalf("the last sentence of the owner's notice = %q, want it to name main", last)
 	}
 }
 
@@ -385,9 +384,7 @@ func TestOnlyAWriteGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 
 // A push that lands on the branch between the row's read of its tip and its move is someone's work,
 // as a commit after the merge is: the move is made only while the branch still points at the merged
-// head, so the push stays on the branch, and the owning architect is told, naming the pushed tip,
-// that the next change's task that starts the working copy at the branch is told to merge the base
-// forward.
+// head, so the push stays on the branch, and the owning architect is told, naming the pushed tip.
 func TestAPushBetweenTheReadAndTheMoveStaysOnTheBranch(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead},
