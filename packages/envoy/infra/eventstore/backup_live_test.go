@@ -283,6 +283,7 @@ func startServer(t *testing.T, binary string, f serverFiles) *server {
 		"config.d/" + eventstore.ConfigFile: f.config,
 		"config.d/" + eventstore.BackupFile: f.backup,
 		"config.d/zz-test.xml": expand(fmt.Sprintf("<clickhouse>\n    <listen_host replace=\"replace\">127.0.0.1</listen_host>\n"+
+			"    <interserver_listen_host>127.0.0.1</interserver_listen_host>\n"+
 			"    <http_port>%d</http_port>\n    <tcp_port>%d</tcp_port>\n    <interserver_http_port>%d</interserver_http_port>\n"+
 			"    <path>{data}/</path>\n    %s\n</clickhouse>\n", httpPort, nativePort, interserverPort, f.override)),
 		"users.d/" + eventstore.UsersFile:  eventstore.UsersXML(f.passwords),
