@@ -43,6 +43,10 @@ local macro "trace_index " n:Lean.Parser.Tactic.elimTarget : tactic =>
 @[simp] private theorem launchSend :
     grantLaunchEvent 5 = .fleet (.send 3) := rfl
 
+@[simp] private theorem tailNotLaunch (n : Nat) :
+    ¬ n + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 < 6 := by
+  omega
+
 attribute [local simp] run eventAt ownerAt senderEventAt grantLaunchOwner grantRef terminalRef
 attribute [local simp] timedEvent RuleRunner.Event.capturedFleet RuleRunner.EligibilityVerdict.event
 attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand script
