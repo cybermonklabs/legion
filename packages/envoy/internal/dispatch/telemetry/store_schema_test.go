@@ -340,24 +340,40 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // public projects and private repositories those views read; githubUseEngine, which it reads
 // through github_use_hourly and github_refused_hourly; the deployment's repository list,
 // code_repositories, which can name private projects and repositories and has no view; the
-// timeline's tables and views, each view of which it reads through its public view; the views
-// of the versions, prompts and blockers migration, of the acceptance and edges migration and of the
-// project deploys migration, each of which it reads through its public view; the prerequisite
-// edges migration's records and waits, which it reads only as edges through
-// issue_blocked_by_edges_public; the step and repository CI views, each of which it reads
-// through its public view, and their inputs; the review rounds' table and view, the view of
-// which it reads through its public view; and Dispatch's views (dispatchReadViews), each read
-// through its public view too. events.github_rate's malformed count,
-// events.github_rate_malformed, names no project, and legion_reader reads it.
+// timeline's tables and views, each view of which it reads through its public view, and the stored
+// tree facts, tree_fact_rows, which it reads through issue_roots_public and first_starts_public;
+// the views of the versions, prompts and blockers migration, of the acceptance and edges migration
+// and of the project deploys migration, each of which it reads through its public view; the
+// prerequisite edges migration's records and waits, which it reads only as edges through
+// issue_blocked_by_edges_public; the stored blocker waits and edges and their rules
+// (storedBlockerObjects), which it reads through the blocker views' public views; the step and
+// repository CI views, each of which it reads through its public view, and their inputs; the
+// review rounds' table and view, the view of which it reads
+// through its public view; and Dispatch's views (dispatchReadViews), each read through its public
+// view too. events.github_rate's malformed count, events.github_rate_malformed, names no project,
+// and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "check_results", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
-	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "state_unknown_intervals",
-	"pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
+	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "tree_fact_rows",
+	"state_unknown_intervals", "pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
-	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews)
+	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
+	storedBlockerObjects)
+
+// storedCIObjects are the table and views of 20261223060000_stored_ci_segments that legion_reader does
+// not read: the CI rows the CI refresh stores, the set forms of the CI views that it reads, the design
+// gates' set form the timeline refresh reads, and the stored visit segments the two segment views read.
+var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
+	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments"}
+
+// storedBlockerObjects are the tables and views of 20261223110000_blocker_waits_stored that
+// legion_reader does not read: the rules of the blocker waits and the blocked-by edges, which the
+// refreshes read, and the snapshots they store, which legion_reader reads through
+// issue_blocker_waits_public, issue_blocker_waits_summary_public and issue_blocked_by_edges_public.
+var storedBlockerObjects = []string{"issue_blocker_waits_rules", "issue_blocked_by_edges_rules", "issue_blocker_wait_rows", "issue_blocked_by_edge_rows"}
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, the visit versions of
@@ -406,7 +422,8 @@ var dispatchReadViews = []string{"issue_segment_figures", "issue_stage_figures",
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
 // them reads no issue, as no project is named NONE, and no repository, as none is named NONE-%.
 var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'",
-	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']"}
+	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']",
+	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]"}
 
 // sampleArguments gives each parameterized view of the store the argument list a read of it takes,
 // with a sample value (sampleValues) for each parameter system.tables lists for it
