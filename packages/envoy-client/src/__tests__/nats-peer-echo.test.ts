@@ -1,16 +1,14 @@
-// A failing test for #4140 at aeb4d42f09, found by the acceptance (AcceptE2-2): nats.js prints a
-// peer's bytes, and a peer that is no nats-server can make those bytes the CONNECT the session sent
-// it, its broker token included. nats.js's reader loop ends with `console.log("reader closed",
-// err)` (nats-core's protocol.js, which patches/@nats-io%2Fnats-core@3.5.0.patch makes print the
-// error's name alone, on stderr), and a parse error's message holds the bytes it could not parse
-// ("parse error [0]: <bytes>"). On the real stack, pi-envoy's stdout carried the session's broker
-// token this way. Put it in packages/envoy-client/src/__tests__/ and run
-// `bun test src/__tests__/nats-peer-echo.test.ts` in packages/envoy-client.
+// An unparseable peer reply can echo the session's CONNECT, including its broker token. A parse
+// error carries those bytes, so printing the full error would expose the token; nats-core's reader
+// loop prints at it, and patches/@nats-io%2Fnats-core@3.5.0.patch makes it print the error's name
+// alone, on stderr.
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { connect } from "@nats-io/transport-node";
 import { natsConnectionOptions } from "../nats-connection";
 import type { BrokerNatsCredential } from "../nats-credential";
+import { holdNatsTimers } from "./held-nats-timers";
 
 /** Each console method, with the stream it writes to: stdout is the MCP stream in Claude Code's
  *  channel server, so what reaches it is read on its own. */
@@ -84,22 +82,29 @@ describe("a peer that is no nats-server", () => {
       admissions: () => ({ count: 0, dialedAt: undefined }),
       authenticator: () => ({ auth_token: token, sig: "the-proof" }),
     };
+    // The garbage reply leaves the dial waiting on its handshake timer, which nats.js's timers,
+    // held, leave to the row: it runs that timer once nats.js's reader loop has printed at the
+    // reply it could not parse, so what it printed there is in.
+    const nats = holdNatsTimers();
     capture();
     try {
-      await connect({
+      const dial = connect({
         ...natsConnectionOptions({
           servers: [`nats://127.0.0.1:${peer.port}`],
           name: "peer-echo",
           credential: { kind: "broker", broker },
         }),
         reconnect: false,
-        timeout: 3_000,
       })
         .then((connection) => connection.close())
         .catch(() => undefined);
-      // The dial settles (refused, or at its 3 s timeout) after the peer's reply was parsed, and
-      // nats.js prints from its reader loop at that parse, so what it printed is in by now.
+      await until("nats.js's reader loop to print at the reply it could not parse", () =>
+        printedOn("stderr").some((line) => line.startsWith("reader closed"))
+      );
+      nats.runOldest();
+      await settled("the dial once its handshake timer ran", dial);
     } finally {
+      nats.release();
       Object.assign(console, originals);
       peer.stop(true);
     }
