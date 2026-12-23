@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -98,6 +99,39 @@ func TestAnOlderBuildsViewIsReplacedByTheFirstLaneView(t *testing.T) {
 	if got, want := windowChecksRowOfSeven(t, ctx, pool), "failed=[] source=lane generation=1"; got != want {
 		t.Fatalf("the row holds %s, want %s", got, want)
 	}
+}
+
+func TestEventWindowViewLeavesLegacyChecksUntouched(t *testing.T) {
+	pool, ctx := deliveryTestPool(t)
+	seedOlderBuildsView(t, ctx, pool)
+	if wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, "h1", windowBuildView(51, "success"), nil); err != nil || !wrote {
+		t.Fatalf("write the event view: wrote=%t err=%v", wrote, err)
+	}
+	var unchanged bool
+	err := pool.QueryRow(ctx, `select settlement = $1::jsonb and failed_checks = '{build}'::text[] and not unread
+		from pull_request_window_checks where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`,
+		windowOlderBuildsView).Scan(&unchanged)
+	if err != nil || !unchanged {
+		t.Fatalf("event projection touched the row the previous release reads: unchanged=%t err=%v", unchanged, err)
+	}
+}
+
+func TestEventWindowViewOrdersEpochBeforeSequence(t *testing.T) {
+	pool, ctx := deliveryTestPool(t)
+	record := func(epoch, seq uint64, conclusion string, want bool) {
+		t.Helper()
+		view := windowBuildView(seq, conclusion)
+		if err := json.Unmarshal(fmt.Appendf(nil, `{"stream_epoch":%d}`, epoch), &view); err != nil {
+			t.Fatal(err)
+		}
+		wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, "h1", view, nil)
+		if err != nil || wrote != want {
+			t.Errorf("write %d/%d (%s): wrote=%t, err=%v; want wrote=%t", epoch, seq, conclusion, wrote, err, want)
+		}
+	}
+	record(100, 500, "success", true)
+	record(200, 1, "failure", true)
+	record(100, 501, "success", false)
 }
 
 // The window reads a checks row an older build wrote from the listener's record as no view: the
