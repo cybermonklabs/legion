@@ -28,7 +28,7 @@ const (
 	capturedSizeListener        = "69d535656cbbd4b0138e0e5fd0f265ccd727a8bf"
 	capturedReceiptListener     = "d05a4bb416e691aafc56df0016894fd367116e2a"
 	capturedEpochListener       = "e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7"
-	capturedReservedKeyListener = "0000000000000000000000000000000000000000"
+	capturedReservedKeyListener = "10d13cdd8dd93f97f7c9299f9e5ff9dc8a4f865b"
 )
 
 const capturedNamed = "\x00named"

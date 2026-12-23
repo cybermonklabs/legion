@@ -13,7 +13,7 @@ The captured-answer rules require 22 answers: 14 from the confirming listener at
 `e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`, which answers a role publish's first 200 with the forward it stored, that forward's
 holder epoch (`holder_epoch`) included, and a lapsed holder's 404 with the epoch of the claim it
 names and the moment of the grant that wrote that claim (`claimed_at`), and `403-reserved-key`
-from the listener at `0000000000000000000000000000000000000000`, which, under
+from the listener at `10d13cdd8dd93f97f7c9299f9e5ff9dc8a4f865b`, which, under
 `ENVOY_LEGION_KEY_POLICY=enforce`, refuses a publish whose `dedupe_key` begins `legion-` from
 every caller but the Legion daemon's own broker token.
 They cover each answer the route can give this request (the files and functions
@@ -171,7 +171,7 @@ To recapture a historical answer, name only that answer and the listener its rul
 `504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`, and `200-holder`,
 `200-duplicate`, `404-lapsed-unresponsive` and `404-lapsed-gone` use
 `e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`.
-`403-reserved-key` uses `0000000000000000000000000000000000000000`, a listener that reads
+`403-reserved-key` uses `10d13cdd8dd93f97f7c9299f9e5ff9dc8a4f865b`, a listener that reads
 `ENVOY_LEGION_KEY_POLICY`: one that does not answers its publish 200, and the run exits 1.
 It builds `packages/envoy/cmd/listener` at the supplied commit in a worktree of its own,
 and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
