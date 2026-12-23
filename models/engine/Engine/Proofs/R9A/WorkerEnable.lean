@@ -72,7 +72,8 @@ theorem owedWorkerCanAuthor (s : RuleRunner.State) (key : EscalationKey) (id : S
     (up : (s.native.drain.ledger s.fleet key.issue).process ≠ .crashed)
     (stampFresh : (s.native.drain.rows key.issue).effects (.start, id) = none) :
     ∃ event next, timedEvent event = some (.worker key id) ∧ RuleRunner.Step Original s .daemon event next ∧
-      RuleRunner.NativeUrgency.permits Original s event ∧ PendingStart next id (workerClock s.fleet key) := by
+      RuleRunner.NativeUrgency.permits Original s event ∧ PendingStart next id (workerClock s.fleet key) ∧
+      next.fleet.fleet.release = s.fleet.fleet.release := by
   obtain ⟨current, admitted, unused, native, authorized⟩ := owed
   obtain ⟨row, found, sameRun, active⟩ := current
   obtain ⟨owner, ownerAt, _, stepless, phase, epoch⟩ := native
@@ -111,7 +112,7 @@ theorem owedWorkerCanAuthor (s : RuleRunner.State) (key : EscalationKey) (id : S
   cases route : s.gap with
   | none =>
     exact ⟨.fleet _, _, rfl, .fleet s (.native edge) (RuleRunner.State.keepsModeAtOfKeepsMode keeps)
-      route trivial (Or.inl rfl) throughNative throughDrain, priority _, pending rfl⟩
+      route trivial (Or.inl rfl) throughNative throughDrain, priority _, pending rfl, rfl⟩
   | some c =>
     let g := c.withFleet s.fleet
     have usable := online c route
@@ -122,7 +123,7 @@ theorem owedWorkerCanAuthor (s : RuleRunner.State) (key : EscalationKey) (id : S
     have drainGap : Original.permitsDrainGap s (.fleet (.worker key id)) t := by
       cases configured : s.native.limits <;> simp [RuleRunner.Rules.permitsDrainGap, configured, throughDrain]
     exact ⟨.gap (.fleet _), _, rfl, .gap s route viaGap (RuleRunner.State.keepsModeAtOfKeepsMode keeps)
-      (Or.inl rfl) nativeGap drainGap, priority _, pending rfl⟩
+      (Or.inl rfl) nativeGap drainGap, priority _, pending rfl, rfl⟩
 
 #print axioms owedWorkerCanAuthor
 

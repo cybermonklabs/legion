@@ -4,6 +4,7 @@ import Engine.Proofs.FairContinuation.All
 import Engine.Proofs.R9A.ReleaseGapGates
 import Engine.Proofs.R9A.AuthoredStart
 import Engine.Proofs.R12a.WorkerLaunch
+import Engine.Proofs.R9A.WorkerEnable
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -1935,6 +1936,37 @@ theorem owedWorkerReleaseNeedsJointRecovery (merge : OpaqueMerge.State) :
   exact ⟨.next (trackedWorkerReleasePrefix merge) (workerDisconnected merge), workerOwedAcrossPhase merge,
     fun phase t => workerPhaseRejectsLaunch (workerOffline merge) phase root 4 rfl t⟩
 
+private theorem workerReleasedOnline (merge : OpaqueMerge.State) :
+    ∀ cursor, (workerReleased merge).gap = some cursor →
+      cursor.connected = true ∧ (cursor.withFleet (workerReleased merge).fleet).beforeNewAct root := by
+  intro cursor trackedCursor
+  have same := Option.some.inj (show some (workerCursor merge) = some cursor from trackedCursor)
+  subst cursor
+  refine ⟨rfl, ⟨.in_progress, rfl⟩, ?_⟩
+  rintro ⟨_, _, status, epoch, _, _, _, known, past⟩
+  have epochZero : 0 = epoch :=
+    congrArg Prod.snd (Option.some.inj (show some (.in_progress, 0) = some (status, epoch) from known))
+  subst epoch
+  exact (Nat.not_lt_zero _) past
+
+/-- In the matching original run, when the two services overlap, the
+configured and committed worker receives its own pending ticket in that gap. -/
+theorem owedWorkerReleaseWithJointRecovery (merge : OpaqueMerge.State) :
+    ∃ event after ticket,
+      RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (workerReleased merge) ∧
+      timedEvent event = some (.worker root 4) ∧
+      RuleRunner.Step Original (workerReleased merge) .daemon event after ∧
+      ticket.key = root ∧ ticket.role = .worker ∧ PendingStart after 4 ticket ∧
+      (fleet after).release = .ready 1 := by
+  let s := workerReleased merge
+  have authored := owedWorkerCanAuthor s root 4 (releasedWorkerOwed merge) ⟨1, rfl⟩
+    (List.mem_cons_self ..) rfl rfl rfl rfl (by intro i absent; cases absent)
+    (RuleRunner.Rules.permitsEpochZero _ _ _ rfl) (workerReleasedOnline merge)
+    (show OpaqueModeDrain.Process.running ≠ .crashed by decide) rfl
+  obtain ⟨event, after, seen, step, _, pending, release⟩ := authored
+  exact ⟨event, after, _, trackedWorkerReleasePrefix merge, seen, step, rfl, rfl, pending, release⟩
+
+#print axioms owedWorkerReleaseWithJointRecovery
 #print axioms owedWorkerReleaseNeedsJointRecovery
 #print axioms pendingReleaseSendWithJointRecovery
 #print axioms alternatingWorkerServices

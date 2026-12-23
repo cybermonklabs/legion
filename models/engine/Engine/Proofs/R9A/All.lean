@@ -18,3 +18,4 @@ import Engine.Proofs.R9A.AlternatingTimed
 import Engine.Proofs.R9A.SendEnable
 import Engine.Proofs.R9A.WorkerEnable
 import Engine.Proofs.R9A.AccountableReceipt
+import Engine.Proofs.R9A.PendingDeparture
