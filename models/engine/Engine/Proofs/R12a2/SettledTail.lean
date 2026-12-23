@@ -39,7 +39,7 @@ structure Settled (s : RuleRunner.State) (mail : SenderState) : Prop where
   finalizationPublished : ∀ key result, s.native.finalization.recorded key = some result →
     s.native.finalization.published key ≠ none
   drainUp : ∀ i, (s.native.drain.ledger s.fleet i).process ≠ .crashed
-  grantAnswered : ∀ id res, (fleet s).grants id = some res → (fleet s).grantReplies id ≠ none
+  grantAnswered : ∀ id res, (fleet s).grants id = some res → res.route = .needsGrant → (fleet s).grantReplies id ≠ none
   terminalAnswered : ∀ id req, (fleet s).finalRequests id = some req → (fleet s).finalReplies id ≠ none
   mailReceived : ∀ req, DurableReply s req ≠ none → mail.reply req ≠ none
   mailNotOffered : ∀ req, mail.offered req = none
@@ -172,7 +172,7 @@ private theorem dispatchBase (closed : Settled s mail) {n : Nat} {action : Fleet
     cases action <;> try simp at selected
     cases move
     cases ‹Admission.Step _ _ _ _›
-    exact closed.grantAnswered _ _ (by assumption) (by assumption)
+    exact closed.grantAnswered _ _ (by assumption) (by assumption) (by assumption)
   case work action =>
     cases action <;> try simp at selected
     cases move
@@ -252,15 +252,21 @@ private theorem closedSender {n p action next} (closed : Settled s mail)
     cases expired
 
 inductive Profile where
-  | original | undelivered | olderCheck | undrainedRelease | readyPriority
+  | original | undelivered | olderCheck | undrainedRelease | readyPriority | unreservedTurn
 
 def Profile.rules (profile : Profile) : Rules :=
   { fleet := match profile with
-    | .original => .original
+    | .original | .unreservedTurn => .original
     | .undelivered => .acceptsUndelivered
     | .olderCheck => .creditsOldCheck
     | .undrainedRelease => .skipsReleaseDrain
-    | .readyPriority => .ignoresReadyPriority }
+    | .readyPriority => .ignoresReadyPriority
+    admission := match profile with
+      | .unreservedTurn => .startsWithoutReservation
+      | _ => .original }
+
+def UnreservedClosed (profile : Profile) (s : RuleRunner.State) : Prop :=
+  profile = .unreservedTurn → ∀ i row, (world s).dispatch.issues i = some row → ¬ row.active
 
 private theorem observedIsTimed {s t : TimedFleet.State} {e}
     (observed : AdmissionControls.DispatchObservation s e t) :
@@ -281,6 +287,7 @@ private theorem auditIsTimed (closed : Settled s mail) {profile : Profile} {n p 
   | _ => cases profile <;> contradiction
 
 private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {n p e t}
+    (unreserved : UnreservedClosed profile s)
     (move : RuleRunner.Step profile.rules (atClock s n) p (.fleet e) t) :
     TimedFleet.Step (atClock s n).fleet p e t.fleet ∨ e = .base (.admission .external) ∨
       (∃ episode, e = .beginRelease episode) := by
@@ -296,7 +303,11 @@ private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {
       rcases observedIsTimed step with actual | external
       · exact .inl actual
       · exact .inr (.inl external)
-    | _ => contradiction
+    | startsWithoutReservation =>
+      have fault : profile.rules.admission = .startsWithoutReservation := by assumption
+      have atFault : profile = .unreservedTurn := by cases profile <;> first | rfl | contradiction
+      exact (unreserved atFault _ _ (by assumption) (by assumption)).elim
+    | _ => cases profile <;> contradiction
   | parent move _ _ _ _ _ =>
     cases move with
     | native step _ => exact Or.inl step
@@ -307,11 +318,12 @@ private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {
     | dropsOverdueChildDuty => contradiction
 
 private theorem daemonQuiet (closed : Settled s mail) {profile : Profile} {n : Nat} {e t}
+    (unreserved : UnreservedClosed profile s)
     (move : RuleRunner.Step profile.rules (atClock s n) .daemon e t) : ¬ daemonSelected e := by
   intro selected
   by_cases raw : ∃ timed, e = .fleet timed
   · obtain ⟨timed, rfl⟩ := raw
-    rcases nativeFleetTrace closed move with timedMove | rfl | ⟨_, rfl⟩
+    rcases nativeFleetTrace closed unreserved move with timedMove | rfl | ⟨_, rfl⟩
     · exact noDaemonTimed closed timedMove (daemonFleetSelected selected)
     · exact (daemonFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
     · exact (daemonFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
@@ -352,11 +364,12 @@ private theorem noDispatchTimed (closed : Settled s mail) {n : Nat} {e : TimedFl
   exact dispatchBase closed (by assumption) selected
 
 private theorem dispatchQuiet (closed : Settled s mail) {profile : Profile} {n : Nat} {e t}
+    (unreserved : UnreservedClosed profile s)
     (move : RuleRunner.Step profile.rules (atClock s n) .dispatch e t) : ¬ dispatchSelected e := by
   intro selected
   by_cases raw : ∃ timed, e = .fleet timed
   · obtain ⟨timed, rfl⟩ := raw
-    rcases nativeFleetTrace closed move with timedMove | rfl | ⟨_, rfl⟩
+    rcases nativeFleetTrace closed unreserved move with timedMove | rfl | ⟨_, rfl⟩
     · exact noDispatchTimed closed timedMove (dispatchFleetSelected selected)
     · exact (dispatchFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
     · exact (dispatchFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
@@ -412,9 +425,10 @@ private theorem dispatchQuiet (closed : Settled s mail) {profile : Profile} {n :
     cases profile <;> simp [Profile.rules, RuleRunner.Rules.creditsWrongDelivery] at fault
   case dropFinalization => cases profile <;> contradiction
 
-theorem quietAt (closed : Settled s mail) (profile : Profile) (n : Nat) :
+theorem quietAt (closed : Settled s mail) (profile : Profile) (n : Nat)
+    (unreserved : UnreservedClosed profile s := by intro impossible; cases impossible) :
     QuietAt profile.rules (atClock s n) mail :=
-  ⟨fun _ _ step => daemonQuiet closed step, fun _ _ step => dispatchQuiet closed step,
+  ⟨fun _ _ step => daemonQuiet closed unreserved step, fun _ _ step => dispatchQuiet closed unreserved step,
     fun _ _ _ step => closedSender closed step, noDuty closed n⟩
 
 def quietRun (closed : Settled s mail) (profile : Profile) : Runner profile.rules where
@@ -431,8 +445,10 @@ def quietRun (closed : Settled s mail) (profile : Profile) : Runner profile.rule
         (fun id key => noRunning closed _ id key .worker)
     · simp [atClock, RuleRunner.Rules.allowsNormal, closed.unbuffered]
 
-theorem quietRunTemporal (closed : Settled s mail) (profile : Profile) : Temporal (quietRun closed profile) := by
-  refine temporalFromQuietTail (finish := 0) (fun n _ => quietAt closed profile (s.fleet.now + n))
+theorem quietRunTemporal (closed : Settled s mail) (profile : Profile)
+    (unreserved : UnreservedClosed profile s := by intro impossible; cases impossible) :
+    Temporal (quietRun closed profile) := by
+  refine temporalFromQuietTail (finish := 0) (fun n _ => quietAt closed profile (s.fleet.now + n) unreserved)
     ?_ ?_ closed.unattached
   · intro n deadline
     exact ⟨max n deadline, Nat.le_max_left .., by change deadline ≤ s.fleet.now + max n deadline; omega⟩
