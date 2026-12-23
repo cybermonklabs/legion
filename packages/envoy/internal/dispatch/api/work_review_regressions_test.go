@@ -274,7 +274,7 @@ func TestDeliverySetStillRejectsTwoEffectiveBindings(t *testing.T) {
 	t.Parallel()
 	rig, caller, a, revA := newWorkLedgerRig(t)
 	ctx := t.Context()
-	b := createTestIssue(t, rig.handler, "WORK", "Another task on the same repository")
+	b := createdIssue(t, "create the second issue", createIssueUnder(t, rig.handler, "WORK", "Another task on the same repository", "", nil)).Key
 	var revB int64
 	if err := rig.database.Pool.QueryRow(ctx, `update issues set mode='a2',
 		claimed_by='{"kind":"session","id":"architect"}', claimed_at=now()

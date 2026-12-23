@@ -374,7 +374,7 @@ func TestFinalizedReceiptMovesItsOpenObligation(t *testing.T) {
 	observe := func(issue *string) {
 		t.Helper()
 		if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
-			Repo: "acme/widgets", Number: 631, State: "merged", BaseRef: "main", EventAt: time.Now(),
+			Repo: "acme/widgets", Number: 631, State: "merged", BaseRef: "main", EventAt: new(time.Now()),
 			IssueKey: issue, AttributionComplete: true, HeadSHA: strings.Repeat("a", 40), MergeCommitSHA: strings.Repeat("b", 40),
 		}); err != nil {
 			t.Fatal(err)
