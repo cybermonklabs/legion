@@ -1104,7 +1104,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // completes as a retired one with no room, so neither that fall-back nor a result comes before
   // they are in.
   const fallsBack =
-    !retired && !unreadable && !earlyReadsOut && (failed || (hasThread && blockFound === false));
+    !retired && !unreadable && (failed || (hasThread && blockFound === false));
   // Where the column stood as the fall-back's first render began: its commit takes the document
   // away, and the browser has clamped the column to what is left before any effect can read it.
   const fallFrom = useRef<{ readonly item: string; readonly top: number } | undefined>(undefined);
