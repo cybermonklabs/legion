@@ -1,5 +1,6 @@
 import Engine.Proofs.R9BDrain.TerminalClassify
 import Engine.Proofs.R9BSilent.TerminalCutoverFrame
+import Engine.Proofs.R9.TerminalMarkerAge
 
 namespace Engine.V7.Contracts.Proofs.R9BDrain
 
@@ -12,8 +13,6 @@ theorem terminalLossSettlesReservation (r : Runner Original) (boot : Boots r)
     (m epoch : Nat) (key : EscalationKey) (res : Admission.Reservation)
     (current : (timed (r.state m)).current key) (run : CutoverRunAt (r.state m) key epoch res)
     (granted : res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state m)).grantReplies res.id = some (.committed grant))
-    (fresh : ∀ row, (world (r.state m)).dispatch.issues key.issue = some row →
-      ∀ receipt, row.stopped = some receipt → receipt.stopped ≠ key)
     (lost : ¬ (timed (r.state (m+1))).current key)
     (writes : ∀ addr effect,
       let rows := (r.state m).native.drain.rows key.issue
@@ -40,7 +39,8 @@ theorem terminalLossSettlesReservation (r : Runner Original) (boot : Boots r)
     have newStop : NewStop r m receipt := by
       refine ⟨owner, old, old.withStop key actor, found, written, exactRun.symm, ?_, rfl, ?_⟩
       · intro duplicate
-        exact fresh old found receipt duplicate rfl
+        exact R9.currentRunIsNotReplaced r boot m key current
+          ⟨old, found, Or.inr (Or.inl ⟨receipt, duplicate, rfl⟩)⟩
       · rw [exactRun]
         rfl
     exact finish _ written exactEpoch newer (Or.inl ⟨rfl, receipt, rfl, rfl, rfl, newStop⟩) writes

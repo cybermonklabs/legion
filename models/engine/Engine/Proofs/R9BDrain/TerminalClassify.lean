@@ -63,17 +63,23 @@ private theorem readyKeepsRun {s : TimedFleet.State} {id ticket w key}
 private theorem trainKeepsRun {flag state next f g p e key}
     (move : NativeFinalization.StepWith flag state f p e next g) (live : f.current key) : g.current key := by
   cases move <;> try exact currentFromSameRows rfl live
-  case select => exact currentFromSameRow (by assumption) rfl rfl live
-  case approve => exact currentFromSameRow (by assumption) rfl rfl live
+  case select =>
+    expose_names
+    exact currentFromSameRow found rfl rfl live
+  case approve =>
+    expose_names
+    exact currentFromSameRow found rfl rfl live
   case observeOpen =>
     unfold NativeFinalization.observeOpenFleet
     split
-    · exact currentFromSameRow (by assumption) rfl rfl live
+    · expose_names
+      exact currentFromSameRow found rfl rfl live
     · exact currentFromSameRows rfl live
   case record =>
     unfold NativeFinalization.recordFleet
     split
-    · exact currentFromSameRow (by assumption) rfl rfl live
+    · expose_names
+      exact currentFromSameRow found rfl rfl live
     · exact currentFromSameRows rfl live
 
 private theorem attachedKeepsRun (f : TimedFleet.State) (issue : IssueId) (next : OpaqueModeDrain.State)
@@ -88,13 +94,15 @@ private theorem attachedKeepsRun (f : TimedFleet.State) (issue : IssueId) (next 
   rfl
 
 private theorem drainKeepsRun {s t : NativeDrain.State} {f g p e issue key}
-    (move : NativeDrain.Step s f p e t g) (scoped : e.cutoverIssue = some issue) (live : f.current key) : g.current key := by
+    (move : NativeDrain.Step s f p e t g) (scope : e.cutoverIssue = some issue) (live : f.current key) : g.current key := by
   cases move <;> try exact currentFromSameRows rfl live
-  case fleet => cases scoped
+  case fleet => cases scope
   case cancelWorkerReservation =>
-    unfold NativeDrain.writeWorkerRedecision
-    split <;> exact currentFromSameRows rfl live
-  all_goals exact currentFromSameRow (by assumption) rfl rfl live
+    expose_names
+    cases successor <;> exact currentFromSameRows rfl live
+  all_goals
+    expose_names
+    exact currentFromSameRow found rfl rfl live
 
 private theorem originalStepClassifies {s t : RuleRunner.State} {p e key}
     (move : RuleRunner.Step Original s p e t) (live : s.fleet.current key) :
@@ -114,6 +122,13 @@ private theorem originalStepClassifies {s t : RuleRunner.State} {p e key}
     | contradiction
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> try exact Or.inl (currentFromSameRows rfl live) <;> try contradiction
+    case endObsolete =>
+      have actual := ‹TimedFleet.Step _ _ _ _›
+      cases actual
+      cases ‹Fleet.Step _ _ _ _›
+      cases ‹V7.Step _ _ _ _›
+      cases ‹Move _ _ _ _›
+      exact Or.inl (currentFromSameRows rfl live)
     all_goals
       expose_names
       apply liftTimed (by assumption) rfl _ live
@@ -142,8 +157,14 @@ private theorem originalStepClassifies {s t : RuleRunner.State} {p e key}
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact Or.inl (currentFromSameRows rfl live)
     case delivery => contradiction
-    case check => exact Or.inl (currentFromSameRow (by assumption) rfl rfl live)
-    case finalized => exact Or.inl (trainKeepsRun (by assumption) live)
+    case check =>
+      expose_names
+      exact Or.inl (currentFromSameRow found rfl rfl live)
+    case finalized =>
+      expose_names
+      apply Or.inl
+      change t.current key
+      exact trainKeepsRun recorded live
   case finalization => exact Or.inl (trainKeepsRun (by assumption) live)
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
   case eligibility =>
