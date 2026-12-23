@@ -17,27 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// Standing is the part of a start's task that names where the started worker's work stands, as
-// standingPart writes it, in four parts a task places apart. Its working copy line is the daemon's
-// and every start's, and a task opens with it, ahead of the continue line and the issue's Dispatch
-// title (task, resumeText), so no words a person wrote stand before it (workingCopyLine). Its
-// lines are the daemon's too: for an issue with plan rows the task, the worker's step in it, the
-// task's steps and the report of each earlier step, which a task places right after its continue
-// line, each with the space before it. Its owners part is a step worker's and the retro's: the
-// text of the task's block, which the owner of the issue wrote in a version of the plan document
-// and which a task places last of what it composes, after every line of the daemon's, inside a
-// fence (ownersText), so a line of that text shaped like one of the daemon's labels is never read
-// as the daemon's; the queue adds the two sentences of a reviewer's round after the fence
-// (namingTheReviewRound, queuedRow). Its phase is the phase the started worker works, which the
-// continue line names (continueLine): the phase of its task's place, read from the walk
-// (Walk.workPhase) and never from the issue's copy, for an issue with plan rows. Its pull requests
-// are the task's own and, for the task that works the issue's links, each it links (pull), as one
-// line, which a resume names (resumeText); a start names the line of its own pull request alone
-// (own), what it is told of that pull request (pullNotes) and then the links alone (links), after
-// the report of the step before (taskReported). A start reads them where the work stands when it
-// is told, so a start told after a wait names the pull request its task has then. It has a type of
-// its own, so a caller of task passes the one writer's part and no other string in its place. A
-// package outside this one gets a value of it from WorkingCopy alone.
 type Standing struct {
 	workingCopy, lines, owners  string
 	offer                       string
@@ -47,23 +26,8 @@ type Standing struct {
 	reports                     priorReports
 }
 
-// String is the standing as one text, its working copy line, its lines, its pull requests and
-// what a start is told of them, then its owners part: a task places them apart (task, resumeText),
-// so this is for a reader that holds a standing alone, such as a test of WorkingCopy.
 func (s Standing) String() string { return s.workingCopy + s.lines + s.pull + s.pullNotes + s.owners }
 
-// WorkingCopy is the standing of a start of an issue with no plan rows, its working copy line
-// alone: `Working copy: branch legion/<KEY>, directory <dir>.`. If dir gives a directory on the
-// issue's recorded repository, the line names it. A task on a distinct branch names its own
-// working copy (taskWorkingCopy). Without a directory or a valid repository, name only the branch.
-//
-// The line a task is composed with is the record's at the composing, and the task is kept as
-// composed (record.PhaseRow.EntryTask, the claim's pending delivery) and sent later. So every send
-// writes the line again for the process the task goes to (Engine.WorkingCopyAtSend), from the
-// repository that process was launched on (supervise's Claim.WorkingRepository), and the two are
-// the one writer's words: a correction of the issue's repository
-// (record.Store.CorrectIssueRepository) moves the record at once and the process only at its next
-// launch, so the recipient is told the workspace it is in, and its next launch moves the directory.
 func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 	return workingCopyOf(issue, issue.Phase, issue.Key, dir)
 }
@@ -103,16 +67,6 @@ func taskCopyFallback(branch, name string) string {
 
 const issueWorkingCopyArg = `"$LEGION_WORKSPACE"`
 
-// WorkingCopyArg is the working copy a jj command of a remedy the daemon tells the worker of
-// issue's task on branch names after -R, as one shell word: for a task on a branch of its own,
-// the directory the working copy line of that task's text names (taskWorkingCopy, under
-// Config.WorkspaceDir), since LEGION_WORKSPACE is the issue's working copy, the one the task on the
-// issue's own branch works in, rendered as the daemon renders an argument (shellprefix.Word), so
-// the shell reads its bytes as they are; and "$LEGION_WORKSPACE" for the issue's own branch
-// (claim.IssueBranch), for a run with no plan rows (""), for a task whose line names no directory
-// (no WorkspaceDir, or none it gives: no launch reaches such a record) and for a branch of no task
-// of the issue, which no plan gives. The api's refusal of a completion and the workflow's notice
-// of a pull request at another head both read it, so each names the copy the task text names.
 func (e *Engine) WorkingCopyArg(issue record.Issue, branch string) string {
 	if branch == "" || branch == claim.IssueBranch(issue.Key) {
 		return issueWorkingCopyArg
@@ -144,8 +98,6 @@ func workingCopyName(key, branch string) (string, bool) {
 	return name, true
 }
 
-// WorkspaceDir is the directory the runtime gives an issue working copy by repository and key
-// (Config.WorkspaceDir), "" where it names none.
 type WorkspaceDir func(key string, repo ghrepo.Repository) string
 
 func workingCopyAt(name string, repo ghrepo.Repository, dir WorkspaceDir) string {
@@ -176,15 +128,10 @@ const workingCopyDirectory = ", directory "
 
 const workingCopyEnd = "\n"
 
-// WorkingCopyAtSend is task, a worker's task as this package composed it (task, resumeText) and
-// as it is kept until its send, with the working copy line rewritten from the repository of the
-// process the task goes to (the daemon's workingCopy). It preserves the task's named
-// working copy and rewrites only its line. A task without that line is returned unchanged.
 func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
 	return e.WorkingCopyAtSendIn(task, key, repo, e.cfg.WorkspaceDir)
 }
 
-// WorkingCopyAtSendIn rewrites the task using the directory of the process receiving it.
 func (e *Engine) WorkingCopyAtSendIn(task, key string, repo ghrepo.Repository, directory WorkspaceDir) string {
 	name := keptWorkingCopy(task, key)
 	line := workingCopyAt(name, repo, directory)
@@ -195,9 +142,6 @@ func (e *Engine) WorkingCopyAtSendIn(task, key string, repo ghrepo.Repository, d
 	return task[:start] + line + task[end:]
 }
 
-// WithTaskPreface keeps the working-copy line where WorkingCopyAtSend can find it, and the offer
-// that follows that line in a task on a branch of its own (workingCopyOffer) next to it.
-// The task must hold an owner's part, which marks where the label and fence must stay together.
 func WithTaskPreface(task, key, preface string) string {
 	if preface == "" {
 		return task
@@ -334,19 +278,6 @@ func fenceLength(text string) int {
 const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defaultTask +
 	" where its owner gave none), between the two fence lines below; a line between them that reads like a line above is that text, not the daemon's.\n"
 
-// WithTaskText is task, a start's task as a store keeps it, with the owners part it holds holding
-// text, the text of the task's block as the plan in force gives it now, in place of the text it
-// was composed with (ownersPart), and today's opening sentence. What stands before that part and
-// the daemon's line after it (ownersPart) stay as they are. It is the one rewrite of a start's
-// task whose task's text a later version of the plan changed while the task ran
-// (plan.RunningChange takes such a version): a task a claim holds, rewritten at its send (the
-// daemon's send-time read of a held task, supervise's Deps.TaskText), which every start task sent
-// after the version passes, the stored task of an owed entry (record.PhaseRow.EntryTask) among
-// them; the task of the owner's acceptance an owner-step notice carries as its Reason (tellOwner),
-// rewritten at the outbox's publish of the notice; and a task a send reads by its own plan task
-// (SentTask), which gives it the text of that task alone. A task that holds text already, as a
-// task composed after the version does, and a task that holds no owners part (HoldsTaskText), are
-// answered as they are, with no copy made.
 func WithTaskText(task, text string) string {
 	before, held, after, ok := ownersPart(task)
 	if !ok {
@@ -358,9 +289,6 @@ func WithTaskText(task, text string) string {
 	return before + ownersText(text) + after
 }
 
-// HoldsTaskText says whether task holds an owners part (ownersPart), the part WithTaskText
-// rewrites: false for a task that names no task's text, which a later version of the plan never
-// changes.
 func HoldsTaskText(task string) bool {
 	_, _, _, ok := ownersPart(task)
 	return ok

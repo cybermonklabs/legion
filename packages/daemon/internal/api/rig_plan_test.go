@@ -23,13 +23,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// TestRigPlanCheck is the label's own code for the skill-scenario rig's plan check
-// (packages/pi-legion/scripts/skill-scenarios/label-texts.sh plan-check): the answer of this
-// label's own register_plan route and workflow to a plan version as the run's Dispatch holds it
-// (rigPlanCheck), given the request's blocks as the request's version of the request's document,
-// by the tree root's architect. With RIG_TEXTS_REQUEST and RIG_TEXTS_ANSWER it reads the plan
-// request (scored-runs-contracts.ts, PlanRequest) and writes the plan answer; with neither it runs
-// its own cases.
 func TestRigPlanCheck(t *testing.T) {
 	t.Parallel()
 	request, answer := os.Getenv("RIG_TEXTS_REQUEST"), os.Getenv("RIG_TEXTS_ANSWER")

@@ -404,7 +404,6 @@ func (m *projectMove) checkLeft(t *testing.T, cluster *issueSandboxAPI) {
 }
 
 func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newProjectMove).
 	began := time.Now()
 	m := newProjectMove(t)
 	r := m.rig

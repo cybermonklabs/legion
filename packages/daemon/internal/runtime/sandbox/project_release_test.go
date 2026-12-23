@@ -28,8 +28,6 @@ func heldRig(t *testing.T, options ...rigOption) (*rig, *atomic.Bool) {
 	return g, held
 }
 
-// madePods is every write since the last clearActions that would make a pod of the project: a
-// Sandbox created, or one patched to Running.
 func madePods(g *rig) []string {
 	var made []string
 	for _, w := range g.writes() {
@@ -53,12 +51,6 @@ func wantReleased(t *testing.T, g *rig, what string, err error) {
 	}
 }
 
-// While the daemon's project release holds every pod, the Sandbox
-// runtime makes none, whatever path asks — a launch into an issue with no Sandbox, a relaunch into
-// a Suspended one, a repository cache made or its pod made again, an image probe, a pod update
-// round's replacement through a claim's process (ReplacePod) or by issue (ReplaceIssuePod) — and
-// each refuses with runtime.ErrProjectReleased before it writes. With the mark clear the same act
-// goes through.
 func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 	t.Parallel()
 	t.Run("a launch into an issue with no sandbox", func(t *testing.T) {
@@ -84,7 +76,6 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 		g.eventually("the suspended Sandbox's pod to go", func() bool { return g.pod(name) == nil })
 		held.Store(true)
 		g.clearActions()
-		// The next generation of the same role, as a relaunch after the pod's suspension starts it.
 		spec.Generation, spec.BootToken = 2, "boot-"+string(spec.Claim)+"-g2"
 		_, err := g.r.Spawn(g.ctx, spec)
 		wantReleased(t, g, "the relaunch", err)
@@ -213,8 +204,6 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 		}
 	})
 
-	// The round's replacement of a pod with no role process in it goes by issue, and the release
-	// refuses it as it refuses ReplacePod: both are one act (replaceRoundPod).
 	t.Run("a pod update round's replacement by issue", func(t *testing.T) {
 		g, held := heldRig(t)
 		loc := g.spawn(workerSpec(t))
@@ -244,10 +233,6 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 	})
 }
 
-// A launch into a live pod an update round covers is refused while the project release holds
-// before RoundPodEnds is asked, so the daemon neither reads the workspace nor records a
-// replacement for a launch that will be refused anyway. With the mark clear, the launch asks
-// RoundPodEnds and goes through.
 func TestProjectReleaseRefusesALaunchIntoACoveredPodBeforeRoundPodEnds(t *testing.T) {
 	t.Parallel()
 	var asked []roundAsk
@@ -275,12 +260,6 @@ func TestProjectReleaseRefusesALaunchIntoACoveredPodBeforeRoundPodEnds(t *testin
 	}
 }
 
-// A project release's delete of the controller's Sandbox, or of a repository cache's, refuses a
-// Sandbox written since its delete was decided, where the runtime's own deletes keep it for the
-// next orphan sweep and answer nil: the release holds that sweep until the daemon's next boot, and
-// the sweep takes no cache at all, so a Sandbox kept so would stand while the release recorded it
-// deleted. The refusal names the Sandbox kept, and the Sandbox stays; the same delete of a Sandbox
-// unwritten since goes through.
 func TestAProjectReleaseDeleteRefusesASandboxWrittenSinceItWasRead(t *testing.T) {
 	t.Parallel()
 	cache := CacheSandboxName(testProject, cacheRepo)
@@ -293,9 +272,6 @@ func TestAProjectReleaseDeleteRefusesASandboxWrittenSinceItWasRead(t *testing.T)
 		"the controller's": {
 			sandbox: SandboxName(controllerToken),
 			objects: func(*testing.T) []k8sruntime.Object { return nil },
-			// The controller's delete reads the Sandbox from the API server under the pod's launch
-			// turn and is fenced to that copy; the test still waits for the store to hold the Sandbox
-			// as read, so the spawn's own writes have settled before the delete is asked.
 			start: func(t *testing.T, g *rig) {
 				g.spawn(controllerSpec(t))
 				setResourceVersion(g, SandboxName(controllerToken), "rv-read")
@@ -354,12 +330,6 @@ func TestAProjectReleaseDeleteRefusesASandboxWrittenSinceItWasRead(t *testing.T)
 	}
 }
 
-// A project release lists the project's Sandboxes once more before it
-// takes the controller and the caches, from the API server (ProjectSandboxesFromAPI), since a
-// create the runtime sent just before the release's mark can land after the release's first list,
-// which reads the informer's store. That list holds a Sandbox the store has not heard of yet, told
-// by its labels as the store's list tells it, and leaves out one already being deleted and one of
-// another project.
 func TestProjectSandboxesFromAPIListsASandboxTheStoreHasNotHeardOf(t *testing.T) {
 	t.Parallel()
 	held := make(chan struct{})
@@ -397,12 +367,6 @@ func TestProjectSandboxesFromAPIListsASandboxTheStoreHasNotHeardOf(t *testing.T)
 	}
 }
 
-// A project release's deletes of the controller's Sandbox, of a repository cache's and of an
-// image probe's each record the end of the pod that Sandbox owns as an end of the daemon's own
-// before the delete goes out (deleteFencedOrRefuse, meanToEndPodOf), as every other delete of a
-// Sandbox does. So once the garbage collector's foreground delete reaches the pod, its end reads as
-// the daemon's own, in the act of the delete (runtime.PodEndOurs, daemonDeletedAct), and not as an
-// end from outside the pod, which the supervisor continues uncharged as a cluster's end.
 func TestAProjectReleaseDeletionOfTheControllerIsAnIntendedEnd(t *testing.T) {
 	t.Parallel()
 	cache, controller := CacheSandboxName(testProject, cacheRepo), SandboxName(controllerToken)
