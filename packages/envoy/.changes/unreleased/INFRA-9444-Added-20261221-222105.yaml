@@ -11,9 +11,10 @@ body: |-
   `envoy_webhook_redelivery`, with the settings their owning code gives them, and
   `envoy_presence`, a stream-form row whose bucket refuses rollup headers.
   `internal/storesites/sites.json` lists each stream request of these processes, the stores each
-  one needs and the maker of each store; the code rule `storesites` in `code_rules_vet` holds it to
-  the code, and the test target `//packages/envoy/internal/storeaudit:storeaudit_test` runs the
-  processes on a three-server hub and fails on a store write or on a request the list does not hold.
+  one needs and the maker of each store; the compiled `storesites` code rule in `code_rules_vet`
+  holds it to the code and rejects stream requests whose verbs it cannot classify.
+  The store audit matches each observed request to one server-confirmed record on its source
+  connection, rejects serving processes that exit early, and observes retried missing-store opens.
 time: 2026-12-21T22:21:05Z
 custom:
     Issue: INFRA-9444

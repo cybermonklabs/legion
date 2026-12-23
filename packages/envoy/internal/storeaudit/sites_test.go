@@ -9,6 +9,8 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,23 +21,32 @@ import (
 	"github.com/sjawhar/envoy/internal/storesites"
 )
 
-// siteRecord is one line of the storeaudit build's record file (internal/siterecord): a stream
-// request's callee, store and callers, outward from the callee's own frame.
-type siteRecord struct {
-	Package string `json:"package"`
-	Type    string `json:"type"`
-	Method  string `json:"method"`
-	Subject string `json:"subject"`
-	Verb    string `json:"verb"`
-	Store   string `json:"store"`
-	Frames  []struct {
-		Function string `json:"function"`
-		File     string `json:"file"`
-		Line     int    `json:"line"`
-	} `json:"frames"`
+type recordFrame struct {
+	Function string `json:"function"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
 }
 
-// readRecords is each line of path; a run that sent no stream request leaves no file.
+// siteRecord is one line of a start's record file from the storeaudit build (internal/siterecord):
+// a candidate, with its stream request's callee, store and callers outward from the callee's own
+// frame and the socket it was written on, or a terminal line, confirmed or dropped, of the candidate
+// with the same ID.
+type siteRecord struct {
+	ID           uint64        `json:"id"`
+	Event        string        `json:"event"`
+	LocalAddr    string        `json:"local_addr"`
+	RemoteAddr   string        `json:"remote_addr"`
+	TimeUnixNano int64         `json:"time_unix_nano"`
+	Package      string        `json:"package"`
+	Type         string        `json:"type"`
+	Method       string        `json:"method"`
+	Subject      string        `json:"subject"`
+	Verb         string        `json:"verb"`
+	Store        string        `json:"store"`
+	Frames       []recordFrame `json:"frames"`
+}
+
+// readRecords is each line of path; a start that sent no stream request leaves no file.
 func readRecords(t *testing.T, path string) []siteRecord {
 	t.Helper()
 	file, err := os.Open(path)
@@ -62,35 +73,123 @@ func readRecords(t *testing.T, path string) []siteRecord {
 	return records
 }
 
-// verbs are the verbs r's call can send: its method's (storesites.Methods), or its raw subject's.
-func (r siteRecord) verbs() []storesites.Verb {
-	if r.Method == "" {
-		return []storesites.Verb{storesites.Verb(r.Verb)}
+// resolveRecords is each candidate that a confirmed line ends, with a problem for each line out of
+// order or of no known event: a request counts once, and only once the recorder saw it reach the
+// server, since a request that a caller gave up before it was written reached no server.
+func resolveRecords(events []siteRecord) ([]siteRecord, []string) {
+	type state struct {
+		record                       siteRecord
+		candidate, terminal, invalid bool
 	}
-	for _, m := range storesites.Methods {
-		if m.Package == r.Package && m.Type == r.Type && m.Name == r.Method {
-			return m.Verbs
+	states := map[uint64]*state{}
+	var order []uint64
+	var problems []string
+	for _, event := range events {
+		if event.ID == 0 {
+			problems = append(problems, "a recorder event has no request id")
+			continue
+		}
+		s := states[event.ID]
+		if s == nil {
+			s = &state{}
+			states[event.ID] = s
+			order = append(order, event.ID)
+		}
+		switch event.Event {
+		case "candidate":
+			if s.candidate || s.terminal {
+				problems = append(problems, fmt.Sprintf("duplicate or out-of-order candidate id %d", event.ID))
+				s.invalid = true
+			}
+			s.record, s.candidate = event, true
+		case "confirmed", "dropped":
+			if !s.candidate || s.terminal {
+				problems = append(problems, fmt.Sprintf("duplicate or orphan terminal %s for candidate id %d", event.Event, event.ID))
+				s.invalid = true
+			}
+			s.terminal = true
+			s.record.Event = event.Event
+		default:
+			problems = append(problems, fmt.Sprintf("unknown recorder event %q for candidate id %d", event.Event, event.ID))
+			s.invalid = true
 		}
 	}
-	return nil
+	var confirmed []siteRecord
+	for _, id := range order {
+		s := states[id]
+		if s.candidate && !s.invalid && s.record.Event == "confirmed" {
+			confirmed = append(confirmed, s.record)
+		}
+	}
+	return confirmed, problems
 }
 
-// unrecorded is each store request the servers showed that no record answers for. Each record's
-// call answers for one request of each verb it can send on its store, so where the servers show a
-// store and verb sent more often than the records hold calls on that store that can send it, a
-// request came from a path no hook recorded, even beside a listed site that asks the same.
-func unrecorded(sent map[storeVerb]int, records []siteRecord) []string {
+// streamObservation is one client PUB or HPUB of a $JS.API.STREAM. subject in a member's protocol
+// trace: the member, the client's endpoint and connection id, and source, the member and byte offset
+// of the line, which no other observation has.
+type streamObservation struct {
+	member, client, subject, source string
+	cid                             uint64
+}
+
+type requestSource struct {
+	member, client, subject string
+}
+
+// numericEndpoint is address in one form of its IP and its port, and the port, so that the
+// endpoint a server traces for a client and the one the client's socket gives compare equal.
+func numericEndpoint(address string) (string, string, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", "", err
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := netip.ParseAddrPort(net.JoinHostPort(ip.String(), port)); err != nil {
+		return "", "", err
+	}
+	return net.JoinHostPort(ip.Unmap().String(), port), port, nil
+}
+
+// unrecorded is each store request the servers showed that no confirmed record answers for. A
+// record answers for one request of its own subject, from its socket's local endpoint to the member
+// its remote endpoint names, so a request from a path no hook recorded finds no record left for its
+// connection and subject, even beside a listed site that asks the same.
+func unrecorded(sent []streamObservation, records []siteRecord, members map[string]string) []string {
 	var missing []string
-	for request, n := range sent {
-		calls := 0
-		for _, r := range records {
-			if r.Store == request.store && slices.Contains(r.verbs(), request.verb) {
-				calls++
-			}
+	credits := map[requestSource]int{}
+	for _, record := range records {
+		request, known := streamRequest(record.Subject)
+		client, _, localErr := numericEndpoint(record.LocalAddr)
+		_, port, remoteErr := numericEndpoint(record.RemoteAddr)
+		member, memberKnown := members[port]
+		if !known || request.store != record.Store || string(request.verb) != record.Verb || localErr != nil || remoteErr != nil || !memberKnown {
+			missing = append(missing, fmt.Sprintf("confirmed candidate %d has an unclassifiable request or source: %q on %q, local %q remote %q", record.ID, record.Subject, record.Store, record.LocalAddr, record.RemoteAddr))
+			continue
 		}
-		if n > calls {
-			missing = append(missing, fmt.Sprintf("the servers saw %d %s, and the records hold %d calls on that store that can send that verb", n, request, calls))
+		credits[requestSource{member, client, record.Subject}]++
+	}
+	seen := map[string]bool{}
+	for _, observation := range sent {
+		if observation.source == "" || seen[observation.source] {
+			missing = append(missing, fmt.Sprintf("duplicate or unidentified server observation %q of %s", observation.source, observation.subject))
+			continue
 		}
+		seen[observation.source] = true
+		request, known := streamRequest(observation.subject)
+		client, _, err := numericEndpoint(observation.client)
+		if !known || err != nil || observation.member == "" {
+			missing = append(missing, fmt.Sprintf("unclassifiable STREAM observation %q from %s client %s at %s", observation.subject, observation.member, observation.client, observation.source))
+			continue
+		}
+		source := requestSource{observation.member, client, observation.subject}
+		if credits[source] == 0 {
+			missing = append(missing, fmt.Sprintf("the server saw %s (%s) from %s client %s at %s without a confirmed exact candidate", request, observation.subject, observation.member, client, observation.source))
+			continue
+		}
+		credits[source]--
 	}
 	slices.Sort(missing)
 	return missing
@@ -271,9 +370,27 @@ func (s *syntax) callsAt(pkg, path string, line int) (map[string]int, map[string
 		return nil, nil
 	}
 	seen := map[string]int{}
+	aliases := map[string]string{}
 	ordinals := map[string]int{}
 	values := map[string]bool{}
 	ast.Inspect(holder.Body, func(n ast.Node) bool {
+		if assignment, ok := n.(*ast.AssignStmt); ok && len(assignment.Lhs) == len(assignment.Rhs) {
+			for i, value := range assignment.Rhs {
+				id, named := assignment.Lhs[i].(*ast.Ident)
+				if !named {
+					continue
+				}
+				delete(aliases, id.Name)
+				switch value := value.(type) {
+				case *ast.SelectorExpr:
+					aliases[id.Name] = value.Sel.Name
+				case *ast.Ident:
+					if target := aliases[value.Name]; target != "" {
+						aliases[id.Name] = target
+					}
+				}
+			}
+		}
 		if sel, ok := n.(*ast.SelectorExpr); ok && s.fset.Position(sel.Sel.Pos()).Line == line {
 			values[sel.Sel.Name] = true
 		}
@@ -287,6 +404,9 @@ func (s *syntax) callsAt(pkg, path string, line int) (map[string]int, map[string
 			name = fun.Sel.Name
 		case *ast.Ident:
 			name = fun.Name
+			if target := aliases[name]; target != "" {
+				name = target
+			}
 		case *ast.IndexExpr:
 			if sel, ok := fun.X.(*ast.SelectorExpr); ok {
 				name = sel.Sel.Name

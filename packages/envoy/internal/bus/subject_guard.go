@@ -53,6 +53,13 @@ func (api JetStreamAPI) subject(kind, stream string) string {
 	return prefix + "." + kind + "." + stream
 }
 
+// requestConn is the connection a raw hook records Requests on: a requester of this package,
+// such as APIRequester, records its own request, so it gets none here.
+func requestConn(requests any) *nats.Conn {
+	conn, _ := requests.(*nats.Conn)
+	return conn
+}
+
 func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
 	api.Unreadable.Declare(unreadableLabels(stream, writer)...)
 }
@@ -108,8 +115,12 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 		return false, err
 	}
 	info := api.subject("STREAM.INFO", stream)
-	siterecord.Raw(info)
+	recorded := siterecord.Raw(ctx, requestConn(api.Requests), info)
 	answer, err := api.Requests.RequestWithContext(ctx, info, request)
+	if err == nil {
+		recorded.Answered()
+	}
+	recorderReturned(recorded, err)
 	if err != nil {
 		return false, err
 	}
@@ -132,8 +143,12 @@ func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string
 		return SubjectRead{}, err
 	}
 	get := api.subject("STREAM.MSG.GET", stream)
-	siterecord.Raw(get)
+	recorded := siterecord.Raw(ctx, requestConn(api.Requests), get)
 	answer, err := api.Requests.RequestWithContext(ctx, get, request)
+	if err == nil {
+		recorded.Answered()
+	}
+	recorderReturned(recorded, err)
 	if err != nil {
 		return SubjectRead{}, err
 	}

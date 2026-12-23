@@ -45,3 +45,7 @@ func built(cfg *nats.KeyValueConfig) answer {
 	stream := &nats.StreamConfig{Name: "KV_" + cfg.Bucket}
 	return answer{stream: stream}
 }
+
+func RequestStream(ctx context.Context, nc *nats.Conn, verb, store string) {
+	nc.RequestWithContext(ctx, "$JS.API.STREAM."+verb+"."+store, nil)
+}

@@ -219,7 +219,7 @@ func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	if err != nil {
 		return KeyValue{}, err
 	}
-	return wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+	return wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
 }
 
 // WrapKeyValue pairs kv, a legacy handle opened on conn, with the jetstream handle of the same
@@ -228,7 +228,7 @@ func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 // on it has had an answer for it already. A start opens its handles through EnsureKeyValue
 // instead, which sends its handle open again (wrapKeyValue).
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
-	return wrapKeyValue(context.Background(), conn, kv, false, oneSend)
+	return wrapKeyValue(context.Background(), conn, kv, false, oneSend, openOnly)
 }
 
 const (
@@ -236,9 +236,10 @@ const (
 	oneSend         = false
 )
 
-func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
+func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, mode bucketOpen, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	logger := loggerOwning(conn)
 	owner := clientOwning(conn)
+	opts = append(opts, recorderTypedOptions(conn)...)
 	js, err := jetstream.New(conn, append(owner.jetStreamOptions(), opts...)...)
 	if err != nil {
 		return KeyValue{}, err
@@ -269,6 +270,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		watch, err = open()
 	}
 	if err != nil {
+		err = (refusalReads{owner: owner, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
 	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil

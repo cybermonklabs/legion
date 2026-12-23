@@ -274,25 +274,29 @@ func (a *attempt) refused() (string, bool) {
 // Applying again is safe for the reasons applyWhileMomentary gives. A run that ends otherwise keeps
 // its connection, so the run after a momentary answer applies on it.
 type grantWait struct {
-	admit  func(context.Context) (*attempt, error)
-	clock  waitClock
-	bound  time.Duration
-	end    time.Time
-	stderr io.Writer
-	names  reconcile.ConsumerNames
-	held   *attempt
+	admit       func(context.Context) (*attempt, error)
+	clock       waitClock
+	bound       time.Duration
+	end         time.Time
+	stderr      io.Writer
+	names       reconcile.ConsumerNames
+	held        *attempt
+	lastSubject string
+	lastRefusal error
 }
 
-// apply is one run: the changes each of its attempts made, in order, and the error of its last. At
-// end that error leads with the last refused subject; with no bound it is the first refusal's. A
-// ctx that ends during a wait adds its error to the refusal's.
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 	var made []reconcile.Change
 	for {
 		if g.held == nil {
 			held, err := g.admit(ctx)
 			if err != nil {
-				return made, fmt.Errorf("connect: %w", err)
+				err = fmt.Errorf("connect: %w", err)
+				var ended *admissionWaitEnded
+				if g.lastRefusal != nil && errors.As(err, &ended) {
+					err = errors.Join(err, g.ended())
+				}
+				return made, err
 			}
 			g.held = held
 		}
@@ -303,25 +307,24 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			return made, err
 		}
 		stderrf(g.stderr, "%s refused: %s\n", g.clock.Now().Format(time.RFC3339Nano), subject)
-		err = requestError(g.held.work, err)
+		g.lastSubject = subject
+		g.lastRefusal = requestError(g.held.work, err)
 		g.close()
 		if g.bound == 0 {
-			return made, err
+			return made, g.lastRefusal
 		}
-		ended := func() error {
-			return errors.Join(fmt.Errorf("grant wait of %s ended; last refused subject: %s", g.bound, subject), err)
+		expired, slept := pauseBeforeRetry(ctx, g.clock, g.end)
+		if slept != nil {
+			return made, errors.Join(g.lastRefusal, slept)
 		}
-		remaining := g.end.Sub(g.clock.Now())
-		if remaining <= 0 {
-			return made, ended()
-		}
-		if slept := g.clock.Sleep(ctx, min(admissionInterval, remaining)); slept != nil {
-			return made, errors.Join(err, slept)
-		}
-		if !g.clock.Now().Before(g.end) {
-			return made, ended()
+		if expired {
+			return made, g.ended()
 		}
 	}
+}
+
+func (g *grantWait) ended() error {
+	return errors.Join(fmt.Errorf("grant wait of %s ended; last refused subject: %s", g.bound, g.lastSubject), g.lastRefusal)
 }
 
 func (g *grantWait) close() {
@@ -353,10 +356,18 @@ func connect(servers, seedFile string, reader natscred.TokenReader, handler nats
 	return nats.Connect(servers, options...)
 }
 
+type admissionWaitEnded struct {
+	bound   time.Duration
+	refusal error
+}
+
+func (e *admissionWaitEnded) Error() string {
+	return fmt.Sprintf("admission wait of %s ended; last refusal: %v", e.bound, e.refusal)
+}
+
+func (e *admissionWaitEnded) Unwrap() error { return e.refusal }
+
 func awaitAdmission(ctx context.Context, c waitClock, servers, seedFile string, reader natscred.TokenReader, wait time.Duration, end time.Time, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
-	ended := func(err error) error {
-		return fmt.Errorf("admission wait of %s ended; last refusal: %w", wait, err)
-	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -372,17 +383,31 @@ func awaitAdmission(ctx context.Context, c waitClock, servers, seedFile string, 
 		if wait == 0 {
 			return nil, err
 		}
-		remaining := end.Sub(c.Now())
-		if remaining <= 0 {
-			return nil, ended(err)
+		expired, slept := pauseBeforeRetry(ctx, c, end)
+		if slept != nil {
+			return nil, slept
 		}
-		if err := c.Sleep(ctx, min(admissionInterval, remaining)); err != nil {
-			return nil, err
-		}
-		if !c.Now().Before(end) {
-			return nil, ended(err)
+		if expired {
+			return nil, &admissionWaitEnded{bound: wait, refusal: err}
 		}
 	}
+}
+
+func pauseBeforeRetry(ctx context.Context, c waitClock, end time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	remaining := end.Sub(c.Now())
+	if remaining <= 0 {
+		return true, nil
+	}
+	if err := c.Sleep(ctx, min(admissionInterval, remaining)); err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return !c.Now().Before(end), nil
 }
 
 const momentaryPause = time.Second

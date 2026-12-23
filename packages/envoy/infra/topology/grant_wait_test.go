@@ -282,3 +282,29 @@ func TestTopologyApplyWaitsForAGrantAfterAnAdmissionWait(t *testing.T) {
 	require.Equal(t, []time.Duration{grantRetry, grantRetry, grantRetry}, r.waits)
 	require.Equal(t, 3*grantRetry, r.elapsed)
 }
+
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyKeepsItsLastGrantRefusalWhenAdmissionEnds(t *testing.T) {
+	c := newGrantCase(t)
+	h, _ := startGrantHub(t, calloutBinary(t), c.short)
+	dir := t.TempDir()
+	path := writeFile(t, dir, "token", listedToken)
+	args := []string{"apply", "--servers", h.url, "--token-file", path}
+	refusedGrant := false
+	r := applyWithin(t, args, 25*time.Second, 1, func(refused string) {
+		if refusedGrant || !c.namesRow(refused) {
+			return
+		}
+		refusedGrant = true
+		writeFile(t, dir, "token", unlistedToken)
+	}, nil)
+	require.True(t, refusedGrant, "no refused line named a subject of %s", c.last)
+	subject := c.subjectOf(t, r, 0)
+	require.Equal(t, []refusedLine{{0, subject}, {grantRetry, ""}, {2 * grantRetry, ""}}, r.refused)
+	require.Equal(t, []time.Duration{grantRetry, grantRetry, 5 * time.Second}, r.waits)
+	require.Equal(t, 25*time.Second, r.elapsed)
+	require.Contains(t, r.stderr, "connect: admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
+	require.Contains(t, r.stderr, "grant wait of 25s ended; last refused subject: "+subject)
+	made := slices.DeleteFunc(madeLines(), func(line string) bool { return strings.HasSuffix(line, " "+c.last) })
+	require.Equal(t, made, lines(r.stdout), "each change the attempts made, once")
+}

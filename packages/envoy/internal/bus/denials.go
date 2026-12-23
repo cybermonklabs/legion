@@ -66,6 +66,7 @@ func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
 		return false
 	}
 	at := time.Now()
+	siterecord.Denied(nc)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if nc != c.Conn && nc != c.installing {

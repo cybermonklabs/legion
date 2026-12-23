@@ -435,6 +435,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Contains(t, text, "connect: "+serverAuthorizationRefusal)
 					case "A4":
 						require.Contains(t, text, "admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
+						require.NotContains(t, text, "grant wait of")
 					case "A5":
 						require.Contains(t, text, "connect:")
 						require.Contains(t, text, nats.ErrNoServers.Error())

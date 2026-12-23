@@ -46,6 +46,7 @@ CODE_RULES = [
     "searchlabel",
     "specgraphimports",
     "storereads",
+    "storesites",
     "storewriters",
     "threadwrites",
     "v2rawquery",

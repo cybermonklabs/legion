@@ -78,6 +78,9 @@ func startCluster(t *testing.T, runs int) *cluster {
 	authorization := fmt.Sprintf(`accounts {
 %s
 }
+trace: true
+max_traced_msg_len: 1
+max_closed_clients: 100000
 authorization {
   timeout: %d
   auth_callout {

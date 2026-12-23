@@ -46,6 +46,7 @@ go_library(
         "publish_transport.go",
         "reach.go",
         "reconnecting.go",
+        "recorder.go",
         "recovery.go",
         "refusal_reads.go",
         "relay_frame.go",

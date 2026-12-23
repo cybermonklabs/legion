@@ -14,7 +14,8 @@
 //   - any other call, but one of the standard library's and of the recorder's (package
 //     internal/siterecord), with an argument, a string or a nats.Msg, whose subject folds to a
 //     string that starts $JS.API.STREAM.: a module interface's method and a nats.go request
-//     alike;
+//     alike. A known stream-API prefix with an unclassified verb is reported, because it
+//     cannot be held to the register's verb table;
 //   - a call of a helper: a module function one of whose sites takes its store, or its subject,
 //     from a parameter. The helper's own call is then no site, and each call of the helper is,
 //     on the store its argument gives. The register's helpers name a function whose calls the rule
@@ -150,10 +151,11 @@ type Site struct {
 	Store    string
 	// Folded is false for a site whose store folds to no constant; its Ordinal then counts among
 	// its function's calls of Call that fold to none.
-	Folded  bool
-	Ordinal int
-	Verbs   []register.Verb
-	At      report.Site
+	Folded       bool
+	Ordinal      int
+	Verbs        []register.Verb
+	Unclassified string
+	At           report.Site
 }
 
 // Hidden is an interface method whose calls the rule cannot follow: its implementation, Through,
@@ -240,6 +242,11 @@ func (f *finder) sites(files []*ast.File) []Site {
 	slices.SortStableFunc(all, func(a, b found) int { return cmp.Compare(a.pos, b.pos) })
 	var sites []Site
 	for _, found := range all {
+		if found.unclassified != "" {
+			at, _ := report.SiteOf(f.pass, found.pos)
+			sites = append(sites, Site{Function: found.function, Call: found.call, Unclassified: found.unclassified, At: at})
+			continue
+		}
 		key := class{found.function, found.call, found.store, found.folded}
 		at, _ := report.SiteOf(f.pass, found.pos)
 		sites = append(sites, Site{Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Ordinal: ordinals[key], Verbs: found.verbs, At: at})
@@ -405,6 +412,11 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 			return entry.Function == site.Function && entry.Call == site.Call && entry.Ordinal == site.Ordinal && (!site.Folded || entry.Store == site.Store)
 		}
 		for _, site := range pkg.Sites {
+			if site.Unclassified != "" {
+				reportSite(pass, site.At, "%s %s calls %s with a stream-API subject whose verb the rule cannot classify: %s: use a supported literal verb or pass the verb as a helper parameter",
+					pkg.Path, site.Function, site.Call, site.Unclassified)
+				continue
+			}
 			if !site.Folded {
 				continue
 			}
@@ -418,7 +430,7 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 			checkVerbs(pass, pkg.Path, site, entries[index])
 		}
 		for _, site := range pkg.Sites {
-			if site.Folded {
+			if site.Folded || site.Unclassified != "" {
 				continue
 			}
 			taken := false

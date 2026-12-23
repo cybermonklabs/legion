@@ -1,6 +1,8 @@
 package siterecord_test
 
 import (
+	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -19,19 +21,31 @@ type legacyContext struct{ nats.JetStreamContext }
 type jetStream struct{ jetstream.JetStream }
 
 // TestTheDefaultHooksReturnTheirHandle: a build without the storeaudit tag, production's, hands
-// back each handle as it was given and records nothing, even with ENVOY_STOREAUDIT_SITES set. It
-// fails under the tag, whose hooks wrap the handles and write the file.
+// back each handle as it was given, gives no trace option, allocates nothing and records nothing,
+// even with ENVOY_STOREAUDIT_SITES set. It fails under the tag, whose hooks wrap the handles,
+// give traces and write the file.
 func TestTheDefaultHooksReturnTheirHandle(t *testing.T) {
 	// Not parallel: t.Setenv names the file the recorder would write.
 	sites := filepath.Join(t.TempDir(), "sites.jsonl")
 	t.Setenv("ENVOY_STOREAUDIT_SITES", sites)
+	conn := &nats.Conn{}
 	legacy := &legacyContext{}
-	require.Same(t, legacy, siterecord.JetStream(legacy))
+	require.Same(t, legacy, siterecord.JetStream(legacy, conn))
 	streams := &jetStream{}
 	require.Same(t, streams, siterecord.JetStreamNew(streams))
-	siterecord.Raw("$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS")
-	release := siterecord.Spawn().Adopt()
-	release()
+	require.Nil(t, siterecord.LegacyTrace(conn))
+	require.Nil(t, siterecord.TypedTrace(conn))
+	ctx := context.Background()
+	allocations := testing.AllocsPerRun(10, func() {
+		recorded := siterecord.Raw(ctx, conn, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS")
+		recorded.Published()
+		recorded.Answered()
+		recorded.Returned(errors.ErrUnsupported)
+		recorded.Dropped()
+		siterecord.Denied(conn)
+		siterecord.Spawn().Adopt()()
+	})
+	require.Zero(t, allocations, "the default hooks allocated")
 	_, err := os.Stat(sites)
 	require.ErrorIs(t, err, fs.ErrNotExist, "the default hooks wrote %s", sites)
 }
