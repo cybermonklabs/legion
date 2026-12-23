@@ -16,15 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// authorsShapeMigrationSuffix ends the name of the migration that adds the guard on
-// artifact_versions.authors.
 const authorsShapeMigrationSuffix = "_artifact_versions_authors_shape.up.sql"
 
-// authorsGuardRefusal begins the message of the guard's refusal.
 const authorsGuardRefusal = "artifact_versions.authors does not decode into []model.Actor"
 
-// authorsShapeVerdict is what a value of authors comes to: stored, refused by the guard alone, or
-// refused by the guard and by json.Unmarshal into []model.Actor too.
 type authorsShapeVerdict int
 
 const (
@@ -33,15 +28,12 @@ const (
 	authorsRefusedByGo
 )
 
-// authorsShapeRow is one value of authors the test writes, and what it must come to.
 type authorsShapeRow struct {
 	name    string
 	value   string
 	verdict authorsShapeVerdict
 }
 
-// actorLevel is one of the three types an element of authors decodes into: model.Actor at the
-// element's top level, and the two objects it holds by their keys, origin and act.
 type actorLevel struct {
 	typ reflect.Type
 	key string
@@ -53,7 +45,6 @@ var actorLevels = []actorLevel{
 	{reflect.TypeFor[model.ActorAct](), "act"},
 }
 
-// actorField is a field encoding/json reads of one of actorLevels: its JSON name and its Go type.
 type actorField struct {
 	level actorLevel
 	name  string
@@ -67,8 +58,6 @@ func (f actorField) String() string {
 	return f.level.key + "." + f.name
 }
 
-// actorFields is every field of the three types that encoding/json reads, by its JSON name. A
-// field tagged json:"-" (Credential, Viewer) is never read and is left out.
 func actorFields(t *testing.T) []actorField {
 	t.Helper()
 	var fields []actorField
@@ -88,9 +77,6 @@ func actorFields(t *testing.T) []actorField {
 	return fields
 }
 
-// wrongJSONTypes is a value of each JSON type that a field of Go type typ does not decode from,
-// by the type's name. It fails t on a Go type it has none for, so a field of a new kind cannot
-// pass unchecked.
 func wrongJSONTypes(t *testing.T, field actorField) map[string]any {
 	t.Helper()
 	typ := field.typ
@@ -111,7 +97,6 @@ func wrongJSONTypes(t *testing.T, field actorField) map[string]any {
 	return nil
 }
 
-// rightJSONValue is a value that a field of Go type typ decodes from.
 func rightJSONValue(t *testing.T, field actorField) any {
 	t.Helper()
 	typ := field.typ
@@ -132,8 +117,6 @@ func rightJSONValue(t *testing.T, field actorField) any {
 	return nil
 }
 
-// actorElement is the authors list of one actor, alice, with key set to value at level, and with
-// the key drop at that level taken out first where drop is not "".
 func actorElement(t *testing.T, level actorLevel, drop, key string, value any) string {
 	t.Helper()
 	element := map[string]any{"kind": "user", "id": "alice"}
@@ -153,8 +136,6 @@ func actorElement(t *testing.T, level actorLevel, drop, key string, value any) s
 	return string(encoded)
 }
 
-// fullActor is an actor of every field encoding/json reads set, each boolean to true, so that
-// json.Marshal, whose omitempty drops a false boolean and an empty value, writes every key.
 func fullActor(t *testing.T) model.Actor {
 	t.Helper()
 	var actor model.Actor
@@ -195,7 +176,6 @@ func fillValue(t *testing.T, value reflect.Value, name string) {
 	}
 }
 
-// authorsShapeRows is every value the test writes, with its verdict.
 func authorsShapeRows(t *testing.T) []authorsShapeRow {
 	t.Helper()
 	top := actorLevels[0]
@@ -244,8 +224,6 @@ func authorsShapeRows(t *testing.T) []authorsShapeRow {
 	return rows
 }
 
-// authorsWrite is one way the test writes a value of authors: an insert of a version or an update
-// of one, in an ordinary session or in a transaction that sets session_replication_role to replica.
 type authorsWrite struct {
 	name    string
 	replica bool
@@ -259,7 +237,6 @@ var authorsWrites = []authorsWrite{
 	{"an update under session_replication_role replica", true, true},
 }
 
-// authorsArtifact is the document the versions belong to, and the version the updates write.
 type authorsArtifact struct {
 	db      *store.Store
 	id      string
@@ -267,8 +244,6 @@ type authorsArtifact struct {
 	numbers int
 }
 
-// newAuthorsArtifact writes a project, a document of it, and its first version, whose authors the
-// updates write.
 func newAuthorsArtifact(t *testing.T, db *store.Store, project string) *authorsArtifact {
 	t.Helper()
 	ctx := context.Background()
@@ -292,7 +267,6 @@ func newAuthorsArtifact(t *testing.T, db *store.Store, project string) *authorsA
 	return artifact
 }
 
-// write writes value as authors the way write names, and answers what refused it.
 func (a *authorsArtifact) write(write authorsWrite, value string) error {
 	ctx := context.Background()
 	tx, err := a.db.Pool.Begin(ctx)
@@ -319,24 +293,12 @@ func (a *authorsArtifact) write(write authorsWrite, value string) error {
 	return tx.Commit(ctx)
 }
 
-// isAuthorsGuardRefusal says whether err is the guard's refusal of a value of authors: a check
-// violation with the guard's message.
 func isAuthorsGuardRefusal(err error) bool {
 	var refusal *pgconn.PgError
 	return errors.As(err, &refusal) && refusal.Code == pgerrcode.CheckViolation && strings.HasPrefix(refusal.Message, authorsGuardRefusal)
 }
 
-// artifact_versions.authors holds only values that the Go readers of a version decode into
-// []model.Actor, and refuses a few more shapes that Go decodes and no writer writes: a JSON null
-// element, and every key that is not exactly a field's JSON name, Go's case folding of a key
-// (U+017F folds to s, the Kelvin sign U+212A to k) and an unknown key included. Each value is
-// written by an insert and by an update, each once more in a transaction that sets
-// session_replication_role to replica, since the guard fires there too. The fields, their wrong
-// JSON types and their spellings come from the json tags and Go types of model.Actor,
-// model.ActorOrigin and model.ActorAct, so a field added to them gets its own rows, and the actor
-// with every field set is refused until the guard holds the new field's key. On a database
-// migrated to the version before the guard, a value the guard refuses that is written then makes
-// the migration that reads the stored versions fail, naming that version.
+// Deriving cases from model.Actor keeps new fields from silently bypassing the guard's coverage.
 func TestABrokenCreditListCannotBeWritten(t *testing.T) {
 	t.Parallel()
 	rows := authorsShapeRows(t)

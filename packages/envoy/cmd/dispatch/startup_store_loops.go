@@ -255,7 +255,6 @@ func (startup *startupState) startStoreLoops() {
 		go decisionStep.Run(ctx, decisionsStepInterval(boot))
 	}
 	// The pass opens transactions on the shared pool, so its context needs nested-acquire tracking.
-	// Timer that stays.
 	go runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
 }
 

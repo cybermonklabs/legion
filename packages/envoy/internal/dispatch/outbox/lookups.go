@@ -449,8 +449,6 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 	}
 }
 
-// The batch's reads of ask followers, thread root authors, thread leaves, message authors and
-// document credits, each over every id of its kind ($1) at once.
 var (
 	followersQuery              = recipients.Followers("$1::uuid[]")
 	rootCommentAuthorsQuery     = recipients.RootCommentAuthors("$1::uuid[]")

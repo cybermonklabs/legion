@@ -135,9 +135,6 @@ func unpublishedEvents(t *testing.T, database *store.Store, issueKey string) int
 	return count
 }
 
-// unmark deletes the mark and the event_recipients rows of event id, which leaves the event as a
-// build before the static recipients wrote it: the outbox routes it by its lookups, against the
-// routing as it stands when it reads it.
 func unmark(t *testing.T, database *store.Store, id int64) {
 	t.Helper()
 	for _, statement := range []string{

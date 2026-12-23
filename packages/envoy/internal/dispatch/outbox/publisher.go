@@ -735,16 +735,10 @@ type outcome struct {
 	owed      []string
 	owedKnown bool
 	owedSeq   int
-	// recipients are the rows of a settled event with no mark, which the record writes to
-	// event_recipients (lookupPathRecipients); none for a marked event, whose write recorded them.
+
 	recipients []eventRecipient
 }
 
-// lookupPathRecipients is the rows of event when it has no mark, an older build's that the
-// lookups routed: one for each session or role destination of a route in its list, whoever the
-// batch reached, with that destination's reason and its place in the list, counted from 1. An
-// owner subject and a relay intent get none, nor does an addressee past the store's address
-// bound, and a marked event none at all.
 func lookupPathRecipients(event *batchEvent) []eventRecipient {
 	if event.marked {
 		return nil
@@ -1091,11 +1085,8 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // - and each is repeat-safe under the store's two partial repeat keys, which is what a record
 // that is retried needs.
 //
-// An event with no mark, an older build's, also gets its rows (outcome.recipients,
-// lookupPathRecipients), written whoever holds the hold, as its reached destinations are, by one
-// more arm, which inserts them in (event_id, addressee_kind, addressee) order, the order of the
-// catch-up pass's inserts, so two writers of one event's rows cannot deadlock
-// (store.CatchUpRecipients), and keeps a row that stands.
+// Recipient inserts use the catch-up pass's (event_id, addressee_kind, addressee) order
+// to prevent deadlocks between writers of the same event's rows.
 //
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
@@ -1349,11 +1340,8 @@ func (d *destinations) markPostIntentCopy(dest *destination) {
 }
 
 // addPostIntentCopy adds sessionID's own subject as a copy D4 decides behind the comment's
-// mention intents, chosen by the static route and reason its caller names, and reports that it
-// did; for an event that carries no intent of a comment it adds nothing and reports false,
-// leaving the caller its own rule. No mention attempt is read for such an event, so no copy of it
-// is held back here or kept as a fallback row: each decides its skip and its dedupe key in
-// sendChains, behind the intent.
+// mention intents and reports whether it did. Copies are decided in sendChains behind the intent,
+// without reading mention attempts here or keeping fallback rows.
 func (d *destinations) addPostIntentCopy(sessionID, label, id, route, reason string) bool {
 	if !d.hasIntents || d.commentID == "" {
 		return false
@@ -1549,9 +1537,6 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 
 // selectEventDestinations reads routing and attempt state without settling attempts or keeping
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
-// A marked event's list after its owner subjects and its relay intents is its rows
-// (addRecipients), so it reads no route, no claim and no recipient lookup; only an event with no
-// mark, an older build's, is routed by the lookups.
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
@@ -1667,15 +1652,7 @@ func (d *destinations) addRole(role, label, id, route, reason string) {
 	d.addDestination(dest)
 }
 
-// addRecipients adds a marked event's rows, in place order, as the lookups add the same
-// addressees, under the ids the lookups give them and the labels of their reasons
-// (recipientLabels): the session of the route or of the claim as one the owner's own work names
-// (addWorkingSession), every other session through addSession, and a role, an issue's role route
-// or an answer's role party, as its role topic, whose holder the batch resolves when it delivers
-// (resolveRoleHolders). The route row is its route's string, and a comment whose mentions have no
-// delivery intents, whose attempts mentionDeliveries reads, has it suppressed as an event with no
-// mark has its route (suppressesCurrentRoute). Each carries its row's reason and no route arm,
-// which the row does not record.
+// Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
 func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
 	for _, row := range rows {
 		label, id := recipientLabels[row.Reason], row.Addressee
@@ -1696,11 +1673,7 @@ func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
 	}
 }
 
-// recipientLabels are what a failure names a marked event's copy by (destination.label), by its
-// row's reason: the label the lookups give the arms of that reason. A row records no arm, and the
-// lookups label the arms of credit two ways, so a marked credit takes the author routes' label
-// (4a, 4b, 4f), also where it is a credit of the issue's primary document, which the lookups label
-// "publish primary document author route to" (addPrimaryDocumentAuthors).
+// Rows record no arm, so credits cannot distinguish primary-document and author-route labels.
 var recipientLabels = map[string]string{
 	model.RecipientReasonRoute:            "publish route",
 	model.RecipientReasonClaimant:         "publish claimant route to",
@@ -1720,13 +1693,9 @@ var recipientLabels = map[string]string{
 // an agent's events reach nobody new through here, even the ones that notify. A new comment the
 // claimant's own mention of it delivers is left to that mention (destinations.addWorkingSession,
 // the mention rule); a claimant whose mention failed gets this copy instead, and the comment's
-// edit, delete, resolution and reopening are never left to it. For an event with no mark the
-// claim is the one the batch read when the event is published (readBatch, routing), not when it
-// was written, so a retry after the claim moved reaches the new claimant; a marked event's
-// claimant is the one its write read at its commit (addRecipients). A claimant that is also the
-// route, a follower or an author gets one copy: destinations adds a subject once per event. The
-// claimant's subject is an ordinary agent subject, so its sends share the chain of every other
-// route to that session (destinationKey).
+// edit, delete, resolution and reopening are never left to it.
+// Only unmarked events use publish-time claims; marked events keep the claim read at commit.
+// The claimant's ordinary agent subject shares ordering and deduplication with its other routes.
 // Whether the route applies at all - a person's event, on an issue a session claims, of a type a
 // claimant is told about - is takesClaimantRoute, the one predicate addAuthorRoutes reads too.
 func addClaimantRoute(event model.Event, claimant string, d *destinations) {
@@ -2032,9 +2001,6 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	// two arms that read credits ask it: no other event type leaves a session out.
 	var claimed bool
 	var failedMentions map[string]string
-	// route is the arm the event's type and payload take, and each target carries its own reason:
-	// a reply names its thread's writers and followers as authors and its document's credits
-	// alone as credits (threadRecipient.fromThread).
 	var route string
 	type authorTarget struct{ sessionID, reason string }
 	var targets []authorTarget

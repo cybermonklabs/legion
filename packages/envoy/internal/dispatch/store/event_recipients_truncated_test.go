@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// insertRecipientEvents appends n events of no owner straight into events, each with a mark in
-// event_recipients_written and two rows in event_recipients, a session's and a role's, as a write
-// of this build leaves them, and answers their ids in order.
 func insertRecipientEvents(t *testing.T, store *Store, n int) []int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -37,7 +34,6 @@ func insertRecipientEvents(t *testing.T, store *Store, n int) []int64 {
 	return ids
 }
 
-// recipientEventIDs answers the event ids that table holds, sorted, each once.
 func recipientEventIDs(t *testing.T, store *Store, table string) []int64 {
 	t.Helper()
 	var ids []int64
@@ -48,10 +44,6 @@ func recipientEventIDs(t *testing.T, store *Store, table string) []int64 {
 	return ids
 }
 
-// The recipient tables hold event ids, and no foreign key reaches them, so a reset of the event log
-// that restarts its ids would leave marks and rows that name the new log's events. A truncate of
-// events empties all three (event_recipients_truncated), and a delete of events takes the marks and
-// rows of those events alone (event_recipients_deleted).
 func TestATruncateOfEventsEmptiesTheRecipientTables(t *testing.T) {
 	t.Parallel()
 	t.Run("truncate restart identity", func(t *testing.T) {

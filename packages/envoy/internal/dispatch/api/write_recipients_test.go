@@ -679,9 +679,7 @@ func TestWriteRecipientsIncludeProjectOnlySubscribers(t *testing.T) {
 	f.comparePublication(t, answer)
 }
 
-// The write's event is an older build's, its mark and rows taken away (unmark), so the outbox's
-// lookups answer it: the replay of its keyed answer reads the stored event and the routing as it
-// stands now, the route moved since the first answer.
+// Unmarked events use the current route on replay, not the route at commit.
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
@@ -720,9 +718,7 @@ func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	}
 }
 
-// The write's event is an older build's, its mark and rows taken away (unmark) before the outbox
-// publishes it, so its publication reads the route as it stands then, not as the write's answer
-// named it.
+// Unmarked events use publish-time routing, so the write's answer is not a publication receipt.
 func TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
@@ -1034,9 +1030,6 @@ func TestWriteRecipientsPreserveBroadcastRecipientArrays(t *testing.T) {
 	}
 }
 
-// unmark deletes the mark and the event_recipients rows of eventID, which leaves the event as a
-// build before the static recipients wrote it: the outbox routes it by its lookups, against the
-// routing as it stands when it reads it.
 func unmark(t *testing.T, database *store.Store, eventID int64) {
 	t.Helper()
 	for _, statement := range []string{

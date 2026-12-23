@@ -234,8 +234,6 @@ func TestRecipientsParitySeedMaxEventIDInTheReplayRecord(t *testing.T) {
 	if got.SeedMax == nil || *got.SeedMax != 48213 {
 		t.Fatalf("meta.json's replay record %s: want replay_seed_max_event_id 48213", b)
 	}
-	// A seed with no event writes 0, not nothing, so the comparison takes the record as one that
-	// names its bound.
 	b, err = json.Marshal(collectReplayMeta(replayInputs{}, 0, t.TempDir(), 0))
 	if err != nil {
 		t.Fatal(err)

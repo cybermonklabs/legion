@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheOutboxRunsNoRecipientLookupForAMarkedEvent writes, on I-1 of the fixture world, one
-// marked event of each type recipientstest.Rows names, with rows of its own (listedRowsOf), and
-// then moves everything a lookup would read: the issue's route and claim, a follow of its ask and
-// a credit of its two documents. The batch reads each event, and its destinations, built over
-// lookups whose eight recipient reads fail the test when asked, are its owner subjects, then its
-// rows in place order, a role row as its role topic: what the write recorded, whatever the route
-// and the claim say now. SelectWriteDestinations answers the same subjects and the same
-// recipients for the same events.
 func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -100,7 +92,6 @@ func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
 	}
 }
 
-// listedTypes is each event type recipientstest.Rows names, in the list's order.
 func listedTypes() []string {
 	var types []string
 	for _, row := range recipientstest.Rows {
@@ -111,10 +102,7 @@ func listedTypes() []string {
 	return types
 }
 
-// listedRowsOf is the rows of a marked event of eventType: one for each entry of
-// recipientstest.Rows that names a route for that type, with the entry's reason, in the list's
-// order, each for a session of its own that no lookup of the fixture world names, and worldRole
-// for the role route's entry. A type whose entries name no route gets none.
+// Each fixture recipient must differ from every lookup recipient.
 func listedRowsOf(eventType string) []storetest.RecipientRow {
 	var rows []storetest.RecipientRow
 	for _, entry := range recipientstest.Rows {
@@ -131,8 +119,6 @@ func listedRowsOf(eventType string) []storetest.RecipientRow {
 	return rows
 }
 
-// recipientSubject is the subject the outbox sends row's copy to: a session's own subject, or a
-// role's topic, which the batch forwards to its holder.
 func recipientSubject(row storetest.RecipientRow) string {
 	if row.Kind == "role" {
 		return contracts.RoleTopicPrefix + row.Addressee
@@ -140,8 +126,6 @@ func recipientSubject(row storetest.RecipientRow) string {
 	return contracts.LegacyAgentSubject(row.Addressee)
 }
 
-// moveTheRouting changes what each lookup of w's events would read after they were written: its
-// route and its claim, a follow of its ask, and a credit of its spec and of its notes.
 func moveTheRouting(t *testing.T, database *store.Store, w worldIssue) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `update issues set route = 'session:session-new-route' where key = $1`, w.key); err != nil {
@@ -159,10 +143,7 @@ func moveTheRouting(t *testing.T, database *store.Store, w worldIssue) {
 	}
 }
 
-// markedEventLookups is the lookup a marked event's destinations are built over: each of its
-// eight recipient reads fails the test, naming the event and the read, and answers an error. The
-// reading of a comment's mentions and the event's intents, which are no recipient reads, answer
-// none.
+// Mention and intent reads are not recipient lookups.
 type markedEventLookups struct {
 	t     *testing.T
 	event model.Event
@@ -211,11 +192,6 @@ func (markedEventLookups) mentionDeliveries(string) (mentionDeliveries, error) {
 
 func (markedEventLookups) intentsOfEvent(int64) []eventIntent { return nil }
 
-// TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName writes, as a build before the
-// static recipients writes them, an ask.answered whose ask two sessions follow and a person's reply
-// in a thread a session wrote, neither marked. The outbox sends each to the sessions today's
-// lookups name, and records a row for each of them with its route's reason, none written at the
-// commit.
 func TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -280,14 +256,7 @@ func TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName(t *testing.T
 	}
 }
 
-// TestTheLookupPathRecordsNoRowForAnAddresseePastTheBound writes, as a build before the static
-// recipients writes them, two edits of a person's comment on an issue routed to a session whose
-// id is past the store's address bound and claimed by another session, neither marked. One batch
-// sends each to both sessions, publishes both, and records for each the claimant's row alone: an
-// addressee past the bound is past what an index row of event_recipients holds, and a refused row
-// would fail the record of every event of the owner. The events are edits, not comment.created,
-// because events_person_words_destinations, which holds a person's words'
-// published_destinations, refuses a subject of that size itself.
+// Use edits: events_person_words_destinations rejects an oversized subject for comment.created.
 func TestTheLookupPathRecordsNoRowForAnAddresseePastTheBound(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -14,13 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The route patterns bound no length, and the issue's update checks a route against them alone
-// (issue_patch.go), so a session can store a route whose addressee no key of event_recipients can
-// hold. A session's update notifies nobody, so it runs no route arm; a person's comment on the
-// issue does. The write leaves every addressee past model.MaxAddressBytes out of its rows, so the
-// comment commits with no row of the route, and the broker warns with the event's id, its issue
-// and the route, since the route reaches nobody. The control: routed to a session of exactly the
-// bound, the next comment records the route's row.
+// Route validation has no length bound. A session's update notifies nobody, so only
+// the person's comment exercises the route arm for an oversized stored address.
 func TestAPersonsCommentOnAnIssueWhoseRouteIsPastTheAddressBoundCommits(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), where the test server's broker warns.
 	handler, database := newTestHandlerWithStore(t)
@@ -65,9 +60,7 @@ func TestAPersonsCommentOnAnIssueWhoseRouteIsPastTheAddressBoundCommits(t *testi
 	}
 }
 
-// An answer's text can name a role up to text.MaxTargetBytes long, past model.MaxAddressBytes, and
-// the answer records it among its parties. The write leaves that role out of its rows, and the
-// answer commits.
+// text.MaxTargetBytes exceeds model.MaxAddressBytes, so a valid answer can name an unrecordable role.
 func TestAnAnswerNamingARolePastTheAddressBoundRecordsNoRowOfIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -85,8 +78,6 @@ func TestAnAnswerNamingARolePastTheAddressBoundRecordsNoRowOfIt(t *testing.T) {
 	requireNoAddresseePastTheBound(t, database)
 }
 
-// boundEventOf is the id of the one eventType event whose payload's id is id, and fails unless
-// the write marked it (event_recipients_written): its statement ran.
 func boundEventOf(t *testing.T, database *store.Store, eventType, id string) int64 {
 	t.Helper()
 	var event int64
@@ -103,7 +94,6 @@ func boundEventOf(t *testing.T, database *store.Store, eventType, id string) int
 	return event
 }
 
-// recordedReasons is the reason of each row event_recipients holds for event, in place order.
 func recordedReasons(t *testing.T, database *store.Store, event int64) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -126,9 +116,6 @@ func recordedReasons(t *testing.T, database *store.Store, event int64) []string 
 	return reasons
 }
 
-// requireNoAddresseePastTheBound reads event_recipients whole for an addressee past
-// model.MaxAddressBytes: the reads above ask after one reason of one event, and a write that left
-// that row out but keyed the address under another reason would pass them.
 func requireNoAddresseePastTheBound(t *testing.T, database *store.Store) {
 	t.Helper()
 	var long int

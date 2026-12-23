@@ -609,7 +609,6 @@ func uuids(ids []string) []uuid.UUID {
 	return parsed
 }
 
-// notBefore is at, or the latest of floors where one is later.
 func notBefore(at time.Time, floors ...time.Time) time.Time {
 	for _, floor := range floors {
 		if at.Before(floor) {

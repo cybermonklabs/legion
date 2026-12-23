@@ -13,15 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// routeReading is one addressee a route reads as: a session's id or a role's name, by its kind.
 type routeReading struct{ kind, addressee string }
 
-// TestTheRoutePatternsReadARouteAsParseRouteDoes holds the two readers of an issue's route, and of
-// an answer's named party, together: model.ParseRoute, which the outbox's lookup path reads them
-// with, and the write's arms, which read them in Postgres with substring(route from <pattern>)
-// over the patterns recipients.Rules carries. For each route of the table, good and bad, the route
-// arm over an issue routed to it and the answer-party arm over an answer naming it each read the
-// one addressee ParseRoute reads, and nothing where ParseRoute refuses the route.
 func TestTheRoutePatternsReadARouteAsParseRouteDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

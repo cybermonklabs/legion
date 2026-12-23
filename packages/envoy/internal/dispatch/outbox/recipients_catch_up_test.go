@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished is the outbox's part of the store's
-// test of that name: a marked event that an older outbox published, to its route's session and to
-// a session its write's rows do not name, keeps those rows and gains the catch-up pass's row for
-// the other session, and a batch after the pass sends the event no second copy.
 func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -73,13 +69,6 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 	}
 }
 
-// TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOne: a marked event
-// that an older outbox backed off after it reached a session its write's rows do not name gains,
-// from the catch-up pass, a published row for that session, whose place counts from 1 as the
-// write's rows' places do. A keyed replay of the write's recipients answer
-// (SelectWriteDestinations) then names what its first answer named, the write's rows in their
-// place order, and the batch's destinations for the event are its owner subjects and those rows:
-// the answer and the delivery come from the write's one decision.
 func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOne(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -155,8 +144,6 @@ func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOn
 	}
 }
 
-// aMarkedComment seeds the issue T-1 in database and writes a person's comment on it with the mark
-// and rows of markedCommentRows, as its write records them at its commit.
 func aMarkedComment(t *testing.T, database *store.Store) model.Event {
 	t.Helper()
 	seedIssue(t, database, "T-1", nil)
@@ -166,8 +153,6 @@ func aMarkedComment(t *testing.T, database *store.Store) model.Event {
 	return event
 }
 
-// markedCommentRows is the rows aMarkedComment's write records: the route's session, then the
-// claimant, as a person's words.
 func markedCommentRows() []storetest.RecipientRow {
 	return []storetest.RecipientRow{
 		{Kind: "session", Addressee: "session-route", Reason: "route", Place: 1, PersonWords: true, AtCommit: true},

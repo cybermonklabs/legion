@@ -51,8 +51,6 @@ func (f *answersFixture) newest(t *testing.T) int64 {
 	return newest
 }
 
-// position is the reader's position at the newest event, as a full read over the week an after
-// read renders leaves it.
 func (f *answersFixture) position(t *testing.T) Position {
 	t.Helper()
 	position, err := PositionAt(context.Background(), f.database.Pool, f.newest(t), answersReader, time.Now().Add(-7*24*time.Hour))

@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestSessionAnswersReadsWhatThePublisherRecorded writes real events through the broker, which
-// records each one's static recipients at its commit, publishes them through the outbox's own
-// publish path (scan, which calls publish for each pending event), and reads the session's list
-// back with sessionanswers.List, the read GET /api/v1/agents/{session_id}/answers serves. The
-// publisher sends each event to the session's own topic its rows name, and S1 lists, from the
-// event_recipients rows the write recorded at the commit and the pending delivery intents, exactly
-// the person's events whose rows name the session: never an agent's event that reached it, nor a
-// person's event that reached only a role.
 func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

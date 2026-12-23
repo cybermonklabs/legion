@@ -17,13 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
-// parityAt is a minute of the replayed window, from 22:55:00.
 func parityAt(minute int) time.Time {
 	return time.Date(2026, 10, 26, 22, 55, 0, 0, time.UTC).Add(time.Duration(minute) * time.Minute)
 }
 
-// parityPublished is an event on issue LINUX-1 created at minute 10 and published at minute 12,
-// with the published subjects given.
 func parityPublished(id, seq int64, typ, payloadID string, published ...string) parityEvent {
 	return parityEvent{
 		ID: id, IssueKey: "LINUX-1", Issue: "LINUX-1", Seq: seq, Type: typ, PayloadID: payloadID,
@@ -39,10 +36,8 @@ func atCommit(kind, addressee, reason string) parityRow {
 	return parityRow{Kind: kind, Addressee: addressee, Reason: reason, AtCommit: true}
 }
 
-// parityQuiet is a step whose replayed events lie above event 100 and whose outbox wait ended quiet.
 func parityQuiet() parityStep { return parityStep{SeedMaxEventID: 100, OutboxWait: replayOutboxQuiet} }
 
-// parityPair is a comparison of one base event and one head event, with no change and no credit.
 func parityPair(base, head parityEvent) parityInput {
 	return parityInput{
 		Base: parityRun{Step: parityQuiet(), Events: []parityEvent{base}},
@@ -61,10 +56,6 @@ func addresseesOf(diffs []parityEventDiff) []string {
 	return out
 }
 
-// TestRecipientsParityKey: an event is keyed by its canonical owner (the issue key, a document's
-// logged id by the seed's map and the run's file, the project key), its type, its canonical
-// payload id (the logged id where one maps, the raw value otherwise) and its ordinal by seq within
-// those three, so the events of two runs whose local ids differ match.
 func TestRecipientsParityKey(t *testing.T) {
 	seed := map[[2]string]string{{idArtifact, "log-spec"}: "doc-spec", {idComment, "log-c1"}: "c1"}
 	base := parityRun{
@@ -131,12 +122,6 @@ func TestRecipientsParityKey(t *testing.T) {
 	}
 }
 
-// TestRecipientsParitySets: the base's recipients are the session and role subjects of
-// published_destinations and refused_destinations, read in either form, less the owner subjects
-// and the intent: subjects; a subject none of whose forms is the prefix and then one literal
-// session, or a project and one literal role, reaches neither, as the store's catch-up pass reads a
-// session; the head's are the addressees of the rows its write wrote at the commit, a row of the
-// lookup path being none of them.
 func TestRecipientsParitySets(t *testing.T) {
 	base := parityPublished(101, 1, "comment.created", "c1",
 		"notifications.agent.ses-legacy",
@@ -183,10 +168,6 @@ func TestRecipientsParitySets(t *testing.T) {
 	}
 }
 
-// TestRecipientsParityMentionRule: on an event that holds a taken attempt of its own mention
-// intents, a session that holds such an attempt is out of both sides, and so is a role that the
-// head names and the base recorded nowhere; each is counted. Without a taken attempt the same
-// sets differ.
 func TestRecipientsParityMentionRule(t *testing.T) {
 	base := parityPublished(101, 1, "comment.created", "c1", paritySession("ses-a"), paritySession("ses-m"))
 	head := parityPublished(201, 1, "comment.created", "c1")
@@ -204,7 +185,6 @@ func TestRecipientsParityMentionRule(t *testing.T) {
 			report.Differing, report.SessionsTakenOut, report.RolesTakenOut)
 	}
 
-	// A role the base recorded too stays, and a session that holds no attempt stays.
 	base.Published = append(base.Published, contracts.RoleTopicPrefix+"LINUX.lead")
 	head.Rows = parityRows(atCommit("role", "LINUX.lead", "route"))
 	report = compareParity(parityPair(base, head))
@@ -213,8 +193,6 @@ func TestRecipientsParityMentionRule(t *testing.T) {
 	}
 }
 
-// TestRecipientsParityTakeOutFromEitherDatabase: the taken attempt may be in either run's
-// database, and the session it names goes from both sides whichever side reached it.
 func TestRecipientsParityTakeOutFromEitherDatabase(t *testing.T) {
 	for _, where := range []string{"base", "head"} {
 		base := parityPublished(101, 1, "comment.created", "c1", paritySession("ses-m"))
@@ -231,8 +209,7 @@ func TestRecipientsParityTakeOutFromEitherDatabase(t *testing.T) {
 				where, report.Differing, report.SessionsTakenOut)
 		}
 	}
-	// An attempt that counts under no session (an unpinned role target) still makes the event one
-	// that holds a taken attempt, so the head's role that the base recorded nowhere goes.
+	// An unpinned role attempt still suppresses the role copy.
 	base := parityPublished(101, 1, "comment.created", "c1")
 	head := parityPublished(201, 1, "comment.created", "c1")
 	head.Rows = parityRows(atCommit("role", "LINUX.lead", "route"))
@@ -243,10 +220,6 @@ func TestRecipientsParityTakeOutFromEitherDatabase(t *testing.T) {
 	}
 }
 
-// TestRecipientsParitySetAsideRule: a base event left unpublished is set aside and counted, not
-// compared, whatever its recipients; a head event also left unpublished is set aside on the head's
-// side too. A set-aside event fails nothing beside a compared one, but a comparison that compared
-// no event fails the run.
 func TestRecipientsParitySetAsideRule(t *testing.T) {
 	base := parityPublished(101, 1, "comment.created", "c1", paritySession("ses-a"))
 	base.PublishedAt = time.Time{}
@@ -274,10 +247,6 @@ func TestRecipientsParitySetAsideRule(t *testing.T) {
 	}
 }
 
-// TestRecipientsParityOutboxWaitThatDidNotEndQuiet: a step whose outbox wait did not end quiet (it
-// reached its bound, the step stopped, it had no connection to poll on, or the step recorded no
-// wait) fails the run, the base's or the head's, though every compared event's recipients are
-// equal; the report prints how each wait ended.
 func TestRecipientsParityOutboxWaitThatDidNotEndQuiet(t *testing.T) {
 	base := parityPublished(101, 1, "comment.created", "c1", paritySession("ses-a"))
 	head := parityPublished(201, 1, "comment.created", "c1", paritySession("ses-a"))
@@ -308,8 +277,6 @@ func TestRecipientsParityOutboxWaitThatDidNotEndQuiet(t *testing.T) {
 	}
 }
 
-// TestRecipientsParityHeadUnpublishedWhereBasePublished: a head event still unpublished at the end
-// of the wait whose base event was published is a difference, named, and fails the run.
 func TestRecipientsParityHeadUnpublishedWhereBasePublished(t *testing.T) {
 	base := parityPublished(101, 1, "comment.created", "c1", paritySession("ses-a"))
 	head := parityPublished(201, 1, "comment.created", "c1")
@@ -323,8 +290,6 @@ func TestRecipientsParityHeadUnpublishedWhereBasePublished(t *testing.T) {
 	}
 }
 
-// TestRecipientsParityHeadEventWithNoMark: a replayed head event with no mark is a difference,
-// counted, matched or not.
 func TestRecipientsParityHeadEventWithNoMark(t *testing.T) {
 	base := parityPublished(101, 1, "comment.created", "c1", paritySession("ses-a"))
 	head := parityPublished(201, 1, "comment.created", "c1")
@@ -338,11 +303,6 @@ func TestRecipientsParityHeadEventWithNoMark(t *testing.T) {
 	}
 }
 
-// TestRecipientsParityHeadSendsAgainstRows: on the head's data alone, each published replayed head
-// event's sends are its rows: a credit row whose session the sends lack counts, with its
-// addressee, and so does a published row on a marked event; a mention's taken attempt takes its
-// session out of both, and a role the rows name and the sends recorded nowhere; an unpublished
-// event is not read.
 func TestRecipientsParityHeadSendsAgainstRows(t *testing.T) {
 	head := parityPublished(201, 1, "comment.created", "c1", paritySession("ses-a"))
 	head.Rows = parityRows(atCommit("session", "ses-a", "route"), atCommit("session", "ses-k", "credit"))
@@ -373,23 +333,11 @@ func TestRecipientsParityHeadSendsAgainstRows(t *testing.T) {
 	}
 }
 
-// TestRecipientsParityApartRule: a difference is listed apart, as the move to commit time, where a
-// change the base committed between the event's creation and its publish names the addressee and
-// moves an arm of the route table that the event admits (recipients.Arms): a claim of its issue
-// moves the claimant's arm, a route of its issue the route's, a follow or a leave of its ask, or a
-// session's comment in the ask's thread, the followers', a follow or a leave of its thread, or a
-// later comment in it, the arms that read the thread, a credit of its issue's primary document the
-// spec's arm, and a credit of its document the arms that read that document's credits; or where a
-// mention attempt of its comment failed; or where the addressee is a credit that such an arm reads
-// behind the issue's route or session claim, and the issue gained or lost that route or claim in
-// that time. Every other difference counts. The event is a person's reply to comment c1, which
-// heads its thread on document doc-1 of issue LINUX-1, unless the case names a session's reply
-// there, a person's comment in the thread of ask ask-1 on the issue, or a person's answer to it.
 func TestRecipientsParityApartRule(t *testing.T) {
 	const (
-		thread     = "5b0f7a3e-2c41-4d8e-9f16-0a7c3e5d2b81" // c1
+		thread     = "5b0f7a3e-2c41-4d8e-9f16-0a7c3e5d2b81"
 		reply      = "c2e4a6f8-1b3d-4e5f-8a7b-9c0d1e2f3a4b"
-		ask        = "8d3a1f6c-7e2b-4a9d-b5c0-3f1e6a8d2c47" // ask-1
+		ask        = "8d3a1f6c-7e2b-4a9d-b5c0-3f1e6a8d2c47"
 		askComment = "e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b"
 	)
 	session := func(id string) parityAddressee { return parityAddressee{Kind: "session", ID: id} }
@@ -419,8 +367,8 @@ func TestRecipientsParityApartRule(t *testing.T) {
 	}
 	cases := []struct {
 		name     string
-		on       string   // the event where it is not a person's reply: "session's reply", "ask comment" or "answer"
-		base     []string // the base event's session subjects
+		on       string
+		base     []string
 		rows     []parityRow
 		changes  []parityChange
 		primary  map[string]string
@@ -500,7 +448,7 @@ func TestRecipientsParityApartRule(t *testing.T) {
 		base.Published = subjects
 		head := event(201, c.on)
 		head.Rows = c.rows
-		// The head's outbox sent to its rows, so only the base and the head differ.
+		// Keep head sends equal to its rows to isolate the cross-build comparison.
 		for _, row := range c.rows {
 			if row.Kind == "role" {
 				head.Published = append(head.Published, contracts.RoleTopicPrefix+row.Addressee)
@@ -522,15 +470,6 @@ func TestRecipientsParityApartRule(t *testing.T) {
 	}
 }
 
-// TestRecipientsParityChangeOf: a claim names the session on each side and gained or lost the
-// session claim only where one side alone holds a session; a route change names the route it left
-// (the latest earlier issue event's) and the route it set, each as model.ParseRoute reads it, so a
-// route it refuses names nobody, and gained or lost the route only where one of them is none, which
-// it cannot tell where no earlier event holds the route; a follow or a leave names its session and
-// its ask or its thread's root; a session's version names it and its document; a session's comment
-// names it and its thread's root, or, in an ask's thread, the ask, which the comment follows. A
-// person's version, an issue update that left the route alone and a removed subscription, which no
-// other event's row reads, are no change.
 func TestRecipientsParityChangeOf(t *testing.T) {
 	at := parityAt(11)
 	route := func(before *string, after string) parityChangeRow {
@@ -605,10 +544,6 @@ func TestRecipientsParityChangeOf(t *testing.T) {
 	}
 }
 
-// TestRecipientsParityStepDirectory: a step directory gives its replay-ids.jsonl, meta.json's
-// replay_seed_max_event_id and how its outbox wait ended (replay.outbox_wait.ended, none where it
-// recorded no wait); a meta.json without that id, or a directory without the id record, is
-// refused; and only the events above that id are compared, so the seed's events are none of them.
 func TestRecipientsParityStepDirectory(t *testing.T) {
 	dir := t.TempDir()
 	meta := `{"window_start":"2026-12-20T10:00:00Z","replay":{"replay_seed_max_event_id":100,"inputs":{"rate_factor":0.2},` +
@@ -663,12 +598,6 @@ func TestRecipientsParityStepDirectory(t *testing.T) {
 	}
 }
 
-// TestRecipientsParityReport: the printed report gives the compared events by type and by reason,
-// the counts taken out and set aside, how each step's outbox wait ended, each differing, moved and
-// unmatched event with its addressee, the head events whose sends and rows differ, those left
-// unpublished and those with no mark, the head's rows per event, and each write family's p95 and
-// p99 at both commits beside INFRA-6722's limits; and the run fails where a counted difference
-// remains.
 func TestRecipientsParityReport(t *testing.T) {
 	ok := parityPublished(101, 1, "comment.created", "c1", paritySession("ses-a"))
 	okHead := parityPublished(201, 1, "comment.created", "c1", paritySession("ses-a"))
@@ -754,8 +683,6 @@ func TestRecipientsParityReport(t *testing.T) {
 	}
 }
 
-// parityRequestLines is n request lines of Dispatch's access log for one route, the last tenth of
-// them taking slowest ms and the rest 10 ms.
 func parityRequestLines(method, route string, n int, slowest int64) string {
 	var b strings.Builder
 	for i := range n {
@@ -778,9 +705,6 @@ func sortedAddressees(set map[parityAddressee]bool) []string {
 	return out
 }
 
-// TestRecipientsParityRemeasureVerdict: a figure measured again passes where, for each of its
-// families, the lowest p95 and the lowest p99 of the head's three runs are no higher than the
-// highest of the base's three; writes holds each write family, answers the answers poll alone.
 func TestRecipientsParityRemeasureVerdict(t *testing.T) {
 	runs := func(writeMs ...int64) []latencyLog {
 		var out []latencyLog
@@ -817,10 +741,6 @@ func TestRecipientsParityRemeasureVerdict(t *testing.T) {
 	}
 }
 
-// TestRecipientsParityIDRecordHoldsEveryCreatedMessage: a message the replay creates gets a fresh
-// id in each run and lands in its message.created event's payload id, so the run's id record holds
-// it, as (message, logged id, local id), whether or not a later action names it, and the
-// comparison keys the event by the logged id and matches the two runs' events.
 func TestRecipientsParityIDRecordHoldsEveryCreatedMessage(t *testing.T) {
 	p := rpPlan(t, rpOptions(), []string{
 		rpEvent(1, "message.created", "ACME-1", rpDaemon, time.Second, map[string]any{"id": "M1", "body": "m"}),

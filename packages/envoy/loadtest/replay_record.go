@@ -114,8 +114,7 @@ type replayMetaRecord struct {
 	HeapStartAt    time.Time          `json:"heap_start_at,omitzero"`
 	HeapEndAt      time.Time          `json:"heap_end_at,omitzero"`
 	LastReset      json.RawMessage    `json:"last_reset,omitempty"`
-	// Every event above SeedMaxEventID is the run's own or the server's after it started: the
-	// outbox wait and loadgen recipients-parity read a run's events as those above it.
+	// Events above this seed boundary belong to the replay or the server after it started.
 	SeedMaxEventID int64             `json:"replay_seed_max_event_id"`
 	OutboxWait     *replayOutboxWait `json:"outbox_wait,omitempty"`
 }

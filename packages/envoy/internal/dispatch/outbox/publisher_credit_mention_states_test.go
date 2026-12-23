@@ -226,9 +226,7 @@ func TestACreditThisReadResolvedTheRoleMentionToKeepsItsCopy(t *testing.T) {
 			Mentions: []model.Mention{{Target: target, Delivery: "steer"}},
 		}},
 	})
-	// The comment is an older build's, with no mark (unmark), whose mention has an attempt and no
-	// delivery intent: the batch resolves the role's holder when it reads the credits, which a
-	// write at its commit cannot.
+	// Only lookup-time routing can resolve this role mention's holder; it has no delivery intent.
 	unmark(t, rig.database, created.ID)
 
 	deps := rig.publisherOn(&recordingPublisher{})

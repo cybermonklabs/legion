@@ -1,13 +1,6 @@
 package main
 
-// loadgen recipients-parity: the comparison of the parity run (README.md, "Recipient parity
-// across two builds"). It reads, by SQL, the events that one replay made with the base's build and
-// the events that the same replay made with the head's build, each in a database of its own, and
-// holds the head's recipients, the addressees of the rows its writes wrote at the commit
-// (event_recipients, at_commit), to the base publisher's, the session and role subjects of its
-// published_destinations and refused_destinations. It also holds the head's own sends to its rows.
-// It names every event it lists by its key and ids, and every addressee by its session id or role
-// name: it prints no row text.
+// Reports name events and addressees but never print row text.
 
 import (
 	"cmp"
@@ -30,17 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
-// The limits a write family's server time is held to at the head (dispatch://INFRA-6722).
 const (
 	parityWriteP95LimitMs = 500
 	parityWriteP99LimitMs = 2000
 )
 
-// parityStep is what one replay step's directory gives the comparison: the seed's highest event
-// id (meta.json replay.replay_seed_max_event_id), above which the step's own events lie, the
-// window's start, from which its request lines are read, the ids its actions produced
-// (replay-ids.jsonl), and how its outbox wait ended (meta.json replay.outbox_wait.ended; "" where
-// the step recorded no wait).
 type parityStep struct {
 	Dir            string
 	SeedMaxEventID int64
@@ -49,8 +36,7 @@ type parityStep struct {
 	OutboxWait     string
 }
 
-// readParityStep reads a step directory, refusing one whose meta.json names no
-// replay_seed_max_event_id, since its events cannot then be told from the seed's.
+// Without a seed boundary, replay events cannot be distinguished from seed events.
 func readParityStep(dir string) (parityStep, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
@@ -85,14 +71,13 @@ func readParityStep(dir string) (parityStep, error) {
 	return step, nil
 }
 
-// The kinds of addressee.
 const (
 	parityKindSession = "session"
 	parityKindRole    = "role"
 )
 
-// parityAddressee is a session by its id, or a role by its project and name ("LINUX.lead"), the
-// form each of the role's spellings reads as (contracts.CanonicalRole).
+// A role's ID is the canonical project.name form that every spelling of the role reads as
+// (contracts.CanonicalRole).
 type parityAddressee struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
@@ -109,7 +94,6 @@ func parityRoleOf(role string) parityAddressee {
 	return parityAddressee{Kind: parityKindRole, ID: project + "." + name}
 }
 
-// parityRow is one event_recipients row of a head event, as stored.
 type parityRow struct {
 	Kind, Addressee, Reason string
 	AtCommit                bool
@@ -122,15 +106,7 @@ func (r parityRow) addressee() parityAddressee {
 	return paritySessionOf(r.Addressee)
 }
 
-// parityEvent is one event a run's database holds, as the comparison reads it: its owner (the
-// issue, the document or the project), the issue it is on (its own, or its document's), the
-// document it names (its own, its comment's anchor, or the payload's artifact), the ask it is on
-// (its payload's ask_id, or an ask event's own id), its seq, type and payload id, whether it
-// notifies, its actor and the payload fields the route table's arms read (recipients.Payload), when
-// it was created and published (zero while unpublished), the subjects its outbox published to and
-// those NATS refused for good, and for a head event its mark and rows. Taken is the session of
-// each taken attempt of its own mention intents in its run's database, "" for one that counts
-// under no session (an unpinned role target).
+// Taken holds the session of each taken mention attempt, or "" for an unpinned role target.
 type parityEvent struct {
 	ID                               int64
 	IssueKey, ArtifactID, ProjectKey string
@@ -147,8 +123,7 @@ type parityEvent struct {
 	Taken                            []string
 }
 
-// parityRules are the model's rules as the route table's arms read them (recipients.Rules), which
-// the comparison hands recipients.Arms only to learn the arms an event admits.
+// recipients.Arms gets these rules only to report which arms an event admits.
 var parityRules = recipients.Rules{
 	MentionSession:      model.MentionSessionSQL,
 	MentionAbandoned:    model.MentionAbandonedSQL,
@@ -157,9 +132,6 @@ var parityRules = recipients.Rules{
 	PersonWordsTypes:    model.PersonWordsEventTypesSQL,
 }
 
-// routes are the numbers of the arms of the route table that the event's type, notify, actor,
-// owner and payload admit (recipients.Arms): the arms its write applies at the commit, and the
-// routes the outbox's lookup path applies at its publish.
 func (ev parityEvent) routes() map[string]bool {
 	event := recipients.Event{Type: ev.Type, Notify: ev.Notify, ActorKind: ev.ActorKind, ActorID: ev.ActorID, Payload: ev.Payload}
 	if ev.IssueKey != "" {
@@ -175,7 +147,6 @@ func (ev parityEvent) routes() map[string]bool {
 	return routes
 }
 
-// reasons are the reasons of the rows the event's write wrote at the commit, each once, sorted.
 func (ev parityEvent) reasons() []string {
 	var out []string
 	for _, r := range ev.Rows {
@@ -187,16 +158,13 @@ func (ev parityEvent) reasons() []string {
 	return out
 }
 
-// parityRun is one run: its step directory, its database's public.loadtest_replay_ids (the seed's
-// map) and its events.
 type parityRun struct {
 	Step   parityStep
 	Seed   map[[2]string]string
 	Events []parityEvent
 }
 
-// replayed are the run's events above the seed's highest event id, by id: the run's own, told
-// from the seed's by the corpus and never by a mark.
+// Replay membership comes from the seed boundary, never from recipient marks.
 func (r parityRun) replayed() []parityEvent {
 	var out []parityEvent
 	for _, ev := range r.Events {
@@ -208,12 +176,8 @@ func (r parityRun) replayed() []parityEvent {
 	return out
 }
 
-// parityIDKinds are the kinds of logged object whose local ids an event names as its owner or its
-// payload id.
 var parityIDKinds = []string{idIssue, idArtifact, idComment, idAsk, idMessage}
 
-// logged maps each local id of a logged object, in the seed's map and the run's own record, back
-// to its logged id; where two logged ids map to one local id, the lower names it.
 func (r parityRun) logged() map[string]string {
 	out := map[string]string{}
 	put := func(kind, logged, local string) {
@@ -233,10 +197,6 @@ func (r parityRun) logged() map[string]string {
 	return out
 }
 
-// parityKey names an event the same way in both runs: its canonical owner (an issue key, a
-// document's or an issue's logged id where one maps, else the local one, or a project key), its
-// type, its canonical payload id (the logged id where one maps, the raw value otherwise) and its
-// ordinal by seq among the run's events of those three.
 type parityKey struct {
 	Owner, Type, PayloadID string
 	Ordinal                int
@@ -246,7 +206,6 @@ func (k parityKey) String() string {
 	return fmt.Sprintf("%s %s %s #%d", k.Owner, k.Type, cmp.Or(k.PayloadID, "-"), k.Ordinal)
 }
 
-// keys keys each replayed event of the run by its id.
 func (r parityRun) keys() map[int64]parityKey {
 	logged := r.logged()
 	canonical := func(id string) string {
@@ -280,12 +239,7 @@ func (r parityRun) keys() map[int64]parityKey {
 	return keys
 }
 
-// subjectAddressee reads a destination subject as the session or the role it reaches: its session,
-// as the store's catch-up pass reads one (contracts.SessionOfSubject), or the first of its forms
-// (contracts.TopicForms) that is contracts.RoleTopicPrefix, a project and one role, which
-// contracts.CanonicalRole reads as the new form and which is no wildcard. An owner's subject
-// (outbox.OwnerSubjects: the envelope's topic and the project form of an issue's subject), an
-// intent: subject of the relay and a wildcard reach neither, so they are no addressee.
+// Owner subjects, relay intent subjects and wildcards name no literal addressee.
 func subjectAddressee(subject string) (parityAddressee, bool) {
 	if session, ok := contracts.SessionOfSubject(subject); ok {
 		return paritySessionOf(session), true
@@ -302,8 +256,6 @@ func subjectAddressee(subject string) (parityAddressee, bool) {
 	return parityAddressee{}, false
 }
 
-// baseRecipients are the addressees an event's outbox sent to: the sessions and roles of its
-// published_destinations and refused_destinations.
 func baseRecipients(ev parityEvent) map[parityAddressee]bool {
 	set := map[parityAddressee]bool{}
 	for _, subjects := range [][]string{ev.Published, ev.Refused} {
@@ -316,7 +268,6 @@ func baseRecipients(ev parityEvent) map[parityAddressee]bool {
 	return set
 }
 
-// headRecipients are the addressees of the rows an event's write wrote at the commit.
 func headRecipients(ev parityEvent) map[parityAddressee]bool {
 	set := map[parityAddressee]bool{}
 	for _, r := range ev.Rows {
@@ -327,11 +278,8 @@ func headRecipients(ev parityEvent) map[parityAddressee]bool {
 	return set
 }
 
-// takeOut applies the mention rule to an event that holds a taken attempt of its own mention
-// intents: each session that holds such an attempt (taken) leaves both sets, since the batch skips
-// the copy of a mentioned session, and so does each role of named that recorded does not hold,
-// since it skips the copy of the role the session holds and of a role whose own mention was taken.
-// It answers how many sessions and roles it took out.
+// The batch skips the copy to a mentioned session, to the role that session holds and to a role
+// whose own mention was taken.
 func takeOut(recorded, named map[parityAddressee]bool, taken []string) (sessions, roles int) {
 	seen := map[string]bool{}
 	for _, id := range taken {
@@ -355,8 +303,6 @@ func takeOut(recorded, named map[parityAddressee]bool, taken []string) (sessions
 	return sessions, roles
 }
 
-// The kinds of change the base committed between an event's creation and its publish that can
-// move an addressee.
 const (
 	parityChangeClaim   = "claim"
 	parityChangeRoute   = "route"
@@ -367,12 +313,7 @@ const (
 	parityChangeMention = "mention"
 )
 
-// parityChange is one such change: when the base committed it, its kind, the issue it is on, the
-// root of the thread of a comment or of a thread's follow or leave, the ask of an ask's follow or
-// leave or of a comment in the ask's thread, the document of a credit, the comment of a failed
-// mention attempt, and the addressees it names. GainedOrLost, on a claim or a route, says the issue
-// gained or lost its session claim or its route; a claim or a route that moved from one holder to
-// another did neither.
+// GainedOrLost is false for a claim or route that moved from one holder to another.
 type parityChange struct {
 	At                                    time.Time
 	Kind                                  string
@@ -400,8 +341,6 @@ func (c parityChange) String() string {
 	return fmt.Sprintf("%s %s at %s", c.Kind, where, c.At.UTC().Format(time.RFC3339Nano))
 }
 
-// parityInput is everything one comparison reads: both runs, and of the base's database its
-// changes, each issue's primary document and the sessions each document credits.
 type parityInput struct {
 	Base, Head      parityRun
 	Changes         []parityChange
@@ -409,14 +348,6 @@ type parityInput struct {
 	DocumentCredits map[string][]string
 }
 
-// concerns says whether change c moves an addressee of an arm of the route table that event ev
-// admits (routes): a claim of ev's issue moves the claimant's arm (2), and a route of its issue the
-// route's (1); a follow or a leave of its ask, or a session's comment in the ask's thread, which
-// follows the ask, the followers' (5); a follow or a leave of its thread, or a later comment in it,
-// which ends a leave, the arms that read the thread's members or its leavers (3 and 4a to 4c, the
-// thread as recipients.EventThread reads it); a credit of its issue's primary document the spec's
-// credits' (3), and one of its document the arms that read that document's credits (4a, 4b and
-// 4f). A failed mention attempt of ev's comment concerns ev too.
 func (in parityInput) concerns(c parityChange, ev parityEvent, routes map[string]bool) bool {
 	admits := func(arms ...string) bool {
 		return slices.ContainsFunc(arms, func(arm string) bool { return routes[arm] })
@@ -440,13 +371,9 @@ func (in parityInput) concerns(c parityChange, ev parityEvent, routes map[string
 	return false
 }
 
-// apart says whether the difference at addressee a, between base event b and its head event h, is
-// the move to commit time, and names the change: a change the base committed after b's creation
-// and by its publish concerns b and names a; or a is a credit (by h's row, or by the base's
-// database) that an arm b admits reads only while the issue's routing lets it, and b's issue gained
-// or lost that routing in that time. Arm 3 reads the primary document's credits only on an issue
-// with no route and no session claimant, and arms 4a and 4b leave out the credits of b's document
-// while a session claims the issue, where the claimant hears b (recipients.TellsClaimant).
+// Arm 3 reads primary-document credits only when the issue has no route and no session claimant.
+// Arms 4a and 4b omit the event document's credits while a session claims the issue and hears the
+// event (recipients.TellsClaimant).
 func (in parityInput) apart(b, h parityEvent, a parityAddressee) (string, bool) {
 	within := func(at time.Time) bool { return at.After(b.CreatedAt) && !at.After(b.PublishedAt) }
 	routes := b.routes()
@@ -474,7 +401,6 @@ func (in parityInput) apart(b, h parityEvent, a parityAddressee) (string, bool) 
 	return "", false
 }
 
-// The sides of a difference.
 const (
 	paritySideBase         = "base only"
 	paritySideHead         = "head only"
@@ -483,8 +409,6 @@ const (
 	paritySideRowNotSent   = "row, not sent"
 )
 
-// parityDifference is one addressee that differs, the side that has it, and, for the move to
-// commit time, the change that names it.
 type parityDifference struct {
 	Addressee parityAddressee `json:"addressee"`
 	Side      string          `json:"side"`
@@ -499,21 +423,17 @@ func (d parityDifference) String() string {
 	return s
 }
 
-// parityEventDiff is one event with its differences.
 type parityEventDiff struct {
 	Event       string             `json:"event"`
 	Differences []parityDifference `json:"differences"`
 }
 
-// parityPercentiles are one run's request lines of a write family in its step's window.
 type parityPercentiles struct {
 	Count int   `json:"count"`
 	P95   int64 `json:"p95_ms"`
 	P99   int64 `json:"p99_ms"`
 }
 
-// parityLatency is a write family's server time in both runs; HeadOverLimit says the head's p95
-// or p99 is past its limit.
 type parityLatency struct {
 	Family        string             `json:"family"`
 	Base          *parityPercentiles `json:"base"`
@@ -521,7 +441,6 @@ type parityLatency struct {
 	HeadOverLimit bool               `json:"head_over_limit"`
 }
 
-// parityReport is what the comparison prints, and writes as JSON under -out.
 type parityReport struct {
 	Compared         int               `json:"compared"`
 	ByType           map[string]int    `json:"compared_by_type"`
@@ -544,20 +463,13 @@ type parityReport struct {
 	Failed           bool              `json:"failed"`
 }
 
-// failed says whether the run fails: it compared no event, either step's outbox wait did not end
-// quiet, or a counted difference remains: a differing event, an unmatched one, a head event whose
-// sends and rows differ, one left unpublished whose base event was published, or one with no mark.
-// A comparison of no event holds the head to nothing, and a wait that did not end quiet left out
-// the events its outbox still owed. A difference listed apart, as the move to commit time, fails
-// nothing.
+// An empty comparison proves nothing; a non-quiet wait can omit events the outbox still owes.
+// Commit-time moves are reported separately and do not fail parity.
 func (r *parityReport) failed() bool {
 	return r.Compared == 0 || r.BaseOutboxWait != replayOutboxQuiet || r.HeadOutboxWait != replayOutboxQuiet ||
 		len(r.Differing)+len(r.UnmatchedBase)+len(r.UnmatchedHead)+len(r.SendsDiffer)+len(r.HeadUnpublished)+len(r.NoMark) > 0
 }
 
-// compareParity matches the replayed events of the two runs by key and compares each pair's
-// recipients, then holds each replayed head event to its mark and, once published, its sends to
-// its rows.
 func compareParity(in parityInput) *parityReport {
 	r := &parityReport{
 		ByType: map[string]int{}, ByReason: map[string]int{}, RowsPerEvent: map[int]int{},
@@ -646,8 +558,7 @@ func compareParity(in parityInput) *parityReport {
 	return r
 }
 
-// publishedRows are the published rows of a marked event, each a difference: the catch-up pass
-// writes them for an event no build of the head marked.
+// The catch-up pass writes published rows only for events that no head build marked.
 func publishedRows(h parityEvent) []parityDifference {
 	var out []parityDifference
 	if !h.Marked {
@@ -661,9 +572,6 @@ func publishedRows(h parityEvent) []parityDifference {
 	return out
 }
 
-// sendsAgainstRows holds a published head event's sends, read as the base's are, to the rows its
-// write wrote at the commit, on the head's data alone, the mention rule applied to its own taken
-// attempts.
 func sendsAgainstRows(h parityEvent) []parityDifference {
 	sent, rows := baseRecipients(h), headRecipients(h)
 	if len(h.Taken) > 0 {
@@ -687,11 +595,8 @@ func sortedUnion(a, b map[parityAddressee]bool) []parityAddressee {
 	return slices.SortedFunc(maps.Keys(set), func(x, y parityAddressee) int { return strings.Compare(x.String(), y.String()) })
 }
 
-// parityWriteMethods are the methods of a write family's requests.
 var parityWriteMethods = []string{"POST", "PUT", "PATCH", "DELETE"}
 
-// parityLatencies are the p95 and p99 of each write family (a write method and route pattern)
-// that either run's request lines hold, by family.
 func parityLatencies(base, head latencyLog) []parityLatency {
 	families := map[routeKey]bool{}
 	for _, l := range []latencyLog{base, head} {
@@ -717,7 +622,6 @@ func parityLatencies(base, head latencyLog) []parityLatency {
 	return out
 }
 
-// write prints the report.
 func (r *parityReport) write(w io.Writer) {
 	p := func(format string, args ...any) { fmt.Fprintf(w, format+"\n", args...) }
 	list := func(title string, events []string) {
@@ -781,8 +685,6 @@ func (r *parityReport) write(w io.Writer) {
 		p("PASS")
 	}
 }
-
-// --- loadgen recipients-parity -----------------------------------------------------------------------
 
 func runRecipientsParity(args []string) error {
 	fs := flag.NewFlagSet("recipients-parity", flag.ContinueOnError)

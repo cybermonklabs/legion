@@ -108,9 +108,6 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 	})
 }
 
-// At a cut a member reads the readable items whose rows the write wrote at its commit, though the
-// outbox published their events only after the cut, and a nonmember reads an empty list, at that
-// cut and at one after the publish: neither answer names a member of its body absent.
 func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -230,9 +227,6 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 	}, 1, requireComment)
 }
 
-// catchUpPublished runs the catch-up pass as a process of this build runs it on its tick, with a
-// margin short enough to read what the test just published, so each event an older build wrote and
-// published to a session gets the row the pass writes from the subjects its outbox recorded.
 func catchUpPublished(t *testing.T, f *answersFixture) {
 	t.Helper()
 	f.database.RecipientsCatchUpMargin = time.Microsecond

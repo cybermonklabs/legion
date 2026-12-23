@@ -29,11 +29,9 @@ const maintenanceLease = "suggestion-outcomes"
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
-// with their opened hits (sweepSearchRecords), deletes the event_recipients rows no answers read
-// lists and the marks of the published events past the write recipients answer's replay window
-// (deleteUnlistedRecipients), and settles owed delivery attempts nothing can send any more
-// (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil callback skips
-// that step. It stops when ctx is done.
+// with their opened hits (sweepSearchRecords), deletes expired recipient records, and settles owed
+// delivery attempts nothing can send any more. A nil callback skips settlement.
+// It stops when ctx is done.
 //
 // No commit announces the passage of a deadline or the death of the process holding a delivery,
 // so the work needs a timer. The sweeps share one timer and lease connection because a separate
@@ -104,8 +102,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 	}
 }
 
-// unlistedRecipientsDeadline bounds the deletion of the recipients' rows in one pass, so a backlog
-// after the release takes several passes and the pass stays inside its lease's interval.
+// A backlog must not let one pass overrun its lease interval.
 const unlistedRecipientsDeadline = 20 * time.Second
 
 func deleteUnlistedRecipients(ctx context.Context, pool *store.Pool) {

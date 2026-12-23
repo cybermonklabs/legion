@@ -1,8 +1,5 @@
 package main
 
-// The reads of loadgen recipients-parity (recipients_parity.go): each run's database, the changes
-// and credits of the base's, and each step's dispatch.log.
-
 import (
 	"cmp"
 	"context"
@@ -19,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
-// parityEventsSQL reads the events above $1. An event's issue is its own or its document's, the
-// document it names is its own, its comment's anchor, its thread root's, or the payload's
-// artifact_id, and the ask it is on is the payload's ask_id, or an ask event's own id.
 const parityEventsSQL = `
 select e.id, coalesce(e.issue_key, ''), coalesce(e.artifact_id::text, ''), coalesce(e.project_key, ''),
 	coalesce(e.issue_key, a.issue_key, ''),
@@ -37,25 +31,18 @@ left join public.comments root on root.id::text = e.payload->>'reply_to'
 where e.id > $1
 order by e.id`
 
-// parityTakenSQL reads, for the events above $1, each taken attempt of their own mention intents
-// and the session it counts under ("" for none).
 var parityTakenSQL = `
 select di.event_id, coalesce(` + model.MentionSessionSQL("cd") + `, '')
 from public.delivery_intents di
 join public.comment_deliveries cd on cd.comment_id = di.post_id and cd.target = di.target and cd.attempt = di.attempt
 where di.event_id > $1 and di.post_kind = 'comment' and di.reason = 'mention' and cd.state in ` + model.DeliveryTakenStatesSQL
 
-// parityChangeTypes are the event types that make a change the move to commit time can follow.
 var parityChangeTypes = []string{
 	"issue.claimed", "issue.released", "issue.updated", "issue.closed",
 	"ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed",
 	"artifact.created", "artifact.version", "artifact.human_edited", "comment.created",
 }
 
-// parityChangesSQL reads the events of parityChangeTypes above $1: each one's issue, the document
-// it is on (its own, the payload's artifact_id, or a created document's id), its actor and payload,
-// and, for an issue update, the issue's route before it, which the latest earlier issue event that
-// carries a route holds (null where none does, and empty where that route is none).
 const parityChangesSQL = `
 select e.created_at, e.type, coalesce(e.issue_key, a.issue_key, ''),
 	coalesce(e.artifact_id::text, e.payload->>'artifact_id', e.payload->'artifact'->>'id', ''),
@@ -73,8 +60,6 @@ left join lateral (
 ) before on true
 where e.id > $1 and e.type = any($2)`
 
-// parityFailedMentionsSQL reads each mention intent of a comment above $1 that ended failed or
-// refused, when it settled, and the session or target it was for.
 var parityFailedMentionsSQL = `
 select di.settled_at, di.post_id::text, coalesce(` + model.MentionSessionSQL("cd") + `, ''), di.target
 from public.delivery_intents di
@@ -82,8 +67,6 @@ left join public.comment_deliveries cd on cd.comment_id = di.post_id and cd.targ
 where di.event_id > $1 and di.post_kind = 'comment' and di.reason = 'mention' and di.state in ('failed', 'refused')
 	and di.settled_at is not null`
 
-// parityCreditsSQL reads the sessions each document of the issues $1 and each document $2 credits:
-// its creator and each version's authors.
 const parityCreditsSQL = `
 select distinct coalesce(a.issue_key, ''), a.id::text, a.is_primary, c.actor->>'id'
 from public.artifacts a
@@ -97,8 +80,6 @@ cross join lateral (
 where a.kind = 'doc' and c.actor->>'kind' = 'session' and coalesce(c.actor->>'id', '') <> ''
 	and (a.issue_key = any($1) or a.id::text = any($2))`
 
-// readParityRun reads one run's database: the seed's map, its events above the step's seed id with
-// their taken mention attempts, and, of a head, each event's rows and mark.
 func readParityRun(ctx context.Context, conn *pgx.Conn, step parityStep, head bool) (parityRun, error) {
 	run := parityRun{Step: step}
 	var err error
@@ -165,7 +146,6 @@ func readParityRun(ctx context.Context, conn *pgx.Conn, step parityStep, head bo
 	return run, nil
 }
 
-// forEach runs query and calls fn after each row is scanned into dest.
 func forEach(ctx context.Context, conn *pgx.Conn, what, query string, args, dest []any, fn func()) error {
 	rows, err := conn.Query(ctx, query, args...)
 	if err != nil {
@@ -177,7 +157,6 @@ func forEach(ctx context.Context, conn *pgx.Conn, what, query string, args, dest
 	return nil
 }
 
-// readParityChanges reads the changes the base committed above its seed's highest event id.
 func readParityChanges(ctx context.Context, conn *pgx.Conn, seedMax int64) ([]parityChange, error) {
 	var changes []parityChange
 	var row parityChangeRow
@@ -205,8 +184,7 @@ func readParityChanges(ctx context.Context, conn *pgx.Conn, seedMax int64) ([]pa
 	return changes, nil
 }
 
-// parityChangeRow is one row of parityChangesSQL. RouteBefore is nil where no earlier issue event
-// holds the issue's route, and "" where the route it holds is none.
+// RouteBefore is nil when no earlier event holds the route, and "" when that route is none.
 type parityChangeRow struct {
 	At                                        time.Time
 	Type, Issue, Document, ActorKind, ActorID string
@@ -214,13 +192,9 @@ type parityChangeRow struct {
 	Payload                                   []byte
 }
 
-// parityChangeOf reads one event of parityChangeTypes as a change, ok false where it changes no
-// addressee's standing: a claim with no session on either side, an issue update that left its
-// route alone, a follow or a leave of no ask and no thread, a version or a comment by no session.
-// A claim names the session on each side; a route change names the route it left and the route it
-// set. A route change whose earlier route no event holds cannot tell a gain from a move, so it
-// gained or lost the route only where it set none. A session's comment in an ask's thread names
-// the ask, which the comment makes the session follow, and any other comment its thread's root.
+// With no earlier route, only a route set to none counts as gained or lost: setting one cannot tell
+// a gain from a move. A session's comment in an ask thread names the ask because the comment makes
+// the session follow it.
 func parityChangeOf(r parityChangeRow) (parityChange, bool) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(r.Payload, &fields) != nil {
@@ -293,8 +267,7 @@ func parityChangeOf(r parityChangeRow) (parityChange, bool) {
 	return c, false
 }
 
-// routeAddressee reads an issue's route as the addressee it names, as model.ParseRoute reads it: a
-// route it refuses names nobody, as the route's arm writes no row for it.
+// Invalid routes produce no routing row and therefore name no addressee.
 func routeAddressee(route string) (parityAddressee, bool) {
 	parsed, err := model.ParseRoute(route)
 	if err != nil {
@@ -306,7 +279,6 @@ func routeAddressee(route string) (parityAddressee, bool) {
 	return paritySessionOf(parsed.ID), true
 }
 
-// rawText is a JSON string's text, or a number's digits; "" for anything else.
 func rawText(raw json.RawMessage) string {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
@@ -319,9 +291,6 @@ func rawText(raw json.RawMessage) string {
 	return ""
 }
 
-// readParityCredits reads, of the issues and documents the base's events are on, each issue's
-// primary document and the sessions each document credits; a document that credits no session is
-// in neither.
 func readParityCredits(ctx context.Context, conn *pgx.Conn, events []parityEvent) (primary map[string]string, document map[string][]string, err error) {
 	var issues, documents []string
 	for _, ev := range events {
@@ -344,7 +313,6 @@ func readParityCredits(ctx context.Context, conn *pgx.Conn, events []parityEvent
 	return primary, document, err
 }
 
-// readParityLatency reduces a step's dispatch.log from its window's start to the log's end.
 func readParityLatency(step parityStep) (latencyLog, error) {
 	f, err := os.Open(filepath.Join(step.Dir, "dispatch.log"))
 	if err != nil {

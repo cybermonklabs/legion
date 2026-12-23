@@ -1,8 +1,5 @@
 package main
 
-// loadgen recipients-parity -remeasure: the verdict of a latency figure measured again over runs of
-// each build (README.md, "Recipient parity across two builds").
-
 import (
 	"fmt"
 	"io"
@@ -13,19 +10,13 @@ import (
 	"time"
 )
 
-// The figures measured again where the head exceeds a limit: each write family over the replay's
-// steps, and the answers poll over polls-limits.sh's polls steps.
 const (
 	parityFigureWrites  = "writes"
 	parityFigureAnswers = "answers"
 )
 
-// parityAnswersRoutes are the answers poll's routes, the answers figure's families.
 var parityAnswersRoutes = []routeKey{{"GET", "/api/v1/agents/{session_id}/answers"}, {"GET", "/api/v2/agents/{session_id}/answers"}}
 
-// parityRemeasureRow is one family of a figure measured again: the p95 and p99 of each run of each
-// build, in run order, and whether the head passes: its lowest p95 and its lowest p99 are no
-// higher than the base's highest.
 type parityRemeasureRow struct {
 	Family           string
 	BaseP95, BaseP99 []int64
@@ -33,7 +24,6 @@ type parityRemeasureRow struct {
 	Pass             bool
 }
 
-// parityRemeasure judges a figure over the runs of each build, each family that every run holds.
 func parityRemeasure(figure string, base, head []latencyLog) []parityRemeasureRow {
 	in := func(k routeKey) bool {
 		if figure == parityFigureAnswers {
@@ -72,8 +62,6 @@ func parityRemeasure(figure string, base, head []latencyLog) []parityRemeasureRo
 	return out
 }
 
-// writeRemeasure prints a figure's verdict, and answers an error where it fails: a family fails,
-// or the runs hold none.
 func writeRemeasure(w io.Writer, figure string, rows []parityRemeasureRow) error {
 	fmt.Fprintf(w, "figure %s measured again: the head passes a family where its lowest p95 and p99 are no higher than the base's highest\n", figure)
 	var failed []string
@@ -97,7 +85,6 @@ func writeRemeasure(w io.Writer, figure string, rows []parityRemeasureRow) error
 	return nil
 }
 
-// readStepLatencies reads each step directory's request lines from its window's start.
 func readStepLatencies(dirs []string) ([]latencyLog, error) {
 	var out []latencyLog
 	for _, dir := range dirs {

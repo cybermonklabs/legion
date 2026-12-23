@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A reset of the event log that restarts its ids gives the next append an id an earlier event
-// held. The reset's trigger takes that event's mark and rows with it, so the append's insert of its
-// own mark meets none, and the id holds one mark and the new event's rows alone: the route of the
-// issue as the new event's write reads it, and not the route the earlier event's write recorded.
 func TestAnAppendAfterAResetOfTheEventLogIsMarkedOnce(t *testing.T) {
 	t.Parallel()
 	for _, reset := range []struct {

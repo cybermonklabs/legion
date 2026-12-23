@@ -8,14 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The maintenance pass's deletion of the recipients' rows no answers read lists
-// (deleteUnlistedRecipients) keeps a published event's mark and its role's row until the event is
-// older than the write recipients answer's replay window, contracts.IdempotencyKeyTTL, and an hour,
-// and then deletes them. Of two published events that hold the same mark and row, the one created
-// a margin inside that cutoff keeps both, and the one created a margin past it loses both. The pass
-// reads its cutoff off the process's clock, so the test stages each event's time off that clock
-// just before the call. The margin is longer than the call can take to start and shorter than the
-// hour, so a cutoff that leaves out either term deletes the first event.
+// The cutoff uses the process clock. The margin exceeds call-start delay but stays below
+// an hour, so omitting either cutoff term deletes the inside event.
 func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -44,8 +38,7 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 		return id
 	}
 	now := time.Now()
-	// Oldest first, as a deployment's ids follow its events' creation: the pass reads no event above
-	// the newest one created before its cutoff (store's newestEventBeforeSQL).
+	// Event ids must follow creation order: newestEventBeforeSQL uses an id cutoff.
 	past := published(now.Add(-window - margin))
 	inside := published(now.Add(-window + margin))
 

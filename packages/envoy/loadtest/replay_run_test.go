@@ -11,20 +11,11 @@ import (
 	"time"
 )
 
-// TestRecipientsParityOutboxWaitEndsWhenAllIsPublishedOrAtItsBound: the replay step's outbox wait
-// polls until no replayed event lacks its publish and no delivery row is pending for its quiet
-// period on end, and then ends with nothing unpublished or pending in its record; a poll that sees
-// work again starts the quiet period over; a wait that never sees it done ends at its bound, its
-// record counting what is unpublished and pending, and its log naming each unpublished event; a
-// poll that blocks past the bound ends the wait at the bound, never quiet, and a connection that
-// blocks past it ends the wait unread.
 func TestRecipientsParityOutboxWaitEndsWhenAllIsPublishedOrAtItsBound(t *testing.T) {
 	var logged bytes.Buffer
 	rr := &replayRun{lg: log.New(&logged, "", 0), outboxPoll: time.Millisecond, outboxQuiet: 20 * time.Millisecond, outboxBound: 10 * time.Second}
 	clear := replayOutboxPoll{Pending: map[string]int{"delivery_intents": 0, "comment_deliveries": 0, "message_deliveries": 0}}
 	busy := replayOutboxPoll{Unpublished: []int64{4101}, Pending: map[string]int{"delivery_intents": 1, "comment_deliveries": 0, "message_deliveries": 0}}
-	// Busy, clear, busy again, then clear for good: the first clear poll's quiet period is cut
-	// short by the busy one after it.
 	script := []replayOutboxPoll{busy, clear, busy}
 	polls := 0
 	read := func(context.Context) (replayOutboxPoll, error) {
@@ -54,8 +45,7 @@ func TestRecipientsParityOutboxWaitEndsWhenAllIsPublishedOrAtItsBound(t *testing
 		t.Fatalf("a wait that ended at its bound logged %q; want each unpublished event's id", text)
 	}
 
-	// The first poll finds the outbox done; the second blocks until its context ends, and would
-	// find it done again long after the bound.
+	// A clear result after the deadline cannot prove quiet within the bound.
 	rr = &replayRun{lg: log.New(&logged, "", 0), outboxPoll: time.Millisecond, outboxQuiet: 20 * time.Millisecond, outboxBound: 50 * time.Millisecond}
 	polls = 0
 	blocked := func(ctx context.Context) (replayOutboxPoll, error) {
@@ -82,7 +72,6 @@ func TestRecipientsParityOutboxWaitEndsWhenAllIsPublishedOrAtItsBound(t *testing
 		t.Fatalf("a wait whose step stopped: %+v; want it ended stopped", rec)
 	}
 
-	// A server that accepts the connection and never answers it.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -120,8 +109,6 @@ func TestRecipientsParityOutboxWaitEndsWhenAllIsPublishedOrAtItsBound(t *testing
 	}
 }
 
-// TestRecipientsParityOutboxWaitFlag: -replay-outbox-wait waits for nothing unless given, and a
-// negative bound is refused by name.
 func TestRecipientsParityOutboxWaitFlag(t *testing.T) {
 	parse := func(args ...string) (replayOptions, error) {
 		fs := flag.NewFlagSet("replay", flag.ContinueOnError)

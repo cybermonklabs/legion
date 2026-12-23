@@ -17,8 +17,7 @@ import (
 
 type Broker struct {
 	stream *Stream[model.Event]
-	// logger takes the warnings of the broker's writes. A nil logger is slog.Default at the time
-	// of the warning; the package's tests set their own.
+	// A nil logger means slog.Default at the time of each warning.
 	logger *slog.Logger
 }
 

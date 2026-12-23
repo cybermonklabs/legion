@@ -22,7 +22,6 @@ import (
 // through: partial on a session's rows of a person's words, keyed by (addressee, event_at).
 const recipientsIndex = "event_recipients_session"
 
-// eventsKey is the primary key of events, which the read probes for each row's event.
 const eventsKey = "events_pkey"
 
 // askPayloadIndex is the index answer_events reads the listed asks' ask.answered events through,
@@ -268,14 +267,10 @@ func (r answerRows) String() string {
 	return text.String()
 }
 
-// mainsArguments are mainQuery's arguments for session since since, as main's List bound them:
-// the session, the window's start, the session's own topic and a viewer that reads every
-// project.
 func mainsArguments(session string, since time.Time) []any {
 	return []any{session, since, agentTopic(session), serverVisibility}
 }
 
-// readAnswerRows runs statement for session with arguments, and fails t where the read fails.
 func readAnswerRows(t *testing.T, database *store.Store, statement, session string, arguments []any) answerRows {
 	t.Helper()
 	answered, err := queryAnswerRows(database, statement, session, arguments)
@@ -285,8 +280,7 @@ func readAnswerRows(t *testing.T, database *store.Store, statement, session stri
 	return answered
 }
 
-// queryAnswerRows runs statement for session with arguments, and answers why where the read
-// fails, for a caller that reads off the test's goroutine, which alone may fail the test
+// queryAnswerRows returns the error instead of failing a test, for callers off the test goroutine
 // (requireMainsRows).
 func queryAnswerRows(database *store.Store, statement, session string, arguments []any) (answerRows, error) {
 	rows, err := database.Pool.Query(context.Background(), statement, arguments...)

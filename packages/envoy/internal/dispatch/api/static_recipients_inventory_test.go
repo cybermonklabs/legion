@@ -22,9 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The sessions and the role the inventory's worlds name. The delivered and the refused leavers are
-// sessions the mention stand-in serves (senderTestSessions); atCommitRoleHolder is the session
-// claimedRole names the holder of every role.
+// Delivered and refused leavers must match senderTestSessions; atCommitRoleHolder must
+// match the holder claimedRole returns.
 const (
 	atCommitRouted     = "session-routed"
 	atCommitMoved      = "session-moved"
@@ -46,7 +45,6 @@ const (
 	atCommitRoleHolder = "role-holder"
 )
 
-// atCommitAddressee is one addressee of an event_recipients row: kind is session or role.
 type atCommitAddressee struct {
 	kind, id string
 }
@@ -57,16 +55,11 @@ func sessionAddressee(id string) atCommitAddressee { return atCommitAddressee{ki
 
 func roleAddressee(name string) atCommitAddressee { return atCommitAddressee{kind: "role", id: name} }
 
-// atCommitWrite is one event a driver's write appended, and the reason the write must record for
-// each addressee of it: no other addressee may have a row.
 type atCommitWrite struct {
 	event int64
 	want  map[atCommitAddressee]string
 }
 
-// atCommitCase is what one driver wrote on its world. byDesign says why the lookup path chooses
-// other recipients than the write for these events, and skips that comparison; it is "" for every
-// other case. afterRows, where set, runs once the rows have been read and checked.
 type atCommitCase struct {
 	world     *atCommitWorld
 	writes    []atCommitWrite
@@ -74,8 +67,7 @@ type atCommitCase struct {
 	afterRows func(t *testing.T)
 }
 
-// atCommitWorld is a subtest's own server and database, with its project INV. No outbox runs
-// beside it unless a driver starts one: the drivers' waits read the database and start no relay.
+// No outbox runs unless a driver starts one; waits read the database without starting a relay.
 type atCommitWorld struct {
 	handler  http.Handler
 	database *store.Store
@@ -91,8 +83,6 @@ func newAtCommitWorld(t *testing.T, options testServerOptions) *atCommitWorld {
 	return w
 }
 
-// send makes a request as actor: a person's login, or a session id, which the shared agent token
-// names in the body's actor.
 func (w *atCommitWorld) send(t *testing.T, method, target string, body map[string]any, actor string) *httptest.ResponseRecorder {
 	t.Helper()
 	if strings.HasPrefix(actor, "session-") || actor == atCommitDelivered || actor == atCommitRefused {
@@ -117,7 +107,6 @@ func (w *atCommitWorld) must(t *testing.T, method, target string, body map[strin
 	return response
 }
 
-// id is the id of the row a write as actor answers.
 func (w *atCommitWorld) id(t *testing.T, method, target string, body map[string]any, actor string) string {
 	t.Helper()
 	id := decodeBody[struct {
@@ -129,8 +118,6 @@ func (w *atCommitWorld) id(t *testing.T, method, target string, body map[string]
 	return id
 }
 
-// issue creates an issue of INV whose spec holds the line "before", and answers its key and its
-// spec's id.
 func (w *atCommitWorld) issue(t *testing.T) (key, spec string) {
 	t.Helper()
 	created := decodeBody[struct {
@@ -155,7 +142,6 @@ func (w *atCommitWorld) claim(t *testing.T, key, session string) {
 	w.must(t, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{}, session)
 }
 
-// credit writes a named version of the issue's spec as session, so the spec credits it.
 func (w *atCommitWorld) credit(t *testing.T, key, session string) {
 	t.Helper()
 	w.must(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/spec/edits", map[string]any{
@@ -164,7 +150,6 @@ func (w *atCommitWorld) credit(t *testing.T, key, session string) {
 	}, session)
 }
 
-// projectDocument creates a document of INV as session, which credits it.
 func (w *atCommitWorld) projectDocument(t *testing.T, session string) string {
 	t.Helper()
 	created := decodeBody[struct {
@@ -198,13 +183,11 @@ func (w *atCommitWorld) message(t *testing.T, key string, body map[string]any, a
 	return w.id(t, http.MethodPost, "/api/v1/issues/"+key+"/messages", body, actor)
 }
 
-// leave records that session left the thread of comment, as session itself.
 func (w *atCommitWorld) leave(t *testing.T, comment, session string) {
 	t.Helper()
 	w.must(t, http.MethodDelete, "/api/v1/comments/"+comment+"/followers/"+session, nil, session)
 }
 
-// requestApproval opens an approval request of the spec as requester and answers its ask's id.
 func (w *atCommitWorld) requestApproval(t *testing.T, spec, requester string) string {
 	t.Helper()
 	opened := decodeBody[struct {
@@ -220,8 +203,6 @@ func (w *atCommitWorld) requestApproval(t *testing.T, spec, requester string) st
 	return opened.Ask.ID
 }
 
-// handBack returns requester's open approval request of the spec to the human: a later version
-// of the spec leaves the request waiting on its requester, whose next request hands it back.
 func (w *atCommitWorld) handBack(t *testing.T, key, spec, requester string) int64 {
 	t.Helper()
 	w.credit(t, key, atCommitEditor)
@@ -230,7 +211,6 @@ func (w *atCommitWorld) handBack(t *testing.T, key, spec, requester string) int6
 	return w.written(t, "ask.handed_back", since)
 }
 
-// since is the newest event's id.
 func (w *atCommitWorld) since(t *testing.T) int64 {
 	t.Helper()
 	var id int64
@@ -240,7 +220,6 @@ func (w *atCommitWorld) since(t *testing.T) int64 {
 	return id
 }
 
-// written is the one event of eventType appended after the event since.
 func (w *atCommitWorld) written(t *testing.T, eventType string, since int64) int64 {
 	t.Helper()
 	rows, err := w.database.Pool.Query(context.Background(),
@@ -266,8 +245,6 @@ func (w *atCommitWorld) written(t *testing.T, eventType string, since int64) int
 	return ids[0]
 }
 
-// brokerAppend appends event through the server's broker in a transaction of its own, the write
-// path every route's append takes, and answers its id.
 func (w *atCommitWorld) brokerAppend(t *testing.T, event model.Event) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -286,8 +263,6 @@ func (w *atCommitWorld) brokerAppend(t *testing.T, event model.Event) int64 {
 	return appended.ID
 }
 
-// actOnComment writes the event of eventType on the comment create writes: the create itself for
-// comment.created, and else alice's edit, delete, resolve or reopen of it.
 func (w *atCommitWorld) actOnComment(t *testing.T, eventType string, create func() string) int64 {
 	t.Helper()
 	if eventType == "comment.created" {
@@ -315,8 +290,6 @@ func (w *atCommitWorld) actOnComment(t *testing.T, eventType string, create func
 	return w.written(t, eventType, since)
 }
 
-// mentionLink is the link a comment's body names target by, which an edit reads its added mentions
-// from.
 func mentionLink(target string) string {
 	if role, ok := strings.CutPrefix(target, "role:"); ok {
 		return "[@" + role + "](dispatch://role/" + role + ")"
@@ -325,9 +298,6 @@ func mentionLink(target string) string {
 	return "[@" + session + "](dispatch://agent/" + session + ")"
 }
 
-// mention writes alice's comment that mentions target, at the comment target names, with the
-// fields of body: a comment.created that names it, or, with edit, a comment that does not and
-// alice's comment.edited that adds it.
 func (w *atCommitWorld) mention(t *testing.T, target string, body map[string]any, mentioned string, edit bool) int64 {
 	t.Helper()
 	body["body"] = "Can you look at this?"
@@ -345,7 +315,6 @@ func (w *atCommitWorld) mention(t *testing.T, target string, body map[string]any
 	return w.written(t, "comment.edited", since)
 }
 
-// mentionSettled fails t unless the newest attempt of comment's mention of target is state.
 func (w *atCommitWorld) mentionSettled(t *testing.T, comment, target, state string) {
 	t.Helper()
 	var got string
@@ -360,8 +329,6 @@ func (w *atCommitWorld) mentionSettled(t *testing.T, comment, target, state stri
 	}
 }
 
-// sendEditNotice makes the document's open edit notice due and runs the server's own sweep
-// until it has appended the notice's artifact.human_edited.
 func (w *atCommitWorld) sendEditNotice(t *testing.T, document string) {
 	t.Helper()
 	ctx := context.Background()
@@ -396,7 +363,6 @@ func (w *atCommitWorld) sendEditNotice(t *testing.T, document string) {
 	})
 }
 
-// single is a case of the one event of eventType appended after since.
 func (w *atCommitWorld) single(t *testing.T, eventType string, since int64, want map[atCommitAddressee]string) atCommitCase {
 	t.Helper()
 	return atCommitCase{world: w, writes: []atCommitWrite{{event: w.written(t, eventType, since), want: want}}}
@@ -406,7 +372,6 @@ func (w *atCommitWorld) of(event int64, want map[atCommitAddressee]string) atCom
 	return atCommitCase{world: w, writes: []atCommitWrite{{event: event, want: want}}}
 }
 
-// describe names an event by its type, its actor and its id.
 func (w *atCommitWorld) describe(t *testing.T, event int64) (string, string) {
 	t.Helper()
 	var eventType, kind, id string
@@ -418,7 +383,6 @@ func (w *atCommitWorld) describe(t *testing.T, event int64) (string, string) {
 	return eventType, fmt.Sprintf("%s by %s %s (event %d)", eventType, kind, id, event)
 }
 
-// recipientRows reads the event_recipients rows of event, each addressee with its reason.
 func (w *atCommitWorld) recipientRows(t *testing.T, event int64, named string) map[atCommitAddressee]string {
 	t.Helper()
 	rows, err := w.database.Pool.Query(context.Background(),
@@ -452,11 +416,6 @@ func (w *atCommitWorld) marked(t *testing.T, event int64, named string) bool {
 	return marked
 }
 
-// check holds the case's events to the rows their write recorded at its commit: each event has its
-// mark, and exactly the addressees the driver names, each with its reason. Then, past afterRows,
-// unless the case differs from the lookup path by design, it takes each event's mark and rows away
-// and holds the rows to the session and role recipients outbox.SelectWriteDestinations chooses for
-// the unmarked event.
 func (c atCommitCase) check(t *testing.T, row recipientstest.Row) {
 	t.Helper()
 	w := c.world
@@ -547,13 +506,6 @@ func (c atCommitCase) check(t *testing.T, row recipientstest.Row) {
 	}
 }
 
-// Every pair of a static route and an event type, and every rule that keeps a session or leaves it
-// out, as recipientstest.Rows lists them: each entry's driver writes its event through the route
-// that writes it, on a server of its own with no outbox running, and the event's rows, read right
-// after the commit, hold exactly the addressees the driver names, each with the reason of the
-// first arm that names it, and the event has its mark. Then, but for the two cases that differ by
-// design (a route that does not parse, and a route that changes after the commit), the rows hold
-// exactly what the lookup path chooses for the same event with its mark and rows taken away.
 func TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit(t *testing.T) {
 	t.Parallel()
 	drivers := atCommitDrivers()
@@ -574,7 +526,6 @@ func TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit(t *testing
 	}
 }
 
-// atCommitDrivers is each entry's driver, by its case.
 func atCommitDrivers() map[string]func(t *testing.T) atCommitCase {
 	drivers := map[string]func(t *testing.T) atCommitCase{
 		"route session": func(t *testing.T) atCommitCase {
@@ -788,7 +739,6 @@ func atCommitDrivers() map[string]func(t *testing.T) atCommitCase {
 	return drivers
 }
 
-// atCommitTopics is the topics a set of copies was handed on, in order.
 func atCommitTopics(copies map[string]contracts.Envelope) []string {
 	topics := make([]string, 0, len(copies))
 	for topic := range copies {
@@ -798,8 +748,6 @@ func atCommitTopics(copies map[string]contracts.Envelope) []string {
 	return topics
 }
 
-// atCommitClaimed drives alice's eventType on an issue session atCommitClaimant claims and
-// nobody routes.
 func atCommitClaimed(eventType string) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		w := newAtCommitWorld(t, testServerOptions{})
@@ -852,8 +800,6 @@ func atCommitClaimed(eventType string) func(t *testing.T) atCommitCase {
 	}
 }
 
-// atCommitPrimaryCredits drives alice's eventType on a comment of an issue nobody routes or claims,
-// whose spec credits atCommitCredited.
 func atCommitPrimaryCredits(eventType string) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		w := newAtCommitWorld(t, testServerOptions{})
@@ -866,7 +812,6 @@ func atCommitPrimaryCredits(eventType string) func(t *testing.T) atCommitCase {
 	}
 }
 
-// atCommitThreadMember drives alice's eventType on her reply in a thread atCommitWriter started.
 func atCommitThreadMember(eventType string) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		w := newAtCommitWorld(t, testServerOptions{})
@@ -880,8 +825,6 @@ func atCommitThreadMember(eventType string) func(t *testing.T) atCommitCase {
 	}
 }
 
-// atCommitThreadDocumentCredit drives alice's eventType on her reply in her own thread on a project
-// document that atCommitCredited wrote.
 func atCommitThreadDocumentCredit(eventType string) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		w := newAtCommitWorld(t, testServerOptions{})
@@ -894,8 +837,6 @@ func atCommitThreadDocumentCredit(eventType string) func(t *testing.T) atCommitC
 	}
 }
 
-// atCommitDocumentCredit drives alice's eventType on her comment heading a thread on a project
-// document that atCommitCredited wrote.
 func atCommitDocumentCredit(eventType string) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		w := newAtCommitWorld(t, testServerOptions{})
@@ -907,7 +848,6 @@ func atCommitDocumentCredit(eventType string) func(t *testing.T) atCommitCase {
 	}
 }
 
-// atCommitRootAuthor drives alice's eventType on the comment atCommitWriter wrote.
 func atCommitRootAuthor(eventType string) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		w := newAtCommitWorld(t, testServerOptions{})
@@ -919,9 +859,7 @@ func atCommitRootAuthor(eventType string) func(t *testing.T) atCommitCase {
 	}
 }
 
-// atCommitRepliedMessage drives alice's eventType on her reply to atCommitAuthor's message. No
-// route writes a message.created that replies, so that one is appended through the server's broker
-// in the shape the message routes write.
+// No route writes a replying message.created, so this fixture uses the server's broker.
 func atCommitRepliedMessage(eventType string) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		w := newAtCommitWorld(t, testServerOptions{})
@@ -956,10 +894,8 @@ func atCommitRepliedMessage(eventType string) func(t *testing.T) atCommitCase {
 	}
 }
 
-// atCommitAskFollower drives alice's eventType on atCommitAsker's ask, or on alice's comment in its
-// thread; the hand-back is the asker's own, which atCommitFollower follows. No route reopens a
-// comment of an ask's thread, so that comment.reopened is appended through the server's broker,
-// with the actor and the payload of the comment's resolve.
+// No route reopens an ask-thread comment, so the fixture uses the server's broker
+// with the resolve event's actor and payload.
 func atCommitAskFollower(eventType string) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		w := newAtCommitWorld(t, testServerOptions{})
@@ -1010,9 +946,6 @@ func atCommitAskFollower(eventType string) func(t *testing.T) atCommitCase {
 	}
 }
 
-// atCommitLeaverMentioned drives alice's reply in a thread atCommitWriter and atCommitLeaver wrote
-// in, which atCommitLeaver left, mentioning atCommitLeaver: as she writes it, or as her edit adds
-// the mention.
 func atCommitLeaverMentioned(edit bool) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		w := newAtCommitWorld(t, testServerOptions{})
@@ -1030,9 +963,6 @@ func atCommitLeaverMentioned(edit bool) func(t *testing.T) atCommitCase {
 	}
 }
 
-// atCommitCreditMentioned drives alice's comment on the spec of an issue atCommitClaimant claims,
-// mentioning atCommitCredited, whom the spec alone credits: as she writes it, or as her edit adds
-// the mention.
 func atCommitCreditMentioned(edit bool) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		w := newAtCommitWorld(t, testServerOptions{})
@@ -1049,9 +979,7 @@ func atCommitCreditMentioned(edit bool) func(t *testing.T) atCommitCase {
 	}
 }
 
-// atCommitEditAfterMention drives alice's edit of her reply that mentioned leaver, in a thread
-// atCommitWriter and leaver wrote in and leaver left, once the server's own relay has settled that
-// mention state. The stand-in listener refuses every send to atCommitRefused.
+// The stand-in listener refuses every send to atCommitRefused.
 func atCommitEditAfterMention(leaver, state string) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		listener, sends := newMentionListener(t)
@@ -1080,8 +1008,6 @@ func atCommitEditAfterMention(leaver, state string) func(t *testing.T) atCommitC
 	}
 }
 
-// atCommitMentioned drives alice's comment on an issue routed to route, mentioning mentioned: as
-// she writes it, or as her edit adds the mention. The route's row is the one row.
 func atCommitMentioned(route, mentioned string, edit bool) func(t *testing.T) atCommitCase {
 	return func(t *testing.T) atCommitCase {
 		w := newAtCommitWorld(t, testServerOptions{})

@@ -20,32 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit is the walking row beside the
-// API's test of the same name, which drives each entry of recipientstest.Rows through the route
-// that writes it.
-//
-// The pairs need no database: every event type, under each actor, payload and routing, through
-// selectEventDestinations over a lookup that answers sessions of its own for each read, reaches
-// each session and role by an arm (destination.route, destination.reason), and the pairs of a route
-// and a type it takes are the pairs the list names, none more and none fewer, the route arm's
-// aside, which every notifying type takes.
-//
-// The arms need no database either: over the same walk, the arms recipients.Arms admits for each
-// type, actor and payload are the arms the lookup path takes under either routing, since the arms
-// read the routing in SQL at the commit, and the route arm is admitted exactly where the event
-// notifies and is not a targeted message. A reply whose reply_to is no uuid gets no arm that reads
-// it, as the lookups read no thread for it.
-//
-// The whole set appends every type, by four actors, through the broker on the two issues of one
-// fixture world (seedStaticWorld), and holds the rows each write recorded at its commit to what
-// the lookup path chooses for the same event once its mark and rows are gone: the same session
-// and role addressees in SelectWriteDestinations' answer, each with the reason the lookup path
-// gives it, so a row of the lookup path can carry only a reason that event_recipients admits; and
-// the rows' place order is the order of the lookup path's list, since the outbox sends a marked
-// event's rows in place order. Every pair the list names is written by some event of it.
-//
-// A copy that addPostIntentCopy builds, behind a mention intent of an event an older build wrote,
-// carries its arm too, and the batch that publishes that event writes its rows.
 func TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit(t *testing.T) {
 	t.Parallel()
 	t.Run("the pairs", func(t *testing.T) {
@@ -66,15 +40,12 @@ func TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit(t *testing
 	})
 }
 
-// staticPair is one pair of the route table and the reason its rows carry: an arm's number, its
-// reason and an event type.
 type staticPair struct{ route, reason, eventType string }
 
 func (p staticPair) String() string {
 	return fmt.Sprintf("route %s (%s) for %s", p.route, p.reason, p.eventType)
 }
 
-// listedPairs is every pair recipientstest.Rows names, by the cases of the entries that name it.
 func listedPairs() map[staticPair]string {
 	listed := map[staticPair]string{}
 	for _, row := range recipientstest.Rows {
@@ -97,8 +68,6 @@ func sortedPairs[V any](pairs map[staticPair]V) []staticPair {
 	})
 }
 
-// staticAddressee is the session or role dest reaches, as event_recipients names it, and false for
-// an owner subject and a relay intent, which no arm chooses.
 func staticAddressee(dest destination) (kind, addressee string, ok bool) {
 	switch {
 	case dest.intent != nil:
@@ -110,10 +79,7 @@ func staticAddressee(dest destination) (kind, addressee string, ok bool) {
 	return "session", session, ok
 }
 
-// probeLookup answers each recipient read with sessions of its own, named for the read, so an arm
-// that reads one names a session no earlier arm of the event took: destinations adds a subject
-// once, and the first arm that names it keeps it. A reply's thread answers a writer of the thread
-// and a credit of its document alone, the two reasons of that arm.
+// Distinct sessions keep earlier arms' deduplication from hiding a later arm.
 type probeLookup struct{}
 
 func (probeLookup) followers(string) ([]string, error) { return []string{"probe-follower"}, nil }
@@ -148,15 +114,11 @@ func (probeLookup) threadLeaves(string) ([]string, error) { return nil, nil }
 
 func (probeLookup) intentsOfEvent(int64) []eventIntent { return nil }
 
-// namedPayload is a payload an event is sent with, and what it names, for a failure to say.
 type namedPayload struct {
 	name    string
 	payload any
 }
 
-// pairPayloads are the payloads each type of the walk is sent with: one that names nothing a
-// route reads but the event's own id, each key a route reads, one at a time beside that id, a
-// message's target among them, and a quiet one.
 func pairPayloads() []namedPayload {
 	const (
 		id       = "00000000-0000-0000-0000-00000000e001"
@@ -181,8 +143,6 @@ func pairPayloads() []namedPayload {
 	}
 }
 
-// pairActors are the actors of the pairs' walk: a person, and an agent, whose child.* events are
-// the only ones of an agent that notify.
 var pairActors = []struct {
 	name  string
 	actor model.Actor
@@ -191,8 +151,6 @@ var pairActors = []struct {
 	{"an agent's", model.Actor{Kind: "session", ID: "probe-actor"}},
 }
 
-// pairRoutings are the two routings of the pairs' walk: an issue routed to a session and claimed
-// by another, and one neither routed nor claimed.
 var pairRoutings = []struct {
 	name    string
 	routing routing
@@ -201,9 +159,6 @@ var pairRoutings = []struct {
 	{"neither routed nor claimed", routing{}},
 }
 
-// walkThePairs runs selectEventDestinations over every type of contracts.DispatchEventTypes, by
-// each of pairActors, with each payload of pairPayloads, under each of pairRoutings, and holds the
-// pairs it takes to recipientstest.Rows.
 func walkThePairs(t *testing.T) {
 	broker := events.NewBroker()
 	taken := map[staticPair]string{}
@@ -250,7 +205,6 @@ func walkThePairs(t *testing.T) {
 	}
 }
 
-// recipientRules are the model's rules as the write reads them, in SQL (recipients.Rules).
 var recipientRules = recipients.Rules{
 	MentionSession:      model.MentionSessionSQL,
 	MentionAbandoned:    model.MentionAbandonedSQL,
@@ -259,8 +213,6 @@ var recipientRules = recipients.Rules{
 	PersonWordsTypes:    model.PersonWordsEventTypesSQL,
 }
 
-// writtenEvent is event as the write reads it (recipients.Event), its payload decoded from the
-// JSON its insert writes.
 func writtenEvent(t *testing.T, event model.Event) recipients.Event {
 	t.Helper()
 	raw, err := json.Marshal(event.Payload)
@@ -277,8 +229,6 @@ func writtenEvent(t *testing.T, event model.Event) recipients.Event {
 	}
 }
 
-// admittedArms is the route of each arm recipients.Arms admits for event, each value it binds a
-// parameter of its own.
 func admittedArms(t *testing.T, event model.Event) map[string]bool {
 	t.Helper()
 	bound := 0
@@ -293,10 +243,6 @@ func admittedArms(t *testing.T, event model.Event) map[string]bool {
 	return routes
 }
 
-// walkTheArms holds the arms recipients.Arms admits for every type, actor and payload of the pairs'
-// walk to the arms selectEventDestinations takes for the same event under either of pairRoutings,
-// and to the route arm's own gate; then holds that a reply to an id that is no uuid gets no arm
-// that reads it.
 func walkTheArms(t *testing.T) {
 	broker := events.NewBroker()
 	for _, eventType := range contracts.DispatchEventTypes {
@@ -353,7 +299,6 @@ func walkTheArms(t *testing.T) {
 	}
 }
 
-// The sessions and the role of the fixture world (seedStaticWorld), each the answer of one read.
 const (
 	worldRoute       = "session-r"
 	worldClaimant    = "session-c"
@@ -370,20 +315,13 @@ const (
 	worldRole        = "r"
 )
 
-// worldIssue is one issue of the fixture world and what its events name: its primary spec, which
-// worldSpecCredit wrote; a notes document, which worldNotesCredit wrote, so a thread on it is
-// credited by a session the primary spec's arm does not take first; a thread on the notes, whose
-// root worldWriter wrote, which worldFollower follows and worldLeaver wrote in and then left, and
-// a person's reply in it; a person's comment heading a thread of its own on the notes; an ask,
-// which worldAskFollower follows, and a person's comment in its thread; and a message
-// worldMessenger wrote.
+// Separate spec and notes credits keep the primary-spec arm from masking
+// the thread's document-credit arm.
 type worldIssue struct {
 	key, spec, notes, root, reply, head, ask, askComment, message string
 }
 
-// seedStaticWorld builds the fixture world on database: I-1, routed to worldRoute and claimed by
-// worldClaimant, and I-2, neither routed nor claimed, each a worldIssue. Its role worldRole is held
-// where the test's Deps are withHeldRoles.
+// Tests that deliver worldRole must use withHeldRoles.
 func seedStaticWorld(t *testing.T, database *store.Store) []worldIssue {
 	t.Helper()
 	route := "session:" + worldRoute
@@ -414,7 +352,6 @@ func seedWorldIssue(t *testing.T, database *store.Store, key string, number int)
 	return w
 }
 
-// seedAskComment inserts a comment author wrote in the thread of askID, and returns its id.
 func seedAskComment(t *testing.T, database *store.Store, issueKey, askID string, author model.Actor) string {
 	t.Helper()
 	authorJSON, err := json.Marshal(author)
@@ -430,9 +367,6 @@ func seedAskComment(t *testing.T, database *store.Store, issueKey, askID string,
 	return id
 }
 
-// worldPayloads are the payloads an event of eventType is written with on w: each names what of
-// the fixture its type reads, and a type whose routes read one of several things gets one payload
-// for each of them.
 func worldPayloads(eventType string, w worldIssue) []namedPayload {
 	inTheAsk := map[string]any{"id": w.askComment, "ask_id": w.ask}
 	switch eventType {
@@ -478,9 +412,6 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 	return []namedPayload{{"no key a route reads", map[string]any{}}}
 }
 
-// worldActors are the four actors of the whole set: a person; an agent no arm names; the thread's
-// writer, whom the arms that leave the actor out leave out; and the route's session, whom the
-// route arm keeps.
 var worldActors = []model.Actor{
 	{Kind: "user", ID: "alice"},
 	{Kind: "session", ID: "session-x"},
@@ -488,7 +419,6 @@ var worldActors = []model.Actor{
 	{Kind: "session", ID: worldRoute},
 }
 
-// recipientKey is an addressee of event_recipients: a session's id or a role's name, by its kind.
 type recipientKey struct{ kind, addressee string }
 
 func (k recipientKey) String() string { return k.kind + " " + k.addressee }
@@ -499,10 +429,6 @@ func sortedRecipients[V any](recipients map[recipientKey]V) []recipientKey {
 	})
 }
 
-// walkTheWholeSet appends every type by each of worldActors with each of its worldPayloads on both
-// issues of the fixture world, reads the rows each write recorded, takes them and the marks away,
-// and holds the rows, in place order, to what the lookup path then chooses for each event, in the
-// order of its list.
 func walkTheWholeSet(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -591,8 +517,6 @@ func walkTheWholeSet(t *testing.T) {
 	}
 }
 
-// appendWorldEvent appends event through broker in a transaction of its own, as appendEvent does,
-// and fails naming walked where the append fails.
 func appendWorldEvent(t *testing.T, database *store.Store, broker *events.Broker, walked string, event model.Event) model.Event {
 	t.Helper()
 	ctx := t.Context()
@@ -613,9 +537,6 @@ func appendWorldEvent(t *testing.T, database *store.Store, broker *events.Broker
 	return appended
 }
 
-// lookupPathDestinations is what the lookup path chooses for each event of ids, keyed by its id:
-// each event and its routing read as SelectWriteDestinations reads them (readLookupPathEvents), and
-// its destinations selected over the lookups a batch reads for them all (loadLookups).
 func lookupPathDestinations(t *testing.T, database *store.Store, ids []int64) map[int64][]destination {
 	t.Helper()
 	items := readLookupPathEvents(t, database, ids)
@@ -638,9 +559,7 @@ func lookupPathDestinations(t *testing.T, database *store.Store, ids []int64) ma
 	return chosen
 }
 
-// readLookupPathEvents reads each event of ids with its routing as SelectWriteDestinations reads
-// it, and none of what a mark would add: each is a batchEvent with no mark, whose destinations the
-// lookups choose.
+// Ignore stored recipient marks so the comparison exercises lookup selection.
 func readLookupPathEvents(t *testing.T, database *store.Store, ids []int64) []*batchEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -689,13 +608,6 @@ func readLookupPathEvents(t *testing.T, database *store.Store, ids []int64) []*b
 	return items
 }
 
-// walkACopyBehindAMentionIntent writes, as an older build writes them, a person's reply and an
-// edit of it on I-1, each mentioning a session a static arm names, with the pending intent of that
-// mention beside the event: the reply mentions the thread's writer, whom arm 4a names, and the
-// edit the claimant, whom arm 2 names. Each session's copy is one addPostIntentCopy builds behind
-// the intent, and it carries its arm, as every other session and role copy of the two events
-// does. One batch, whose relay settles each intent failed, publishes both events, and records
-// their rows as the lookup path chose them, none written at the commit.
 func walkACopyBehindAMentionIntent(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -782,8 +694,6 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 	}
 }
 
-// insertPendingMentionIntent writes the pending first attempt of event's mention of sessionID in
-// comment, as the comment's write commits it beside its event (delivery_intents).
 func insertPendingMentionIntent(t *testing.T, database *store.Store, event model.Event, comment, sessionID string) {
 	t.Helper()
 	target := "session:" + sessionID
@@ -797,9 +707,7 @@ func insertPendingMentionIntent(t *testing.T, database *store.Store, event model
 	}
 }
 
-// insertUnmarkedEvent writes event as a build before the static recipients writes it: the event's
-// row alone, at its issue's next seq, with no mark and no event_recipients row. Its notify is the
-// broker's rule, and it answers the event with its id, seq and time.
+// Bypass the broker so recipient selection happens at publish, not commit.
 func insertUnmarkedEvent(t *testing.T, database *store.Store, event model.Event) model.Event {
 	t.Helper()
 	event.Notify = events.NewBroker().Notify(event)
@@ -826,8 +734,6 @@ func insertUnmarkedEvent(t *testing.T, database *store.Store, event model.Event)
 	return event
 }
 
-// forgetRecipients deletes the marks and the rows of ids, which leaves each event as a build
-// before the static recipients wrote it, whose recipients the lookups choose.
 func forgetRecipients(t *testing.T, database *store.Store, ids []int64) {
 	t.Helper()
 	for _, statement := range []string{

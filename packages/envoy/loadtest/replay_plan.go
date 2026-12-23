@@ -1050,9 +1050,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		post := &replayReq{Method: "POST", Path: "/api/v1/issues/{key}/messages", Params: keyParams(key), Person: person,
 			Body: withActor(map[string]any{"body": loggedBody(m.Body, m.DeletedAt)}, actor)}
-		// Each run gives the message an id of its own, which its message.created event carries as
-		// its payload id, so the run's id record maps it (replay-ids.jsonl, read by loadgen
-		// recipients-parity) whether or not a later message.deleted names it.
+		// Parity needs every created message ID, even when no later delete references it.
 		if m.ID != "" {
 			post.Produces = []replayProduce{{Ref: replayRef{idMessage, m.ID}, Field: "id"}}
 		}

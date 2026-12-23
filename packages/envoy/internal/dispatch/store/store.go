@@ -52,9 +52,7 @@ type Store struct {
 	// it, to commit a publish between two batches or hold a batch open; nil, as Open leaves it,
 	// runs nothing.
 	RecipientsCatchUpAfterBatch func()
-	// recipientsCatchUp is the process's catch-up pass state, which only CatchUpRecipients reads
-	// and sets (recipientsCatchUp).
-	recipientsCatchUp recipientsCatchUp
+	recipientsCatchUp           recipientsCatchUp
 	// afterNonTransactionalStatement runs on the connection a marked migration was applied on,
 	// once its statement has returned and before its version is recorded, and its error fails
 	// that migration. Only a test sets it: the runner closes that connection before Migrate

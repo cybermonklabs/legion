@@ -235,7 +235,6 @@ func (startup *startupState) openDatabase() {
 
 	// A release pass cannot cover publications from an older process that still holds the outbox
 	// during rollout, so every serving process catches up before opening its readiness gate.
-	// Boot pass.
 	if pass, err := database.CatchUpRecipients(poolguard.WithTransactionTracking(ctx), model.PersonWordsEventTypesSQL); err != nil {
 		slog.Error("dispatch: catch up the recipients of the events an older build published", "error", err)
 		startup.exitBoot()
