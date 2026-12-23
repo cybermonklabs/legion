@@ -3,7 +3,10 @@ load(":inputs.bzl", "registry_test_files")
 
 registry_test_files(
     name = "test_files",
-    registry = ["inputs.bzl", "stage-inputs.py"] + glob(
+    registry = [
+        "inputs.bzl",
+        "stage-inputs.py",
+    ] + glob(
         ["*/**"],
         allow_empty = True,
     ),
