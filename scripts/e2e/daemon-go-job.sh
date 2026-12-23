@@ -272,9 +272,16 @@ daemon_go_modules() {
   local -a trace=(strace -f -qq -xx -s 4096 -z -e trace=open,openat,openat2,rename,renameat,renameat2
     -A -o "$work/module-downloads.trace" --)
   : > "$work/module-downloads.trace" || return 1
+  "${trace[@]}" true || {
+    echo 'daemon-go-job: creating a Go module archive needs strace with permission to trace Go' >&2
+    return 1
+  }
   for dir in "${module_dirs[@]}"; do
     GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
-      "${trace[@]}" go -C "$tree/$dir" mod download -json >> "$work/module-downloads.json" || return 1
+      "${trace[@]}" go -C "$tree/$dir" mod download -json >> "$work/module-downloads.json" || {
+        jq -r '.Error // empty' "$work/module-downloads.json" >&2
+        return 1
+      }
   done
   for dir in "${module_dirs[@]}"; do
     work_file=$(GOWORK=auto go -C "$tree/$dir" env GOWORK) || return 1
@@ -285,7 +292,10 @@ daemon_go_modules() {
     fi
     want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
     GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS=-modcacherw \
-      "${trace[@]}" go -C "$tree" mod download -json "golang.org/toolchain@v0.0.1-$want.linux-amd64" >> "$work/module-downloads.json" || return 1
+      "${trace[@]}" go -C "$tree" mod download -json "golang.org/toolchain@v0.0.1-$want.linux-amd64" >> "$work/module-downloads.json" || {
+        jq -r '.Error // empty' "$work/module-downloads.json" >&2
+        return 1
+      }
   done
   # Go uses the zip hash to reuse a cached zip without rehashing it.
   {
@@ -325,7 +335,7 @@ with open(snapshot_list, "wb") as files:
         files.write(name + b"\n")
 ' "$cache_dir" "$work/module-downloads.trace" "$work/checksums" "$work/checksums.list"
   } | LC_ALL=C sort -u > "$work/module-downloads.list" || return 1
-  tar -C "$cache_dir" -cf "$1" --verbatim-files-from -T "$work/module-downloads.list" \
+  tar -C "$cache_dir" -cf "$1" --dereference --no-recursion --verbatim-files-from -T "$work/module-downloads.list" \
     -C "$work/checksums" -T "$work/checksums.list"
 }
 # daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
