@@ -62,6 +62,22 @@ private theorem observedAtomic {s t : TimedFleet.State} {e} (o : AdmissionContro
     AtomicReports s.fleet.engine.world t.fleet.engine.world := by
   cases o <;> exact unchanged rfl
 
+private theorem finalizationKeepsReports {flag s t f next p event}
+    (step : NativeFinalization.StepWith flag s f p event t next) :
+    (NativeDuties.world next).dispatch.recordedReports = (NativeDuties.world f).dispatch.recordedReports := by
+  cases step <;> try rfl
+  · unfold NativeFinalization.observeOpenFleet
+    split <;> rfl
+  · unfold NativeFinalization.recordFleet
+    split <;> rfl
+
+private theorem intakeKeepsReports {s t f next p event}
+    (move : NativeFinalization.Intake s f p event t next) :
+    (NativeDuties.world next).dispatch.recordedReports = (NativeDuties.world f).dispatch.recordedReports := by
+  rcases move.effectOrUnchanged with accepted | ⟨_, same⟩
+  · exact finalizationKeepsReports accepted
+  · rw [same]
+
 private theorem nativeAtomic {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p e t) :
     AtomicReports (world s) (world t) := by
   cases step <;> try exact unchanged rfl
@@ -87,7 +103,6 @@ private theorem nativeAtomic {s t : RuleRunner.State} {p e} (step : RuleRunner.S
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
       simp only [RuleRunner.Rules.afterWorkerClock] <;> try exact unchanged rfl
-    split <;> exact unchanged rfl
   case workerDueSource =>
     cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact unchanged rfl
   case drain =>
@@ -100,20 +115,19 @@ private theorem nativeAtomic {s t : RuleRunner.State} {p e} (step : RuleRunner.S
     apply unchanged
     cases ‹NativeDuties.Duty› <;> rfl
   case trainInput =>
-    cases ‹NativeFinalization.Intake _ _ _ _ _ _› <;> try exact unchanged rfl
-    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> exact unchanged rfl
+    exact unchanged (intakeKeepsReports (by assumption))
   case duties =>
-    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> first | exact unchanged rfl | contradiction
-    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
-    exact unchanged rfl
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchanged rfl
+    case delivery => contradiction
+    case finalized => exact unchanged (finalizationKeepsReports (by assumption))
   case finalization =>
-    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> exact unchanged rfl
+    exact unchanged (finalizationKeepsReports (by assumption))
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact timedAtomic (Audit.originalStep (by assumption))
     · exact unchanged rfl
-  case creditWrongDelivery => contradiction
-  case dropFinalization => contradiction
+  case creditWrongDelivery =>
+    simp [RuleRunner.Rules.creditsWrongDelivery, Original] at *
 
 /-- A newly recorded report and its exact Dispatch obligation are one write. -/
 theorem reportAtomic (r : Runner Original) : ReportAtomic r := by
@@ -165,8 +179,31 @@ theorem sourceAtomic (r : Runner Original) (input : InputTrace) : SourceAtomic r
     obtain ⟨⟨actualSource, actualKey, actualId⟩, stored, same⟩ := mapSeen seen
     cases same
     exact (projectedNativeSource r input n e label).2 actualSource actualKey actualId stored
-  all_goals exact reportSourceAtomic r n (source := (source, key, id)) (chosenSatisfies seen)
+  all_goals
+    exact reportSourceAtomic r n (source := (source, key, id))
+      (chosenSatisfies (P := fun x : SourceId × EscalationKey × Nat =>
+        ∃ report, x.1 = .report report ∧ ActualReport r n report x.2.1 x.2.2) seen)
 
+/-- A real Dispatch answer records both the worker report and its matching duty
+even though no architect is live or replacing. -/
+theorem reportAcceptanceWitness (merge : OpaqueMerge.State) :
+    ∃ before after report owed,
+      RuleRunner.Step Original before .dispatch (.fleet (.base (.work (.answer 5)))) after ∧
+      (world before).dispatch.recordedReports 4 = none ∧
+      (world after).dispatch.recordedReports 4 = some report ∧
+      (world after).dispatch.obligations report.obligation = some owed ∧ owed.key = report.key ∧
+      ¬ LiveOrReplacing (world before) report.key := by
+  obtain ⟨_, answer, noArchitect, written⟩ := RequestTransport.reportCommitWithNoArchitect
+  let wrap : TimedFleet.State → RuleRunner.State := fun f =>
+    { fleet := f, merge, mode := OpaqueModeDrain.initial .a2 }
+  let before := wrap _
+  have edge : RuleRunner.Step Original before .dispatch (.fleet (.base (.work (.answer 5))))
+      { before with fleet := RequestTransport.accepted, native := before.native.captureFleet before.fleet
+        (.base (.work (.answer 5))) RequestTransport.accepted } :=
+    .fleet before (.native answer) (by intro i absent; cases absent) rfl trivial (Or.inl rfl) trivial trivial
+  exact ⟨before, _, _, _, edge, rfl, rfl, written, rfl, noArchitect⟩
+
+#print axioms reportAcceptanceWitness
 #print axioms sourceAtomic
 #print axioms reportAtomic
 

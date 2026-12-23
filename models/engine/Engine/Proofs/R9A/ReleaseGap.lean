@@ -18,6 +18,9 @@ private theorem beginLabel {e : RuleRunner.Event} {episode : Nat}
     cases e with
     | delivery duty attempt => cases duty <;> cases seen
     | _ => cases seen
+  case acceptReady => cases seen
+  case eligibility =>
+    simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
 
 private theorem beginOwner {s t : TimedFleet.State} {p episode}
     (step : TimedFleet.Step s p (.beginRelease episode) t) : p = .daemon := by
