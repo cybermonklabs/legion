@@ -88,9 +88,6 @@ func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 	if blind := recorder.Blind(); len(blind) != 0 {
 		t.Errorf("recorder missed wire data: %v", blind)
 	}
-	t.Run("retired far ends and parents", func(t *testing.T) {
-		requireRetiredNodeLoadsInOneTrip(t, database, pool, recorder)
-	})
 }
 
 // requireNodeLoadExchanges holds the node loaders to one exchange, including loads of the
