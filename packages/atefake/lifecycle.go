@@ -192,11 +192,18 @@ func (s *Server) RevertActor(ctx context.Context, r *ateapi.RevertActorRequest) 
 		return status.Errorf(codes.FailedPrecondition, "cannot revert actor in %s without a local snapshot", st.State)
 	}, func(a *localActor) (*ateapi.RevertActorResponse, error) {
 		st := a.record.Status
-		if err := s.injectedWorkerError(st.AssignedNode); err != nil && !canDetachWithoutWorker(ctx, st, err) {
-			return nil, err
+		node := s.nodes[st.AssignedNode]
+		if node.err != nil && !canDetachWithoutWorker(ctx, st, node.err) {
+			return nil, node.err
 		}
-		keepMemory := a.proc != nil && st.WorkerAssignment == nil && st.Crash == nil && isDurable(latestLocal(st))
-		if !keepMemory {
+		keepMemory := !node.gone && a.proc != nil && st.WorkerAssignment == nil && st.Crash == nil && isDurable(latestLocal(st))
+		switch {
+		case node.gone:
+			if a.proc != nil {
+				s.orphans[a.proc] = struct{}{}
+				a.proc = nil
+			}
+		case !keepMemory:
 			if err := a.stop(); err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}
@@ -290,6 +297,11 @@ func (a *localActor) crash(reason string) error {
 	if err := a.stop(); err != nil {
 		return err
 	}
+	a.markCrashed(reason)
+	return nil
+}
+
+func (a *localActor) markCrashed(reason string) {
 	st := a.record.Status
 	st.WorkerAssignment = nil
 	for _, snap := range st.Snapshots {
@@ -297,7 +309,6 @@ func (a *localActor) crash(reason string) error {
 	}
 	st.Crash = &ateapi.ActorCrash{Message: reason, CrashTime: timestamppb.Now()}
 	a.setState(crashed)
-	return nil
 }
 
 func processError(ctx context.Context, err error) error {

@@ -138,7 +138,7 @@ func TestRevertUnreachableAssignedWorker(t *testing.T) {
 	before, err := resume(t.Context(), c, ref, uid)
 	must(t, err)
 	worker := before.GetActor().GetStatus().GetWorkerAssignment().GetWorker()
-	must(t, s.SetWorkerError(worker.GetName(), status.Error(codes.Unavailable, "worker stopped answering")))
+	must(t, s.SetNodeError(worker.GetName(), status.Error(codes.Unavailable, "worker stopped answering")))
 	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
 	code(t, err, codes.Unavailable)
 	a := readActor(t, c, ref).GetStatus()
@@ -351,7 +351,7 @@ func TestRevertWithoutWorker(t *testing.T) {
 			if row.complete {
 				must(t, s.CompleteSnapshot(ref))
 			}
-			must(t, s.SetWorkerError("local", row.workerErr))
+			must(t, s.SetNodeError("local", row.workerErr))
 			_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
 			code(t, err, row.want)
 			node := readActor(t, c, ref).GetStatus().GetAssignedNode()
@@ -419,5 +419,114 @@ func TestWorkerDrainAndDelete(t *testing.T) {
 	must(t, err)
 	if list := listed.GetWorkers(); len(list) != 1 || list[0].GetMetadata().GetName() != "a" {
 		t.Fatal(listed)
+	}
+}
+
+func TestDeleteUnreachableWorkerDoesNotEndActor(t *testing.T) {
+	s, c, ref, _, paths := runningWriter(t)
+	writer := waitWriters(t, paths.Volume, 1, nil)[0]
+	must(t, s.SetNodeError("a", status.Error(codes.Unavailable, "node stopped answering")))
+	_, err := c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "a"}})
+	must(t, err)
+	st := readActor(t, c, ref).GetStatus()
+	if st.GetState() != ateapi.ActorState_ACTOR_STATE_CRASHED || st.GetCrash() == nil || st.GetAssignedNode() != "a" || st.GetWorkerAssignment() != nil {
+		t.Fatalf("wrong actor after worker record deletion: %s", st)
+	}
+	waitWriters(t, paths.Volume, 1, []string{writer})
+	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+	code(t, err, codes.Unavailable)
+	waitWriters(t, paths.Volume, 1, []string{writer})
+	must(t, s.SetNodeError("a", nil))
+	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+	must(t, err)
+	assertWriterStopped(t, filepath.Join(paths.Volume, writer))
+}
+
+func TestMissingNodeObjectDoesNotEndOldExecution(t *testing.T) {
+	s, c, ref, uid, paths := runningWriter(t)
+	old := waitWriters(t, paths.Volume, 1, nil)
+	must(t, s.SetNodeGone("a"))
+	_, err := c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "a"}})
+	must(t, err)
+	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+	must(t, err)
+	waitWriters(t, paths.Volume, 1, old)
+	next, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	if node := next.GetActor().GetStatus().GetAssignedNode(); node != "b" {
+		t.Fatalf("replacement node = %q, want b", node)
+	}
+	both := waitWriters(t, paths.Volume, 2, old)
+	waitWriters(t, paths.Volume, 2, both)
+	must(t, s.Close())
+	for _, writer := range both {
+		assertWriterStopped(t, filepath.Join(paths.Volume, writer))
+	}
+}
+
+func runningWriter(t *testing.T) (*Server, ateapi.ControlClient, *ateapi.ObjectRef, string, Paths) {
+	t.Helper()
+	s, c := fixture(t, Config{
+		Workers: map[string]map[string]string{"a": nil, "b": nil},
+		Templates: map[string]Template{"test": {Command: []string{
+			"sh", "-c", `while :; do echo tick >> "$ATEFAKE_VOLUME/writer-$$"; sleep .02; done`,
+		}}},
+	})
+	ref, uid := actor(t, c, nil)
+	r, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	if node := r.GetActor().GetStatus().GetAssignedNode(); node != "a" {
+		t.Fatalf("initial node = %q, want a", node)
+	}
+	paths, err := s.Paths(ref)
+	must(t, err)
+	return s, c, ref, uid, paths
+}
+
+func waitWriters(t *testing.T, dir string, count int, advancing []string) []string {
+	t.Helper()
+	before := make(map[string]int64, len(advancing))
+	for _, name := range advancing {
+		info, err := os.Stat(filepath.Join(dir, name))
+		must(t, err)
+		before[name] = info.Size()
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, err := os.ReadDir(dir)
+		must(t, err)
+		var writers []string
+		active := 0
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), "writer-") {
+				continue
+			}
+			writers = append(writers, entry.Name())
+			if size, ok := before[entry.Name()]; ok {
+				info, err := entry.Info()
+				must(t, err)
+				if info.Size() > size {
+					active++
+				}
+			}
+		}
+		if len(writers) == count && active == len(advancing) {
+			return writers
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("expected %d writers in %s with these writers still advancing: %v", count, dir, advancing)
+	return nil
+}
+
+func assertWriterStopped(t *testing.T, path string) {
+	t.Helper()
+	before, err := os.Stat(path)
+	must(t, err)
+	time.Sleep(80 * time.Millisecond)
+	after, err := os.Stat(path)
+	must(t, err)
+	if before.Size() != after.Size() {
+		t.Fatalf("writer %s advanced after its process was stopped", path)
 	}
 }

@@ -22,11 +22,18 @@ func labelsMatch(labels, selector map[string]string) bool {
 	return true
 }
 
+type nodeState struct {
+	err  error
+	gone bool
+}
+
+func (n nodeState) answering() bool { return n.err == nil && !n.gone }
+
 func (s *Server) chooseWorker(a *localActor) *worker {
 	tmpl, _ := s.template(a.record.ActorTemplate)
 	var chosen *worker
 	for name, w := range s.workers {
-		if w.record.Status.State != ateapi.WorkerState_WORKER_STATE_ACTIVE || w.err != nil ||
+		if w.record.Status.State != ateapi.WorkerState_WORKER_STATE_ACTIVE || !s.nodes[w.record.NodeName].answering() ||
 			!labelsMatch(w.record.Labels, tmpl.WorkerSelector) || !labelsMatch(w.record.Labels, a.record.GetWorkerSelector().GetMatchLabels()) {
 			continue
 		}
@@ -51,13 +58,6 @@ func (s *Server) getWorker(ref *ateapi.ObjectRef) (*worker, error) {
 	return w, nil
 }
 
-func (s *Server) injectedWorkerError(node string) error {
-	if w := s.workers[node]; w != nil {
-		return w.err
-	}
-	return nil
-}
-
 func (s *Server) SetWorkerLabels(name string, labels map[string]string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,16 +70,25 @@ func (s *Server) SetWorkerLabels(name string, labels map[string]string) error {
 	return nil
 }
 
-// SetWorkerError changes the error a lifecycle call encounters on the node.
-// It does not end a process or remove an assignment. Nil restores responses.
-func (s *Server) SetWorkerError(name string, err error) error {
+// SetNodeError injects the node's response error independently of its worker
+// record. Nil restores the node's normal response.
+func (s *Server) SetNodeError(name string, err error) error {
+	return s.setNodeState(name, nodeState{err: err})
+}
+
+// SetNodeGone models deletion of the Node object, not proof that the node's
+// processes have stopped.
+func (s *Server) SetNodeGone(name string) error {
+	return s.setNodeState(name, nodeState{gone: true})
+}
+
+func (s *Server) setNodeState(name string, node nodeState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	w, lookupErr := s.getWorker(&ateapi.ObjectRef{Name: name})
-	if lookupErr != nil {
-		return lookupErr
+	if _, ok := s.nodes[name]; !ok {
+		return status.Errorf(codes.NotFound, "node %q not found", name)
 	}
-	w.err = err
+	s.nodes[name] = node
 	return nil
 }
 
@@ -158,12 +167,21 @@ func (s *Server) finishDrain(w *worker) {
 }
 
 func (s *Server) crashAssignedActors(w *worker) error {
+	terminate := s.nodes[w.record.NodeName].answering()
 	for _, a := range s.actors {
 		if !a.assignedTo(w) {
 			continue
 		}
-		if err := a.crash("worker stopped"); err != nil {
-			return status.Error(codes.Internal, err.Error())
+		if terminate {
+			if err := a.stop(); err != nil {
+				return status.Error(codes.Internal, err.Error())
+			}
+		}
+		if a.record.Status.State == deleting {
+			a.record.Status.WorkerAssignment = nil
+			bump(a.record.Metadata)
+		} else {
+			a.markCrashed("worker stopped")
 		}
 	}
 	return nil

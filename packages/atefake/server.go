@@ -57,7 +57,6 @@ type localActor struct {
 
 type worker struct {
 	record *ateapi.Worker
-	err    error
 }
 
 type Server struct {
@@ -67,6 +66,8 @@ type Server struct {
 	cfg     Config
 	actors  map[actorID]*localActor
 	workers map[string]*worker
+	nodes   map[string]nodeState
+	orphans map[*process]struct{}
 	faults  map[string]fault
 	closed  chan struct{}
 	drains  sync.WaitGroup
@@ -106,6 +107,8 @@ func New(cfg Config) (*Server, error) {
 		workers = map[string]map[string]string{"local": nil}
 	}
 	s := &Server{cfg: cfg, actors: make(map[actorID]*localActor), workers: make(map[string]*worker, len(workers)), faults: make(map[string]fault), closed: make(chan struct{})}
+	s.nodes = make(map[string]nodeState, len(workers))
+	s.orphans = make(map[*process]struct{})
 	for name, labels := range workers {
 		if !label.MatchString(name) {
 			return nil, fmt.Errorf("invalid worker name %q", name)
@@ -115,6 +118,7 @@ func New(cfg Config) (*Server, error) {
 			WorkerPod: name, WorkerPodUid: newUID(), NodeName: name, Labels: maps.Clone(labels),
 			Status: &ateapi.WorkerStatus{State: ateapi.WorkerState_WORKER_STATE_ACTIVE},
 		}}
+		s.nodes[name] = nodeState{}
 	}
 	return s, nil
 }
@@ -134,6 +138,13 @@ func (s *Server) Close() error {
 	var err error
 	for _, a := range s.actors {
 		err = errors.Join(err, a.stop())
+	}
+	for p := range s.orphans {
+		if stopErr := p.stop(); stopErr != nil {
+			err = errors.Join(err, stopErr)
+		} else {
+			delete(s.orphans, p)
+		}
 	}
 	s.mu.Unlock()
 	s.drains.Wait()

@@ -104,6 +104,8 @@ func (s *Server) observeExit(a *localActor, p *process) {
 		defer s.mu.Unlock()
 		if a.proc == p {
 			_ = a.crash("PID 1 exited")
+		} else if _, orphan := s.orphans[p]; orphan && p.stop() == nil {
+			delete(s.orphans, p)
 		}
 	}()
 }
