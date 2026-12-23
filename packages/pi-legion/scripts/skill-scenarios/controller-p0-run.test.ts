@@ -293,10 +293,13 @@ interface TranscriptEntry {
   message?: { role?: string; content?: unknown };
 }
 
+// Far below pi-envoy's 30 s: were the daemon stand-in's start never sent, or sent after the cap,
+// the kept tick's wake would begin the session's first turn 3 s after the start-turn mark, and the
+// row would fail on that first turn rather than wait 30 s for it.
 const T36_STARTUP_TURN_CAP_MS = "3000";
 
 test.skipIf(skip)(
-  "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
+  "controller-p0 T36: the label's controller runs the daemon's start turn first, reads its kept tick and exits idle",
   () => {
     if (process.env.TEST_SRCDIR) {
       for (const [name, value] of Object.entries(prebuilt)) {
@@ -330,8 +333,16 @@ test.skipIf(skip)(
       });
       expect(read("out.txt").trimEnd().split("\n").at(-1)).toBe("exit=0");
       expect(existsSync(path.join(run, "held.txt"))).toBe(false);
-      const rpc = readJsonLines<{ sent?: { type?: string } }>(path.join(run, "rpc.jsonl"));
+      const rpc = readJsonLines<{
+        sent?: { type?: string };
+        got?: { type?: string; command?: string; success?: boolean };
+      }>(path.join(run, "rpc.jsonl"));
       expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
+      expect(
+        rpc.some(
+          ({ got }) => got?.type === "response" && got.command === "prompt" && got.success === true
+        )
+      ).toBe(true);
 
       const { project, issues } = ControllerP0Fixture.parse(JSON.parse(read("fixture.json")));
       const summary = `tick on ${project}`;
@@ -394,12 +405,28 @@ test.skipIf(skip)(
       const assistants = entries.flatMap(({ type, message }, i) =>
         type === "message" && message?.role === "assistant" ? [{ i, content: message.content }] : []
       );
+      const prompts = entries.flatMap(({ type, message }, i) =>
+        type === "message" && message?.role === "user" ? [i] : []
+      );
       expect(card).toBeGreaterThanOrEqual(0);
-      const [reply] = assistants;
-      if (reply === undefined || assistants.length !== 1)
-        throw new Error(`expected one controller reply, got ${assistants.length}`);
-      expect(reply.i).toBeGreaterThan(card);
-      expect(JSON.stringify(reply.content)).toContain(MODEL_STANDIN_MESSAGE);
+      const [start] = prompts;
+      if (start === undefined || prompts.length !== 1)
+        throw new Error(
+          `expected the daemon stand-in's start as the one prompt, got ${prompts.length}`
+        );
+      const [first] = assistants;
+      const last = assistants.at(-1);
+      if (first === undefined || last === undefined || assistants.length > 2)
+        throw new Error(
+          `expected the start turn's reply and at most one more, for the kept tick, got ${assistants.length} replies`
+        );
+      expect({ firstReplyAfterTheStart: first.i > start, tickReadAfterIt: last.i > card }).toEqual({
+        firstReplyAfterTheStart: true,
+        tickReadAfterIt: true,
+      });
+      for (const { content } of assistants) {
+        expect(JSON.stringify(content)).toContain(MODEL_STANDIN_MESSAGE);
+      }
     } finally {
       dropRunDatabases(work);
     }

@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]"
+const usage = "usage: daemon-pane phase <role> | pane < request.json | controller-start | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]"
 
 func main() {
 	args := os.Args[1:]
@@ -36,6 +36,8 @@ func main() {
 		err = printPhase(claim.Role(args[1]))
 	case len(args) == 1 && args[0] == "pane":
 		err = pane()
+	case len(args) == 1 && args[0] == "controller-start":
+		_, err = fmt.Print(daemon.ControllerStartMessage)
 	case len(args) == 5 && args[0] == "prompt" && (args[2] == "root" || args[2] == "child"):
 		err = printPrompt(claim.Role(args[1]), args[2] == "root", args[3], args[4], "")
 	case len(args) == 7 && args[0] == "prompt" && (args[2] == "root" || args[2] == "child") && args[5] == "--plan-guidance" && args[6] != "":

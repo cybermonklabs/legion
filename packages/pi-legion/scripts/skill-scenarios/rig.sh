@@ -427,11 +427,11 @@
 #                                 `batch-scored`: a whole number from 1 to 30000, the
 #                                 controller's ENVOY_STARTUP_TURN_CAP_MS (controller_launch):
 #                                 pi-envoy's cap on its sent start-turn mark, which holds the kept
-#                                 tick's card until it passes, since the daemon stand-in sends no
-#                                 start; unset, the pane names none and the plugin waits its default,
-#                                 30 s (packages/pi-envoy/src/card-wake.ts, STARTUP_TURN_CAP_MS).
-#                                 Production never sets this; controller-p0-run.test.ts's T36 sets
-#                                 3000
+#                                 tick's card until the daemon stand-in's start message begins the
+#                                 first turn or the cap passes; unset, the pane names none and the
+#                                 plugin waits its default, 30 s (packages/pi-envoy/src/card-wake.ts,
+#                                 STARTUP_TURN_CAP_MS). Production never sets this;
+#                                 controller-p0-run.test.ts's T36 sets 3000
 # For all scored scenarios:
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
 #                                 from 1 to 999999999, in place of three times its count
@@ -582,7 +582,9 @@
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
 # mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
-# controller's role topic before launch. The rig sends no prompt. A run settles when the turn ends
+# controller's role topic before launch. When the controller reports ready, the daemon stand-in
+# sends it the label daemon's start message (ControllerStartMessage) as an RPC prompt, as the daemon
+# does for its own controller; the rig itself sends no prompt. A run settles when the last turn ends
 # before its deadline, its last agent_end has neither willContinue nor awaitingAsyncWork set, and
 # RPC confirms the session is idle. A controller sends no activity report.
 # The write log classifies a matching DISPATCH_TOKEN_FILE bearer with no cookie as own, and a
@@ -2755,7 +2757,7 @@ controller_session() {
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
   start_process daemon bun "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$project" controller --label "$co" \
-    --notices "$R/texts/launch-answer.json"
+    --notices "$R/texts/launch-answer.json" --start "$R/rpc.in"
   await_start daemon "$daemon_pid" "$timeout_seconds" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
   start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
