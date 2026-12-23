@@ -63,7 +63,10 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 		if err := budget.chargeReferenceSpelling(root, source, at); err != nil {
 			return nil, err
 		}
-		removeLinkReferenceDefinitions(root)
+		took := removeLinkReferenceDefinitions(root)
+		if reader.tookDefinitions != nil {
+			*reader.tookDefinitions = took
+		}
 	}
 	if reader.options.decodeLanguages {
 		decodeLanguages(root)

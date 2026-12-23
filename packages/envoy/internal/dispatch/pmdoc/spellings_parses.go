@@ -26,9 +26,9 @@ const (
 
 // writeParse is one parse a write's Spellings keeps: its kind and arguments (the markdown, whether
 // it opens the document, its parent's type, a copy of its live document, and the state of its
-// WriteBudget before it), and its answer (a copy of the tree, or its refusal, and its budget's state
-// after it), with, for a parse that reads its rendering back (ParseWritten), that read-back once
-// made.
+// WriteBudget before it), and its answer (a copy of the tree, or its refusal, whether it took a link
+// reference definition out (ParseFragmentRefusingBlockHTML), and its budget's state after it), with,
+// for a parse that reads its rendering back (ParseWritten), that read-back once made.
 type writeParse struct {
 	kind          parseKind
 	markdown      string
@@ -38,6 +38,7 @@ type writeParse struct {
 	budgeted      bool
 	before, after writeBudgetState
 	doc           *Node
+	definitions   bool
 	err           error
 	read          *writtenAnswer
 }
@@ -108,12 +109,19 @@ func (s *Spellings) ParseFragmentHolding(markdown string, opensDocument bool, bu
 	return doc, kept.err
 }
 
-// ParseFragmentRefusingBlockHTML is ParseFragmentRefusingBlockHTML of markdown into live, kept in s.
-func (s *Spellings) ParseFragmentRefusingBlockHTML(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
-	kept, doc := s.parsed(writeParse{kind: parseFragmentRefusingBlockHTML, markdown: markdown, opens: opensDocument, live: live}, budget, func() (*Node, error) {
-		return ParseFragmentRefusingBlockHTML(markdown, opensDocument, budget, live)
+// ParseFragmentRefusingBlockHTML is ParseFragmentRefusingBlockHTML of markdown into live, kept in s
+// with whether it took a link reference definition out.
+func (s *Spellings) ParseFragmentRefusingBlockHTML(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, bool, error) {
+	var made, definitions bool
+	kept, doc := s.parsed(writeParse{kind: parseFragmentRefusingBlockHTML, markdown: markdown, opens: opensDocument, live: live}, budget, func() (doc *Node, err error) {
+		made = true
+		doc, definitions, err = ParseFragmentRefusingBlockHTML(markdown, opensDocument, budget, live)
+		return doc, err
 	})
-	return doc, kept.err
+	if made {
+		kept.definitions = definitions
+	}
+	return doc, kept.definitions, kept.err
 }
 
 // ParseFragmentInto is ParseFragmentInto of markdown into a block of type parent of live, kept in s.

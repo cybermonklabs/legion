@@ -1294,6 +1294,27 @@ func TestAReplaceWithAReferenceLinkIsSpelledInline(t *testing.T) {
 			with:     "\\[r]: /u",
 			want:     "\\[r]: /u\n",
 		},
+		{
+			name:     "no definition: a label and a colon in text",
+			markdown: "Body.\n",
+			find:     "Body.",
+			with:     "a]: b",
+			want:     "a]: b\n",
+		},
+		{
+			name:     "no definition: a code span",
+			markdown: "Body.\n",
+			find:     "Body.",
+			with:     "`[a]: /u`",
+			want:     "`[a]: /u`\n",
+		},
+		{
+			name:     "no definition: a fenced code block",
+			markdown: "Body.\n",
+			find:     "Body.",
+			with:     "```\n[a]: /u\n```",
+			want:     "```\n[a]: /u\n```\n",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tree, err := parseInput(test.markdown)
@@ -1593,7 +1614,8 @@ func TestApplyOperationReplaceTakesABlockOfHTMLAsAParagraphHoldingIt(t *testing.
 // before a block of HTML has the definition read as every write reads one - dropped, and each use
 // of it a link to its address - and its HTML kept inline where it lands; the release before
 // refused that `with` ("unsupported markdown block LinkReferenceDefinition"). After a block of HTML
-// a definition's line is that block's, so it stays text where the block lands.
+// a definition's line is that block's, so it stays text where the block lands, as does a label and
+// a colon that define nothing: in text, a code span or a fenced code block.
 func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T) {
 	t.Parallel()
 	const paragraph, cell, heading = "Intro.\n\nfoo Body. bar\n", "| h |\n| --- |\n| Body. |\n", "# Body.\n"
@@ -1615,6 +1637,9 @@ func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T
 		{document: paragraph, with: "[a]: /u\n<div>y</div>", writes: "foo <div>y</div> bar"},
 		{document: paragraph, with: "[a]: /u\n[x][a]\n<div>y</div>", writes: "foo [x](/u) <div>y</div> bar"},
 		{document: paragraph, with: "<div>y</div>\n[a]: /u", writes: "foo <div>y</div> \\[a]: /u bar"},
+		{document: paragraph, with: "a]: b\n<div>y</div>", writes: "foo a]: b <div>y</div> bar"},
+		{document: paragraph, with: "`[a]: /u`\n<div>y</div>", writes: "foo `[a]: /u` <div>y</div> bar"},
+		{document: paragraph, with: "```\n[a]: /u\n```\n<div>y</div>", writes: "foo `[a]: /u` <div>y</div> bar"},
 		{document: cell, with: "<ul><li>a</li><li>b</li></ul>"},
 		{document: cell, with: "<br>"},
 		{document: cell, with: "<img src=x>"},
@@ -1655,6 +1680,51 @@ func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T
 				t.Fatalf("%q reads back as %q (%v)", markdown, again, err)
 			}
 		})
+	}
+}
+
+// A replace at the document's start whose `with` opens with front matter holding a link reference
+// definition's line, and then holds a block of HTML, is written as inline text where it lands. The
+// write reads that line as front matter, so it takes no definition out of the `with`, and the line
+// stays text, stored as written and read back as stored. Where blank lines part the front matter's
+// lines, that text is three paragraphs, the definition's line one of them, and the `with` is
+// refused.
+func TestAReplaceAtTheDocumentsStartKeepsADefinitionsLineInFrontMatterAsText(t *testing.T) {
+	t.Parallel()
+	tree, err := parseInput("Body. bar\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const with = "---\n[a]: /u\n---\n<div>y</div>"
+	next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "Body.", With: with})
+	if err != nil {
+		t.Fatalf("replace with %q: %v", with, err)
+	}
+	markdown, err := renderTree(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "--- \\[a]: /u --- <div>y</div> bar\n"; markdown != want {
+		t.Fatalf("replace with %q = %q, want %q", with, markdown, want)
+	}
+	back, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("%q no longer parses: %v", markdown, err)
+	}
+	if !back.Equal(next) {
+		t.Fatalf("%q reads back as %v, want the stored tree %v", markdown, back, next)
+	}
+	const parted = "---\n \n[a]: /u\n  \n---\n<div>y</div>"
+	for _, document := range []string{"Body.\n", "Body. bar\n", "# Body.\n"} {
+		tree, err := parseInput(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: "Body.", With: parted})
+		var invalid *ErrInvalidOp
+		if !errors.As(err, &invalid) || invalid.Field != "with" || !strings.Contains(invalid.Reason, "inline markdown forms 3 paragraphs") {
+			t.Fatalf("replace in %q with %q = %v, want with refused as three paragraphs", document, parted, err)
+		}
 	}
 }
 

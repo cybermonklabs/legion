@@ -361,3 +361,57 @@ func TestAnInlineSpellingPastTheDocumentBoundIsRefused(t *testing.T) {
 		t.Fatalf("Render(within) did not spell [r] inline with %d-byte destination", destLen)
 	}
 }
+
+// ParseFragmentRefusingBlockHTML says whether its parse took a link reference definition out of the
+// markdown, both where it reads the markdown and where it refuses a block of HTML in it, and a
+// write's Spellings answers the same when the call is made again and it answers from its memo. A
+// label and a colon that define nothing take none out: in text, in a code span, in a fenced code
+// block, escaped, after a paragraph's first line, or on a line a block of HTML holds.
+func TestAFragmentWriteParseSaysWhetherItTookADefinitionOut(t *testing.T) {
+	t.Parallel()
+	live, err := ParseForWrite("Intro.\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, markdown  string
+		blockHTML, took bool
+	}{
+		{name: "a definition on a paragraph's first line", markdown: "[a]: /u\n[x][a]", took: true},
+		{name: "a definition after its use", markdown: "[x][a]\n\n[a]: /u", took: true},
+		{name: "a definition alone", markdown: "[a]: /u", took: true},
+		{name: "a definition in a quote", markdown: "> [a]: /u\n> [x][a]", took: true},
+		{name: "text", markdown: "a]: b"},
+		{name: "a code span", markdown: "`[a]: /u`"},
+		{name: "a fenced code block", markdown: "```\n[a]: /u\n```"},
+		{name: "an escaped label", markdown: "\\[a]: /u"},
+		{name: "a paragraph's second line", markdown: "[a]\n[a]: /u"},
+		{name: "a definition before a block of HTML", markdown: "[a]: /u\n<div>y</div>", blockHTML: true, took: true},
+		{name: "a definition and its use before a block of HTML", markdown: "[a]: /u\n[x][a]\n<div>y</div>", blockHTML: true, took: true},
+		{name: "a block of HTML's line", markdown: "<div>y</div>\n[a]: /u", blockHTML: true},
+		{name: "text before a block of HTML", markdown: "a]: b\n<div>y</div>", blockHTML: true},
+		{name: "a code span before a block of HTML", markdown: "`[a]: /u`\n<div>y</div>", blockHTML: true},
+		{name: "a fenced code block before a block of HTML", markdown: "```\n[a]: /u\n```\n<div>y</div>", blockHTML: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			_, took, err := ParseFragmentRefusingBlockHTML(test.markdown, false, NewWriteBudget(), live)
+			if refused := errors.Is(err, ErrBlockHTML); refused != test.blockHTML || err != nil && !refused {
+				t.Fatalf("ParseFragmentRefusingBlockHTML(%q) = %v, want the refusal of block HTML %t", test.markdown, err, test.blockHTML)
+			}
+			if took != test.took {
+				t.Fatalf("ParseFragmentRefusingBlockHTML(%q) took a definition out %t, want %t", test.markdown, took, test.took)
+			}
+			var s Spellings
+			for call := range 2 {
+				_, took, err := s.ParseFragmentRefusingBlockHTML(test.markdown, false, NewWriteBudget(), live)
+				if errors.Is(err, ErrBlockHTML) != test.blockHTML || took != test.took {
+					t.Fatalf("call %d of Spellings.ParseFragmentRefusingBlockHTML(%q) = %t, %v, want %t and the refusal of block HTML %t", call+1, test.markdown, took, err, test.took, test.blockHTML)
+				}
+			}
+			if len(s.memo.parses) != 1 {
+				t.Fatalf("Spellings kept %d parses of one call made twice, want one", len(s.memo.parses))
+			}
+		})
+	}
+}

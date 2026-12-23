@@ -36,7 +36,7 @@ type writeCalls struct {
 	parseFragment                  func(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error)
 	parseFragmentHolding           func(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error)
 	parseFragmentInto              func(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error)
-	parseFragmentRefusingBlockHTML func(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error)
+	parseFragmentRefusingBlockHTML func(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, bool, error)
 }
 
 func functionCalls() writeCalls {
@@ -136,8 +136,8 @@ func (c writeCalls) answers(t *testing.T, before, tree *Node) []writeAnswer {
 	doc, err = c.parseFragmentInto(markdown, "blockquote", budget, tree)
 	answers = append(answers, writeAnswer{call: "ParseFragmentInto", values: []any{budget.state(), errText(err)}, trees: []*Node{doc}})
 	budget = NewWriteBudget()
-	doc, err = c.parseFragmentRefusingBlockHTML(markdown, false, budget, tree)
-	answers = append(answers, writeAnswer{call: "ParseFragmentRefusingBlockHTML", values: []any{budget.state(), errText(err)}, trees: []*Node{doc}})
+	doc, definitions, err := c.parseFragmentRefusingBlockHTML(markdown, false, budget, tree)
+	answers = append(answers, writeAnswer{call: "ParseFragmentRefusingBlockHTML", values: []any{budget.state(), definitions, errText(err)}, trees: []*Node{doc}})
 	return answers
 }
 

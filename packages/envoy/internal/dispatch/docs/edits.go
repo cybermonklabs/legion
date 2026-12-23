@@ -3178,7 +3178,7 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	}
 	read.markdown = replacement
 	opens := opensDocument(tree.node, r.From)
-	parsed, err := tree.w.memo().ParseFragmentRefusingBlockHTML(replacement, opens, pmdoc.NewWriteBudget(), tree.node)
+	parsed, definitions, err := tree.w.memo().ParseFragmentRefusingBlockHTML(replacement, opens, pmdoc.NewWriteBudget(), tree.node)
 	switch {
 	case err == nil:
 		read.parsed = parsed
@@ -3189,13 +3189,13 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 		// out of the text and writes its address into every link and image that names it: the
 		// inline path would refuse a definition a blank line parts from the paragraph as a second
 		// paragraph, and write one on the paragraph's own lines as the paragraph's text.
-		case holdsLinkDefinition(replacement, parsed.Children[0]):
+		case definitions:
 			read.route = withDefinitions
 		}
 	case !errors.Is(err, pmdoc.ErrBlockHTML):
 		_, refusal := uploadedInput(parsed, err)
 		return replacementWith{}, invalidMarkdownOp("with", refusal)
-	case strings.Contains(replacement, "]:"):
+	case definitions:
 		read.route = withInlineDefinitions
 	}
 	return read, nil
@@ -3225,21 +3225,6 @@ func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudg
 	paragraph := &pmdoc.Node{Type: "paragraph", Children: inline}
 	continueText(paragraph, markdown, edges)
 	return pmdoc.StripAnchorMarks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph}}), nil
-}
-
-// pmdoc does not say which text a write parse took a link reference definition out of, so this
-// reads markdown with a parse that reads no definition (pmdoc.ParseInline). The two parses read a
-// paragraph's inline content alike (pmdoc's inlineMarkdown), so it reads what paragraph holds
-// exactly where markdown holds no definition.
-func holdsLinkDefinition(markdown string, paragraph *pmdoc.Node) bool {
-	if !strings.Contains(markdown, "]:") {
-		return false
-	}
-	inline, err := pmdoc.ParseInline(markdown, pmdoc.NewWriteBudget())
-	if err != nil {
-		return errors.Is(err, pmdoc.ErrSchema)
-	}
-	return !slices.EqualFunc(inline, paragraph.Children, (*pmdoc.Node).Equal)
 }
 
 func spelledReplacement(w writeSearches, markdown string, edges textEdges, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {

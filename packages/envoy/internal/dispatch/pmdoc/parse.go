@@ -28,13 +28,16 @@ var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 // a stored version's own bytes (storedVersionReader, parseStoredDirectiveOpen). written marks the
 // reader of markdown a caller writes (writtenReader), whose typed blocks' attributes are read as a
 // write takes them (typedDirective.written). options is what the reader reads beyond Parse
-// (parseOptions).
+// (parseOptions). tookDefinitions, set on one call's copy of a reader that spells reference-style
+// links inline, is where its parse records whether it took a link reference definition out
+// (ParseFragmentRefusingBlockHTML), since the refusal of a block of HTML after it hands no tree back.
 type markdownReader struct {
-	md      goldmark.Markdown
-	display bool
-	stored  bool
-	written bool
-	options parseOptions
+	md              goldmark.Markdown
+	display         bool
+	stored          bool
+	written         bool
+	options         parseOptions
+	tookDefinitions *bool
 }
 
 // parseOptions configures the parse of a document's markdown beyond what Parse reads:
@@ -271,9 +274,14 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 // Parse does (ErrBlockHTML), and reading every other markdown to ParseFragmentHolding's tree. A
 // replace's `with` continues the text it lands in, so one that holds such a block is written there
 // as inline text (docs' readReplacementWith), where the HTML opens no block, rather than as blocks
-// of its own.
-func ParseFragmentRefusingBlockHTML(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteReading(blockHTMLRefusingWrittenReader, markdown, nil, live, opensDocument, "", keepLeadingMark, budget, nil)
+// of its own. definitions reports whether the parse took a link reference definition out of
+// markdown, where it reads markdown and where it refuses a block of HTML in it: an inline read
+// takes none out (ParseInline), so a `with` it took one out of is read as every write reads it.
+func ParseFragmentRefusingBlockHTML(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (doc *Node, definitions bool, err error) {
+	reader := blockHTMLRefusingWrittenReader
+	reader.tookDefinitions = &definitions
+	doc, err = parseForWriteReading(reader, markdown, nil, live, opensDocument, "", keepLeadingMark, budget, nil)
+	return doc, definitions, err
 }
 
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {

@@ -62,22 +62,24 @@ func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.R
 	node.SetLines(kept)
 }
 
-// removeLinkReferenceDefinitions removes every LinkReferenceDefinition block from root's tree.
-// Under the write parse option, goldmark has already resolved every reference use into a Link or
-// Image node carrying the definition's destination and title; dropping the definition nodes before
-// browserListSpacing, refuseBlocks, convert, sourceStarts and outlineOf leaves every downstream
-// walk seeing one goldmark block per tree child.
-func removeLinkReferenceDefinitions(root ast.Node) {
+// removeLinkReferenceDefinitions removes every LinkReferenceDefinition block from root's tree, and
+// reports whether it removed one. Under the write parse option, goldmark has already resolved
+// every reference use into a Link or Image node carrying the definition's destination and title;
+// dropping the definition nodes before browserListSpacing, refuseBlocks, convert, sourceStarts and
+// outlineOf leaves every downstream walk seeing one goldmark block per tree child.
+func removeLinkReferenceDefinitions(root ast.Node) (removed bool) {
 	for node := root.FirstChild(); node != nil; {
 		next := node.NextSibling()
 		switch node.Kind() {
 		case ast.KindLinkReferenceDefinition:
 			root.RemoveChild(root, node)
+			removed = true
 		case ast.KindBlockquote, ast.KindList, ast.KindListItem, kindTypedDirective, extensionast.KindFootnote:
-			removeLinkReferenceDefinitions(node)
+			removed = removeLinkReferenceDefinitions(node) || removed
 		}
 		node = next
 	}
+	return removed
 }
 
 // ParseInlineReadingDefinitions is ParseInline of markdown less each link reference definition a
