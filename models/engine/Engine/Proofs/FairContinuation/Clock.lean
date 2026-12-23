@@ -77,12 +77,15 @@ theorem coherentLocalClockAction (rules : Rules) (s : RuleRunner.State) (sender 
     obtain ⟨e, t, handles, step, _, _⟩ := RuleRunner.NativeUrgency.sameItemExit (rules := rules) s item buffered
     exact finish step (.finishInput item buffered handles) (permitsHandler s rules item buffered handles)
   | none =>
+    have parentTick : rules.parent.keeps .tick := by
+      right
+      cases rules.parent <;> first | exact fun impossible => impossible | exact True.intro
     have keptTick : s.keepsMode (afterTick s.fleet) := coherent
     cases tracked : s.gap with
     | none =>
       have edge := RuleRunner.Step.fleet (rules := rules) s (.native (.tick _))
         (RuleRunner.State.keepsModeAtOfKeepsMode keptTick) tracked
-        trivial (Or.inr (by simp [ParentCapacityControls.removedRule]))
+        trivial parentTick
         (tickTiming s rules buffered) (tickDrain s rules)
       exact finish edge .tick (normal s rules buffered _ (by intro _ impossible; cases impossible))
     | some cursor =>
@@ -113,7 +116,7 @@ theorem coherentLocalClockAction (rules : Rules) (s : RuleRunner.State) (sender 
             simpa only [RuleRunner.Rules.permitsDrainGap, cfg] using tickDrain s rules
         have edge := RuleRunner.Step.gap (rules := rules) s tracked tick
           (RuleRunner.State.keepsModeAtOfKeepsMode keptTick)
-          (Or.inr (by simp [ParentCapacityControls.removedRule])) schedule drain
+          parentTick schedule drain
         exact finish edge .trackedTick (normal s rules buffered _ (by intro _ impossible; cases impossible))
 
 #print axioms coherentLocalClockAction
