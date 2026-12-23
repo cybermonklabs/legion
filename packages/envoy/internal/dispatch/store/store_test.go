@@ -1404,7 +1404,9 @@ func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *tem
 // search indexes (atHead). openMigratedTestStore clones one of its templates for each test that
 // starts from a migrated schema. TestMain drops its templates (dropAll).
 var migratedTemplates = func() *templateLadder {
-	ladder := newTemplateLadder(shippedMigrations)
+	ladder := newTemplateLadder(func(t *testing.T) []pgmigrate.Migration {
+		return shippedMigrations(t)
+	})
 	ladder.atHead = func(t *testing.T, database *Store) {
 		t.Helper()
 		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
