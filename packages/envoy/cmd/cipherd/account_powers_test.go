@@ -86,15 +86,12 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount + " listener=" + listenerAccount + " access-review=" + reviewAccount,
 	}})
 	live := newPlainBroker(broker.Addr)
-	// Each listed caller: the name the broker knows it by and that account's own token.
 	callers := []struct{ name, token string }{
 		{dispatchCaller, accountToken(t, cluster, clusterKey, apiAccount)},
 		{listenerCaller, accountToken(t, cluster, clusterKey, listenerAccount)},
 		{reviewCaller, accountToken(t, cluster, clusterKey, reviewAccount)},
 	}
 
-	// Each row is one route accountAuth authenticates, with a request that reaches its handler:
-	// pattern is what the broker names in a refusal, path what this test calls.
 	for _, route := range []struct {
 		method, pattern, path, contentType, body string
 		// caller is the listed caller the route belongs to: the name whose own powers carry it.
@@ -104,9 +101,6 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 	}{
 		{method: http.MethodPost, pattern: introspection, path: introspection,
 			contentType: "application/x-www-form-urlencoded", body: "token=a-token-nobody-issued", caller: listenerCaller},
-		// The revocation body names no client, so the dispatch caller it reaches is refused by
-		// the provider's own client authentication rather than answered 200 with an empty body:
-		// what this walk reads is the authority, and callBroker reads a JSON answer.
 		{method: http.MethodPost, pattern: "/v1/oauth/revoke", path: "/v1/oauth/revoke",
 			contentType: "application/x-www-form-urlencoded", body: "token=a-token-nobody-issued", caller: dispatchCaller},
 		{method: http.MethodGet, pattern: "/v1/pending", path: "/v1/pending?approver=" + powersApprover, caller: dispatchCaller},
@@ -127,13 +121,9 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 		{method: http.MethodGet, pattern: "/v1/person-signins", path: "/v1/person-signins?person=" + powersApprover, caller: dispatchCaller},
 		{method: http.MethodPost, pattern: "/v1/person-signins/{id}/revoke", path: "/v1/person-signins/" + unknownID + "/revoke",
 			contentType: "application/json", body: `{"person":"` + powersApprover + `"}`, caller: dispatchCaller},
-		// Its body names one account as both the replaced one and the holder, which the handler
-		// refuses 400 before it writes anything.
 		{method: http.MethodPost, pattern: "/v1/person-subjects/revoke", path: "/v1/person-subjects/revoke",
 			contentType: "application/json", body: `{"person":"` + powersApprover + `","issuer":"https://accounts.google.com","subject":"1","holder_subject":"1"}`, caller: dispatchCaller},
 		{method: http.MethodGet, pattern: "/v1/person-access", path: "/v1/person-access?person=" + powersApprover, caller: dispatchCaller},
-		// The review's own route, called for a period that closed long ago, so the answer the
-		// review gets here is a page of the grant log rather than a refusal of its period.
 		{method: http.MethodGet, pattern: grantLogRoute, path: grantLogQuery, caller: reviewCaller},
 	} {
 		for _, who := range callers {
@@ -157,24 +147,16 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 				}
 				switch route.pattern {
 				case introspection:
-					// Introspection answers about the token, and the token nobody issued is
-					// simply not live.
 					if status != http.StatusOK || body["active"] != false {
 						t.Fatalf("%s %s as %s = %d %v, want 200 and an inactive token: a caller listed to read a token back must reach it",
 							route.method, route.pattern, who.name, status, body)
 					}
 				case grantLogRoute:
-					// The grant log answers a page, empty on a broker nothing has happened on
-					// yet, which is still a page and not a refusal.
 					if status != http.StatusOK || body["events"] == nil {
 						t.Fatalf("%s %s as %s = %d %v, want 200 and a page of events: the review reads the closed period it asked for",
 							route.method, route.pattern, who.name, status, body)
 					}
 				default:
-					// A route may well answer 400 or 404 — this test sets up no record, no
-					// machine login and no grant for the ids and bodies it sends — so what is
-					// asserted is that the answer is not the authority's refusal: neither "this
-					// caller may not call that route" nor "this account is not listed".
 					if code, _ := body["code"].(string); status == http.StatusForbidden && (code == lacksPower || code == "ACCOUNT_NOT_LISTED") {
 						t.Fatalf("%s %s as %s = %d %v, want anything but the authority's refusal: this route is the caller's own",
 							route.method, route.pattern, who.name, status, body)

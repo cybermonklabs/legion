@@ -13,9 +13,9 @@ var _ = declareSettingGroup(settingGroup{
 				" Other authenticated callers get `403 ACCESS_ACCOUNT_REQUIRED` from the handler; a membership request cannot see a project its caller could not otherwise see." +
 				" This list grants only the two access answers. A verified service-account token gets `401 UNAUTHORIZED` on API routes with no account list and on `/ws/live`, even with both lists unset."},
 		{Name: "DISPATCH_NEW_ISSUE_LABEL", Default: "the issue carries no label", Required: "no",
-			Description: "Label an issue carries that the search bar files from the words a person typed, when those words match nothing the bar found; it is added to that issue alone."},
+			Description: "Initial label an issue carries that the search bar files from unmatched words. Used only until PUT /api/v1/settings/new-issue stores a deployment setting; a stored value wins across restarts."},
 		{Name: "DISPATCH_NEW_ISSUE_SESSION", Default: "the issue is made and no conversation is started on it", Required: "no",
-			Description: "Envoy session an issue the search bar files from a person's typed words is routed to, written as the session's own id: the bar sets the issue's route to it and posts the person's words to it as the issue's first message."},
+			Description: "Initial session ID for an issue the search bar files from unmatched words. The search bar routes the new issue to that session and posts the typed words as its first message. Used only until PUT /api/v1/settings/new-issue stores a deployment setting; a stored value wins across restarts."},
 		{Name: "DISPATCH_SPEC_ROOTS", Default: "no document is judged for the form of The Spec", Required: "no",
 			Description: "Issue keys of the roots of The Spec, separated by commas. Dispatch judges the spec and Verification documents under each root, and the root's terms.md. It refuses an approval request or an approval when one of their texts breaks the form of The Spec. `backfill-block-ids` and `backfill-anchor-blocks` read it too: a settlement they run carries an approval only through the same form gate."},
 		{Name: "DISPATCH_PARENT_STATUS_RULE_PROJECTS", Default: "the rule holds in no project", Required: "no",

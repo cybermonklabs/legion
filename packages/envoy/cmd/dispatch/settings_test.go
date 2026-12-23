@@ -483,7 +483,7 @@ func routerFromAppContext(t *testing.T, appCtx *routes.AppContext) http.Handler 
 	t.Helper()
 	handler, background := routes.New(appCtx)
 	t.Cleanup(func() {
-		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay, mention sender) to end once the test's lifetime ended", background.Wait)
+		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay) to end once the test's lifetime ended", background.Wait)
 	})
 	return handler
 }

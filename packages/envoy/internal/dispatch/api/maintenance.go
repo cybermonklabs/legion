@@ -33,8 +33,9 @@ const maintenanceLease = "suggestion-outcomes"
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
-// with their opened hits (sweepSearchRecords), calls resumeDeliveries for deliveries a dead
-// process left owed, and runs the Google rule's membership pass. A nil callback skips its step.
+// with their opened hits (sweepSearchRecords), settles owed delivery attempts nothing can send
+// any more (settleDeliveries), and runs the Google rule's membership pass. A nil callback skips
+// its step. The sweep stops when ctx is done.
 //
 // No commit announces the passage of a deadline, the death of the process holding a delivery or
 // the lapse of a person's confirmation, so the work needs a timer. The sweeps share one timer
@@ -52,31 +53,31 @@ const maintenanceLease = "suggestion-outcomes"
 // logged and the others still run.
 func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	resumeDeliveries func(context.Context) error, membershipPass func(context.Context),
+	settleDeliveries func(context.Context) error, membershipPass func(context.Context),
 ) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, resumeDeliveries, membershipPass)
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, settleDeliveries, membershipPass)
 }
 
 // runMaintenanceSweepOn is RunMaintenanceSweep with its ticks on c (duty.RunLeasedOn), so a test
 // moves a fake to the next tick rather than shortening the interval.
 func runMaintenanceSweepOn(
 	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	resumeDeliveries func(context.Context) error, membershipPass func(context.Context),
+	settleDeliveries func(context.Context) error, membershipPass func(context.Context),
 ) {
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
-		maintenancePass(ctx, pool, resumeDeliveries, membershipPass)
+		maintenancePass(ctx, pool, settleDeliveries, membershipPass)
 	})
 }
 
 // maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
 // each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep and the search
-// record sweep, in that order, then the owed deliveries' resume where resumeDeliveries is not nil,
+// record sweep, in that order, then the owed deliveries' settle where settleDeliveries is not nil,
 // and last the membership pass where membershipPass is not nil, so a slow refresh of Google holds
 // back none of the others. Each sweep's failure is logged and the next still runs. A test triggers
 // one pass by calling it, rather than running the loop on an interval shortened to bring a tick
 // sooner.
 // The meaning-vector owner repair also runs between the answer run and search record sweeps.
-func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error, membershipPass func(context.Context)) {
+func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error, membershipPass func(context.Context)) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
@@ -107,8 +108,8 @@ func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries fun
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
 	}
-	if resumeDeliveries != nil {
-		if err := resumeDeliveries(ctx); err != nil {
+	if settleDeliveries != nil {
+		if err := settleDeliveries(ctx); err != nil {
 			slog.Warn("dispatch: delivery sweep failed", "error", err)
 		}
 	}

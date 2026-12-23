@@ -8,16 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The broker keeps each answer of Dispatch's person route that it fetches in two rows, which one
-// write keeps together (KeepPersonAnswer): the member kind the answer named in person_member_kind,
-// so that while Dispatch cannot be asked its member-kind read (projectaccess.Client.MemberKind)
-// serves a person last answered a full member as one; and whether Dispatch holds the person in
-// person_standing, including any deadline on a not-held answer (not_held_until). The hold gate
-// (internal/cipher/hold) answers from it:
-// a person last answered held stays held, and a restart or a second broker process answers as this one does.
-// Each row keeps the latest fact by its own database time: member_kind_as_of for the kind and
-// as_of for the hold. The two reads can observe changes in a different order.
-
 const keepMemberKindSQL = `insert into person_member_kind (person, member_kind, as_of) values ($1, nullif($2, ''), $3)
 	on conflict (person) do update set member_kind = excluded.member_kind, as_of = excluded.as_of
 	where person_member_kind.as_of < excluded.as_of`

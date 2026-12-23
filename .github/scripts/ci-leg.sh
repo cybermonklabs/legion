@@ -230,9 +230,15 @@
 #             part, so a FLAKY summary or any failed attempt fails it. A non-empty part whose
 #             ordinary run left no BEP fails by name. Where a daily pair is owed, it also judges the
 #             run from nothing the same way, and requires leg/fresh/cache-hits.txt empty and the
-#             comparator's status 0.
+#             comparator's status 0. The reader is the tree under test's bazel-cache, built under
+#             the frozen rc in the leg's own Bazel server. Where that build fails (a member broke a
+#             package the reader depends on), the leg builds the reader from the change base through
+#             base-tool.sh beside this file and judges with it, so the leg still has a verdict.
 #   failed-targets
-#             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
+#             After a failed verdict: leg-failed-targets.sh beside this file. Its queries run under
+#             the frozen rc; merge-bot-check failed-targets is built from the change base
+#             (base-tool.sh), except in a run outside GitHub Actions with no change base
+#             (CI_COMPARISON_KIND=none), which builds it from the checkout.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
@@ -1268,7 +1274,11 @@ report_ordinary_work() {
 # judge <run> <requested labels file>: reads bazel-cache verdict's judgment of leg/<run>/bep.json
 # over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass. Each
 # failed build's log line comes from leg/<run>/action-stderr, where leg-evidence.sh kept each
-# failed action's stderr before a later Bazel command of the output base emptied it.
+# failed action's stderr before a later Bazel command of the output base emptied it. The reader is
+# built from the tree under test in the leg's own server, which costs that server one warm build.
+# Where a member broke a package the reader depends on, that build fails, and the leg would have no
+# verdict and no failed-target file. Then, on that path alone, the reader is built from the change
+# base in a worktree of its own (base-tool.sh), which costs a second, cold Bazel server.
 judge() {
   local run=$1 requested=$2
   local bep=$legdir/$run/bep.json verdict=$legdir/$run/verdict.json
@@ -1277,8 +1287,12 @@ judge() {
     if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
     return 0
   fi
-  local status=0
-  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
+  local status=0 reader=(bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache --)
+  if ! bazel --bazelrc="$rc" build --config=ci //tools/bazelci/cmd/bazel-cache >&2; then
+    echo "ci-leg: $job leg $leg: the verdict reader does not build from the tree under test, so it is built from the change base ${LEGION_BASE_SHA:-(none: CI_COMPARISON_KIND=${CI_COMPARISON_KIND:-unset})}"
+    reader=(bash "$script_dir/base-tool.sh" "$rc" //tools/bazelci/cmd/bazel-cache)
+  fi
+  "${reader[@]}" verdict --command test \
     --requested "$requested" --action-logs "$legdir/$run/action-stderr" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"

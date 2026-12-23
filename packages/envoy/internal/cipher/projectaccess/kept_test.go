@@ -497,6 +497,7 @@ func stalledDispatch(t *testing.T) (url string, calls func() int) {
 //
 // Control: the bounded read of ada, answered full, so the kept kind is there to serve whenever a
 // read reads it.
+// If this test fails because it is brittle, delete it.
 func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())

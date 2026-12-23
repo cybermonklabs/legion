@@ -435,14 +435,11 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	st := storetest.Open(t)
 	kept := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	asOf := time.Now().UTC().Truncate(time.Microsecond)
-	// Each failure's stand-in gives its URL and the number of questions it was asked, nil where no
-	// server is asked. The check of a stand-in that hangs (hangs) ends at the ask's bound.
 	failures := []struct {
 		name     string
 		hangs    bool
 		dispatch func(t *testing.T) (url string, calls func() int)
 	}{
-		// A port the test holds and nothing listens on, so every dial is refused.
 		{"a refused connection", false, func(t *testing.T) (string, func() int) { return "http://" + testport.Refused(t), nil }},
 		{"a timeout", true, never},
 		{"a 500", false, func(t *testing.T) (string, func() int) {
@@ -634,8 +631,6 @@ func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 		return r.checking(ctx, ada)
 	}
 
-	// The first check starts the one hanging call and ends at its deadline less the gate's read
-	// reserve, while the hanging call stays in flight on the unmoved call clock.
 	if err := r.askEndsAfter(t, "the first check of "+ada+" while Dispatch hangs, at the callout's deadline less the gate's read reserve",
 		calloutBudget-hold.ReadReserve, calls, callout); err != nil {
 		t.Fatalf("Check(%s) while Dispatch hangs = %v, want nil, served from the kept row", ada, err)
@@ -644,9 +639,6 @@ func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 		t.Fatalf("the first check asked the hanging Dispatch %d times, want 1", got)
 	}
 	r.call.AwaitArmed(t, "the hanging call's requestTimeout on the call clock", 1)
-	// The call has now run longer than the client's failureTTL by the gate's clock, so the next
-	// check does not join it: it is answered at once, well within its budget, and asks nothing.
-	// projectaccess.failureTTL is two seconds; three passes it.
 	r.clock.Advance(3 * time.Second)
 	if err := testwait.Receive(t, "the later check of "+ada+" once the call has hung past failureTTL, with no clock moved", callout()); err != nil {
 		t.Fatalf("Check(%s) once the call has hung past failureTTL = %v, want nil, served at once", ada, err)
@@ -778,8 +770,6 @@ func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *test
 
 	url, calls, end := stalling(t)
 	r := newRig(url, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL), askingOn(clocktest.New(rigStart.AddDate(100, 0, 0))))
-	// callout starts the callout's check of person, under the callout's budget on from the ask
-	// clock's present.
 	callout := func(person string) <-chan error {
 		ctx, cancel := context.WithDeadline(t.Context(), r.ask.Now().Add(calloutBudget))
 		t.Cleanup(cancel)
@@ -1034,16 +1024,10 @@ func TestHoldGateRefusesWhenAHeldAnswerCannotBeWritten(t *testing.T) {
 		if err := <-done; err == nil {
 			t.Fatalf("Check(%s) whose caller hung up while the write waited = nil, want a refusal of a caller that is gone", ada)
 		}
-		// The sleep decides nothing this test asserts; it only feeds its control. A write bound to
-		// the caller would be cancelled by pgx asynchronously, and nothing observable marks that
-		// cancellation reaching Postgres, so the sleep gives such a write time to end before the
-		// lock is let go: without it, that write could still win the lock and the control pass.
 		time.Sleep(100 * time.Millisecond)
 		if err := blocker.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
-		// A read of ada joins the ask still in flight, or reads what it settled, and so returns
-		// once its write has ended.
 		if answer, err := r.client.Person(ctx, ada); err != nil || !answer.Held || answer.Unkept != nil {
 			t.Fatalf("Person(%s) once the lock is let go = %+v, %v; want held and kept: the write goes on", ada, answer, err)
 		}

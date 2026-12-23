@@ -31,27 +31,18 @@ const (
 	testAccount  = "system:serviceaccount:example-ns:example-worker"
 )
 
-// testStart is the moment each row's fake clock starts at, which the issuer and every verifier of
-// the row read. It lies in the wall clock's past, so a moment left on the wall clock fails its row:
-// a verifier that read it would find each token expired, and an issuer that read it would stamp a
-// token or a device grant that the fake's moments judge wrongly.
 var testStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// lockedBuffer is the command's stderr, read by the test while the command still writes it.
 type lockedBuffer = logtest.Buffer
 
 var listening = regexp.MustCompile(`issuer listening url=(\S+)`)
 
-// awaitListening waits for the command to log its URL on stderr and answers it.
 func awaitListening(t *testing.T, stderr *lockedBuffer) string {
 	t.Helper()
 	line := testwait.Next(t, "the issuer's line naming its URL", stderr.Stream(), listening.MatchString)
 	return listening.FindStringSubmatch(line)[1]
 }
 
-// endedContext is a context ended before the command runs, for a row that pins a usage refusal:
-// a refusal exits 2 before any issuer runs, and a flag the command wrongly takes reaches serve,
-// which writes its files and returns 0 at its first select, an exit the row reports.
 func endedContext() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -66,8 +57,6 @@ func endedContext() context.Context {
 // row's fake, which starts at testStart: a verifier on the wall clock would refuse each token as
 // expired, so the row passes only with issuance and expiry on the one fake.
 func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *testing.T) {
-	// The row's own lifetime, not tokenLifetime: a minter that minted its own whatever serve is
-	// given fails the life read below.
 	const lifetime = 6 * time.Second
 	fake := clocktest.New(testStart)
 	file := filepath.Join(t.TempDir(), "token")
@@ -85,10 +74,6 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 	})
 
 	issuerURL := awaitListening(t, &stderr)
-	// The broker's own verifier of a projected token, the kubernetes identity provider's, judging
-	// exp on the row's fake, the clock the issuer stamps its tokens on. Its reads of the issuer wait
-	// at the test's give-up (testwait.BoundArm), not the wall clock's 10-second bounds: the row
-	// measures the token file, not those bounds.
 	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuerURL}}, Clock: fake, WaitArm: testwait.BoundArm(t)})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
@@ -129,16 +114,12 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 		t.Fatalf("the token file's mode is %v, want 0600: it is a credential", info.Mode().Perm())
 	}
 
-	// The rewrite comes before the lapse: its tick is armed four fifths of the way through the
-	// first token's life, and until the clock reaches it the file holds the first token.
 	rewriteAt := testStart.Add(lifetime * 4 / 5)
 	fake.AwaitArmedAt(t, "the token file's rewrite, four fifths of the way through the first token's life", rewriteAt)
 	if raw := readRaw(); raw != first {
 		t.Fatalf("the token file holds %s before its rewrite's moment, want its first token %s", raw, first)
 	}
 	fake.Set(rewriteAt)
-	// clock.Ticker arms the tick after the rewrite only once the rewrite has returned, so once it
-	// is armed the file holds the new token.
 	fake.AwaitArmedAt(t, "the tick after the rewrite, armed once the rewrite is done", testStart.Add(lifetime*8/5))
 	second := readRaw()
 	if second == first {
@@ -148,8 +129,6 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 	if rewritten.PodUID != claims.PodUID || rewritten.Subject != testAccount {
 		t.Fatalf("the rewritten token names %s's pod %q, want %s's pod %q kept across rewrites", rewritten.Subject, rewritten.PodUID, testAccount, claims.PodUID)
 	}
-	// The issuer writes whole Unix seconds (mintToken's now.Unix()): the rewrite at start + 4.8 s
-	// is issued at start + 4 s, and its expiry, start + 10.8 s, is written start + 10 s.
 	wantIssued, wantExpiry := testStart.Add(4*time.Second), testStart.Add(10*time.Second)
 	if !rewritten.IssuedAt.Equal(wantIssued) || !rewritten.Expiry.Equal(wantExpiry) || rewritten.Expiry.Sub(rewritten.IssuedAt) != lifetime {
 		t.Fatalf("the rewritten token is issued at %s and expires at %s, a life of %s; want %s, %s and %s",
@@ -178,29 +157,20 @@ const (
 	brokerClientSecret = "broker-dev-client-secret"
 	deviceClientID     = "listener-dev"
 	deviceClientSecret = "listener-dev-client-secret"
-	// deviceCodeGrant is RFC 8628's grant type, which x/oauth2 spells in a package its users
-	// cannot import.
-	deviceCodeGrant = "urn:ietf:params:oauth:grant-type:device_code"
-	// testCallback is the callback each code-flow client registers, a loopback one with no
-	// port, and testRedirect the one its authorizations name, at the port its server bound.
-	testCallback = "http://127.0.0.1/auth/callback"
-	testRedirect = "http://127.0.0.1:1/auth/callback"
-	testDomain   = "d.example"
+	deviceCodeGrant    = "urn:ietf:params:oauth:grant-type:device_code"
+	testCallback       = "http://127.0.0.1/auth/callback"
+	testRedirect       = "http://127.0.0.1:1/auth/callback"
+	testDomain         = "d.example"
 )
 
-// noRedirects hands back each redirect rather than following it, so a test reads where the
-// issuer sends the browser.
 var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-// startRun runs the command on c with args until the test ends, and answers the URL it logs.
 func startRun(t *testing.T, c *clocktest.Fake, args ...string) string {
 	t.Helper()
 	url, _ := startRunLogging(t, c, args...)
 	return url
 }
 
-// startRunLogging is startRun that answers the command's stderr too, which the test reads while
-// the command still writes it.
 func startRunLogging(t *testing.T, c *clocktest.Fake, args ...string) (string, *lockedBuffer) {
 	t.Helper()
 	var stderr lockedBuffer
@@ -216,8 +186,6 @@ func startRunLogging(t *testing.T, c *clocktest.Fake, args ...string) (string, *
 	return awaitListening(t, &stderr), &stderr
 }
 
-// discoveryEndpoints reads the issuer's discovery document and answers the authorization and
-// token endpoints it names, failing the test unless they are the issuer's own.
 func discoveryEndpoints(t *testing.T, issuerURL string) (authorization, token string) {
 	t.Helper()
 	response, err := http.Get(issuerURL + "/.well-known/openid-configuration")
@@ -236,7 +204,6 @@ func discoveryEndpoints(t *testing.T, issuerURL string) (authorization, token st
 	return discovery.AuthorizationEndpoint, discovery.TokenEndpoint
 }
 
-// secretFile writes content to a file of t's own and answers its path.
 func secretFile(t *testing.T, content string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "client-secret")
@@ -246,14 +213,10 @@ func secretFile(t *testing.T, content string) string {
 	return file
 }
 
-// authorizeURL is the authorization request the confidential client clientID sends the browser
-// to, naming testRedirect.
 func authorizeURL(endpoint, clientID, state, nonce string) string {
 	return authorizeURLTo(endpoint, clientID, testRedirect, state, nonce)
 }
 
-// authorizeURLTo is the authorization request the confidential client clientID sends the browser
-// to, naming redirect as its redirect URI.
 func authorizeURLTo(endpoint, clientID, redirect, state, nonce string) string {
 	return endpoint + "?" + url.Values{
 		"client_id":     {clientID},
@@ -265,8 +228,6 @@ func authorizeURLTo(endpoint, clientID, redirect, state, nonce string) string {
 	}.Encode()
 }
 
-// authorize follows authURL as a browser does and answers the code the issuer redirects back to
-// testRedirect with, failing unless it redirects there with state.
 func authorize(t *testing.T, authURL, state string) string {
 	t.Helper()
 	response, err := noRedirects.Get(authURL)
@@ -287,8 +248,6 @@ func authorize(t *testing.T, authURL, state string) string {
 	return query.Get("code")
 }
 
-// postAs posts form to endpoint as clientID authenticating with secret, and answers the status
-// and the body.
 func postAs(t *testing.T, endpoint, clientID, secret string, form url.Values) (int, []byte) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode()))
@@ -306,14 +265,11 @@ func postAs(t *testing.T, endpoint, clientID, secret string, form url.Values) (i
 	return response.StatusCode, body
 }
 
-// exchangeCode posts code to the token endpoint as clientID authenticating with secret, and
-// answers the status and body.
 func exchangeCode(t *testing.T, endpoint, clientID, code, secret string) (int, []byte) {
 	t.Helper()
 	return postAs(t, endpoint, clientID, secret, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {testRedirect}})
 }
 
-// idTokenClaims is the payload of the compact JWT raw, whose signature the caller has verified.
 func idTokenClaims(t *testing.T, raw string) map[string]any {
 	t.Helper()
 	parts := strings.Split(raw, ".")
@@ -470,7 +426,6 @@ func TestRunRefusesACodeFlowItCannotServe(t *testing.T) {
 	}
 }
 
-// deviceAuthorization is the answer a device authorization request gets (RFC 8628 section 3.2).
 type deviceAuthorization struct {
 	DeviceCode              string `json:"device_code"`
 	UserCode                string `json:"user_code"`
@@ -480,9 +435,6 @@ type deviceAuthorization struct {
 	Interval                int    `json:"interval"`
 }
 
-// deviceEndpoint reads the issuer's discovery document and answers the device authorization
-// endpoint it names, failing the test unless it is the issuer's own and the document names the
-// device code grant among the grants it supports.
 func deviceEndpoint(t *testing.T, issuerURL string) string {
 	t.Helper()
 	response, err := http.Get(issuerURL + "/.well-known/openid-configuration")
@@ -501,8 +453,6 @@ func deviceEndpoint(t *testing.T, issuerURL string) string {
 	return discovery.DeviceAuthorizationEndpoint
 }
 
-// deviceAuthorize asks endpoint for a device authorization as clientID, which sends no secret
-// because a device keeps none, and answers the status and the body.
 func deviceAuthorize(t *testing.T, endpoint, clientID string) (int, []byte) {
 	t.Helper()
 	response, err := http.PostForm(endpoint, url.Values{"client_id": {clientID}, "scope": {"openid email"}})
@@ -514,15 +464,11 @@ func deviceAuthorize(t *testing.T, endpoint, clientID string) (int, []byte) {
 	return response.StatusCode, body
 }
 
-// pollDevice polls the token endpoint with deviceCode as clientID authenticating with secret,
-// the way a device waiting on a person does, and answers the status and the body.
 func pollDevice(t *testing.T, endpoint, clientID, deviceCode, secret string) (int, []byte) {
 	t.Helper()
 	return postAs(t, endpoint, clientID, secret, url.Values{"grant_type": {deviceCodeGrant}, "device_code": {deviceCode}})
 }
 
-// approveDeviceCode asks the issuer's loopback control route to approve userCode, as the person
-// who read it off the device types it in, and answers the status and the body.
 func approveDeviceCode(t *testing.T, issuerURL, userCode string) (int, string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"user_code": userCode})
@@ -550,7 +496,6 @@ func approveDeviceCode(t *testing.T, issuerURL, userCode string) (int, string) {
 func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
 	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
-	// The trailing newline is the file's, not the secret's.
 	issuerURL := startRun(t, fake, "--device-flow", deviceClientID+"="+secretFile(t, deviceClientSecret+"\n"), "--sign-in-as", "Alice@D.example")
 	_, tokenEndpoint := discoveryEndpoints(t, issuerURL)
 	endpoint := deviceEndpoint(t, issuerURL)
@@ -594,7 +539,6 @@ func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
 	if status, body := pollDevice(t, tokenEndpoint, deviceClientID, authorization.DeviceCode, deviceClientSecret); status != http.StatusBadRequest || !strings.Contains(string(body), "authorization_pending") {
 		t.Fatalf("the poll before anyone approved: status %d, body %s, want 400 authorization_pending", status, body)
 	}
-	// The person types the code in as they read it off the device, case and all.
 	if status, body := approveDeviceCode(t, issuerURL, strings.ToLower(authorization.UserCode)); status != http.StatusNoContent {
 		t.Fatalf("POST /_dev/approve-device-code: status %d, body %s, want 204", status, body)
 	}
@@ -635,9 +579,6 @@ func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
 		t.Errorf("the second ID token's email is %#v, want bob@d.example, the person queued at /_dev/sign-in-as", claims["email"])
 	}
 
-	// A grant lapses on the issuer's clock: once the fake has moved by the life the device
-	// authorization advertised, its poll is expired_token. A grant issued, approved or polled for
-	// on another clock than the fake's fails this step or the ones above.
 	lapsing := ask()
 	fake.Advance(time.Duration(lapsing.ExpiresIn) * time.Second)
 	if status, body := pollDevice(t, tokenEndpoint, deviceClientID, lapsing.DeviceCode, deviceClientSecret); status != http.StatusBadRequest || !strings.Contains(string(body), "expired_token") {
@@ -795,23 +736,16 @@ func TestTheRefuseRefreshControlRefusesACallerOffLoopback(t *testing.T) {
 }
 
 const (
-	testRepository = "example-org/example-repo"
-	testOwner      = "example-org"
-	testWorkflow   = ".github/workflows/example-job.yaml"
-	testRef        = "refs/heads/main"
-	// testRun is the run's workflow as GitHub names it in workflow_ref and job_workflow_ref.
-	testRun = testRepository + "/" + testWorkflow + "@" + testRef
-	// testGitHubAudience is the audience a job asks for, BROKER_EXCHANGE_GITHUB_AUDIENCE's value.
+	testRepository     = "example-org/example-repo"
+	testOwner          = "example-org"
+	testWorkflow       = ".github/workflows/example-job.yaml"
+	testRef            = "refs/heads/main"
+	testRun            = testRepository + "/" + testWorkflow + "@" + testRef
 	testGitHubAudience = "legion-broker-github"
 )
 
-// actionsLine is the line the issuer logs for each --actions-token: the request token's file,
-// the run, and the request URL a job's ACTIONS_ID_TOKEN_REQUEST_URL takes.
 var actionsLine = regexp.MustCompile(`dev-oidc-issuer: (\S+) holds the request token of (\S+)'s Actions run \(request URL (\S+)\)`)
 
-// askActions asks requestURL for a run's token as a job's client asks GitHub: GET, with audience
-// added to the URL's own query ("" for none) and bearer as the request token ("" for no
-// Authorization header at all). It answers the status, the content type and the body.
 func askActions(t *testing.T, requestURL, audience, bearer string) (int, string, []byte) {
 	t.Helper()
 	target := requestURL
@@ -847,6 +781,7 @@ func askActions(t *testing.T, requestURL, audience, bearer string) (int, string,
 // With no audience the token is for https://github.com/<owner>, as GitHub's is. With another
 // bearer, or none, the answer is GitHub's 401 shape, with this issuer as its source, and holds no
 // token.
+// If this test fails because it is brittle, delete it.
 func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
@@ -876,8 +811,6 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 		t.Fatalf("the request token file holds %q with mode %v, want a token readable by its owner alone", requestToken, info.Mode().Perm())
 	}
 
-	// minted asks for audience with the request token and answers the claims of the token the
-	// answer's value holds, once that token verifies against the issuer for that audience.
 	minted := func(audience, verifiedFor string) map[string]any {
 		t.Helper()
 		status, contentType, body := askActions(t, requestURL, audience, requestToken)
@@ -910,8 +843,6 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 			t.Errorf("the token's %s is %#v, want %#v", claim, first[claim], want)
 		}
 	}
-	// Nothing moves the fake, so the token is issued at its start, iat and nbf both, and expires
-	// ten minutes on.
 	for claim, want := range map[string]time.Time{"iat": testStart, "nbf": testStart, "exp": testStart.Add(10 * time.Minute)} {
 		if at, _ := first[claim].(float64); at != float64(want.Unix()) {
 			t.Errorf("the token's %s is %v, want %d (%s)", claim, first[claim], want.Unix(), want)

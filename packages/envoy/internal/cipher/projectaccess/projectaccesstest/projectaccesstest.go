@@ -337,8 +337,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"code": "PROJECT_NOT_FOUND", "error": "no such project"})
 			return
 		}
-		// Dispatch's repository answer: the project and the list its issues resolve to, sorted
-		// byte-wise, [] for none. No answer carries the list Repositories holds.
 		resolved := append([]string{}, row.Resolved...)
 		slices.Sort(resolved)
 		writeJSON(w, http.StatusOK, map[string]any{"project": repositoriesKey, "repositories": resolved})

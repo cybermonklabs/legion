@@ -113,7 +113,6 @@ func TestHoldGateReadsAnUnavailableAnswerByDispatchsTimes(t *testing.T) {
 	ctx := t.Context()
 	databaseURL := storetest.URL(t)
 	st := openStore(t, databaseURL)
-	// Every rig's clock starts at the same instant: Dispatch's as_of is five minutes after it.
 	asOf := newRig("http://127.0.0.1:1", projectaccesstest.StaticAccount("token"), st).clock.Now().Add(5 * time.Minute)
 	answer := func(until time.Time) string {
 		return `{"person":"` + ada + `","member_kind":"full","member_kind_as_of":"` + asOf.Format(time.RFC3339Nano) + `","held":false,"as_of":"` + asOf.Format(time.RFC3339Nano) +

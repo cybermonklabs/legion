@@ -163,8 +163,6 @@ func newHoldRig(t *testing.T) *holdRig {
 		return `{"name": "` + testSecretsPrefix + slug +
 			`", "tags": {` + tags + `}, "value": "` + value + `"}`
 	}
-	// Each airlock secret is behind the proxy by its proxy tag, which names its kind of the
-	// profiles file below (policy.TagProxy).
 	r.f.secrets = writeTempFile(t, "memory-secrets.json", []byte(`{"secrets": [`+strings.Join([]string{
 		secret("ada-deploy-key", ada, "human", "", "ada-deploy-value"),
 		secret("bob-deploy-key", bob, "human", "", "bob-deploy-value"),
@@ -181,11 +179,6 @@ func newHoldRig(t *testing.T) *holdRig {
 		_, _ = io.WriteString(w, holdUpstreamBody)
 	}))
 	t.Cleanup(r.upstream.Close)
-	// The two secrets behind the airlock, each behind a kind of its own that binds it to a host of
-	// its own that no request of this test names: a grant of either opens connections to the
-	// proxy, and the request the probe makes goes to the service on loopback, which no name of the
-	// grant is bound to, so the proxy carries it as it comes, after the hold. The proxy dials no
-	// loopback address but the one BROKER_AIRLOCK_TEST_DIAL_ALLOW names, the service's.
 	r.profiles = `{"kinds": [
 		{"name": "adaairlock", "hosts": ["ada.hold.airlock.test"], "headers": ["authorization"], "ways": ["swap"]},
 		{"name": "bobairlock", "hosts": ["bob.hold.airlock.test"], "headers": ["authorization"], "ways": ["swap"]}
@@ -250,8 +243,6 @@ func (r *holdRig) boot(t *testing.T, holdOn bool) {
 		return
 	}
 	r.broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
-	// The token exchange's line comes after the hold's in the boot, so a log that holds it holds
-	// every line the hold could have written.
 	r.broker.AwaitRecord(t, "token exchange", nil)
 	if lines := recordsWith(r.broker.Log(), "hold of refused people", nil); len(lines) != 0 {
 		t.Fatalf("the broker booted with BROKER_PROJECT_ACCESS_URL logged %v, want no line saying the hold is off", lines)
@@ -526,7 +517,6 @@ func TestTheCompiledBrokerHoldsAHeldPerson(t *testing.T) {
 	servedBob := &holdPerson{login: bob, deploySecret: "BOB_DEPLOY_KEY", airlockSecret: "BOB_AIRLOCK"}
 
 	r.boot(t, true)
-	// The service whose pods ask for each person's human-tier secret, which pendingRecord enrols.
 	r.launcher = r.pods.LogIn(approvalLauncherService, approvalLauncherAccount)
 	r.equip(t, heldAda)
 	r.equip(t, servedBob)

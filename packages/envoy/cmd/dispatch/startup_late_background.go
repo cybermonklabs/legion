@@ -65,7 +65,7 @@ func (state *startupState) startLateBackgroundLoops() {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
-	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries, state.membershipPass())
+	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.SettleDeliveries, state.membershipPass())
 	// The ask's kept inbound count: each process counts again the asks a write marked, and fills
 	// the asks with no count, at most half a connection's time (refs.KeptCounts), woken at each
 	// commit that marked one. Every process runs it: a count from a snapshot older than another

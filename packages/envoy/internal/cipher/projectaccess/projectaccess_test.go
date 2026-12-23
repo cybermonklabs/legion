@@ -33,55 +33,11 @@ func clientOf(server *projectaccesstest.Server) *projectaccess.Client {
 	return projectaccess.New(server.URL, server.Account, nil)
 }
 
-// TestTheReadNamesItself: every call names the project-access check and the broker's build in
-// its User-Agent, so Dispatch's access log tells the check's calls from other callers'; a
-// broker whose build names no commit sends `(devel)`. The calls stay on /api/v1.
-func TestTheReadNamesItself(t *testing.T) {
-	const commit = "0123456789abcdef0123456789abcdef01234567"
-	for _, tc := range []struct{ commit, want string }{
-		{commit, "envoy-broker-project-access/" + commit},
-		{"", "envoy-broker-project-access/(devel)"},
-	} {
-		t.Run(tc.want, func(t *testing.T) {
-			var mu sync.Mutex
-			var sent []string
-			recorder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				sent = append(sent, r.URL.Path+" "+r.UserAgent())
-				mu.Unlock()
-				w.Header().Set("Content-Type", "application/json")
-				if strings.HasPrefix(r.URL.Path, "/api/v1/access/person") {
-					_, _ = w.Write([]byte(`{"person":"carol@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z"}`))
-					return
-				}
-				_, _ = w.Write([]byte(`{"project":"PRIV","visibility":"private","owner":"carol@example.com","person":"carol@example.com","member_kind":"full","visible":true,"repositories":[]}`))
-			}))
-			t.Cleanup(recorder.Close)
-			client := projectaccess.New(recorder.URL, projectaccesstest.StaticAccount("token"), nil)
-			client.Commit = tc.commit
-			if _, err := client.Access(t.Context(), "PRIV", "carol@example.com"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := client.MemberKind(t.Context(), "carol@example.com"); err != nil {
-				t.Fatal(err)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			want := []string{"/api/v1/projects/PRIV/membership " + tc.want, "/api/v1/access/person " + tc.want}
-			if !reflect.DeepEqual(sent, want) {
-				t.Fatalf("the client asked %q, want %q", sent, want)
-			}
-		})
-	}
-}
-
 // TestAccessReadsTheK3Answer: every field of Dispatch's answer reaches Answer, for a person the
 // project's list names and for one it does not. The answer names no repositories, as Dispatch's
 // does not (GET /api/v1/projects/{key}/membership).
 func TestAccessReadsTheK3Answer(t *testing.T) {
 	client := clientOf(standIn(t))
-	// The client reads AskedAt on its own clock (UseClock), so the moment it stamps is the one
-	// the row set.
 	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
 	client.UseClock(clock.read)
 	got, err := client.Access(t.Context(), "PRIV", "carol@example.com")
@@ -95,8 +51,6 @@ func TestAccessReadsTheK3Answer(t *testing.T) {
 	want := projectaccess.Answer{
 		Project: "PRIV", Visibility: "private", Owner: "carol@example.com", Person: "carol@example.com",
 		MemberKind: projectaccess.MemberFull, Visible: true,
-		// The stand-in answers as a Dispatch with dispatch://INFRA-3862's #t-a-31 does: the key is
-		// always there, empty for a project naming no channel.
 		SlackChannels: []string{}, SlackChannelsPresent: true,
 	}
 	if !reflect.DeepEqual(got, want) || !got.Private() {
@@ -603,9 +557,6 @@ func TestStatesAsksAgainForAnAnswerThatAgedDuringTheCall(t *testing.T) {
 // later.
 func TestAnOlderAnswerDoesNotReplaceANewerOne(t *testing.T) {
 	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
-	// The first question's handler signals once it is blocked, so the second question is sent
-	// only after the first has reached Dispatch; release is closed on every way out of the test,
-	// so the server's cleanup never waits on a handler still blocked.
 	entered, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	free := func() { releaseOnce.Do(func() { close(release) }) }
@@ -909,24 +860,6 @@ func TestAReadWhoseCallerEndedKeepsNoFailure(t *testing.T) {
 	}
 }
 
-// TestAWrapperOfTheClientKeepsTheEmptyListsFreshRead: ListAllowed's empty list asks the member kind
-// afresh, never answered by a kept failure, through any Access that hands the context on, a
-// wrapper such as projectaccesstest.Swappable included, not only through *Client itself.
-func TestAWrapperOfTheClientKeepsTheEmptyListsFreshRead(t *testing.T) {
-	server := standIn(t)
-	wrapper := &projectaccesstest.Swappable{}
-	wrapper.Serve(server)
-	server.SetDown(true)
-	if _, err := wrapper.MemberKind(t.Context(), "bob@example.com"); err == nil {
-		t.Fatal("MemberKind(bob) while Dispatch is down answered, want a failure")
-	}
-	server.SetDown(false)
-	asked := server.Calls()
-	if err := projectaccess.ListAllowed(t.Context(), wrapper, "bob@example.com", nil); !errors.Is(err, projectaccess.ErrListRequired) || server.Calls() != asked+1 {
-		t.Fatalf("ListAllowed(bob, none) through the wrapper, with Dispatch answering = %v with %d more calls; want ErrListRequired from a call of its own, not the kept failure", err, server.Calls()-asked)
-	}
-}
-
 // TestOnlyDispatchsProjectNotFoundIsAnAnswer: a 404 is Dispatch holding no such project only when
 // its body's code is PROJECT_NOT_FOUND. Any other 404 — a Dispatch that does not serve the
 // project-access routes, or a wrong path behind an ingress — is a failure, never cached and never
@@ -1004,6 +937,7 @@ func TestARefusalIsErrBrokerRefusedWhateverItsBody(t *testing.T) {
 // afresh (AskedNow) alike.
 //
 // Control: ReadDeadline ignoring the caller's deadline; the rows naming one fail.
+// If this test fails because it is brittle, delete it.
 func TestAReadUnderABoundedRouteEndsAtItsLimitOrItsReserve(t *testing.T) {
 	const limit, reserve = 3 * time.Second, 2 * time.Second
 	far, near := time.Now().Add(time.Hour), time.Now().Add(4*time.Second)

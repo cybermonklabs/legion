@@ -1,4 +1,3 @@
-// The snapshot file `snapshot` writes and check-shadow reads: each open record's path and hash.
 import { readFile } from "node:fs/promises";
 import { asObject, field } from "../owner-proxy/graph/json.ts";
 import { Unreadable } from "../owner-proxy/graph/source.ts";
