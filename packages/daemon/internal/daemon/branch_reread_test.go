@@ -144,6 +144,10 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 				return outboxRowsOfKind(t, r.st.Pool(), r.key, record.OutboxKindPullRequestBranchRead) == 0 &&
 					noticeRowsOf(t, r.st.Pool(), r.key, "pr-closed-others-open", "pr-closed-unmerged") == 0
 			})
+			// The span is the test's subject: no second notice of the close may come over it.
+			testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+				return len(r.architectNotices(r.key, "pr-closed-others-open"))+len(r.architectNotices(r.key, "pr-closed-unmerged")) > 1
+			})
 			others, unmerged := r.architectNotices(r.key, "pr-closed-others-open"), r.architectNotices(r.key, "pr-closed-unmerged")
 			if tc.ownOpen {
 				if len(unmerged) != 0 || r.pullState(liveRepo, r.number) != string(record.PullRequestOpen) {
