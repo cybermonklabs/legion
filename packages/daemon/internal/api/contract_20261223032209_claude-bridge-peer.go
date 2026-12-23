@@ -1,6 +1,6 @@
 package api
 
-// 20261220223023 claude-bridge-peer: a Claude launch's start command names its bridge's executable
+// 20261223032209 claude-bridge-peer: a Claude launch's start command names its bridge's executable
 // as `agentExecutable` (`shimwire.LauncherStart.AgentExecutable`), the `legion` whose
 // `claude-bridge` runs Claude Code (sandbox's launcherCommand), where it named none. Under
 // `runtime.kubernetes.session_database.writer_audience` the image's launcher admits to a Claude
@@ -14,7 +14,7 @@ package api
 // admits its launcher alone, so its bridge's journal batches stay unconfirmed. The image probe holds
 // the image's pi-legion to the daemon's number, so neither pairing runs. A deployment that sets no
 // writer audience reads no `agentExecutable`. This change adds no store migration.
-const claudeBridgePeerContract = 20261220223023
+const claudeBridgePeerContract = 20261223032209
 
 func init() {
 	registerEntry(contractEntry{id: claudeBridgePeerContract, slug: "claude-bridge-peer"})
