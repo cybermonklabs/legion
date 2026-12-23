@@ -1168,7 +1168,7 @@ settles nothing from either state: one whose body is empty or not typed JSON (a 
 and one that names no key back, or another request's key (a proxy's page, a gateway's own JSON
 201), since every answer the keyed layer gives a keyed write from its key claim on names its key
 back (`foreign-2xx`); a typed JSON body that does not parse is first retried as `body-malformed`.
-Every other end — a 3xx,
+Once an attempt may have landed, every other end — a 3xx,
 a page something in Dispatch's place wrote, a refusal Dispatch's auth made before its keyed layer
 ran (a 401, `403 READ_ONLY_TOKEN`, a second `401 BROKER_TOKEN_NOT_ACTIVE`), a credential that
 cannot present, no route to the end, the deadline, the caller's stop, or no attempt or time left,

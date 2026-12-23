@@ -380,8 +380,12 @@ normalized-error or test-name matching.
 - `runs_again` applies to cancellation when no member is uniquely named and no shared failure
   requires a split.
 
-Missing, unreadable, incomplete or inconsistent job artifacts and changed-file reads produce
-unknown evidence, not success. The cause reader leaves the aggregate `ci-ok` job out of failed
+A failed-target file that is missing, does not decode, is of a version the reader does not read,
+or names no build graph or no failed target, and a truncated changed-file read, leave the cause
+unknown, not success. An incomplete failed-target file leaves the cause incomplete, a state apart
+from unknown: no group lands on it, a member it names alone still leaves, and where it names no
+member alone a one-unit group ends `failed_alone` rather than `unknown`.
+The cause reader leaves the aggregate `ci-ok` job out of failed
 targets where it ran to a failure, but for a staging run's setup failure
 ([Cancelled-group and setup recovery](#cancelled-group-and-setup-recovery)); every other failed
 job needs its own artifact and must have failed only in `Judge this leg`, or, for the one-job
