@@ -349,3 +349,133 @@ func TestWakeTrustCommitsBeforeItCreatesTheProjectConsumer(t *testing.T) {
 		t.Fatalf("project consumer = %+v; want filter %q starting after %d", got, subject, ack.Sequence)
 	}
 }
+
+func TestRecreatedWakeReadersKeepTheirOwnStartRules(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js := testnats.InProcessJetStream(t)
+	const (
+		streamID   = "wake-recreate"
+		generation = "dispatch.stream-generation"
+		private    = "private.CAPTURE.notifications.legion.capture.wake"
+		shared     = "legion-go-CAPTURE-wake"
+		project    = "legion-go-CAPTURE-wake-project"
+	)
+	config := jetstream.StreamConfig{Name: notificationStream,
+		Subjects: []string{"notifications.>", "private.*.notifications.legion.*.wake"},
+		Metadata: map[string]string{consumernames.StreamIdentityMetadataKey: streamID, generation: "8"}}
+	stream := testnats.CreateStream(t, js, config)
+	pool := migratedPool(t)
+	txPool := testpg.ForProject(pool)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	data, err := json.Marshal(WakeTrustRecord{Project: spec.Project, Stream: notificationStream, StreamID: streamID, Private: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spec.WakeTrustFile, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open := func() *Consumers {
+		t.Helper()
+		readers, err := OpenConsumers(ctx, js, txPool, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(readers.Close)
+		return readers
+	}
+	consumer := func(name string) jetstream.Consumer {
+		t.Helper()
+		durable, err := stream.Consumer(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return durable
+	}
+	put := func(subject, id string) uint64 {
+		t.Helper()
+		ack, err := js.Publish(ctx, subject, envelopeJSON(t, id, "envoy", `{"kind":"agent_message","session":"real","at":1793610000000}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ack.Sequence
+	}
+	read := func(durable jetstream.Consumer) *jetstream.MsgMetadata {
+		t.Helper()
+		message, err := durable.Next(jetstream.FetchMaxWait(testwait.Remaining(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		position, err := message.Metadata()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := message.DoubleAck(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return position
+	}
+	old := open()
+	baseline := put(legionWakeSubject, "shared-before-pause")
+	projectFloor := put(private, "project-before-pause")
+	sharedPosition := read(consumer(shared))
+	if sharedPosition.Sequence.Stream != baseline || read(consumer(project)).Sequence.Stream != projectFloor {
+		t.Fatal("both readers must settle their own pre-pause wake")
+	}
+	tx, err := txPool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if err := record.RecordStreamPosition(ctx, tx, shared, baseline, sharedPosition.Timestamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	old.saveWakeFloors(ctx, make(map[string]uint64))
+	var storedFloor int64
+	if err := pool.QueryRow(ctx, `select stream_seq from wake_ack_floors where consumer = $1 and stream_id = $2`, project, streamID).
+		Scan(&storedFloor); err != nil || uint64(storedFloor) != projectFloor {
+		t.Fatalf("project checkpoint = %d, %v; want %d", storedFloor, err, projectFloor)
+	}
+	old.Close()
+
+	// While readers are paused, advance the stream's generation without changing its identity.
+	// A stale sequence from an earlier shared durable must not move its time-based restart.
+	config.Metadata[generation] = "9"
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	late := put(legionWakeSubject, "shared-during-pause")
+	marker := put(legionWakeSubject, "shared-restart-marker")
+	projectAfter := put(private, "project-during-pause")
+	if _, err := pool.Exec(ctx, `insert into wake_ack_floors (consumer, stream_id, stream_seq)
+		values ($1, $2, $3) on conflict (consumer, stream_id) do update set stream_seq = excluded.stream_seq`,
+		shared, streamID, int64(late)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{shared, project} {
+		if err := stream.DeleteConsumer(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open()
+
+	restartedShared := consumer(shared)
+	var sharedSequences []uint64
+	for range 3 {
+		seq := read(restartedShared).Sequence.Stream
+		sharedSequences = append(sharedSequences, seq)
+		if seq == marker {
+			break
+		}
+	}
+	if !slices.Equal(sharedSequences, []uint64{baseline, late, marker}) {
+		t.Errorf("shared wake restart delivered sequences %v; want [%d %d %d]", sharedSequences, baseline, late, marker)
+	}
+	if got := read(consumer(project)).Sequence.Stream; got != projectAfter {
+		t.Errorf("project wake restart delivered sequence %d; want %d after saved floor %d", got, projectAfter, projectFloor)
+	}
+}

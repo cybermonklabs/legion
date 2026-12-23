@@ -921,10 +921,14 @@ func StreamCarriedSubjects() []string {
 
 // StreamCaptures reports whether the stream retains a publish to topic.
 func StreamCaptures(topic string) bool {
-	if strings.HasPrefix(topic, "private.") && IsLegionWakeSubject(topic) {
-		return true
-	}
 	for _, subject := range streamCarriedSubjects {
+		if subject == PrivateLegionWakeSubjects {
+			if strings.HasPrefix(topic, "private.") && !strings.Contains(topic, "..") &&
+				subjectsCapture([]string{subject}, topic) {
+				return true
+			}
+			continue
+		}
 		prefix := strings.TrimSuffix(subject, ">")
 		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
 			return true

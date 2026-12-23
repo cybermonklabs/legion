@@ -734,7 +734,7 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 // next message delivers none of them again, and the sweep gives up those it moved past.
 func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logger := spec.Logger
-	if spec.WakeTrustFile != "" && (config.Durable == WakeConsumerName(spec.Project) || config.Durable == projectWakeConsumerName(spec.Project)) {
+	if spec.WakeTrustFile != "" && config.Durable == projectWakeConsumerName(spec.Project) {
 		current, err := js.Stream(ctx, notificationStream)
 		if err != nil {
 			return nil, err

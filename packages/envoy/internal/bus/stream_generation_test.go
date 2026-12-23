@@ -143,10 +143,15 @@ func TestTheResumeLaneSurvivesTheBuildOfTheGenerationBefore(t *testing.T) {
 func TestPrivateWakeStaysReadableDuringThePreviousListenersRoll(t *testing.T) {
 	t.Parallel()
 	const subject = "private.INFRA.notifications.legion.infra.wake"
-	previous := streamConfigGeneration - 1
+	// Generation 8 is the last pinned row without private wakes. A later bump must
+	// not change which build plays the old listener in this test.
+	const previous = 8
 	row, ok := streamGenerations[previous]
 	if !ok {
 		t.Fatalf("missing pinned row for generation %d", previous)
+	}
+	if subjectsCapture(row.subjects, subject) {
+		t.Fatalf("generation %d already carries %s and cannot serve as the refusal control", previous, subject)
 	}
 	older := *streamCfg
 	older.Subjects, older.MaxAge, older.Duplicates = row.subjects, row.maxAge, row.duplicates

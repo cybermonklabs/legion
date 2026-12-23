@@ -176,6 +176,25 @@ func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 	}
 }
 
+func TestTheCompiledPrivateWakeFamilyMatchesExactlyOneWake(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		subject string
+		want    bool
+	}{
+		{"private.ACME.notifications.legion.acme.wake", true},
+		{"private.ACME.notifications.legion.acme.wake.more", false},
+		{"private.*.notifications.legion.*.wake.more", false},
+		{"private.ACME.notifications.legion.wake", false},
+		{"private..notifications.legion.acme.wake", false},
+		{"private.ACME.notifications.legion..wake", false},
+	} {
+		if got := StreamCaptures(row.subject); got != row.want {
+			t.Errorf("StreamCaptures(%q) = %t, want %t", row.subject, got, row.want)
+		}
+	}
+}
+
 // An ad-hoc topic, one no stream subject captures, is published over core NATS: the publish
 // answers at once, a subscriber receives the envelope, and the stream retains nothing for it. Before
 // the fix the publish went to JetStream, which never answers it while a core subscriber holds the

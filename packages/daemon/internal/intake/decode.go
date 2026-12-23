@@ -277,7 +277,7 @@ func (e envoyEnvelope) factID() string {
 	return e.EventID
 }
 
-// legionWakeSubject stays readable throughout migration and carries listener readiness.
+// legionWakeSubject carries listener readiness and wakes with a shared copy.
 const legionWakeSubject = "notifications.legion.wake"
 
 // decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape

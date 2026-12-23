@@ -577,7 +577,6 @@ var streamGenerations = map[int]struct {
 			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "stream", "sub_issue", "workflow",
 		},
 	},
-	// Generation 9 retains private project wakes before publishers move to that lane.
 	9: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,

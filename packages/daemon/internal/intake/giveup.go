@@ -630,7 +630,7 @@ func (c *Consumers) failureSweep() *failureSweep {
 	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names}
 }
 
-// sweepFailures runs the sweep of the three durable consumers every sweepEvery until ctx ends.
+// sweepFailures settles delivery failures and saves the project wake reader's acknowledgement floor.
 func (c *Consumers) sweepFailures(ctx context.Context) error {
 	ticker := time.NewTicker(c.sweepEvery)
 	defer ticker.Stop()
@@ -642,15 +642,16 @@ func (c *Consumers) sweepFailures(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if p := c.projectWake.Load(); p != nil && !slices.Contains(sweep.names, p.progress.name) {
+			p := c.projectWake.Load()
+			if p != nil && !slices.Contains(sweep.names, p.progress.name) {
 				sweep.names = append(sweep.names, p.progress.name)
 			}
 			sweep.pass(ctx)
-		}
-		if c.spec.WakeTrustFile != "" {
-			read, cancel := context.WithTimeout(ctx, consumerLagBound)
-			c.saveWakeFloors(read, seen)
-			cancel()
+			if p != nil {
+				read, cancel := context.WithTimeout(ctx, consumerLagBound)
+				c.saveWakeFloors(read, seen)
+				cancel()
+			}
 		}
 	}
 }

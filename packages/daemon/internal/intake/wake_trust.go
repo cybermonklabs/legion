@@ -241,45 +241,43 @@ func wakeFloor(ctx context.Context, pool store.TxPool, stream *jetstream.StreamI
 }
 
 func (c *Consumers) saveWakeFloors(ctx context.Context, seen map[string]uint64) {
+	p := c.projectWake.Load()
+	if p == nil {
+		return
+	}
 	stream, err := c.js.Stream(ctx, notificationStream)
 	if err != nil {
-		c.spec.Logger.Warn("intake: cannot read stream for the wake acknowledgement floors", "error", err)
+		c.spec.Logger.Warn("intake: cannot read stream for the project wake acknowledgement floor", "error", err)
 		return
 	}
 	info := stream.CachedInfo()
-	id := consumernames.StreamIdentity(info)
-	if id == "" {
+	if p.trust.validate(c.spec.Project, info) != nil {
 		return
 	}
-	shared := WakeConsumerName(c.spec.Project)
-	names := []string{shared}
-	if p := c.projectWake.Load(); p != nil && p.trust.validate(c.spec.Project, info) == nil {
-		names = append(names, p.progress.name)
+	name, id := p.progress.name, p.trust.StreamID
+	consumer, err := c.consumerInfo(ctx, name)
+	if err != nil {
+		c.spec.Logger.Warn("intake: cannot read wake acknowledgement floor", "consumer", name, "error", err)
+		return
 	}
-	for _, name := range names {
-		consumer, err := c.consumerInfo(ctx, name)
-		if err != nil {
-			c.spec.Logger.Warn("intake: cannot read wake acknowledgement floor", "consumer", name, "error", err)
-			continue
-		}
-		floor := consumer.AckFloor.Stream
-		if key := name + "/" + id; floor > seen[key] && floor <= info.State.LastSeq && floor < math.MaxInt64 {
-			switch names := c.names.(type) {
-			case *durableNames:
-				err = names.names.RecordLastFloor(ctx, name, consumer.Name, floor, id)
-			case *fixedNaming:
-				err = store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := tx.Exec(ctx, `insert into wake_ack_floors (consumer, stream_id, stream_seq) values ($1, $2, $3)
-						on conflict (consumer, stream_id) do update set stream_seq = greatest(wake_ack_floors.stream_seq, excluded.stream_seq)`,
-						name, id, int64(floor))
-					return err
-				})
-			}
-			if err != nil {
-				c.spec.Logger.Warn("intake: cannot save wake acknowledgement floor", "consumer", name, "error", err)
-				continue
-			}
-			seen[key] = floor
-		}
+	floor, key := consumer.AckFloor.Stream, name+"/"+id
+	if floor <= seen[key] || floor > info.State.LastSeq || floor >= math.MaxInt64 {
+		return
 	}
+	switch names := c.names.(type) {
+	case *durableNames:
+		err = names.recordLastFloor(ctx, name, consumer.Name, consumer)
+	case *fixedNaming:
+		err = store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `insert into wake_ack_floors (consumer, stream_id, stream_seq) values ($1, $2, $3)
+				on conflict (consumer, stream_id) do update set stream_seq = greatest(wake_ack_floors.stream_seq, excluded.stream_seq)`,
+				name, id, int64(floor))
+			return err
+		})
+	}
+	if err != nil {
+		c.spec.Logger.Warn("intake: cannot save wake acknowledgement floor", "consumer", name, "error", err)
+		return
+	}
+	seen[key] = floor
 }
