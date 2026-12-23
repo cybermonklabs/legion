@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestWorkRecordDeliveryBindingsAndTaskTerminal(t *testing.T) {
@@ -502,5 +503,77 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	if linked != target || record.IssueKey != issue || record.DeliverySet == nil || len(record.DeliverySet.PullRequests) != 1 ||
 		record.DeliverySet.PullRequests[0].Number != 44 || record.DeliverySet.PullRequests[0].TaskID != "first" {
 		t.Fatalf("takeover changed work or lost its new parent: parent %s, work record %s", linked, updated.Body)
+	}
+}
+
+func TestTakeInLeavesTheChildFreeToStartAndReport(t *testing.T) {
+	t.Parallel()
+	rig, caller, parent, revision := newWorkLedgerRig(t)
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "WORK", "title": "Unstarted work",
+	}, "alice")
+	requireWorkEngineStatus(t, created, http.StatusCreated)
+	child := decodeBody[model.Issue](t, created).Key
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set mode = 'a2',
+		status = case when key = $1 then 'backlog' else 'in_progress' end where key in ($1, $2)`, child, parent); err != nil {
+		t.Fatal(err)
+	}
+	token := liveNamedToken(caller.jkt)
+	token.Session, token.Projects = "child-architect", []string{"WORK"}
+	rig.broker.Says(token.Session, token)
+	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
+
+	childIssuePath := "/api/v1/issues/" + child
+	moved := rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "architect", map[string]any{"parent": parent}))
+	requireWorkEngineStatus(t, moved, http.StatusOK)
+	admissionInput := decodeBody[model.Issue](t, moved)
+	if admissionInput.Parent == nil || *admissionInput.Parent != parent || admissionInput.Status != "backlog" {
+		t.Fatalf("take-in must attach the child without starting it: %s", moved.Body)
+	}
+	if admissionInput.Claim != nil {
+		t.Fatalf("take-in claimed the unstarted child for %q", admissionInput.Claim.Actor.ID)
+	}
+
+	childPath := "/api/v2/issues/" + child
+	parentWork := "/api/v2/issues/" + parent + "/work-record"
+	decision := workLedgerBody(revision)
+	decision["actions"] = []any{engineevent.EnginePlanSelectAction{
+		ActionID: uuid.NewString(), Kind: "plan_select", PlanRevision: 1, Source: "architect",
+		Tasks: []engineevent.EnginePlanSelectionTask{{TaskID: "subsystem", SubOwner: &engineevent.EnginePlanSubOwner{ChildIssue: child},
+			Needs: []engineevent.EnginePlanNeed{}, Steps: []engineevent.EnginePlanSelectionStep{}, PullRequests: []engineevent.EngineEventPullRequest{}}},
+		Roles: []engineevent.EnginePlanRole{}, Dispositions: []engineevent.EnginePlanDisposition{},
+	}}
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, parentWork+"/decisions", "architect", decision)), http.StatusOK)
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "architect", map[string]any{"status": "todo"})), http.StatusOK)
+	admitted := rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "daemon", map[string]any{"status": "in_progress"}))
+	requireWorkEngineStatus(t, admitted, http.StatusOK)
+	if got := decodeBody[model.Issue](t, admitted); got.Status != "in_progress" {
+		t.Fatalf("the child was not admitted: %s", admitted.Body)
+	}
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, childPath+"/claim", token.Session, map[string]any{
+		"actor": claimActorBody(token.Session, "Child architect"),
+	})), http.StatusOK)
+	childRead := rig.serve(caller.presenting(t, http.MethodGet, childPath+"/work-record", token.Session, nil))
+	requireWorkEngineStatus(t, childRead, http.StatusOK)
+	childRecord := decodeBody[engineevent.EngineWorkRecord](t, childRead)
+	if childRecord.Custodian == nil || *childRecord.Custodian != token.Session ||
+		len(childRecord.SubOwnerOf) != 1 || childRecord.SubOwnerOf[0].ParentIssue != parent || childRecord.SubOwnerOf[0].TaskID != "subsystem" {
+		t.Fatalf("the child's own architect did not receive the parent task: %s", childRead.Body)
+	}
+	requestID := childRecord.SubOwnerOf[0].RequestID
+	report := engineevent.EngineWorkReportRequest{
+		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: new(int64(1)),
+		SessionRequestID: requestID, WorkRound: 1, Outcome: "pass", Summary: "Joined and passed",
+		Evidence: engineevent.EngineReportEvidence{PullRequests: []engineevent.EnginePullRequestHead{}},
+		Attests:  []string{}, FailedTasks: []string{},
+	}
+	posted := rig.serve(caller.presenting(t, http.MethodPost, parentWork+"/reports", token.Session, report))
+	requireWorkEngineStatus(t, posted, http.StatusOK)
+	parentRead := rig.serve(caller.presenting(t, http.MethodGet, parentWork, "architect", nil))
+	requireWorkEngineStatus(t, parentRead, http.StatusOK)
+	parentRecord := decodeBody[engineevent.EngineWorkRecord](t, parentRead)
+	if len(parentRecord.Reports) != 1 || parentRecord.Reports[0].RequestID != requestID || parentRecord.Reports[0].Outcome != "pass" ||
+		parentRecord.Reports[0].Late || parentRecord.Reports[0].Author.Session != token.Session {
+		t.Fatalf("the parent did not credit the child architect's report: %s", parentRead.Body)
 	}
 }

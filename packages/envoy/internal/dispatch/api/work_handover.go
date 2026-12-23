@@ -30,7 +30,7 @@ func acknowledgeWorkHandover(ctx context.Context, tx pgx.Tx, issue engineIssue, 
 
 func takeWorkCustody(ctx context.Context, tx pgx.Tx, writer issueWriter, before model.Issue, parent string) (*model.Actor, error) {
 	actor := writer.actor
-	if before.Mode != "a2" || actor.Kind != "session" || writer.credential.IsPerson() {
+	if before.Claim == nil || before.Mode != "a2" || actor.Kind != "session" || writer.credential.IsPerson() {
 		return nil, nil
 	}
 	var holdsParent bool
@@ -45,20 +45,18 @@ func takeWorkCustody(ctx context.Context, tx pgx.Tx, writer issueWriter, before 
 	if !actor.Proven || !credentialProvesSession(actor) {
 		return nil, statusWriteRefusal("only the receiving issue's architect can take over work")
 	}
-	if before.Claim != nil && issueClaimSession(before.Claim) == actor.ID {
+	if issueClaimSession(before.Claim) == actor.ID {
 		return nil, nil
 	}
-	if before.Claim != nil {
-		used, err := tx.Exec(ctx, `delete from work_handover_acknowledgements
-			where issue_key = $1 and receiving_parent = $2 and previous_parent is not distinct from $3
-			  and custodian_session = $4 and claimed_at = $5 and run_epoch = $6 and mode_epoch = $7`,
-			before.Key, parent, before.Parent, issueClaimSession(before.Claim), before.Claim.At, before.RunEpoch, before.ModeEpoch)
-		if err != nil {
-			return nil, err
-		}
-		if used.RowsAffected() == 0 {
-			return nil, statusWriteRefusal("the current architect must acknowledge this handover")
-		}
+	used, err := tx.Exec(ctx, `delete from work_handover_acknowledgements
+		where issue_key = $1 and receiving_parent = $2 and previous_parent is not distinct from $3
+		  and custodian_session = $4 and claimed_at = $5 and run_epoch = $6 and mode_epoch = $7`,
+		before.Key, parent, before.Parent, issueClaimSession(before.Claim), before.Claim.At, before.RunEpoch, before.ModeEpoch)
+	if err != nil {
+		return nil, err
+	}
+	if used.RowsAffected() == 0 {
+		return nil, statusWriteRefusal("the current architect must acknowledge this handover")
 	}
 	holder := actor.Recorded()
 	return &holder, nil
