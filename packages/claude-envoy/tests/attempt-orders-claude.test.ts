@@ -442,6 +442,33 @@ for (const [name, labels, observed] of [
   })
 }
 
+// Beside the mod, a Send handed over with its handoff record written whose write request never
+// reaches the mod was written by nothing, so the plugin clears that record before it saves the
+// refusal, and the next frame records the hand-over again and hands the Send over, which the mod
+// writes once. Control: a refusal that clears no record, which stays.
+test("beside the mod, a write request that is not sent clears the Send's handoff record, and the next offer records it again and is written once", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "request-not-sent@0.1",
+    "redeliver@0.1",
+    "recover(0/recover/1)",
+    "write@0.1",
+    "handoff-complete@0.1",
+    "reply(0/written/1)",
+  ])
+  const driver = await ClaudeOrderDriver.start(variant, directory)
+  const result = await runOrder(order, driver)
+  expect(result.observed).toMatchObject({
+    written: 1,
+    replyPosts: 0,
+    dispatch: { writeReceipt: "written" },
+  })
+  expect(driver.dispatch.handoffs).toEqual(["record 1", "clear 1", "record 1"])
+})
+
 // In a pane whose released bridge writes each row under an id of its own, only the row's words tie
 // it to the Send. A Send the bridge answers taken takes the row of its words, and gets its write
 // receipt. A Send whose write may have run unseen, its line left unanswered or a restart cutting

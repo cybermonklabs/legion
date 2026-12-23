@@ -391,6 +391,9 @@ export class FakeDispatch {
   readonly attempt: number;
   readonly body: string;
   readonly posts: DispatchPost[] = [];
+  /** Each handoff record and clear the session asked for, in the order it asked, as `record
+   *  <attempt>` or `clear <attempt>`. */
+  readonly handoffs: string[] = [];
   /** A request from a dead runtime is a driver/process-isolation failure. */
   failure: Error | undefined;
   #generation = 0;
@@ -508,12 +511,14 @@ export class FakeDispatch {
             { status: 404 }
           );
         // A session that keeps records asks for a handoff record before each hand-over and clears
-        // the record of a Send its host refused having written nothing; the orders read neither.
+        // the record of a Send its host refused having written nothing. Dispatch answers each at
+        // once, holding no request of it, and keeps the order it got them in (`handoffs`).
         const handoff =
-          /^\/api\/v2\/messages\/([^/]+)\/deliveries\/[^/]+\/(handoffs|handoff-clears)$/.exec(
+          /^\/api\/v2\/messages\/([^/]+)\/deliveries\/([^/]+)\/(handoffs|handoff-clears)$/.exec(
             url.pathname
           );
         if (handoff !== null) {
+          this.handoffs.push(`${handoff[3] === "handoffs" ? "record" : "clear"} ${handoff[2]}`);
           return Response.json({
             message_id: decodeURIComponent(handoff[1] ?? ""),
             body: this.body,
@@ -1335,6 +1340,9 @@ export interface HostDriver {
   restartReadFails?(): Promise<void>;
   /** Put the host's line of the Send out of a Stop's reach. A named event. */
   lineUnreached?(): Promise<void>;
+  /** Fail the host's write request of the plain Send it was handed as one that never reached the
+   *  host. A named event. */
+  requestNotSent?(): Promise<void>;
   /**
    * Call the host's public recovery entry (its heartbeat pass) once, even while another pass
    * runs: the host's own guard decides whether this pass coalesces into the earlier one.
@@ -1509,6 +1517,11 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
           if (driver.lineUnreached === undefined)
             throw new Error("The host has no line out of a Stop's reach");
           await driver.lineUnreached();
+          break;
+        case "request-not-sent":
+          if (driver.requestNotSent === undefined)
+            throw new Error("The host has no write request that is not sent");
+          await driver.requestNotSent();
           break;
         case "stop":
           dispatch.pressStop();
