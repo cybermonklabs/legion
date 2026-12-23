@@ -1,4 +1,5 @@
 import Engine.Proofs.R9.ParentEnqueue
+import Engine.Proofs.R12a2.ChildFailureBoot
 import Engine.Proofs.R12a2.CloseMail
 import Engine.Proofs.R12b.Quiet
 
@@ -148,6 +149,14 @@ theorem failureTailNeverOwes {s : RuleRunner.State} {limits key} (cut : Recurren
     ∀ m, key.current (world ((failureTail cut mail).state m)) ∧
       (fleet ((failureTail cut mail).state m)).engine.owed key = none :=
   fun _ => ⟨cut.due.1, cut.unowed⟩
+
+theorem bootFailureCut (merge : OpaqueMerge.State) :
+    RecurrentCut (ChildFailureBoot.failedSample merge) {} ChildFailureBoot.failedDuty := by
+  obtain ⟨_, _, _, _, due, unwritten, unowed⟩ := ChildFailureBoot.repeatedChildFailureFromBoot merge
+  obtain ⟨configured, quiet, detached, untracked, idle, noWorker⟩ := ChildFailureBoot.failedSampleShape merge
+  exact ⟨rfl, configured, due, rfl, unwritten, unowed, quiet, detached, untracked, idle, noWorker⟩
+
+#print axioms bootFailureCut
 
 #print axioms failureTail
 #print axioms failureTailServesEnqueue
