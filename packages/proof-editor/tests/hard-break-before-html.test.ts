@@ -66,8 +66,8 @@ import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
 import {
   registerHardBreakGridTests,
-  withParagraph,
   withoutBlockIds,
+  withParagraph,
 } from "./hard-break-before-html-grid";
 import { withMarksEditor } from "./marks-editor";
 

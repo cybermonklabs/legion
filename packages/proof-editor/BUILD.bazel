@@ -77,10 +77,13 @@ bun_test(
     ),
     data = _EDITOR_TEST_DATA + glob(
         ["tests/**/*.ts"],
-        exclude = ["**/*.test.ts", _HARD_BREAK_GRID] + _MARKDOWN_ONLY_HELPERS,
+        exclude = [
+            "**/*.test.ts",
+            _HARD_BREAK_GRID,
+        ] + _MARKDOWN_ONLY_HELPERS,
     ) + [
-        ":sdk_tarballs",
         "src/tests/harness.ts",
+        ":sdk_tarballs",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
         "//packages/envoy/cmd/dispatch:reads_proof_editor",

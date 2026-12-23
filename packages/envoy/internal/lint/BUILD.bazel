@@ -1,4 +1,8 @@
 # gazelle:map_kind go_test go_analysis_test //bazel/go:defs.bzl
+#
+# //bazel/go:nogo, the tool that runs each analyzer here in non-race builds of the module
+# (analyzers.bzl), depends on each analyzer's package.
+# gazelle:go_visibility //bazel/go:__pkg__
 
 load("//bazel/go:defs.bzl", "go_library")
 

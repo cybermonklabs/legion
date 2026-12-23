@@ -937,18 +937,15 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 // first read after boot or a Reset would answer H = 0, and each later read stop at the previous
 // read's observation, however old. Await takes longer than an observation or two only while an
 // event write of this database holds the horizon back; past wait, with the request still live, the
-// read takes the horizon as an observation started after that finds it (Horizon.Safe), and a
-// mention above it waits for a later read. A request that ends first answers Await's error. The
-// since reads wait referencesSinceWait; a changed_after read of the issue list waits
-// changedAfterSinceWait.
+// read takes the horizon as an observation started after that finds it, and a mention above it
+// waits for a later read (Horizon.AwaitWithin). Either way the read answers only once the persist
+// write of each observation it started has ended, the one started before wait passed included.
+// A request that ends first answers its own cancellation. The since reads wait referencesSinceWait;
+// a changed_after read of the issue list waits changedAfterSinceWait.
 func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
 	bound, cancel := s.clock().WithTimeout(ctx, wait)
-	safe, err := s.horizon().Await(bound)
-	cancel()
-	if err == nil || ctx.Err() != nil {
-		return safe, err
-	}
-	return s.horizon().Safe(ctx)
+	defer cancel()
+	return s.horizon().AwaitWithin(ctx, bound)
 }
 
 // blockReferenceNode is the block node ref names (query addresses it), with its whole current
