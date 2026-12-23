@@ -125,9 +125,9 @@ func wholeTreeLegFile(t *testing.T) *mergebot.FailedTargetsFile {
 	if err := json.Unmarshal([]byte(markdownWholeTreeFile), &file); err != nil {
 		t.Fatal(err)
 	}
-	file.Packages = append(file.Packages, "packages/daemon/internal/launcher", "packages/dispatch")
+	file.Packages = append(file.Packages, "packages/daemon/internal/launcher", "packages/dispatch", "packages/envoy/internal/dispatch/api", "packages/pi-legion")
 	target := &file.Targets[0]
-	target.NamedPaths = append(target.NamedPaths, wholeTreeLauncher, "packages/dispatch/BUILD.bazel", "packages/envoy/internal/dispatch/api/BUILD.bazel", "packages/envoy/internal/dispatch/mergebot/BUILD.bazel")
+	target.NamedPaths = append(target.NamedPaths, wholeTreeLauncher, "packages/dispatch/BUILD.bazel", "packages/envoy/internal/dispatch/api/BUILD.bazel", "packages/pi-legion/BUILD.bazel")
 	target.Inputs = append(target.Inputs, target.NamedPaths[1:]...)
 	target.Records = make([]string, 17)
 	for i := range target.Records {
