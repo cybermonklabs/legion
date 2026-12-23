@@ -1,4 +1,4 @@
-import Engine.Proofs.R12b2.WorkerDeadlineTrace
+import Engine.Proofs.R12b2.RetainedHistory
 
 namespace Engine.V7.Proofs.R12b2.WorkerDeadlineEarlyEnd
 
@@ -13,7 +13,7 @@ private def author : TimedFleet.Event := .base (.engine (.engine (.authorAsk 30 
 private def commit : TimedFleet.Event := .base (.engine (.engine (.commitAsk 30)))
 private def declare : TimedFleet.Event := .base (.engine (.engine (.declarePersonWait 0 30 3)))
 private def accept : TimedFleet.Event := .base (.engine (.engine (.acceptPersonWait 0)))
-private def naturalEnd : TimedFleet.Event := WorkerDeadlineTrace.naturalEnd
+private def naturalEnd : TimedFleet.Event := .base (.engine (.engine (.attemptEnded 7)))
 
 private def capture (s : RuleRunner.State) (e : TimedFleet.Event) (f : TimedFleet.State) : RuleRunner.State :=
   { s with fleet := f, native := s.native.captureFleet s.fleet e f }
