@@ -606,7 +606,7 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 			now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
 			r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 			// The cancel is losingUpdateKV's escape from a loop that keeps losing past its bound.
-			ctx, cancel := context.WithCancel(testwait.Context(t))
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			const sessionID = "ses_clear_every_write_lost"
 			_, registered, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", SelfSubscribed: true, Projects: []string{"PRIV"}, ClientInstanceID: "instance-kept"}, nil)
