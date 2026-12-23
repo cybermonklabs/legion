@@ -78,6 +78,7 @@ const AttemptRecordSchema = z.object({
   taken: z.object({ report: InboxTakenReportSchema, posted: z.boolean() }).optional(),
   words_digest: z.string().optional(),
   event_id: z.string().optional(),
+  withdrawn_late: z.string().optional(),
   rv: z.number().optional(),
 })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
@@ -289,9 +290,10 @@ export interface RecordTurnState extends TurnState {
   owedHandoffClears(): readonly string[]
   handoffCleared(key: string): Promise<void>
   promptTaken(key: string): Promise<void>
+  coverPastBound(key: string): Promise<void>
   oweCannotTell(key: string, cause: CannotTellCause): Promise<void>
   oweRefusal(key: string): Promise<void>
-  oweWithdrawnLate(key: string): Promise<void>
+  oweWithdrawnLate(key: string, reason: string): Promise<void>
   attemptsOf(messageId: string): readonly string[]
   answerPosted(key: string, posted: PostedAnswer): Promise<void>
 }
@@ -498,6 +500,7 @@ function savedRecord(key: string, record: AttemptRecord): z.infer<typeof Attempt
     ...(record.taken === undefined ? {} : { taken: record.taken }),
     ...(record.wordsDigest === undefined ? {} : { words_digest: record.wordsDigest }),
     ...(record.eventId === undefined ? {} : { event_id: record.eventId }),
+    ...(record.withdrawnLate === undefined ? {} : { withdrawn_late: record.withdrawnLate }),
     ...(record.earlierRelease === true ? {} : { rv: RECORD_RV }),
   }
 }
@@ -528,6 +531,7 @@ function recordOf(saved: z.infer<typeof AttemptRecordSchema>): AttemptRecord {
     ...(saved.taken === undefined ? {} : { taken: saved.taken }),
     ...(saved.words_digest === undefined ? {} : { wordsDigest: saved.words_digest }),
     ...(saved.event_id === undefined ? {} : { eventId: saved.event_id }),
+    ...(saved.withdrawn_late === undefined ? {} : { withdrawnLate: saved.withdrawn_late }),
     ...((saved.rv ?? 0) >= RECORD_RV ? {} : { earlierRelease: true as const }),
   }
   if (saved.state === "given-up" && saved.drop !== undefined) {
@@ -774,12 +778,17 @@ function recordTurnState(
       moved.state === "cannot-tell"
         ? moved.posted !== true
         : awaitsAnswer(moved) && moved.state !== "row-by-identity"
-    const { since: _since, wrote: _wrote, modRecord: _modRecord, ...unbound } = moved
+    const keepsWrites = keepsBound || moved.state === "cannot-tell"
+    const { since: _since, wrote, modRecord: _modRecord, ...unbound } = moved
     const timed: AttemptRecord =
       keepsBound ||
-      (moved.since === undefined && moved.wrote === undefined && moved.modRecord === undefined)
+      (moved.since === undefined &&
+        moved.modRecord === undefined &&
+        (keepsWrites || wrote === undefined))
         ? moved
-        : unbound
+        : keepsWrites && wrote !== undefined
+          ? { ...unbound, wrote }
+          : unbound
     const { wordsDigest: _words, ...withoutWords } = timed
     const worded: AttemptRecord =
       owedUnknownMark(timed) || timed.state === "handed" || timed.wordsDigest === undefined
@@ -1626,6 +1635,12 @@ function recordTurnState(
       covered.delete(key)
       coveredWords.delete(key)
     },
+    coverPastBound(key) {
+      const since = covered.get(key)
+      if (since === undefined) return settled
+      leaveUnknown(key, undefined, since, coveredWords.get(key))
+      return write()
+    },
     coverUnanswered(key, row) {
       const since = covered.get(key)
       if (since === undefined) return settled
@@ -1633,7 +1648,9 @@ function recordTurnState(
       covered.delete(key)
       coveredWords.delete(key)
       const record = records.get(key)
-      if (record?.state === "handed") setRecord(key, { ...record, wrote: "unknown" })
+      if (record?.state === "handed" || record?.state === "cannot-tell") {
+        setRecord(key, { ...record, wrote: "unknown" })
+      }
       leaveUnknown(key, row, since, words)
       return write()
     },
@@ -1927,18 +1944,21 @@ function recordTurnState(
           : undefined,
       )
     },
+    // A refusal of the write a Stop covered settles the Send also after the cannot-tell answer it
+    // got at its bound while that write was still open, owed or posted.
     oweRefusal: (key) =>
       transition(key, (record) =>
         awaitsAnswer(record) ||
         record.state === "written" ||
-        (record.state === "refused" && record.posted !== true)
+        (record.state === "refused" && record.posted !== true) ||
+        (record.state === "cannot-tell" && covered.has(key))
           ? { ...withoutLinks(record), state: "refused", posted: false }
           : undefined,
       ),
-    oweWithdrawnLate: (key) =>
+    oweWithdrawnLate: (key, reason) =>
       transition(key, (record) =>
         record.state === "cannot-tell" && record.cause === "unknown" && record.posted === true
-          ? { ...withoutLinks(record), state: "refused", posted: false }
+          ? { ...withoutLinks(record), state: "refused", posted: false, withdrawnLate: reason }
           : undefined,
       ),
     attemptsOf: (messageId) =>
@@ -1947,7 +1967,9 @@ function recordTurnState(
     unkeyedRowOf,
     oweGivenUpReply: (key, drop) =>
       transition(key, (record) =>
-        awaitsAnswer(record) || (record.state === "given-up" && record.posted !== true)
+        awaitsAnswer(record) ||
+        (record.state === "given-up" && record.posted !== true) ||
+        (record.state === "cannot-tell" && covered.has(key))
           ? { state: "given-up", ...rowOf(record), posted: false, drop }
           : undefined,
       ),

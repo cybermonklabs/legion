@@ -64,7 +64,7 @@ const input = (
   live: NOT_LIVE,
   command: NO_COMMAND,
   card: "none" satisfies CardInput,
-  replyWaits: () => false,
+  replyHeld: false,
   ...more,
 })
 
@@ -418,8 +418,8 @@ test.each(CELLS)("decide: %s", (_name, given, expected) => {
 
 const OFFER_EVENT = "evt-offer-1"
 const RESTORED_HAND_OVER = cell("hand-over", "nothing", { answerGivenUp: true })
-const PAST_BOUND = { replyWaits: () => false }
-const BEFORE_BOUND = { replyWaits: () => true }
+const PAST_BOUND = { replyHeld: false }
+const BEFORE_BOUND = { replyHeld: true }
 
 // One row per case of a Send handed over to the mod before a restart that no process holds. The
 // mod writes one Envoy event id once, from its own write-once record of it, so a frame before the
@@ -814,7 +814,7 @@ test.each(SAVES)("a failed save of %s", async (_name, setup, act, after, next) =
     live: NOT_LIVE,
     command: NO_COMMAND,
     card: "none",
-    replyWaits: () => false,
+    replyHeld: false,
   })
   expect([decision.frame, decision.pass]).toEqual([next.frame, next.pass])
 })
@@ -847,7 +847,7 @@ test("a failed save of a Stop's withdrawal of a reserved attempt: the record sta
     live: NOT_LIVE,
     command: NO_COMMAND,
     card: "none",
-    replyWaits: () => false,
+    replyHeld: false,
   })
   expect([decision.frame, decision.pass]).toEqual(["refuse", "nothing"])
   await rm(file, { recursive: true })

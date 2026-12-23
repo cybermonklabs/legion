@@ -1876,7 +1876,7 @@ test("a turn file written beside a bridge that takes no receipts and restored be
       live: NOT_LIVE,
       command: NO_COMMAND,
       card: "none",
-      replyWaits: () => false,
+      replyHeld: false,
     })
   const terminal = userTurnState(file, await readUserTurnState(file))
   for (const key of [written, reserved, handed, withdrawn]) await terminal.handle(key)
@@ -1949,7 +1949,7 @@ const recordAnswer = (state: RecordTurnState, key: string): string => {
     command: NO_COMMAND,
     card: "none",
     unguardedPane: true,
-    replyWaits: () => false,
+    replyHeld: false,
   })
   if (decision.frame === "wait") return decision.pass
   if (decision.frame !== "refuse") return decision.frame === "taken" ? "answered" : decision.frame
@@ -2440,14 +2440,29 @@ test("a host's take stays with the Send's record across a restart and onto a row
   })
 })
 
-test("a write that ends unanswered under a Stop's cover leaves a mark whose write is unknown, beside its wait start", async () => {
+test("a Stop's cover whose Send's bound passes with the write open leaves a mark that keeps the cover and the write's history, and a write that ends unanswered under the cover leaves a mark whose write is unknown, beside its wait start", async () => {
   const file = userTurnStateFile(commandState(), "covered-unanswered")
-  const key = "covered#1"
+  const [key, open] = ["covered#1", "open#1"]
   const state = userTurnState(file, await readUserTurnState(file))
-  await state.handle(key)
-  await state.handOver(key, 5_000)
-  await state.stopCovered([], [{ key, since: 5_000 }])
+  for (const each of [key, open]) {
+    await state.handle(each)
+    await state.handOver(each, 5_000)
+  }
+  await state.stopCovered(
+    [],
+    [key, open].map((each) => ({ key: each, since: 5_000 })),
+  )
+  await state.coverPastBound(open)
+  expect(state.coveredByStop(open)).toBe(true)
+  expect(await savedRecordOf(file, open)).toMatchObject({
+    state: "cannot-tell",
+    cause: "unknown",
+    posted: false,
+    since: 5_000,
+    wrote: "open",
+  })
   await state.coverUnanswered(key)
+  expect(state.coveredByStop(key)).toBe(false)
   expect(await savedRecordOf(file, key)).toMatchObject({
     state: "cannot-tell",
     cause: "unknown",
@@ -2457,7 +2472,7 @@ test("a write that ends unanswered under a Stop's cover leaves a mark whose writ
   })
 })
 
-test("a record keeps its wait start and write history until its answer posts or its own row decides it", async () => {
+test("a record keeps its wait start until its answer posts or its own row decides it, and its write history until then too, or for good once it is a cannot-tell answer", async () => {
   const file = userTurnStateFile(commandState(), "kept-since")
   const [prompt, own] = ["prompt#1", "own#1"]
   const state = userTurnState(file, await readUserTurnState(file))
@@ -2484,6 +2499,7 @@ test("a record keeps its wait start and write history until its answer posts or 
     named: "words",
     cause: "words",
     posted: true,
+    wrote: "open",
   })
   await state.delivered("row-own", "own", "identity", own)
   expect(state.record(own)).toEqual({ state: "row-by-identity", row: "row-own", named: "attempt" })
