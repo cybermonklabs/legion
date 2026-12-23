@@ -63,9 +63,11 @@ const (
 	// batchPause separates one batch from the next within a scan (scan), after a batch that came
 	// back full, unthrottled and not blocked; the embed calls inside one batch are not paced by it.
 	// Pending rows arrive in bursts (a bulk import, a coverage pass adding every issue no trigger
-	// saw), and nothing upstream paces how fast this package reads them back out and calls the
-	// embedder - without this, draining a large burst would fire batch after batch back to back,
-	// which is how a well-behaved client still trips a provider's rate limit.
+	// saw), and nothing upstream paces how fast this package reads them back out. In a deployment
+	// the pace (Deps.pace, which cmd/dispatch sets through Paced) already starts each Embed call
+	// the queue makes at least embed's rateLimitFloor (750 ms) after the one before; batchPause is
+	// a gap between full batches that a Deps with no pace has too, so it does not fire batch after
+	// batch back to back, which is how a well-behaved client still trips a provider's rate limit.
 	batchPause = 200 * time.Millisecond
 )
 
@@ -336,12 +338,13 @@ func scanPass(ctx context.Context, deps Deps) time.Time {
 }
 
 // scan drains what is immediately eligible right now: batch after batch while each comes back
-// full, so a burst (a bulk import, a coverage pass) is drained at batchPause's pace rather than a
-// batch per scan. While the model service is throttling it backs off the whole batch cadence (not
-// just the rows it just saw) by retryInterval plus batchBackoff's wait before each next batch,
-// inside the scan, so wakes arriving meanwhile cannot hurry the next call to a provider that has
-// already said to slow down. Each pause runs on the queue's clock (Deps.Clock) and ends early once
-// ctx ends: a cancelled Run should stop promptly, not finish out its pacing delay.
+// full, so a burst (a bulk import, a coverage pass) is drained within one scan, with batchPause
+// after each full batch, rather than a batch per scan. While the model service is throttling it
+// backs off the whole batch cadence (not just the rows it just saw) by retryInterval plus
+// batchBackoff's wait before each next batch, inside the scan, so wakes arriving meanwhile cannot
+// hurry the next call to a provider that has already said to slow down. Each pause runs on the
+// queue's clock (Deps.Clock) and ends early once ctx ends: a cancelled Run should stop promptly,
+// not finish out its pacing delay.
 func scan(ctx context.Context, deps Deps) {
 	throttledBackoff := batchBackoff(rand.Int64N)
 	consecutiveThrottles := 0
