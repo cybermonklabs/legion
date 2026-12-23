@@ -1,5 +1,7 @@
 import Engine.Proofs.R9.R9C
 import Engine.Proofs.R12b2.Report
+import Engine.Proofs.R12b2.AskOnce
+import Engine.Proofs.R12b2.WorkerActionOrigin
 
 namespace Engine.V7.Contracts.Proofs.R12b2
 
@@ -32,6 +34,17 @@ theorem originalTerminalActionOnce (r : Runner Original) (input : InputTrace)
   · exact (cannotRepeat earlier one two).elim
   · exact same
   · exact (cannotRepeat later two one).elim
+
+/-- Every observable action receipt in the unchanged runner is unique. -/
+theorem originalOncePerAction : CertifiedOriginal Temporal OncePerAction := by
+  intro r input boot _ _ n m issue action first second
+  cases action with
+  | worker req => exact Engine.V7.Proofs.R12b2.originalWorkerActionOnce r input boot first second
+  | terminal id => exact originalTerminalActionOnce r input first second
+  | ask id => exact Engine.V7.Proofs.R12b2.originalAskActionOnce r input first second
+  | cancel id => exact False.elim first
+
+#print axioms originalOncePerAction
 
 #print axioms originalWorkRecordOfReceipts
 #print axioms originalTerminalActionOnce
