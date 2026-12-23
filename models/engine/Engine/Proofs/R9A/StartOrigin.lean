@@ -34,14 +34,14 @@ private theorem timedFrame {s t : TimedFleet.State} {p e} (move : TimedFleet.Ste
     intro j
     by_cases equal : j = id
     · subst j
-      exact Or.inr ⟨_, fresh, by simp [put], opensArchitect move⟩
+      exact Or.inr ⟨⟨key, .architect, s.now + s.startLimit⟩, fresh, by simp [put], opensArchitect move⟩
     · exact Or.inl (by simp [put, equal])
   case worker =>
     expose_names
     intro j
     by_cases equal : j = id
     · subst j
-      exact Or.inr ⟨_, fresh, by simp [put], opensWorker move⟩
+      exact Or.inr ⟨⟨key, .worker, s.now + s.startLimit⟩, fresh, by simp [put], opensWorker move⟩
     · exact Or.inl (by simp [put, equal])
 
 private theorem finalizationFrame {flag s t f next p event}
