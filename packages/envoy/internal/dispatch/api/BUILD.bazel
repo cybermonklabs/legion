@@ -1,6 +1,9 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
 
 # gazelle:build_tags basebuild
 

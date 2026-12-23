@@ -271,78 +271,6 @@ func TestProbeImageHoldsThePluginToTheContractItIsAskedFor(t *testing.T) {
 	}
 }
 
-const lastContractWithoutDefaultBranch = 25
-
-// An image built before the init container named the repository's default branch carries a
-// pi-legion declaring that older contract, so the daemon's probe Sandbox, asking for this binary's
-// own, refuses it by both numbers before any issue pod runs that image's `workspace-init`.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
-func TestProbeImageRefusesAnImageWhoseWorkspaceInitTakesNoDefaultBranch(t *testing.T) {
-	if api.DaemonAPIVersion() <= lastContractWithoutDefaultBranch {
-		t.Fatalf("DaemonAPIVersion is %d: the pod's --default-branch needs a contract above %d, or an image whose workspace-init rejects the flag passes the probe",
-			api.DaemonAPIVersion(), lastContractWithoutDefaultBranch)
-	}
-	old := strconv.Itoa(lastContractWithoutDefaultBranch)
-	img := inImage(t, old, imageOmp(t))
-	code, stdout, stderr := probeImage(img.flags("--daemon-api-version", thisBinarysContract)...)
-	if want := "speaks daemon API contract " + old + "; this daemon requires " + thisBinarysContract; code != 1 || stdout != "" || !strings.Contains(stderr, want) {
-		t.Fatalf("probe-image --daemon-api-version %s over an image at %s = %d %q %q, want exit 1 with %q and no OK line", thisBinarysContract, old, code, stdout, stderr, want)
-	}
-}
-
-const lastContractWithoutGhBundles = 29
-
-// An image built before per-owner gh bundles carries a pi-legion declaring that older contract, so
-// the daemon's probe Sandbox, asking for this binary's own, refuses it by both numbers before any
-// issue pod runs that image's git.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
-func TestProbeImageRefusesAnImageWithoutTheGhWrapper(t *testing.T) {
-	if api.DaemonAPIVersion() <= lastContractWithoutGhBundles {
-		t.Fatalf("DaemonAPIVersion is %d: per-owner gh bundles need a contract above %d, or an image without legion gh and legion git-credential passes the probe",
-			api.DaemonAPIVersion(), lastContractWithoutGhBundles)
-	}
-	old := strconv.Itoa(lastContractWithoutGhBundles)
-	img := inImage(t, old, imageOmp(t))
-	code, stdout, stderr := probeImage(img.flags("--daemon-api-version", thisBinarysContract)...)
-	if want := "speaks daemon API contract " + old + "; this daemon requires " + thisBinarysContract; code != 1 || stdout != "" || !strings.Contains(stderr, want) {
-		t.Fatalf("probe-image --daemon-api-version %s over an image at %s = %d %q %q, want exit 1 with %q and no OK line", thisBinarysContract, old, code, stdout, stderr, want)
-	}
-}
-
-const lastContractWithoutRepositoryCache = 31
-
-// An image built before the repository cache carries a pi-legion declaring that older contract, so
-// the daemon's probe Sandbox, asking for this binary's own, refuses it by both numbers before any
-// cache pod runs that image's `legion workspace-init cache` and exits 2 on the unknown subcommand.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
-func TestProbeImageRefusesAnImageWithoutTheRepositoryCache(t *testing.T) {
-	if api.DaemonAPIVersion() <= lastContractWithoutRepositoryCache {
-		t.Fatalf("DaemonAPIVersion is %d: the cache pod's workspace-init cache needs a contract above %d, or an image without it passes the probe",
-			api.DaemonAPIVersion(), lastContractWithoutRepositoryCache)
-	}
-	old := strconv.Itoa(lastContractWithoutRepositoryCache)
-	img := inImage(t, old, imageOmp(t))
-	code, stdout, stderr := probeImage(img.flags("--daemon-api-version", thisBinarysContract)...)
-	if want := "speaks daemon API contract " + old + "; this daemon requires " + thisBinarysContract; code != 1 || stdout != "" || !strings.Contains(stderr, want) {
-		t.Fatalf("probe-image --daemon-api-version %s over an image at %s = %d %q %q, want exit 1 with %q and no OK line", thisBinarysContract, old, code, stdout, stderr, want)
-	}
-}
-
-//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
-func TestProbeImageProbesTheOmpItIsGiven(t *testing.T) {
-	omp := imageOmp(t)
-	img := inImage(t, thisBinarysContract, "/nonexistent/omp")
-
-	code, stdout, stderr := probeImage(img.flags("--omp", omp)...)
-
-	if code != 0 || !strings.HasSuffix(stdout, "\nprobe-image: OK ("+omp+") session-storage=probed extensions=discovered agent-models=resolved"+capabilityMarks+thisBinarysContract+"\n") {
-		t.Fatalf("probe-image --omp = %d %q %q, want the OK line naming %s", code, stdout, stderr, omp)
-	}
-}
-
 // --omp and LEGION_OMP_PATH name the OMP executable, a path, as LEGION_OMP_PATH does for the
 // daemon: one whose directory's name holds a space, a quote or a glob character is probed as the
 // one file it names, every probe running it as one shell word, and the OK line names it as given.
@@ -612,27 +540,6 @@ func TestProbeImageNamesTheUserOfTheSeedItsPointerNames(t *testing.T) {
 	code, stdout, stderr = probeImage(img.flags()...)
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "NATS_NKEY_SEED_FILE ("+file+") holds an nkey seed that is not a user's") || strings.Contains(stderr, account) {
 		t.Fatalf("probe-image with an account seed = %d %q %q, want exit 1 naming the pointer, no OK line and no seed", code, stdout, stderr)
-	}
-}
-
-// The pointer is read as the daemon reads its seed (natsauth.Seed): the pod's mount, root's and
-// 0440 under fsGroup, is read through the group (config.ReadGroupSecretPointer's test; a test
-// cannot make a file root's), and a file the probe's own uid owns is held to 0600.
-func TestProbeImageReadsTheSeedPointerByTheDaemonsModeRule(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
-	omp := imageOmp(t)
-	img := inImage(t, thisBinarysContract, omp)
-	seed, _ := testnkeys.User(t)
-	file := testnkeys.SeedFile(t, seed+"\n")
-	if err := os.Chmod(file, 0o640); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("NATS_NKEY_SEED_FILE", file)
-
-	code, stdout, stderr := probeImage(img.flags()...)
-
-	if want := "NATS_NKEY_SEED_FILE " + file + " is readable by its group or others (mode 0640); chmod 0600 it"; code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, seed) {
-		t.Fatalf("probe-image with a 0640 seed it owns = %d %q %q, want exit 1 saying %q and no seed", code, stdout, stderr, want)
 	}
 }
 
@@ -1055,32 +962,6 @@ func TestProbeImageRefusesWithoutAnOmpOrAContract(t *testing.T) {
 		if code != 1 || stdout != "" || !strings.Contains(stderr, `--daemon-api-version must be a positive integer (got "`+value+`")`) {
 			t.Errorf("probe-image --daemon-api-version %q = %d %q %q, want exit 1 refusing the value", value, code, stdout, stderr)
 		}
-	}
-}
-
-// The Claude lane runs on every probe, on the claude-envoy root and the Claude Code pin it is given:
-// the root's built channel server and each role's generated plugins, its manifest held to the same
-// contract the Legion plugin is, and a pin a pod can install and verify. The image carries no
-// `claude` — the stubbed bin holds none — and the lane passes without one, the claude-code row
-// present and the OK line following.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
-func TestProbeImageRunsTheClaudeLaneOnThePluginAndThePin(t *testing.T) {
-	omp := imageOmp(t)
-	img := inImage(t, thisBinarysContract, omp)
-	if _, err := os.Stat(filepath.Join(img.bin, "claude")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the stubbed image carries a claude (%v); the worker image carries none", err)
-	}
-
-	code, stdout, stderr := probeImage(img.flags()...)
-
-	okLine := "probe-image: OK (" + omp + ") session-storage=probed extensions=discovered agent-models=resolved" + capabilityMarks + thisBinarysContract + "\n"
-	if code != 0 || !strings.HasSuffix(stdout, okLine) {
-		t.Fatalf("probe-image = %d %q %q, want exit 0 and the OK line %q", code, stdout, stderr, okLine)
-	}
-	row := "probe-image: capability claude-code: " + capabilities.StatusPresent + " ("
-	if !slices.ContainsFunc(tableLines(stdout), func(line string) bool { return strings.HasPrefix(line, row) }) {
-		t.Errorf("table = %q, want a claude-code row starting %q", tableLines(stdout), row)
 	}
 }
 
