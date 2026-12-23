@@ -13,6 +13,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -32,6 +33,7 @@ go_test(
         "callers_loss_recovery_test.go",
         "export_test.go",
         "filtered_scan_stop_test.go",
+        "holds_test.go",
         "hook_test.go",
         "index_test.go",
         "listing_resume_test.go",
@@ -49,6 +51,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",

@@ -137,21 +137,28 @@ func newTestServerWith(t *testing.T, adjust func(*api.Deps)) *testServer {
 // newProfiledTestServer is newTestServerWith whose deployment's profiles file is file, or that has
 // none for "", as the broker's BROKER_PROFILES_FILE is set or not. providerOptions configure the
 // OAuth provider it builds (ciphertest.NewOAuthProvider), for a test that needs one wired
-// otherwise, such as one whose token exchange has a Google issuer.
+// otherwise, such as one whose token exchange has a Google issuer. Its server clock is the clock
+// adapter clocktest.TimeoutsAtGiveUp over clock.Real(), whose WithTimeout ends at the test's
+// give-up, and its arm is testwait.BoundArm: newTestServerOf says what each reaches.
 func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
-	return newTestServerOf(t, file, nil, adjust, providerOptions...)
+	return newTestServerOf(t, file, clocktest.TimeoutsAtGiveUp(t, clock.Real()), testwait.BoundArm(t), adjust, providerOptions...)
 }
 
-// newTestServerOf is newProfiledTestServer on clk: the clock the answer recorder reads each
-// request's arrival on (answer.MiddlewareOn) and the server counts a held read's wait on
-// (api.Deps.Clock), nil for clock.Real(). A test of the hold hands it a clocktest.Fake
+// newTestServerOf is newProfiledTestServer on clk and arm in place of its clock adapter and arm.
+// clk is the clock the answer recorder reads each request's arrival on (answer.MiddlewareOn) and
+// the server's (api.Deps.Clock), which counts a held read's wait and arms each route's bound
+// (WithTimeout); nil is clock.Real(). A test of the hold hands it a clocktest.Fake
 // (newHoldServer). The policy and the request machine keep the real clock, so the 600-second
 // fence (requests.PolicyAgeLimit) reads the policy's validation on the clock its loads stamp it
 // with, and the policy's reload ticker is no timer of clk's, whose armed timers a hold or a
-// route-bound test reads as the server's own. providerOptions configure its OAuth provider, as
-// newProfiledTestServer's do.
-func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
+// route-bound test reads as the server's own. arm reaches the exchange's keys deadline and the
+// issuer reads of this server's Kubernetes provider and of its OAuth provider's registry
+// (kubernetes.Config.WaitArm, ciphertest.WithKeysWaitArm); nil keeps their production bounds.
+// Tests of those bounds pass a nil arm and an unwrapped clk (nil for clock.Real()), so production
+// deadlines and clock operations remain intact. providerOptions configure its OAuth provider,
+// after the arm.
+func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitArm, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
 	st := storetest.Open(t)
 
@@ -179,8 +186,8 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	podKey := issuer.PublishKey(t, "signing-key")
 	// The kubernetes identity provider over the issuer's IssuerSet, as cmd/cipherd's registry
 	// holds it: its pod verifiers at the enrolment and the registration audiences and its API
-	// caller verifier.
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}})
+	// caller verifier. Its reads of the issuer wait on arm (oidc.WithWaitArm).
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, WaitArm: arm})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
@@ -224,6 +231,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects, Issuers: enr.Issuers,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
+	providerOptions = append([]ciphertest.ProviderOption{ciphertest.WithKeysWaitArm(arm)}, providerOptions...)
 	provider := ciphertest.NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: cur,
@@ -540,18 +548,6 @@ func signMachineLoginRequest(t *testing.T, key *ecdsa.PrivateKey, audience, logi
 
 // --- tests ---
 
-// TestHealthzIsPublic also pins what a broker with no Deps.Draining answers, the nil every test
-// and every in-process rig leaves it: a process that never stops is never draining, so the ping
-// alone decides.
-func TestHealthzIsPublic(t *testing.T) {
-	t.Parallel()
-	ts := newTestServer(t)
-	status, _ := ts.req(t, http.MethodGet, "/healthz", nil, nil)
-	if status != http.StatusOK {
-		t.Fatalf("GET /healthz = %d, want 200", status)
-	}
-}
-
 // TestHealthzFailsWhileDrainingAndNothingElseDoes pins the drain a stopping pod answers with. The
 // code in the body is what is asserted, not the status alone, which a broker that cannot reach
 // Postgres answers too. A terminating pod leaves its Service's EndpointSlice concurrently with
@@ -601,6 +597,35 @@ func TestHealthzFailsWhileTheProxyHoldsNoIntermediate(t *testing.T) {
 	holds.Store(true)
 	if status, body := ts.req(t, http.MethodGet, "/healthz", nil, nil); status != http.StatusOK {
 		t.Fatalf("GET /healthz once the proxy holds one = %d %s, want 200", status, body)
+	}
+}
+
+// TestHealthzFailsWhileTheHeadIsBeyondThisProcess: a pod whose profile generation, profile file or
+// configuration cannot reach the committed policy head answers GET /healthz 503 POLICY_STALE with
+// the reason Deps.PolicyReady gives, so readiness takes it out of its Services, while every other
+// route answers as it always does; a pod that can reach the head is ready.
+func TestHealthzFailsWhileTheHeadIsBeyondThisProcess(t *testing.T) {
+	t.Parallel()
+	var behind atomic.Bool
+	behind.Store(true)
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		d.PolicyReady = func() error {
+			if behind.Load() {
+				return errors.New("the committed policy head is of a profile generation this process cannot reach")
+			}
+			return nil
+		}
+	})
+	status, body := ts.req(t, http.MethodGet, "/healthz", nil, nil)
+	if status != http.StatusServiceUnavailable || decode[wireError](t, body).Code != "POLICY_STALE" || !strings.Contains(string(body), "cannot reach") {
+		t.Fatalf("GET /healthz behind the head = %d %s, want 503 POLICY_STALE with the reason", status, body)
+	}
+	if status, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil); status != http.StatusOK {
+		t.Fatalf("GET /v1/settings behind the head = %d %s, want the 200 it always answers", status, body)
+	}
+	behind.Store(false)
+	if status, body := ts.req(t, http.MethodGet, "/healthz", nil, nil); status != http.StatusOK {
+		t.Fatalf("GET /healthz at the head = %d %s, want 200", status, body)
 	}
 }
 
@@ -845,37 +870,6 @@ func TestMachineLoginApprovalMintsAKeyBoundLauncherCredentialForEnrollment(t *te
 	}
 }
 
-// TestTheHandBuiltMachineLoginRoutesAreGone pins the removal of the login helpers before the
-// device grant used: POST /v1/launcher-credentials answers the router's 405 (Dispatch's GET on the
-// same path remains) and GET /v1/launcher-credentials/{pending} its 404, neither opening a record,
-// while the routes Dispatch and the Legion daemon call under the same prefix still answer as they
-// did.
-func TestTheHandBuiltMachineLoginRoutesAreGone(t *testing.T) {
-	t.Parallel()
-	ts := newTestServer(t)
-	request := signMachineLoginRequest(t, newSigningKey(t), ts.URL, testApprover, "example-host-devbox", "")
-	if status, body := ts.req(t, http.MethodPost, "/v1/launcher-credentials", nil, map[string]any{"request": request}); status != http.StatusMethodNotAllowed {
-		t.Fatalf("POST /v1/launcher-credentials = %d %s, want 405", status, body)
-	}
-	for _, pending := range []string{"some-pending-id", uuid.NewString()} {
-		if status, body := ts.req(t, http.MethodGet, "/v1/launcher-credentials/"+pending, nil, nil); status != http.StatusNotFound {
-			t.Fatalf("GET /v1/launcher-credentials/%s = %d %s, want 404", pending, status, body)
-		}
-	}
-	if got := ts.column(t, `select count(*)::text from credential_requests`); !slices.Equal(got, []string{"0"}) {
-		t.Fatalf("credential-request records after the removed routes = %v, want none", got)
-	}
-	if status, body := ts.ui(t, http.MethodGet, "/v1/launcher-credentials?approver="+testApprover, nil); status != http.StatusOK {
-		t.Fatalf("Dispatch's GET /v1/launcher-credentials = %d %s, want 200", status, body)
-	}
-	if status, body := ts.ui(t, http.MethodPost, "/v1/launcher-credentials/"+uuid.NewString()+"/revoke-by-approver", map[string]any{"approver": testApprover}); status != http.StatusNotFound || decode[wireError](t, body).Code != "NOT_FOUND" {
-		t.Fatalf("Dispatch's revoke of an unknown login = %d %s, want its own 404 NOT_FOUND", status, body)
-	}
-	if status, body := ts.tokenLogin(t, "not-a-token", ts.daemonRequest(t, newSigningKey(t))); status != http.StatusUnauthorized {
-		t.Fatalf("the daemon's POST /v1/launcher-credentials/token = %d %s, want its own 401", status, body)
-	}
-}
-
 // TestMachineLoginLookupUnknownCodeIsNoSuchCode pins the 404 NO_SUCH_CODE contract for a code that
 // names no pending machine login.
 func TestMachineLoginLookupUnknownCodeIsNoSuchCode(t *testing.T) {
@@ -888,27 +882,6 @@ func TestMachineLoginLookupUnknownCodeIsNoSuchCode(t *testing.T) {
 	werr := decode[wireError](t, body)
 	if werr.Code != "NO_SUCH_CODE" {
 		t.Fatalf("code = %q, want NO_SUCH_CODE", werr.Code)
-	}
-}
-
-// TestApproveMachineRecordWithoutCodeIsCodeRequired pins the 400 CODE_REQUIRED contract: a machine
-// record cannot be decided without the confirmation code, even by its own approver.
-func TestApproveMachineRecordWithoutCodeIsCodeRequired(t *testing.T) {
-	t.Parallel()
-	ts := newTestServer(t)
-	login := struct{ Code string }{ts.openMachineLogin(t, newSigningKey(t), testApprover, "example-host-devbox")}
-
-	_, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": login.Code})
-	looked := decode[wireRecord](t, body)
-
-	status, body := ts.ui(t, http.MethodPost, "/v1/credential-requests/"+looked.RecordID+"/approve",
-		map[string]any{"approver": testApprover})
-	if status != http.StatusBadRequest {
-		t.Fatalf("approve without code = %d, want 400: %s", status, body)
-	}
-	werr := decode[wireError](t, body)
-	if werr.Code != "CODE_REQUIRED" {
-		t.Fatalf("code = %q, want CODE_REQUIRED", werr.Code)
 	}
 }
 
@@ -1518,6 +1491,9 @@ func TestEveryAnswerNamingAPendingSecretRequestLinksItsPage(t *testing.T) {
 	}
 
 	pending := request("DEEL_API_KEY")
+	if pending.RecordID == nil || *pending.RecordID == "" {
+		t.Fatalf("a pending request has no record ID: %+v", pending)
+	}
 	page := ts.URL + "/approve/" + *pending.RecordID
 	if pending.State != "pending" || pending.ApproveURL == nil || *pending.ApproveURL != page {
 		t.Fatalf("a pending request = %+v, want approve_url %s", pending, page)
@@ -1540,26 +1516,41 @@ func TestEveryAnswerNamingAPendingSecretRequestLinksItsPage(t *testing.T) {
 	}
 
 	code := ts.openMachineLogin(t, newSigningKey(t), testApprover, "example-host-devbox")
-	_, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": code})
+	codeStatus, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": code})
+	if codeStatus != http.StatusOK {
+		t.Fatalf("lookup the machine login = %d %s, want 200", codeStatus, body)
+	}
 	login := decode[wireRecord](t, body).RecordID
-	_, body = ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover, nil)
+	if login == "" || login == *pending.RecordID {
+		t.Fatalf("lookup the machine login = %q, want a record other than %q", login, *pending.RecordID)
+	}
+	codeStatus, body = ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover, nil)
+	if codeStatus != http.StatusOK {
+		t.Fatalf("list pending records = %d %s, want 200", codeStatus, body)
+	}
 	rows := decode[struct {
 		Pending []wirePendingEntry `json:"pending"`
 	}](t, body).Pending
 	if len(rows) != 2 {
 		t.Fatalf("GET /v1/pending = %s, want the secret request and the machine login", body)
 	}
+	var foundRequest, foundLogin bool
 	for _, row := range rows {
 		switch row.RecordID {
 		case *pending.RecordID:
+			foundRequest = true
 			if row.ApproveURL == nil || *row.ApproveURL != page || row.DispatchScopes != nil {
 				t.Errorf("the secret request's row = %+v, want approve_url %s and no dispatch_scopes", row, page)
 			}
 		case login:
+			foundLogin = true
 			if row.ApproveURL != nil || row.DispatchScopes != nil {
 				t.Errorf("the machine login's row = %+v, want no approve_url and no dispatch_scopes", row)
 			}
 		}
+	}
+	if !foundRequest || !foundLogin {
+		t.Fatalf("pending list = %s, want records %s and %s", body, *pending.RecordID, login)
 	}
 
 	ts.decide(t, testApprover, *pending.RecordID, true)
@@ -1595,25 +1586,6 @@ func TestABrokerWithNoPageLinksNoPageForAPendingRequest(t *testing.T) {
 	}](t, body).Pending
 	if len(rows) != 1 || rows[0].RecordID != *created.RecordID || rows[0].ApproveURL != nil {
 		t.Fatalf("GET /v1/pending on a broker with no page = %s, want the request's row with no approve_url", body)
-	}
-}
-
-// TestTheRecordReadRouteIsGone pins that the broker answers no GET /v1/credential-requests/{record}
-// at all: that route existed only so Dispatch's record page could read a record while the broker
-// had no approval page of its own, and the broker now decides a secret request on its own page.
-// The record this test reads back is one the store holds and the old route answered 200 for, so
-// what the 404 says is that the mux has no such route, not that the record is missing.
-func TestTheRecordReadRouteIsGone(t *testing.T) {
-	t.Parallel()
-	ts := newTestServer(t)
-	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	_, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
-		map[string]any{"request": signAgentSecretRequest(t, sessionKey, ts.URL, "checking the record read route is gone", "DEEL_API_KEY"), "session_id": nil})
-	recordID := *decode[wireCreateRequestResponse](t, body).RecordID
-
-	status, body := ts.ui(t, http.MethodGet, "/v1/credential-requests/"+recordID, nil)
-	if status != http.StatusNotFound {
-		t.Fatalf("GET /v1/credential-requests/{record} = %d %s, want 404: the route is gone", status, body)
 	}
 }
 

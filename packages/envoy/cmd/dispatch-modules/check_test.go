@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// checkModules are the module notes of TestCheckNamesEachRefusedNoteSet's fixture: an order of
-// eleven modules with no order problem.
 func checkModules() map[string]*moduleSpec {
 	domains := []string{"dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-graph", "dispatch-asks", "dispatch-posts", "dispatch-deploys"}
 	return map[string]*moduleSpec{
@@ -33,9 +31,6 @@ func checkModules() map[string]*moduleSpec {
 	}
 }
 
-// checkFiles are the Go files and the baseline of that fixture: one package for each claim that
-// is not a wire family or an events file, and access's baselined import of model. cmd/dispatch is
-// there so that ./cmd/dispatch/..., which write always lists, covers a package.
 func checkFiles() map[string]string {
 	return map[string]string{
 		dispatchDir + "/text/text.go":                     "package text\n",
@@ -57,7 +52,6 @@ func checkFiles() map[string]string {
 	}
 }
 
-// checkResult is what check or check --exact gave.
 type checkResult struct {
 	args           []string
 	status         int
@@ -68,12 +62,6 @@ func (r checkResult) String() string {
 	return fmt.Sprintf("%v exits %d, stdout %q, stderr %q", r.args, r.status, r.stdout, r.stderr)
 }
 
-// checkBoth runs check and check --exact in the fixture, each in a goroutine of its own, and gives
-// their results in that order. The two only read the tree: run takes the directory as an argument,
-// runCheck writes no file and starts no process, and what they share is read-only but for stdTops'
-// sync.OnceValues and the sync.Maps of scalar and globRegexp. runCommandOutput calls t.Helper alone,
-// which any goroutine may call, and no t.Fatal, which only the test's goroutine may call (Go
-// 1.27.3's testing (*common).FailNow).
 func checkBoth(t *testing.T, root string) (checkResult, checkResult) {
 	t.Helper()
 	var results [2]checkResult
@@ -88,7 +76,6 @@ func checkBoth(t *testing.T, root string) (checkResult, checkResult) {
 	return results[0], results[1]
 }
 
-// warnings gives the lines of stdout that start with "warning:".
 func warnings(stdout string) []string {
 	var lines []string
 	for line := range strings.Lines(stdout) {
@@ -99,7 +86,6 @@ func warnings(stdout string) []string {
 	return lines
 }
 
-// requirePasses holds that a check result passed, with exactly the warnings want, in any order.
 func requirePasses(t *testing.T, r checkResult, want ...string) {
 	t.Helper()
 	got := warnings(r.stdout)
@@ -110,7 +96,6 @@ func requirePasses(t *testing.T, r checkResult, want ...string) {
 	}
 }
 
-// requireFailure holds that a check result failed, naming each of want.
 func requireFailure(t *testing.T, r checkResult, want ...string) {
 	t.Helper()
 	if r.status != 1 {
@@ -123,12 +108,10 @@ func requireFailure(t *testing.T, r checkResult, want ...string) {
 	}
 }
 
-// committedLine is check's failure for a section of the lint file that holds a line.
 func committedLine(s section) string {
 	return fmt.Sprintf("%s: %s holds a line, and `go run ./cmd/dispatch-modules lint` fills that section in the copy it lints with", lintFile, s.name)
 }
 
-// editText rewrites one file of the fixture.
 func editText(t *testing.T, root, name string, edit func(string) string) {
 	t.Helper()
 	file := filepath.Join(root, filepath.FromSlash(name))
@@ -141,15 +124,12 @@ func editText(t *testing.T, root, name string, edit func(string) string) {
 	}
 }
 
-// swapLines swaps the first two lines of a file's text.
 func swapLines(text string) string {
 	lines := strings.SplitAfter(text, "\n")
 	lines[0], lines[1] = lines[1], lines[0]
 	return strings.Join(lines, "")
 }
 
-// writePastRefusal writes write's outputs for the fixture's notes whatever their order problems,
-// as the generator makes them past write's refusal.
 func writePastRefusal(t *testing.T, root string) {
 	t.Helper()
 	repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
@@ -187,15 +167,11 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name string
-		// notes changes the notes after write ran over the fixture; order says that it gives the
-		// notes an order problem or a load error, which write refuses too.
-		notes func(map[string]*moduleSpec)
-		order bool
-		// after changes the tree or the committed outputs after write ran.
-		after func(*testing.T, string)
-		want  []string
-		// absent is text that no failure of check may hold.
+		name   string
+		notes  func(map[string]*moduleSpec)
+		order  bool
+		after  func(*testing.T, string)
+		want   []string
 		absent string
 	}{
 		{name: "a depends_on cycle", notes: addDeps("asks", "dispatch-posts"), order: true,
@@ -309,8 +285,6 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 		root := writeRepo(t, moduleRepo(checkModules(), checkFiles()))
 		mustWrite(t, root)
 		putFiles(t, root, map[string]string{dispatchDir + "/graphstore/zznew/zznew.go": "package zznew\n"})
-		// No committed line names the package, so it needs no write: check passes, and lint's
-		// copy holds the package's entry in each rule that write's model gives it.
 		check, exact := checkBoth(t, root)
 		requirePasses(t, check)
 		requirePasses(t, exact)
@@ -373,8 +347,7 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 		for _, tc := range []struct {
 			name, warning string
 			edit          func(t *testing.T, root string)
-			// exact is check --exact's status: a byte differs from write's but in the last row.
-			exact int
+			exact         int
 		}{
 			{"a committed pattern that covers no package",
 				"warning: pattern of no package: " + lintPackagesDir + " holds ./internal/dispatch/zzgone/..., which covers no package that the lint must load",
@@ -444,6 +417,7 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 // TestCheckRefusesALineCommittedBetweenTheMarkers plants a line between each pair of markers of the
 // fixture's lint file, whose sections lint fills in its copy, and holds that check and check
 // --exact fail, naming that section alone; a blank line there passes.
+// If this test fails because it is brittle, delete it.
 func TestCheckRefusesALineCommittedBetweenTheMarkers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -485,9 +459,6 @@ func TestCheckRefusesALineCommittedBetweenTheMarkers(t *testing.T) {
 	}
 }
 
-// baselineModules are the module notes of the fixtures of check's baseline and parsing tests: lib
-// also holds two commands, deploys holds only a claimed file of a shared directory outside the
-// walk's roots, and issues holds no package.
 func baselineModules() map[string]*moduleSpec {
 	return map[string]*moduleSpec{
 		"lib":     {nil, []string{dispatchDir + "/text", tables.EnvoyTree + "/cmd/dispatch", tables.EnvoyTree + "/cmd/dispatch-example"}},
@@ -515,9 +486,8 @@ func TestCheckHoldsTheBaselineToTheRefusedImports(t *testing.T) {
 			fixtureMod + "/internal/dispatch/asks in " + file
 	}
 	for _, tc := range []struct {
-		name  string
-		files map[string]string
-		// late are written after write ran, as a file that write refuses is.
+		name    string
+		files   map[string]string
 		late    map[string]string
 		noWrite bool
 		status  int
@@ -582,7 +552,6 @@ func TestCheckHoldsTheBaselineToTheRefusedImports(t *testing.T) {
 				if tc.failure == "" {
 					continue
 				}
-				// A file added after write ran also lacks its entries: the first step names it first.
 				lines := strings.Split(result.stderr, "\n")
 				if tc.late != nil && (len(lines) < 2 || !strings.Contains(lines[1], tc.failure)) {
 					t.Errorf("%s; want the first failure %q", result, tc.failure)

@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -797,7 +798,7 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 			// The sweep's own backoff, which the sweep reads before each request and the client
 			// does not: the sweep stops before it asks GitHub anything. Stage the limit far
 			// enough ahead that it is still in force when the sweep reads it.
-			if _, err := h.limits.Strike(context.Background(), "redelivery", stagedAhead); err != nil {
+			if _, err := h.limits.Strike(context.Background(), "redelivery", stagedAhead, githubrate.CauseOwnBackoff); err != nil {
 				h.t.Fatalf("record the sweep's backoff: %v", err)
 			}
 			h.fail("guid-held", http.StatusServiceUnavailable, time.Minute)

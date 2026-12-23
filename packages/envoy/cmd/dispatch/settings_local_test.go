@@ -138,6 +138,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_BOOT_REPAIR_RETRY": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_BOOT_REPAIR_RETRY": "100ms"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_DELIVERY_COMMIT": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_COMMIT": "hold"},
+			"DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_DELIVERY_COMMIT")
+	},
 	"DISPATCH_TEST_CREDENTIAL_CHECK": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CREDENTIAL_CHECK": "15s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},

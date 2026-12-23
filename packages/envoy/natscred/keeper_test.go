@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -45,9 +46,11 @@ func keepUntilEnded(ctx context.Context, keeper natscred.Keeper, nc *nats.Conn) 
 // requireEnded fails unless kept closes within two seconds.
 func requireEnded(t *testing.T, kept <-chan struct{}, why string) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
 	select {
 	case <-kept:
-	case <-time.After(2 * time.Second):
+	case <-ctx.Done():
 		t.Fatalf("the keeper still runs two seconds after %s", why)
 	}
 }
@@ -86,12 +89,17 @@ func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 		require.NoError(t, err)
 		presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: time.Now().Add(15 * time.Minute)}
 		inRenewal, release := make(chan struct{}), make(chan struct{})
+		testCtx := t.Context()
 		// run is a renewal loop inside its trade when the connection closes: the trade answers
 		// the token the connection presented, and the loop then waits for its next renewal, as
 		// cipherclient.Client.Run does, until its context ends.
 		run := func(ctx context.Context, onToken func(context.Context, *cipherclient.Token) error) error {
 			close(inRenewal)
-			<-release
+			select {
+			case <-release:
+			case <-testCtx.Done():
+				return testCtx.Err()
+			}
 			if err := onToken(ctx, presented); err != nil {
 				return err
 			}
@@ -100,7 +108,7 @@ func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 		}
 		before := statusListeners(t, nc)
 		kept := keepUntilEnded(t.Context(), natscred.SessionKeeper(run, halfLeft, presented), nc)
-		<-inRenewal
+		testwait.Receive(t, "the session keeper to start renewing", inRenewal)
 		require.Equal(t, before+1, statusListeners(t, nc), "the keeper registered no status listener: this row cannot see one given back")
 		nc.Close()
 		close(release)
@@ -113,6 +121,7 @@ func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 // cipherclient.Client.Run ends on a refusal no retry cures), gives its connection's status
 // listener back, so no listener outlives it on a connection that stays open. The control is
 // untilClosed's stop without RemoveStatusListener: the listener count stays one above.
+// If this test fails because it is brittle, delete it.
 func TestAKeeperThatEndsOnItsOwnGivesBackItsStatusListener(t *testing.T) {
 	_, url := testnats.Start(t)
 	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: time.Now().Add(15 * time.Minute)}

@@ -56,7 +56,6 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// docsPackage declares the copy lock's statement, projectCopiesLock.
 const docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
 
 // Effect is what a function takes in the transaction it runs in.
@@ -180,7 +179,6 @@ func run(pass *analysis.Pass) (any, error) {
 	p := result.Program()
 	docs := p.Package(docsPackage)
 	if docs == nil {
-		// A closure that holds no docs holds no copy lock, nor any function of the censuses.
 		return nil, nil
 	}
 	if docs.CopyLock == "" {
@@ -188,8 +186,6 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	if !strings.Contains(docs.CopyLock, program.AdvisoryLockWord) {
-		// The rule sees no function take the copy lock, so its order and its lock takers say
-		// nothing until it can.
 		program.Report(pass, docs.Site(docs.CopyLockAt), "docs.projectCopiesLock, %q, holds no %s, and the program summary keeps the text of an advisory lock's statement alone, so the rule cannot tell the copy lock: teach package program to keep the statement the copy lock is taken with",
 			docs.CopyLock, program.AdvisoryLockWord)
 		return nil, nil
@@ -220,8 +216,6 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	for _, fn := range p.Functions {
-		// A call the rule reports takes the copy lock after a pending row or an event append,
-		// each of which fn's own reach holds, its callees' folded in.
 		if reach[fn]&CopyLock == 0 || reach[fn]&(PendingRow|EventAppend) == 0 {
 			continue
 		}
@@ -230,8 +224,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// takes is what each function of p takes: its own statements' locks, and what each call it makes
-// runs, a call of a go statement left out.
 func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 	reach := map[*program.Func]Effect{}
 	for _, fn := range p.Functions {
@@ -271,9 +263,6 @@ func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 	return reach
 }
 
-// reportOffences reports each call of fn that takes the copy lock after a call that, on some
-// path that reaches it, took a pending row or appended an event and holds it still: a call of a
-// function of OwnTransactionFunctions has committed what it took once it returns.
 func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Func]Effect, own map[*program.Func]bool) {
 	held := make([]Effect, len(fn.Calls))
 	for index, call := range fn.Calls {
@@ -297,7 +286,6 @@ func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Fu
 		}
 		var now Effect
 		first := ""
-		// The calls that can come before call are runs [from, to) of fn's calls (Call.After).
 		after := call.Call.After
 		for run := 0; run+1 < len(after); run += 2 {
 			for index := after[run]; index < after[run+1]; index++ {
@@ -321,8 +309,6 @@ func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Fu
 	}
 }
 
-// called names what call calls in a message: the function or method, or the expression the source
-// calls through.
 func called(call *program.CallSite) string {
 	switch {
 	case call.Name != "":

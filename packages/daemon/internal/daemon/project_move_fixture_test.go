@@ -6,16 +6,19 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -23,9 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// moveBound is the bound of every release of the move test that runs to its end: long enough for
-// the role that pushes to commit, push and answer, and short enough that the pods that wait for it
-// cost the run little.
+// moveBound is the release's logical deadline. The fixture advances its bound
+// clock only after the responding pods have settled and the other asks reached their roles.
 const moveBound = 20 * time.Second
 
 const moveOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -40,8 +42,10 @@ const moveOtherAccount = "legion-worker-before"
 const moveRefusal = "Unknown command: read-unpushed"
 
 type projectMove struct {
-	rig    *idleWakeRig
-	legion string
+	rig         *idleWakeRig
+	legion      string
+	boundClock  *clocktest.Fake
+	noticeReady *atomic.Pointer[claim.Token]
 	// The issues, one pod each:
 	//   - push: unpushed commits and a working-copy change, whose role pushes them and answers;
 	//   - answer: an unpushed commit, whose role answers with no push;
@@ -74,8 +78,21 @@ type projectMove struct {
 func newProjectMove(t *testing.T) *projectMove {
 	t.Helper()
 	implementer := []claim.Role{claim.RoleImplementer}
+	boundClock := clocktest.New(time.Now())
+	var noticeReady atomic.Pointer[claim.Token]
 	rig := newIdleRigWith(t, idleRigOptions{
 		holdAPIPort: true, Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
+		podLoadSettle: idleRigFastPodLoadSettle,
+		releaseTiming: projectReleaseTiming{
+			boundClock: boundClock,
+			deliveryNow: func(token claim.Token) time.Time {
+				at := time.Now()
+				if ready := noticeReady.Load(); ready != nil && *ready == token {
+					return at.Add(config.ClaimFirstTurnBound + roleTakenMargin)
+				}
+				return at
+			},
+		},
 		// The pod update round over the older daemon's pod opens at a sweep, and a phase entry
 		// raised with no fact is converged at another; each is a minute apart in production.
 		orphanSweep: 2 * time.Second, entrySweep: 2 * time.Second,
@@ -99,7 +116,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
-	m := &projectMove{rig: rig, legion: buildLegion(t),
+	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, noticeReady: &noticeReady,
 		push: rig.issue("push"), answer: rig.issue("answer"), silent: rig.issue("silent"), clean: rig.issue("clean"),
 		turn: rig.issue("turn"), stopped: rig.issue("stopped"), held: rig.issue("held"), old: rig.issue("old"),
 		unstarted: rig.issue("unstarted"), restarting: rig.issue("restarting"), resumes: map[string]chan idleRigCommand{}}
@@ -168,12 +185,12 @@ func (m *projectMove) resumeInFlight(t *testing.T, issue idleRigIssue) {
 }
 
 // moveConfiguration is the daemon's configuration in both move tests: it launches the project's
-// controller itself, so the controller's pod moves with the issues' pods; its wakes are paced one a
-// second, so the starts of a boot wait their turn where the state shows them (wakesWaiting); and
-// it releases no idle pod, since a pod the idle rule took would be no case of the move.
+// controller itself, so the controller's pod moves with the issues' pods. The
+// pacer releases one wake per 200 ms and still queues the boot's starts.
+// The daemon releases no idle pod, so the move test controls every release.
 func moveConfiguration(cfg *config.Config) {
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
-	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 60, 1
+	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 300, 1
 	cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{}
 }
 
@@ -409,15 +426,17 @@ func moveStarting(state string) bool {
 	return false
 }
 
-func (m *projectMove) release(t *testing.T, name string, during func(rd *moveRelease)) *moveRelease {
+func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue, during func(rd *moveRelease)) *moveRelease {
 	t.Helper()
 	r := m.rig
 	rd := m.beginRelease(t, name)
+	previous, _ := r.releaseNow()
 	done := m.runRelease(moveBound)
 	if during != nil {
 		m.awaitLine(t, m.clean.pod, api.ReleaseDeletedClean)
 		during(rd)
 	}
+	m.advanceReleaseToBound(t, name, previous.ID, atBound)
 	ran := testwait.Receive(t, "the end of the "+name+" run of legion project release", done)
 	rd.command, rd.release = ran.command, ran.release
 	t.Logf("the %s release exited %d; stdout %s; stderr %q", name, rd.command.code, rd.command.stdout, rd.command.stderr)
@@ -429,6 +448,59 @@ func (m *projectMove) release(t *testing.T, name string, during func(rd *moveRel
 	return rd
 }
 
+// Advance after the daemon marks the asks delivered, the stand-ins record
+// receipt, and only the nonresponders' timers remain armed.
+func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous int64, atBound []idleRigIssue) {
+	t.Helper()
+	waiting := make(map[string]idleRigIssue, len(atBound))
+	for _, issue := range atBound {
+		waiting[issue.pod] = issue
+	}
+	var bound time.Time
+	idleRigEventually(t, "the "+name+" release waiting only for its bound", func() bool {
+		running, ok := m.rig.releaseNow()
+		if !ok || running.ID == previous {
+			return false
+		}
+		if got := running.BoundAt.Sub(running.StartedAt); got != moveBound {
+			t.Fatalf("release %d records a bound of %s; want %s", running.ID, got, moveBound)
+		}
+		if running.FinishedAt != nil {
+			t.Fatalf("release %d finished before its bound clock advanced", running.ID)
+		}
+		round := projectReleaseRound(running.ID)
+		seen := 0
+		for _, line := range running.Result.Sandboxes {
+			if line.Kind != runtime.ProjectSandboxIssue {
+				continue
+			}
+			if issue, held := waiting[line.Name]; held {
+				received := slices.ContainsFunc(m.rig.agents.messages(issue.key, string(issue.role)), func(message idleRigMessage) bool {
+					match := idleRigReleaseAsk.FindStringSubmatch(message.Text)
+					return len(match) > 1 && match[1] == round
+				})
+				if !received || line.Outcome != api.ReleaseWaiting || m.rig.logged(askPublishedLine, map[string]string{
+					"round": round, "claim": string(m.rig.token(issue)),
+				}) != 1 {
+					return false
+				}
+				seen++
+			} else if line.Outcome == api.ReleaseWaiting {
+				return false
+			}
+		}
+		armed := 0
+		for _, when := range m.boundClock.Armed() {
+			if when.Equal(running.BoundAt) {
+				armed++
+			}
+		}
+		bound = running.BoundAt
+		return seen == len(waiting) && armed == len(waiting)
+	})
+	m.boundClock.Set(bound)
+}
+
 type moveCommand struct {
 	command idleRigCommand
 	release api.ProjectReleaseResponse
@@ -438,6 +510,9 @@ type moveCommand struct {
 // since the command waits for the release to finish while the test acts on it, and answers what it
 // printed once it ends. It fails nothing itself.
 func (m *projectMove) runRelease(bound time.Duration) <-chan moveCommand {
+	if now := time.Now(); now.After(m.boundClock.Now()) {
+		m.boundClock.Set(now)
+	}
 	args := m.rig.releaseArgs("--bound", bound.String())
 	done := make(chan moveCommand, 1)
 	go func() {

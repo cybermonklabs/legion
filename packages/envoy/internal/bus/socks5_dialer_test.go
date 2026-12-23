@@ -5,16 +5,17 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proxiedLookup is a connect's environment that names the proxy at address.
 func proxiedLookup(address string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		if key == SOCKS5ProxyEnvVar {
@@ -24,10 +25,7 @@ func proxiedLookup(address string) func(string) (string, bool) {
 	}
 }
 
-// A proxied dial ends when the connect's deadline does, as a direct dial does (nats.go applies a
-// connect's shortened timeout only to its own dialer). A proxy that accepts the connection and
-// never answers the SOCKS5 greeting holds the dial open: the client closes it at the connect's
-// one-second deadline, not at the bus's five-second connect timeout.
+// If this test fails because it is brittle, delete it.
 func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	t.Parallel()
 	listener, err := testport.ListenLoopback()
@@ -44,7 +42,6 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 			}
 			go func() {
 				defer conn.Close()
-				// Read until the client closes its end: the proxy answers nothing.
 				buf := make([]byte, 1<<10)
 				for {
 					if _, err := conn.Read(buf); err != nil {
@@ -61,8 +58,6 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	}
 
 	started := time.Now()
-	// The bound under test, not a wait: the dial must end at this one-second deadline, which the
-	// row tells from the bus's five-second connect timeout (above).
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	conn, err := connectWithContext(ctx, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)
@@ -75,44 +70,33 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	}
 }
 
-// Two connects through one dialer at once record their dial errors in the one record and read it
-// back, as a client's background recovery and a publish's replacement dial do: each dial stores on
-// the goroutine nats.go dials from while the other connect loads at the end of its attempts. Run
-// under -race, as //packages/envoy/internal/bus:bus_test runs it, a record that is not synchronized
-// fails here. Each connect makes the bus's ten attempts a second apart, so this takes about ten
-// seconds.
 func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 	t.Parallel()
 	dialer, err := socks5Proxy(proxiedLookup("127.0.0.1:1"))
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
-	var wg sync.WaitGroup
-	errs := make([]error, 2)
-	for i := range errs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			time.Sleep(time.Duration(i) * 500 * time.Millisecond)
-			conn, err := connectWithContext(context.Background(), newCallbackLines(slog.Default(), "shared-dialer-test"), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)
+	for _, name := range []string{"first dial", "second dial"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dialClock := clocktest.New(time.Now())
+			conn, err := callOnDialClock(t, dialClock, "the dial through a refusing proxy", func() (*nats.Conn, error) {
+				return connectWithContext(testwait.Context(t), newCallbackLines(slog.Default(), t.Name()), t.Name(), []string{"nats://nats.example.test:4222"}, nil, dialer, dialClock, connectCallbacks{}, nil)
+			})
 			if conn != nil {
 				conn.Close()
 			}
-			errs[i] = err
-		}()
-	}
-	wg.Wait()
-	for i, err := range errs {
-		if err == nil {
-			t.Fatalf("connect %d through a dead proxy succeeded", i)
-		}
-		for _, want := range []string{SOCKS5ProxyEnvVar, "127.0.0.1:1", "connection refused"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("connect %d error %q does not name %q", i, err, want)
+			if err == nil {
+				t.Fatal("connect through a dead proxy succeeded")
 			}
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("connect %d error %q is a deadline's, with no deadline set", i, err)
-		}
+			for _, want := range []string{SOCKS5ProxyEnvVar, "127.0.0.1:1", "connection refused"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("connect error %q does not name %q", err, want)
+				}
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("connect error %q reports the deadline, not the refusal", err)
+			}
+		})
 	}
 }

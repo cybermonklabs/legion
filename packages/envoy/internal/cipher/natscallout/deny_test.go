@@ -73,11 +73,6 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			require.NoError(t, nc.Publish("notifications.other.x", []byte("other")))
 			require.NoError(t, nc.Flush())
 
-			// other is the allowed publish, sent after the one on Dispatch's lane, which the first
-			// row's grant denies, on the same connection. The server delivers one connection's
-			// messages to one subscriber in the order it read them, so anything it delivered of
-			// the publish on Dispatch's lane arrives before other, and the reads up to other
-			// hold it.
 			ctx := testwait.Context(t)
 			var got []string
 			for len(got) == 0 || got[len(got)-1] != "other" {

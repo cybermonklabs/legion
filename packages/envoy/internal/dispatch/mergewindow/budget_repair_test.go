@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -138,7 +139,7 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	other.Pass(t.Context())
 	h.Evaluator.Load = groupLoad(1)
 	other.Load = h.Evaluator.Load
-	if err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour); err != nil {
+	if _, err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatal(err)
 	}
 	h.Pass()

@@ -242,7 +242,7 @@ func clearCookie(w http.ResponseWriter, name string) {
 // randomBytes is secretBytes bytes from crypto/rand.
 func randomBytes() []byte {
 	b := make([]byte, secretBytes)
-	_, _ = rand.Read(b) // crypto/rand.Read never fails.
+	_, _ = rand.Read(b)
 	return b
 }
 

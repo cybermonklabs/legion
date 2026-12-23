@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/brokercall_linux_test.go
 //go:build linux
 
 // `agent-secrets enroll --helper` and `unenroll --helper` when the outcome of the broker call is
@@ -41,10 +40,6 @@ import (
 // still holds that one live row.
 func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T) {
 	t.Parallel()
-	// The row's own durations, never read from the code under test: the device authorization's
-	// poll interval (RFC 8628's 5 s, which the rig's broker sends), the helper's bound on one
-	// broker-call op, how long after the bound the helper's timer answers, and how long after the
-	// timer the connection stays open for the answer's write.
 	const (
 		pollWait = 5 * time.Second
 		opBound  = 20 * time.Second
@@ -60,9 +55,6 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 		srv.Clock = opFake
 		srv.Broker.Clock = loginFake
 	})
-	// Nothing moved loginFake before the approval, so the helper's first poll still waits on it:
-	// no poll reached the broker before the code was approved, and no slow_down lengthened the
-	// interval. One move to the interval is one poll, which the approved code answers.
 	firstPoll := func() {
 		armed := loginFake.AwaitArmed(t, "the helper's first poll of the machine login to arm its wait", 1)
 		if want := start.Add(pollWait); len(armed) != 1 || !armed[0].Equal(want) {
@@ -84,16 +76,10 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 
 	slow.holds.Store(1)
 	c := startAgentSecrets(t, binary, rig.URL, keyDir, env, args...)
-	// brokerCall sets the connection's deadline and arms the op's bound before it starts the op,
-	// and its timer after, so the transport can hold the answer before the timer is armed. The
-	// machine login's op left none of them: brokerCall ends the bound and stops the timer as it
-	// returns, and the connection's deadline stops when its handler does.
 	type opState struct {
 		Held  int64
 		Armed []time.Time
 	}
-	// requireNoAnswer fails the row once enroll --helper has exited: no answer may come before the
-	// row moves the op's clock.
 	requireNoAnswer := func(state opState) {
 		if c.ended() {
 			t.Fatalf("enroll --helper exited before the row moved the helper's op to its bound (the op's clock holds %+v): exit %d, stdout %q, stderr %q", state, c.cmd.ProcessState.ExitCode(), c.stdout.String(), c.stderr.String())
@@ -121,7 +107,6 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 	if exit != 1 || stdout != "" || !strings.Contains(stderr, helper.CodeEnrollUnknown) || !strings.Contains(stderr, "the outcome is unknown") {
 		t.Fatalf("enroll --helper past the helper's bound: %s; want exit 1 naming %s and saying the outcome is unknown", outcome, helper.CodeEnrollUnknown)
 	}
-	// settle's cause, which the helper's mayHaveReachedCause gives; the timer's says "did not end in".
 	const settleCause = "the request may have reached the broker, but the helper did not get its result ("
 	if !strings.Contains(stderr, settleCause) || strings.Contains(stderr, "did not end in") {
 		t.Errorf("enroll --helper past the helper's bound: %s; want settle's cause %q, not the timer's \"did not end in\"", outcome, settleCause)
@@ -227,7 +212,7 @@ func TestEnrollMakesItsKeyDirectoryBeforeItAsksTheHelper(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	keyDir := filepath.Join(file, "keys") // under a regular file, so MkdirAll cannot make it
+	keyDir := filepath.Join(file, "keys")
 
 	stdout, stderr, exit := runAgentSecrets(t, binary, "http://unused", keyDir, []string{"AGENT_SECRETS_HELPER_SOCK=" + sock},
 		"enroll", "--helper", "--runtime-id", "box-d4", "--thumbprint", "tp-d4")

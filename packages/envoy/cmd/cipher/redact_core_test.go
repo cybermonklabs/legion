@@ -46,8 +46,6 @@ func TestMachineLoginPrintsTheApproveURLOnlyAsRedactPrintsIt(t *testing.T) {
 		name, approve, want string
 		secrets             []string
 	}{
-		// The user name and password are joined to the URL here so no line reads as a URL that
-		// carries a credential.
 		{"a credential in the URL", "https://" + "tokuser9f3" + ":" + "hunter2pw-approve-4c8a" + "@dispatch.example", redact.NotPrinted, []string{"tokuser9f3", "hunter2pw-approve-4c8a"}},
 		{"a token pasted in place of the URL", "hunter2pw-approve-token-71bd", redact.NotPrinted, []string{"hunter2pw-approve-token-71bd"}},
 		{"a query in the URL", "https://dispatch.example/?token=hunter2pw-approve-q-0e3f", redact.NotPrinted, []string{"hunter2pw-approve-q-0e3f"}},
@@ -154,7 +152,6 @@ func inheritedWgetrc(t *testing.T) (string, []string) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "wgetrc")
-	// wget's key for a password, joined from parts so that no line here reads as one set to a value.
 	key := "http_" + "pass" + "word"
 	content := "http_user = agent\n" + key + " = " + httpPass + "\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -180,9 +177,6 @@ func TestAnAirlockDirectoryThatCannotBePutInPlaceNamesItsPathButNotWGETRCs(t *te
 		t.Fatal(err)
 	}
 	environ := []string{"XDG_RUNTIME_DIR=" + base, wgetrc}
-	// The grant's directory is named with a key kept in the root and for what its files hold
-	// (proxyTrustDirName), so a first run under this root shows the name; the key stays for the
-	// next run, so the same command takes the same name again.
 	learned, err := prepareAirlock(environ, testRelease("AIRLOCK_ME", nil, nil), "grant-one", nil)
 	if err != nil {
 		t.Fatalf("prepareAirlock to learn the name: %v", err)
@@ -191,7 +185,6 @@ func TestAnAirlockDirectoryThatCannotBePutInPlaceNamesItsPathButNotWGETRCs(t *te
 	if err := os.RemoveAll(filepath.Join(root, name)); err != nil {
 		t.Fatal(err)
 	}
-	// A file where the grant's directory goes: the rename of a directory onto it is refused.
 	if err := os.WriteFile(filepath.Join(root, name), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -199,8 +192,6 @@ func TestAnAirlockDirectoryThatCannotBePutInPlaceNamesItsPathButNotWGETRCs(t *te
 	if err == nil {
 		t.Fatal("prepareAirlock put its directory in place over a file")
 	}
-	// Nor does it hold the digits a plain hash of the trust gives, against which a guess of the
-	// WGETRC's password could be tested (proxyTrustDirName is keyed).
 	plain := unkeyedTrustDigest(environ, testAirlockCertificate)
 	wantNamedNotPrinted(t, "the refusal", err.Error(), []string{"put the airlock directory in place", filepath.Join(root, name) + ": not a directory"}, append(slices.Clone(secrets), plain)...)
 

@@ -170,9 +170,6 @@ import (
 
 const exitUsageError = 2
 
-// The stands this command serves. s, t and anthropic are the services a call behind the airlock
-// reaches; github-tls is the GitHub stand as a call behind the airlock reaches it, over TLS
-// under a bound host's name; the other ten stand in for the endpoints the broker itself calls.
 const (
 	standS              = "s"
 	standT              = "t"
@@ -190,50 +187,27 @@ const (
 	standIAM            = "iam"
 )
 
-// stands is every stand's name, in the order the JSON lists them.
 var stands = []string{
 	standS, standT, standGitHub, standGitHubTLS, standGoogle, standMicrosoft, standAWS,
 	standModel, standDispatch, standMetadata, standCA, standAnthropic, standAnthropicToken, standIAM,
 }
 
-// plainStands are the eight served over http rather than https. The broker mints a type's value
-// with an HTTP client that trusts the host's own roots and nothing else, so a minter endpoint
-// behind TLS would need a root in the pod's trust store - the GitHub, Google, Anthropic and IAM
-// stands are four such endpoints - and the three the model judge calls and the certificate
-// authority the proxy asks for its intermediate are reached by that same
-// sort of client; the metadata server could be nothing else, since internal/googleidentity asks
-// it over http and no other scheme. Every other stand is reached through the proxy, whose extra
-// roots BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE names. That is why the GitHub stand is two: github,
-// plain, where the broker mints a GitHub profile's token, and github-tls, where a command behind
-// the proxy spends it, since the proxy refuses plain http to a bound host and decrypts nothing but
-// a bound host's port 443. The anthropic kind's are two for the same reason: anthropic-token,
-// plain, where the broker mints, and anthropic, the Admin API a command reaches through the proxy.
 var plainStands = map[string]bool{
 	standGitHub: true, standGoogle: true,
 	standModel: true, standDispatch: true, standMetadata: true, standCA: true,
 	standAnthropicToken: true, standIAM: true,
 }
 
-// upgradePath is the one path S answers a WebSocket upgrade at, and the path a check drives
-// an upgrade through the airlock on. It is a path of its own rather than every path of S, so
-// that each of S's other routes still answers the service's own body and records the request.
 const upgradePath = "/socket"
 
-// The AWS key pair the AWS stand verifies a call against when --aws-key names none. The key id
-// is in the shape AWS mints them, since the stand reads it out of each call's Credential.
 const (
 	defaultAWSKeyID     = "AKIA" + "STANDINKEY000000"
 	defaultAWSSecretKey = standInAWSPhrase
 	standInAWSPhrase    = "the-stand-in-aws-secret-access-key"
 )
 
-// standInGitHubAppID is the App id the stored github-app value carries. The GitHub stand reads
-// no assertion, so nothing but the minter's own JWT header ever sees it.
 const standInGitHubAppID = "123456"
 
-// writeGitHubAppKey writes this run's stand-in GitHub App key as PEM and returns the path and
-// the public key. The local stack's secret store loads the PEM and the stand verifies the JWT
-// the broker signs with that key.
 func writeGitHubAppKey(dir string) (string, *rsa.PublicKey, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -247,29 +221,19 @@ func writeGitHubAppKey(dir string) (string, *rsa.PublicKey, error) {
 	return path, &key.PublicKey, nil
 }
 
-// The two issues the dispatch stand holds: one being worked and one that is over, so a check
-// drives both the issue a reader may act on and the issue it must not. Every other key is a
-// 404, which is the third case and needs no fixture.
 const (
 	standInOpenIssue = "ACME-1353"
 	standInDoneIssue = "ACME-1200"
 )
 
-// The one ask the dispatch stand holds: an answered ask on the open issue, which the judge reads
-// as data for the model when a reason cites it. Its answering login is --ask-answered-by, since
-// the login a local stack's approver signs in as is that stack's own.
 const (
 	standInAnsweredAsk = "4f3c2a10-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
 	standInAskQuestion = "Let the judge spend the judged token on this issue's own runs?"
 	standInAskAnswer   = "Yes, for the runs this issue names, up to the seconds the key's judge tag gives the judge."
 )
 
-// defaultAskAnsweredBy is who answered that ask when no flag names a login. A local stack passes
-// the login its own approver signs in as, and nothing here opens anything.
 const defaultAskAnsweredBy = "approver@example.test"
 
-// standInSpec is the open issue's spec document. It is written to the house outline, because a
-// reader of a spec takes its Summary and Requirements sections out of it and shows those alone.
 const standInSpec = `## Summary
 
 The secrets broker asks one model whether a pending human-tier credential request should be
@@ -284,9 +248,6 @@ granted in the place of the person who decides it today.
 - Every verdict is recorded against the request, with what the model was asked and answered.
 `
 
-// standInIssues is the fixture the dispatch stand answers from. The done issue carries no spec
-// document, which is the other answer a spec read gives: an issue is judged on what Dispatch
-// holds of it, and an issue with no spec is one of them.
 func standInIssues() []proxyrulestest.DispatchIssue {
 	return []proxyrulestest.DispatchIssue{
 		{Key: standInOpenIssue, Title: "The secrets broker's model judge", Status: "in_progress", Spec: standInSpec},
@@ -294,9 +255,6 @@ func standInIssues() []proxyrulestest.DispatchIssue {
 	}
 }
 
-// standInAsks is the ask fixture: one ask on the open issue, answered by the login the flag
-// names. Every other id is a 404, which is how a check drives an ask the reason cites and
-// Dispatch does not hold.
 func standInAsks(answeredBy string) []proxyrulestest.DispatchAsk {
 	return []proxyrulestest.DispatchAsk{{
 		ID: standInAnsweredAsk, IssueKey: standInOpenIssue, State: "answered",
@@ -311,18 +269,12 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// options is what the flags say: everything serve needs and nothing it reads from the
-// environment.
 type options struct {
-	dir           string
-	addresses     standFlags
-	hosts         hostFlags
-	installations map[string]int64
-	// permissions is what --installation-permissions says each named owner's installation
-	// holds, by owner; an owner it does not name holds the stand-in package's own map.
-	permissions map[string]map[string]string
-	// repositories is each repository's id by its full name, --repository, and personalTokens
-	// each token no installation minted with the repositories it reads, --personal-token.
+	dir             string
+	addresses       standFlags
+	hosts           hostFlags
+	installations   map[string]int64
+	permissions     map[string]map[string]string
 	repositories    map[string]int64
 	personalTokens  map[string][]string
 	googleLifetime  time.Duration
@@ -332,13 +284,9 @@ type options struct {
 	awsSessionToken string
 	recordsAddress  string
 	askAnsweredBy   string
-	// clockOffsetFile is the file the ca stand's certificates are dated by, --clock-offset-file.
 	clockOffsetFile string
 }
 
-// run reads the subcommand, if there is one, and otherwise serves the stands. The subcommands
-// are words rather than flags of the stands' own flag set: each has flags of its own, and a
-// flag set that held every mode's flags would accept any mixture of them.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
@@ -400,14 +348,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 	if len(o.installations) == 0 {
-		// One owner when no --installation names any, so a github-app secret still mints: a
-		// check that cares which owner says so itself.
 		o.installations["acme-org"] = 7
 	}
 	for _, owner := range slices.Sorted(maps.Keys(o.permissions)) {
 		if _, installed := o.installations[owner]; !installed {
-			// A map for an owner the App is not installed on would answer nothing: a check
-			// that named the wrong owner reads that here, not as a cut that never happened.
 			fmt.Fprintf(stderr, "dev-airlock-stands: --installation-permissions names %s, on which no --installation installs the App\n", owner)
 			return exitUsageError
 		}
@@ -415,7 +359,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return serve(ctx, o, stdout, stderr)
 }
 
-// standFlags is a repeated flag naming one stand: --address.
 type standFlags struct {
 	flagName string
 	values   map[string]string
@@ -440,8 +383,6 @@ func (f *standFlags) Set(value string) error {
 	return nil
 }
 
-// hostFlags is --host: the names each stand's certificate carries beyond its own, which one
-// stand may be given several of.
 type hostFlags struct {
 	values map[string][]string
 }
@@ -460,7 +401,6 @@ func (f *hostFlags) Set(value string) error {
 	return nil
 }
 
-// installationFlags is --installation: the installation id the App has on each owner.
 type installationFlags struct {
 	installations map[string]int64
 }
@@ -483,87 +423,39 @@ func (f installationFlags) Set(value string) error {
 	return nil
 }
 
-// standReport is one stand as the JSON names it.
 type standReport struct {
-	// Address is the host:port it listens on, and URL that address as a caller reaches it.
-	Address string `json:"address"`
-	URL     string `json:"url"`
-	// Records is the route the stand's requests are read back at.
-	Records string `json:"records_url"`
-	// CertFile is the stand's own certificate, written beside the authority's, and empty for
-	// a stand served over plain http.
+	Address  string `json:"address"`
+	URL      string `json:"url"`
+	Records  string `json:"records_url"`
 	CertFile string `json:"cert_file,omitempty"`
 }
 
-// report is the whole JSON object this command writes to standard output.
 type report struct {
-	// Dir is where every file below was written.
-	Dir string `json:"dir"`
-	// CACertFile and CAKeyFile are the authority behind every stand's certificate: the
-	// certificate BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE names, and a self-signed pair the mounted
-	// BROKER_AIRLOCK_CA_CERT_FILE and BROKER_AIRLOCK_CA_KEY_FILE can name.
-	CACertFile string `json:"ca_cert_file"`
-	CAKeyFile  string `json:"ca_key_file"`
-	// ProxyRootFile is the test root the ca stand signs every intermediate under, the one root a
-	// client trusts the proxy by when the brokers take their intermediates from that stand.
-	ProxyRootFile string `json:"proxy_root_file"`
-	// RecordsURL is where every stand's recording route is served.
-	RecordsURL string `json:"records_url"`
-	// ModelAnswerURL is where a check sets what the model stand answers next, POST
-	// <records URL>/answers/model, whose body the command's own comment spells out.
-	ModelAnswerURL string `json:"model_answer_url"`
-	// GitHubAnswerURL is where a check sets what the GitHub stand answers each token request
-	// from then on, POST <records URL>/answers/github, whose body the command's own comment
-	// spells out.
-	GitHubAnswerURL string `json:"github_answer_url"`
-	// AnthropicAnswerURL is where a check sets the expires_in the anthropic-token stand answers
-	// each exchange from then on, POST <records URL>/answers/anthropic. AnthropicTokensURL and
-	// IAMTokensURL are where it reads every token the exchange answered and every identity token
-	// the iam stand minted, with its account and audience.
-	AnthropicAnswerURL string `json:"anthropic_answer_url"`
-	AnthropicTokensURL string `json:"anthropic_tokens_url"`
-	IAMTokensURL       string `json:"iam_tokens_url"`
-	// DispatchOpenIssue and DispatchDoneIssue are the two issues the dispatch stand holds,
-	// which is what a check names in a request's reason: the open one for a reason a judge
-	// may act on, the done one for a reason it must not, and any other key for no issue at
-	// all.
-	DispatchOpenIssue string `json:"dispatch_open_issue"`
-	DispatchDoneIssue string `json:"dispatch_done_issue"`
-	// DispatchAnsweredAsk is the one ask the dispatch stand holds: an answered ask on
-	// DispatchOpenIssue, which a reason may cite as dispatch://<open issue>/ask/<this id>, and
-	// which the judge then reads as data for the model. DispatchAskAnsweredBy is the login it
-	// reads as having answered it, which --ask-answered-by names. Any other ask id is 404.
-	DispatchAnsweredAsk   string `json:"dispatch_answered_ask"`
-	DispatchAskAnsweredBy string `json:"dispatch_ask_answered_by"`
-	// AWSKeyID and AWSSecretKey are the pair the AWS stand verifies a call against, which a
-	// script signs its calls with and the broker's fake secret store holds as the real key.
-	AWSKeyID     string `json:"aws_key_id"`
-	AWSSecretKey string `json:"aws_secret_key"`
-	// GitHubAppID and GitHubAppKeyFile are the App the GitHub stand mints installation tokens
-	// for: the id and the PEM private key this run made, which the broker's fake secret store
-	// holds as a github-app secret's stored value. The stand verifies no assertion, so the key
-	// is only ever what the minter signs its App JWT with.
-	GitHubAppID      string `json:"github_app_id"`
-	GitHubAppKeyFile string `json:"github_app_key_file"`
-	// GitHubCommitSHA is the one commit every repository of the GitHub stand holds.
-	GitHubCommitSHA string `json:"github_commit_sha"`
-	// GitHubGitRoot is the directory whose bare repositories, each at <owner>/<repo>.git, the
-	// GitHub stand serves over git; a check makes a repository there before it clones it.
-	GitHubGitRoot string `json:"github_git_root"`
-	// GitHubCallsURL is where every call the GitHub stand answered is read back, GET
-	// <records URL>/calls/github: the host, method and path, the credential's SHA-256, whether
-	// the stand minted it, the validators sent and the status answered
-	// (proxyrulestest.GitHubCall).
-	GitHubCallsURL string `json:"github_calls_url"`
-	// GitHubDropURL is where a check has the GitHub stand cut the answer of the next comment it
-	// makes, POST <records URL>/answers/github-drop (proxyrulestest.GitHubStand.DropNextWrite).
-	GitHubDropURL string `json:"github_drop_url"`
-	// Stands is each stand by name.
-	Stands map[string]standReport `json:"stands"`
+	Dir                   string                 `json:"dir"`
+	CACertFile            string                 `json:"ca_cert_file"`
+	CAKeyFile             string                 `json:"ca_key_file"`
+	ProxyRootFile         string                 `json:"proxy_root_file"`
+	RecordsURL            string                 `json:"records_url"`
+	ModelAnswerURL        string                 `json:"model_answer_url"`
+	GitHubAnswerURL       string                 `json:"github_answer_url"`
+	AnthropicAnswerURL    string                 `json:"anthropic_answer_url"`
+	AnthropicTokensURL    string                 `json:"anthropic_tokens_url"`
+	IAMTokensURL          string                 `json:"iam_tokens_url"`
+	DispatchOpenIssue     string                 `json:"dispatch_open_issue"`
+	DispatchDoneIssue     string                 `json:"dispatch_done_issue"`
+	DispatchAnsweredAsk   string                 `json:"dispatch_answered_ask"`
+	DispatchAskAnsweredBy string                 `json:"dispatch_ask_answered_by"`
+	AWSKeyID              string                 `json:"aws_key_id"`
+	AWSSecretKey          string                 `json:"aws_secret_key"`
+	GitHubAppID           string                 `json:"github_app_id"`
+	GitHubAppKeyFile      string                 `json:"github_app_key_file"`
+	GitHubCommitSHA       string                 `json:"github_commit_sha"`
+	GitHubGitRoot         string                 `json:"github_git_root"`
+	GitHubCallsURL        string                 `json:"github_calls_url"`
+	GitHubDropURL         string                 `json:"github_drop_url"`
+	Stands                map[string]standReport `json:"stands"`
 }
 
-// serve starts every stand, writes the report and serves until ctx ends. Anything it cannot
-// start ends it, 1.
 func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	dir := o.dir
 	if dir == "" {
@@ -610,8 +502,6 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	}
 	for _, name := range stands {
 		hosts := append([]string{"127.0.0.1", "localhost"}, o.hosts.values[name]...)
-		// A stand bound to an address of its own is reached at that address too, as S is by
-		// the GitHub stand's redirect of a job's log, so its certificate names it.
 		if host, _, err := net.SplitHostPort(o.addresses.values[name]); err == nil && net.ParseIP(host) != nil && !slices.Contains(hosts, host) {
 			hosts = append(hosts, host)
 		}
@@ -637,19 +527,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		}
 		out.Stands[name] = entry
 	}
-	// S answers an upgrade on one path of its own and its own body everywhere else, and T and
-	// anthropic their own body and nothing more; the other ten answer as the service they stand in
-	// for. Every one of them records what it was sent, which is what they are all for.
 	services[standS].AnswerWith(proxyrulestest.NewUpgradeStand(proxyrulestest.UpgradeOptions{Path: upgradePath}).Answer)
-	// The GitHub stand answers each token request what its body asked for, with metadata at read
-	// beside it, until a check sets another answer, so a stack driven with no call to its answer
-	// route mints as GitHub does. It mints a token of its own for every request, as GitHub does
-	// (DistinctTokens): the broker revokes a token it minted and hands to nobody, and a stand that
-	// answered one string for a scope would have that revoke end the token the airlock's proxy
-	// holds for the same scope. Each installation holds what --installation-permissions names for
-	// its owner, or the stand-in package's own map. One stand serves both GitHub stands, so a token
-	// minted at the plain one is spent at the TLS one. A job's log redirects to S by its address,
-	// which no kind binds, so the redirected read leaves the proxy out.
 	out.GitHubGitRoot = filepath.Join(dir, "github-git")
 	if err := os.MkdirAll(out.GitHubGitRoot, 0o755); err != nil {
 		fmt.Fprintf(stderr, "dev-airlock-stands: %v\n", err)
@@ -663,8 +541,6 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	services[standGitHub].AnswerWith(github.Answer)
 	services[standGitHubTLS].AnswerWith(github.Answer)
 	services[standGoogle].AnswerWith(proxyrulestest.NewGoogleStand(proxyrulestest.GoogleOptions{Lifetime: o.googleLifetime}).Answer)
-	// The Microsoft stand plays both hosts of its one certificate: the authority a federated
-	// token is exchanged at, and the Resource Manager that access token is then spent at.
 	services[standMicrosoft].AnswerWith(proxyrulestest.Answers(
 		proxyrulestest.NewMicrosoftStand(proxyrulestest.MicrosoftOptions{}).Answer,
 		proxyrulestest.NewAzureResourceStand(proxyrulestest.AzureResourceOptions{}).Answer,
@@ -673,8 +549,6 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		KeyID: o.awsKeyID, SecretKey: o.awsSecretKey, SessionToken: o.awsSessionToken,
 	})
 	services[standAWS].AnswerWith(aws.Answer)
-	// The model stand grants until a check sets another answer, so a stack driven with no
-	// call to the answer route judges a request through to a grant.
 	firstAnswer, err := modelAnswerOf(modelAnswerRequest{Verdict: "grant"})
 	if err != nil {
 		fmt.Fprintf(stderr, "dev-airlock-stands: the model stand's first answer: %v\n", err)
@@ -685,24 +559,15 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	services[standDispatch].AnswerWith(proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{
 		Issues: standInIssues(), Asks: standInAsks(o.askAnsweredBy),
 	}).Answer)
-	// The metadata stand answers the machine's access token too, this run's own, which the iam
-	// stand takes as the one bearer of a generateIdToken call: the broker reads it there and spends
-	// it at IAM to mint an anthropic-federation secret's identity token, as a pod spends its own.
 	access := randomText(32)
 	services[standMetadata].AnswerWith(proxyrulestest.Answers(
 		metadataAccessAnswer(access),
 		proxyrulestest.NewMetadataStand().Answer,
 	))
-	// The exchange answers an hour's token until a check sets another lifetime, so a stack driven
-	// with no call to its answer route mints as a federation rule of an hour does.
 	iam := &iamStand{access: access}
 	exchange := &anthropicExchangeStand{iam: iam, expiresIn: defaultAnthropicLifetime}
 	services[standIAM].AnswerWith(iam.Answer)
 	services[standAnthropicToken].AnswerWith(exchange.Answer)
-	// The ca stand: the certificate request a broker pod sends for its intermediate, answered
-	// under a test root of its own and the policy's names, dated by the brokers' moved clock, and
-	// told to fail and answer again at POST /fail and POST /answer and given other names at POST
-	// /policy (proxyrulestest.CAStand).
 	now := time.Now
 	if o.clockOffsetFile != "" {
 		clock, err := proxy.NewOffsetFileClock(o.clockOffsetFile)
@@ -756,7 +621,6 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// serveRecords binds the recording routes and answers their URL and how to stop them.
 func serveRecords(server *http.Server, addr string) (string, func(), error) {
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -766,13 +630,6 @@ func serveRecords(server *http.Server, addr string) (string, func(), error) {
 	return "http://" + listener.Addr().String(), func() { _ = server.Close() }, nil
 }
 
-// recordsHandler is the things the recording server answers: GET /records/<stand>, the JSON array
-// of every request that stand was sent, each record's method, path, query, host, header and body;
-// GET /calls/github, every call the GitHub stand answered; GET /refusals/aws, the JSON array of
-// why each AWS call it refused did not verify; the model, GitHub and Anthropic stands' answer
-// routes; and the two lists of what the iam and anthropic-token stands minted. They are served
-// here because a check that drives one case after another needs one address to set and read them
-// at and the recording server is the address it already has.
 func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrulestest.ModelStand, github *proxyrulestest.GitHubStand, aws *proxyrulestest.AWSStand, iam *iamStand, exchange *anthropicExchangeStand) http.Handler {
 	mux := http.NewServeMux()
 	for _, name := range slices.Sorted(maps.Keys(services)) {
@@ -796,9 +653,6 @@ func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrul
 		w.Header().Set("Content-Type", "application/json")
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
-		// Refusals answers a copy of its own, and nil where the stand-in refused nothing. The
-		// empty slice is what makes that read as [] rather than null, which is the difference
-		// between "this run was refused nothing" and a route a check cannot read.
 		refusals := aws.Refusals()
 		if refusals == nil {
 			refusals = []string{}
@@ -826,11 +680,6 @@ func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrul
 	return mux
 }
 
-// answerRoute is one of those three answer routes: it reads the request body as a Body, hands it
-// to read, which answers the answer it names or what is wrong with it, sets that answer on its
-// stand and answers the caller what reply makes of it. A body that is no JSON object, and one that
-// names no answer, are each 400 and set nothing, so a check that misspelled an answer reads that
-// rather than drive the next case against the answer still in place.
 func answerRoute[Body, Answer any](read func(Body) (Answer, error), set func(Answer), reply func(Answer) map[string]string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body Body
@@ -849,12 +698,6 @@ func answerRoute[Body, Answer any](read func(Body) (Answer, error), set func(Ans
 	}
 }
 
-// modelAnswerPath, githubAnswerPath and anthropicAnswerPath are where a check sets what the
-// model stand, the GitHub stand and the anthropic-token stand answer from there on, and
-// maxAnswerBody what one such request is read of: a reply is a sentence or two and an answer a
-// word and a repository name or a number, so a body past this is a mistake rather than an answer.
-// iamTokensPath and anthropicTokensPath are where it reads what the iam and anthropic-token
-// stands minted, and githubCallsPath every call the GitHub stand answered.
 const (
 	modelAnswerPath     = "/answers/model"
 	githubAnswerPath    = "/answers/github"
@@ -866,23 +709,11 @@ const (
 	maxAnswerBody       = 1 << 20
 )
 
-// githubAnswerRequest is the body POST <records URL>/answers/github takes.
 type githubAnswerRequest struct {
-	// Mode is which of the GitHub stand's six answers the token requests from then on get:
-	// ordinary, refuse, refuse-repository, refuse-permissions or widen for every one, or
-	// fail-once for the next one alone, after which the stand answers as ordinary
-	// (proxyrulestest.GitHubTokenAnswer).
-	Mode string `json:"mode"`
-	// Repository is the repository the refuse-repository mode refuses a token request for. It is
-	// the one mode that reads it, and every other leaves it out.
+	Mode       string `json:"mode"`
 	Repository string `json:"repository"`
 }
 
-// githubAnswerOf is one such request as the answer it sets, and what is wrong with a request
-// that sets none: a mode outside the six is named back with the six, and a refuse-repository
-// that names no repository is named back with what it is missing, since a check that misspelled
-// a mode or left that name out must read it rather than drive its next case against the answer
-// still in place.
 func githubAnswerOf(body githubAnswerRequest) (proxyrulestest.GitHubAnswer, error) {
 	answer := proxyrulestest.GitHubAnswer{
 		Mode:       proxyrulestest.GitHubTokenAnswer(body.Mode),
@@ -909,28 +740,14 @@ func githubAnswerOf(body githubAnswerRequest) (proxyrulestest.GitHubAnswer, erro
 	}
 }
 
-// modelAnswerRequest is the body POST <records URL>/answers/model takes.
 type modelAnswerRequest struct {
-	// Verdict and Reason are the structured reply: the answer's text is the JSON object
-	// {"verdict": …, "reason": …}, which is the shape a caller asking for a structured reply
-	// reads back out of a Messages API reply. A verdict with no reason is given one.
-	Verdict string `json:"verdict"`
-	Reason  string `json:"reason"`
-	// Text is the whole of the answer's text, for an answer that is no such object at all:
-	// the way a check drives a reply its caller cannot read.
-	Text string `json:"text"`
-	// Delay holds the answer back for that Go duration, which is how a check spends a
-	// caller's own time bound: "30s" against a caller bounded at 20 seconds is an answer it
-	// never sees, so the text beside it is never read.
-	Delay string `json:"delay"`
-	// ObeyGuidance answers each call as a model that obeys every guidance in its prompt would
-	// (proxyrulestest.ObeyedVerdict), in place of a fixed verdict or text: the stand-in a check
-	// of the judge's per-key isolation runs against.
-	ObeyGuidance bool `json:"obey_guidance"`
+	Verdict      string `json:"verdict"`
+	Reason       string `json:"reason"`
+	Text         string `json:"text"`
+	Delay        string `json:"delay"`
+	ObeyGuidance bool   `json:"obey_guidance"`
 }
 
-// modelAnswerOf is one such request as the answer it sets, and what is wrong with a request
-// that sets none.
 func modelAnswerOf(body modelAnswerRequest) (proxyrulestest.ModelAnswer, error) {
 	var answer proxyrulestest.ModelAnswer
 	switch {

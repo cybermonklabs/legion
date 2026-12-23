@@ -127,7 +127,6 @@ func readAnswer(body []byte, project string) ([]string, error) {
 				return nil, refused("names no project: " + err.Error())
 			}
 		case key == "repositories" && repositories == nil:
-			// null leaves list nil, and [] makes it an empty list that is not nil.
 			var list []string
 			if err := decoder.Decode(&list); err != nil {
 				return nil, refused("carries no list of repository names: " + err.Error())

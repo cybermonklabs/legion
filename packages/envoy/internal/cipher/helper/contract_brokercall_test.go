@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/contract_brokercall_test.go
 //go:build linux
 
 package helper
@@ -19,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// The broker-call ops against a real broker that is slow to answer: the helper answers each with
-// the broker's outcome, or says the outcome is unknown when the op runs past its bound, and the
-// broker's own rows say what really happened. The slowness is the helper's transport holding the
-// broker's answer after the broker gave it, so the broker has acted when the hold begins.
 
 // holdingTransport sends each request through base and, for the next holds requests whose method
 // is method and whose path is path, holds the broker's answer for hold on clock before it hands
@@ -100,7 +94,6 @@ type brokerEnrollment struct {
 // enrollmentsOf reads the broker's enrollments of runtimeID, oldest first.
 func enrollmentsOf(t *testing.T, cr *contractRig, runtimeID string) []brokerEnrollment {
 	t.Helper()
-	// Query's error comes back from the rows, and CollectRows returns it (pgx's Query doc allows this).
 	rows, _ := cr.broker.Store.Pool.Query(context.Background(),
 		`select id::text, revoked_at is null and lease_expires_at > now() from enrollments where runtime_id = $1 order by created_at`, runtimeID)
 	got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[brokerEnrollment])
@@ -196,7 +189,6 @@ func TestContractAnEnrollPastTheBoundIsUnknownAndTheSameEnrollAgainAnswersItsRow
 	held.holds.Store(1)
 	replies := sendCall(t, cr.sock, req)
 	armBrokerCall(t, held.clock, replies, what)
-	// The broker has made the row and answered, and the transport holds that answer.
 	testwait.Until(t, "the transport to hold the broker's answer to POST /v1/enrollments", func() (int64, bool) {
 		n := held.held.Load()
 		return n, n == 1

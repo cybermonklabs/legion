@@ -9,38 +9,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// policy says which rules refuse an import: from the module notes' closures (tables.Set.Closure),
-// tables.IsTestSupport and the fixed rules' own lists, and never from the rules that write prints.
-// So a generator that leaves out a refusal leaves a pair that check's fifth step, which reads
-// write's rules, does not ask for, and that TestTheBaselineHoldsEachRefusedPairAtTheHead, which
-// reads Refusals, does.
 type policy struct {
-	set        *tables.Set
-	fsys       fs.FS
-	modulePath string
-	claims     []tables.ModuleClaim
-	// dirClaims gives the module of each directory claim, by its path.
-	dirClaims map[string]string
-	// importable holds each directory of packages/envoy's walk that holds a non-test .go file: a
-	// package that Go can import.
-	importable map[string]bool
-	// libNotes holds each path that a note of dispatch-lib's depends_on that is no module note
-	// claims, such as clock.
-	libNotes map[string]bool
-	// wireFamilies are the prefixes, each a claim's path and a slash, of the directory claims by
-	// which a module claims its own wire family, packages/envoy/dispatchwire/<module>.
+	set          *tables.Set
+	fsys         fs.FS
+	modulePath   string
+	claims       []tables.ModuleClaim
+	dirClaims    map[string]string
+	importable   map[string]bool
+	libNotes     map[string]bool
 	wireFamilies []string
-	// eventsFiles holds the path of each claim, of any kind, by which a module claims its own events
-	// file, packages/envoy/dispatchwire/events/<module>.go.
-	eventsFiles map[string]bool
-	closures    map[string][]string
-	// fileModules is where fileModule keeps its answer for each file it has been asked of, since a
-	// caller asks Refusals, which asks fileModule, once for each import of a file. Neither it nor
-	// closures is guarded by a lock, so a policy is not safe for concurrent use.
-	fileModules map[string]fileModuleAnswer
+	eventsFiles  map[string]bool
+	closures     map[string][]string
+	fileModules  map[string]fileModuleAnswer
 }
 
-// fileModuleAnswer is what fileModule gives for a file: the module, or the error.
 type fileModuleAnswer struct {
 	module string
 	err    error
@@ -155,7 +137,7 @@ func (p *policy) Refusals(file, imp string) ([]string, error) {
 // package of test support exists, the test-support rule. A rule that would deny nothing and allow
 // nothing is no rule: depguard refuses to load one.
 func (p *policy) Rules() []string {
-	held := map[string]bool{} // the modules that hold an importable package
+	held := map[string]bool{}
 	support := false
 	for dir := range p.importable {
 		held[p.holder(dir)] = true
@@ -203,9 +185,6 @@ func (p *policy) Rules() []string {
 	return slices.Compact(names)
 }
 
-// fileModule gives the module whose rules decide file: the module of the most specific claim that
-// covers it. Below packages/envoy/dispatchwire a file outside a claimed directory directly under
-// the root (the kit's, lib's, or a module's own family) is held only by a claim of the file itself.
 func (p *policy) fileModule(file string) (string, error) {
 	answer, ok := p.fileModules[file]
 	if !ok {
@@ -238,12 +217,6 @@ func (p *policy) claimsFile(file string) bool {
 
 func (p *policy) holder(dir string) string { return packageHolder(p.set, p.dirClaims, dir) }
 
-// packageHolder gives the module that holds the package in dir, a repository-relative directory:
-// the module of the deepest directory claim at or above it (tables.Set.PackageModule). Below
-// packages/envoy/dispatchwire a package is held only where a module claims its top directory under
-// the root, as lib claims the kit's and each module its own family, so lib's claim of the root holds
-// the root's own package and no other. dirClaims gives the module of each directory claim, by its
-// path.
 func packageHolder(set *tables.Set, dirClaims map[string]string, dir string) string {
 	if rest, ok := strings.CutPrefix(dir, tables.WireRoot+"/"); ok {
 		top, _, _ := strings.Cut(rest, "/")
@@ -254,7 +227,6 @@ func packageHolder(set *tables.Set, dirClaims map[string]string, dir string) str
 	return set.PackageModule(dir)
 }
 
-// directoryClaims gives the module of each directory claim of claims, by its path.
 func directoryClaims(claims []tables.ModuleClaim) map[string]string {
 	modules := map[string]string{}
 	for _, c := range claims {
@@ -265,7 +237,6 @@ func directoryClaims(claims []tables.ModuleClaim) map[string]string {
 	return modules
 }
 
-// packageDir gives the directory under packages/envoy of an import of this Go module.
 func (p *policy) packageDir(imp string) (string, bool) {
 	if imp == p.modulePath {
 		return tables.EnvoyTree, true
@@ -294,15 +265,10 @@ func (p *policy) orderRefuses(owner, imp, target string, own bool) bool {
 	return held != "" && held != owner && !slices.Contains(p.closure(owner), held)
 }
 
-// libMayImport says whether dispatch-lib-envoy-packages allows lib to import target, a directory
-// under packages/envoy: a package that a module holds, internal/contracts, or a package that a note
-// of dispatch-lib's depends_on claims.
 func (p *policy) libMayImport(target string) bool {
 	return p.importable[target] && (p.holder(target) != "" || target == contractsDir || p.libNotes[target])
 }
 
-// contractModule gives the module whose package named contract directly under a directory it
-// claims is dir, or "".
 func (p *policy) contractModule(dir string) string {
 	if path.Base(dir) != "contract" || !p.importable[dir] {
 		return ""
@@ -329,8 +295,6 @@ func (p *policy) contractAllows(m, imp, target string, own bool) bool {
 	return (held == m || slices.Contains(p.closure(m), held)) && under(target, tables.WireRoot+"/"+held)
 }
 
-// usecase gives the name <op> of the use case whose package is dir, its path below a directory
-// claim of usecases with each / written as -, or "".
 func (p *policy) usecase(dir string) string {
 	if !p.importable[dir] || p.holder(dir) != "usecases" {
 		return ""
@@ -343,22 +307,17 @@ func (p *policy) usecase(dir string) string {
 	return ""
 }
 
-// inWireRule says whether file is in a module's own wire family or is its own events file.
 func (p *policy) inWireRule(file string) bool {
 	return p.eventsFiles[file] || slices.ContainsFunc(p.wireFamilies, func(prefix string) bool {
 		return strings.HasPrefix(file, prefix)
 	})
 }
 
-// wireAllows says whether a wire family may import imp: the standard library but net/http, the
-// wire kit's root and the families.
 func (p *policy) wireAllows(imp string) bool {
 	root := p.modulePath + "/dispatchwire"
 	return !netHTTP(imp) && (standard(imp) || imp == root || strings.HasPrefix(imp, root+"/"))
 }
 
-// standard says whether imp is a package of the standard library: an import path whose first
-// element holds no dot, as the go command reads it.
 func standard(imp string) bool {
 	first, _, _ := strings.Cut(imp, "/")
 	return !strings.Contains(first, ".")
@@ -368,7 +327,6 @@ func pgx(imp string) bool { return strings.HasPrefix(imp, "github.com/jackc/pgx/
 
 func netHTTP(imp string) bool { return imp == "net/http" || strings.HasPrefix(imp, "net/http/") }
 
-// cipherPackage says whether dir, a directory under packages/envoy, is one of Cipher's packages.
 func cipherPackage(dir string) bool {
 	return under(dir, tables.EnvoyTree+"/internal/cipher") || under(dir, tables.EnvoyTree+"/internal/ciphertoken")
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
@@ -275,7 +276,7 @@ func TestASweepUnderItsAppsOwnScopeHonoursThePrimaryAppsLimit(t *testing.T) {
 	other := h.otherHook("other-app")
 	other.webhook.Record(githubtest.Attempt{GUID: "guid-other", Event: "check_run", Payload: []byte(`{}`)},
 		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
-	if err := h.limits.Record(t.Context(), githubapp.AppScope, 10*time.Minute); err != nil {
+	if _, err := h.limits.Record(t.Context(), githubapp.AppScope, 10*time.Minute, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the primary App's limit: %v", err)
 	}
 	listed := other.webhook.Listings()

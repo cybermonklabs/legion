@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newSeamService is a document service on database built from deps, shut down when the test ends.
 func newSeamService(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	service := New(deps)
@@ -30,9 +29,6 @@ func newSeamService(t *testing.T, deps Deps) *Service {
 	return service
 }
 
-// requireDueAt waits until what is armed on fake for due, moves fake to a nanosecond short of due,
-// and requires it still armed there: the caller then moves the last nanosecond and waits for what
-// the timer does.
 func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time) {
 	t.Helper()
 	fake.AwaitArmedAt(t, what, due)
@@ -57,7 +53,6 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	service.SetFormGate(formKept)
 	seedServiceText(t, service, artifactID, "Before.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	// Set once the seed's settlement has returned, and read by the settlement the timer starts.
 	started := make(chan struct{}, 1)
 	service.beforeSettleStart = func(room string) {
 		if room != artifactID {
@@ -161,15 +156,11 @@ func TestShutdownsDrainEndsAtItsDeadlineOnTheWallClockWhateverDepsClockIs(t *tes
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
-	// Past for the wall clock and a year ahead for the fake: armed on the wall clock the drain ends
-	// at once, armed on the fake it never ends, and the shared wait below names it.
 	deps := testServiceDeps(database)
 	deps.Persistence = appends
 	deps.Clock = clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC), true)
 	service := newSeamService(t, deps)
-	// Registered after the service, so they run before its shutdown, in reverse: a row that fails
-	// with Shutdown still draining ends that drain, then lets the held append go.
 	testcleanup.Add(t, appends.let)
 	shutdownCtx, cancelShutdown := context.WithCancel(context.Background())
 	testcleanup.Add(t, cancelShutdown)
@@ -186,7 +177,6 @@ func TestShutdownsDrainEndsAtItsDeadlineOnTheWallClockWhateverDepsClockIs(t *tes
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Shutdown returned %v, want the held append its drain deadline did not see through", err)
 	}
-	// The append lands once let go, so the shutdown the test's end runs finds nothing in flight.
 	appends.let()
 	if err := service.waitForDurableAppends(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("wait for the held append to land once let go: %v", err)

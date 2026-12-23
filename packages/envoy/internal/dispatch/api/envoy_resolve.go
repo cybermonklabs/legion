@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,14 +9,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Dispatch's Envoy listener client is a cross-service HTTP call bounded only by its five
@@ -52,22 +48,21 @@ import (
 //  2. send   - the listener call, with nothing held;
 //  3. settle - a second short transaction records the outcome and appends the receipt.
 //
-// A sender that never reaches its settle - its process killed, the database refusing the write -
-// leaves the attempt pending under its claim. Whichever process runs the delivery sweep next
-// sends it once the claim lease (model.DeliveryClaimFreeSQL) has passed, under the attempt's own
-// number and idempotency key (delivery_sweep.go); only an attempt past the duplicate window
-// waits for a Retry.
+// The outbox's relay makes every send of a mention or a targeted message (relay_intent.go,
+// dispatch://INFRA-7343). A relay that never reaches its settle - its process killed, the database
+// refusing the write - leaves the attempt pending under its claim, and the intent unsettled. The
+// next relay of that intent sends it once the claim lease (model.DeliveryClaimFreeSQL) has
+// passed, under the attempt's own number and idempotency key; only an attempt past the duplicate
+// window waits for a Retry.
 //
-// Between its first send and its settle a sender may try again (takeoverRetry.retry): a listener
-// being replaced refuses connections, answers 503, or does not hold the session yet for a few
-// seconds, and a send that met one of those waits it out under the attempt and the idempotency key
-// it already holds, renewing its claim before each try, rather than settling the attempt failed. A
-// comment's mention resolution that decides which sessions the comment's other routes skip waits
-// one out too, before the comment's transaction opens and with nothing held
-// (resolveThroughTakeover), and the sender of that mention carries on in the same window rather
-// than opening a second one, unless it waits on a held lane first (mentionSend.takeover). That
-// attempt keeps the resolution those routes were decided on, for whichever sender finishes it
-// (deliverResolvedCommentMention).
+// A try that met a listener being replaced - one that refuses connections, answers 503, or does
+// not hold the session yet for a few seconds - does not settle the attempt failed at once: the
+// relay tries the intent again on the outbox's back-off, under the attempt and the idempotency key
+// it already holds, while the next try still starts inside the take-over window
+// (intentShouldRetry). A comment's creation resolves nothing and starts no window: it commits its
+// mentions' delivery intents, which the outbox relays. An attempt 1 whose comment's other routes
+// an earlier release decided on its mention's resolution keeps that resolution, for whichever
+// relay finishes it (commentRelay.prepare).
 
 // errStaleResolution is how a locked write reports that a row the resolution it was handed
 // depended on had changed by the time it held the lock. That resolution is the pre-transaction
@@ -336,27 +331,15 @@ func deliveryErrorText(err error) string {
 	return err.Error()
 }
 
-// listenerTakeoverWindow is how long, from its first try, a sender keeps trying a listener that
-// is being replaced. The listener's take-over is meant to end within 10 seconds (INFRA-557), so a
-// send made at its start still reaches the session once the successor answers; the two seconds
-// past that target leave room for the last backoff. A session that is really gone settles
-// "no live session" that much later than its first try. It is the window every deployment runs:
-// Deps.ListenerTakeoverWindow replaces it only when set, which routes.BuildAppContext does only
-// for a cmd/dispatch process under the test hooks (DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW).
+// listenerTakeoverWindow is how long, from the relay's first try of an intent, a try that found
+// no live session is tried again (intentShouldRetry). The listener's take-over is meant to end
+// within 10 seconds (INFRA-557), so a send made at its start still reaches the session once the
+// successor answers; the two seconds past that target leave room for the last back-off. A session
+// that is really gone settles "no live session" that much later than its first try. It is the
+// window every deployment runs: Deps.ListenerTakeoverWindow replaces it only when set, which
+// routes.BuildAppContext does only for a cmd/dispatch process under the test hooks
+// (DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW).
 const listenerTakeoverWindow = 12 * time.Second
-
-// takeoverFirstBackoff is the wait before a sender's first retry; each later wait doubles it,
-// up to takeoverMaxBackoff (takeoverBackoff), so a short blip costs a quarter second and a full
-// take-over a try every two seconds.
-const (
-	takeoverFirstBackoff = 250 * time.Millisecond
-	takeoverMaxBackoff   = 2 * time.Second
-)
-
-// takeoverBackoff is the schedule of a sender's waits between its tries at a listener being
-// replaced, read by the wait it last used (Next): takeoverFirstBackoff doubling up to
-// takeoverMaxBackoff.
-var takeoverBackoff = retry.Backoff{Base: takeoverFirstBackoff, Cap: takeoverMaxBackoff}
 
 // retryableDeliveryFailure reports whether a failure a try recorded is one a later try can
 // outlast: a listener take-over's or outage's - the listener unreachable
@@ -390,133 +373,18 @@ func retryableDeliveryFailure(failure string) bool {
 	return false
 }
 
-// takeoverRetry paces one sender's tries at a listener that is being replaced, from the moment of
-// its first try. A comment mention's first try is its resolution before the comment's transaction
-// (resolveThroughTakeover), so its window spans that resolution and the sender's tries after the
-// commit together, unless the send waits on a held lane first, which starts a window of its own at
-// its delivery (mentionSend.takeover).
-type takeoverRetry struct {
-	// clock is the server's: the moment the first try was made, the span since it and the wait
-	// between two tries are all read from it, so a test that drives a fake decides when the
-	// window runs out rather than racing the wall clock (again).
-	clock   clock.Clock
-	first   time.Time
-	backoff time.Duration
-	// window is how long after first a try may still start: listenerTakeoverWindow, or the
-	// server's Deps.ListenerTakeoverWindow when set.
-	window time.Duration
-}
-
-// newTakeoverRetry starts the pacing of a sender about to make its first try, in this server's
-// take-over window and on this server's clock.
-func (s *server) newTakeoverRetry() takeoverRetry {
-	return takeoverRetry{
-		clock:   s.clock(),
-		first:   s.clock().Now(),
-		backoff: takeoverBackoff.Next(0),
-		window:  cmp.Or(s.deps.ListenerTakeoverWindow, listenerTakeoverWindow),
-	}
-}
-
-// retry is the one take-over loop every sender runs: it makes a try, and while again allows
-// another after a take-over's failure, renews and tries again. try makes one try and returns its
-// failure, "" for one that succeeded, leaving whatever else the try produced - the outcome the
-// sender settles with - in its caller's variables. renew prepares the next try of an attempt - it
-// resolves again what the attempt names and renews the claim - and reports whether this sender
-// still holds the attempt; a sender that no longer does makes no further try and settles with the
-// last one, and an error from renew ends the tries with that error, which retry returns. renew is
-// nil for tries that hold no attempt (resolveThroughTakeover).
-func (r *takeoverRetry) retry(ctx context.Context, try func() string, renew func() (bool, error)) error {
-	failure := try()
-	for r.again(ctx, failure) {
-		if renew != nil {
-			held, err := renew()
-			if err != nil {
-				return err
-			}
-			if !held {
-				break
-			}
-		}
-		failure = try()
-	}
-	return nil
-}
-
-// resolveThroughTakeover resolves one target as resolveMentionTarget does, with nothing held,
-// and, when wait is set, waits out a listener take-over the way a sender does: a resolution whose
-// outcome is a take-over's (retryableDeliveryFailure) is taken again after takeoverRetry's backoff
-// until the listener answers otherwise or the window closes. A comment resolves this way the
-// mentions and the route its transaction decides suppress_route and the payload's mentions from,
-// which the outbox's session routes skip, so those are decided on what the listener answered
-// rather than on its silence.
-//
-// It returns the pacing with the resolution, and the mention's sender after the commit carries on
-// in it (deliverResolvedCommentMention) rather than opening a window of its own: a resolution that
-// already waited the window out settles with its outcome on that sender's first try, so a comment's
-// request waits about one window for a take-over, however long it spent resolving. A send that
-// waits on a held lane starts a window of its own at its delivery, as that wait has no bound
-// (mentionSend.takeover).
-func (s *server) resolveThroughTakeover(
-	ctx context.Context, target, delivery string, wait bool,
-) (ResolvedMention, takeoverRetry) {
-	takeover := s.newTakeoverRetry()
-	var resolved ResolvedMention
-	resolve := func() string {
-		resolved = s.resolveMentionTarget(ctx, target, delivery, s.commentLookupBound(target))
-		return resolved.ResolveError
-	}
-	if !wait {
-		resolve()
-		return resolved, takeover
-	}
-	// A try that holds nothing has nothing to renew, so retry answers no error.
-	_ = takeover.retry(ctx, resolve, nil)
-	return resolved, takeover
-}
-
-// commentLookupBound is the bound on one try of a comment's listener lookup of target, read as
-// that try starts: mentionLookupTimeout on every server the deployment builds, which sets no
-// mentionLookupBound, and whatever a test set for that target otherwise.
-func (s *server) commentLookupBound(target string) time.Duration {
-	if s.mentionLookupBound != nil {
-		return s.mentionLookupBound(target)
-	}
-	return mentionLookupTimeout
-}
-
-// again reports whether the sender tries once more after a try that recorded failure, having
-// waited out the backoff first: only for a take-over's failure, and only while that next try still
-// starts inside the window (listenerTakeoverWindow unless the server sets another). Otherwise, or
-// when ctx ends during the wait, the sender settles its attempt with failure.
-//
-// A sender that tries again renews its claim before the try and settles on the claim it renewed
-// last, so a claim never ages toward the lease model.DeliveryClaimFreeSQL judges while its sender
-// is still trying: the delivery sweep finds nothing to take, and a person's Retry finds the
-// attempt held.
-func (r *takeoverRetry) again(ctx context.Context, failure string) bool {
-	if !retryableDeliveryFailure(failure) || r.clock.Now().Sub(r.first)+r.backoff > r.window {
-		return false
-	}
-	if r.clock.Sleep(ctx, r.backoff) != nil {
-		return false
-	}
-	r.backoff = takeoverBackoff.Next(r.backoff)
-	return true
-}
-
 // attemptClaim is the attempt one sender owns and the claim it holds on it. The two travel
 // together because every statement of that sender's settle transaction is scoped to the pair.
 //
 // A claim transaction takes a pending attempt only while no sender holds it
 // (model.DeliveryClaimFreeSQL, selected beside the row it locks): nobody claimed it, or whoever
-// did never came back within model.DeliveryClaimLapse. A sender renews its claim before every
-// try (takeoverRetry), and a try is bounded by the listener client's own window (five seconds on
-// the server's clock, DepsInput.EnvoyTimeout in a test) and the short transaction that records
-// its outcome, so a claim older than the lease was left by a process that died before its settle.
-// Postgres judges it, against the claimed_at Postgres itself wrote: a Dispatch task whose clock ran
-// ahead of the database would otherwise read every live claim as lapsed, and one that ran behind
-// could never resume a stranded attempt.
+// did never came back within model.DeliveryClaimLapse. The outbox renews the claims of the
+// intents it relays (renewPendingIntentClaims in internal/dispatch/outbox), and a try is bounded
+// by the listener client's own window (five seconds on the server's clock, DepsInput.EnvoyTimeout
+// in a test) and the short transaction that records its outcome, so a claim older than the lease
+// was left by a process that died before its settle. Postgres judges it, against the claimed_at
+// Postgres itself wrote: a Dispatch task whose clock ran ahead of the database would otherwise
+// read every live claim as lapsed, and one that ran behind could never resume a stranded attempt.
 //
 // A retry beside a live claim takes an attempt of its own rather than two senders driving one. A
 // retry beside a lapsed claim resumes that attempt under its original number, and so its
@@ -527,7 +395,7 @@ func (r *takeoverRetry) again(ctx context.Context, failure string) bool {
 // resumed attempt's frame goes under the key its earlier frame went under whichever mode either
 // was sent in (claimCommentDeliveryAttempt). A targeted message's key is mode-scoped, so a retry
 // there in another mode may not ride that row at all: it settles the stranded attempt and opens
-// an attempt of its own (deliverMessageResuming).
+// an attempt of its own (recordPendingMessageDelivery).
 type attemptClaim struct {
 	attempt   int
 	claimedAt time.Time
@@ -589,10 +457,10 @@ func receiptError(failure *string) string {
 // write, built before the transaction - what the send reported, or a supersede's failure - and the
 // owner of its receipt (receiptOf(reported)), the comment's or the message's, is the one locked
 // first. Every row the transaction can leave is of the same attempt, so its receipt has that owner
-// too. A delivery's settle (completeCommentDelivery, completeMessageDelivery) first reads, under
-// the owner lock, whether the outbox already read the listener's notice that the copy it kept for
-// a role ended (keptDeliveryExpired), and finding it writes the attempt failed in place of queued,
-// in its one guarded update, so the receipt states that failure.
+// too. The relay's settle (settleRelayIntent) first reads, under the owner lock, whether the
+// outbox already read the listener's notice that the copy it kept for a role ended
+// (keptDeliveryExpired), and finding it writes the attempt failed in place of queued, in its one
+// guarded update, so the receipt states that failure.
 //
 // stated queues what the attempt states in the node and tuple store in the batch that appends the
 // receipt, right after the receipt: the node of the session a sent attempt reached
@@ -661,34 +529,4 @@ func settleDeliveryAttempt[T any](
 	}
 	s.publish(ctx, event)
 	return attempt, nil
-}
-
-// keptDeliveryExpired is the state, error and envelope an attempt of post records, given the ones
-// its send reported: state, failure and envelopeID as they are, or, when the send reported the
-// copy the listener kept for a role (target, "role:" and the role, routeRole) as queued under
-// envelopeID and the outbox has already read the listener's notice that that copy ended with no
-// session taking it (store.ReadKeptDeliveryExpiry, kept_delivery_expiries), failed, the failure
-// that says whether the copy's forward may have reached the role's holder
-// (model.KeptDeliveryExpiredError), and no envelope - what the outbox's own settle would have left
-// had it found the attempt queued. It reads, in tx, under the post's owner lock, which is what
-// orders it against the outbox's record of the notice, and answers any other attempt as reported
-// without a read: one that is not queued, names no envelope, or is not to a role. The record names
-// the role the attempt targets, so a notice stored for another role's copy is never found for it.
-func keptDeliveryExpired(
-	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, state string, failure, envelopeID *string,
-) (string, *string, *string, error) {
-	role := routeRole(target)
-	if role == "" || state != model.DeliveryStateQueued || envelopeID == nil {
-		return state, failure, envelopeID, nil
-	}
-	forwardUnconfirmed, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
-		store.KeptDeliveryExpiry{EnvelopeID: *envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID})
-	if err != nil {
-		return "", nil, nil, err
-	}
-	if !found {
-		return state, failure, envelopeID, nil
-	}
-	expired := model.KeptDeliveryExpiredError(forwardUnconfirmed)
-	return model.DeliveryStateFailed, &expired, nil, nil
 }

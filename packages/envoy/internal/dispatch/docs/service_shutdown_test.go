@@ -16,16 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests here drive a service's admission of settles and evictions and its shutdown's waits for
-// them (settles, evictions, stopAccepting, admit, waitSettles, waitEvictions) on a service of the
-// parts those use: a ygo server, which a failed room's eviction closes the room on, and the
-// settlement timers' register on a fake clock, which only the test moves. No New built it and no
-// database is open: the settle admitted before the stop is a settlement timer armed through the
-// service's own admission (scheduleSettleAfterLocked) on a record the service does not hold, so its
-// callback, once the fake reaches it, finds the record gone and settles nothing; and the settle
-// asked for after the stop asks the gate itself (admit on settles), the call settleOwedNow makes,
-// since settleOwedNow reads the pending-settlement row before it asks and no database holds one.
-
 // A settle and an eviction admitted before the stop keep the shutdown's waits waiting until each
 // is let go, and the gate refuses a settle and an eviction asked for after the stop: stopAccepting
 // stops both groups at one moment, under gateMu. The settle asked for is the count settleOwedNow
@@ -41,8 +31,6 @@ func TestAServiceThatStoppedAcceptingAdmitsNoSettleOrEvictionAndWaitsForTheAdmit
 	t.Parallel()
 	settleClock := clocktest.New(time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC))
 	server := websocket.NewServer()
-	// Only to keep ygo's idle sweep away from the room the test keeps resident: that sweep reads
-	// the wall clock inside ygo, so no clock of the test's reaches it.
 	server.RoomIdleTimeout = stagedAhead
 	service := &Service{srv: newRoomServer(server), clock: settleClock, timers: make(map[uint64]clock.Timer)}
 	stopped := make(chan struct{})
@@ -50,8 +38,6 @@ func TestAServiceThatStoppedAcceptingAdmitsNoSettleOrEvictionAndWaitsForTheAdmit
 	letStandInsGo := func() { stopOnce.Do(func() { close(stopped) }) }
 	testcleanup.Add(t, func() {
 		letStandInsGo()
-		// testwait.Context registers its cancel as a cleanup of its own, which testing runs after
-		// this one, so the context is live for the shutdown.
 		if err := server.Shutdown(testwait.Context(t)); err != nil {
 			t.Errorf("shut ygo's server down: %v", err)
 		}
@@ -93,16 +79,10 @@ func TestAServiceThatStoppedAcceptingAdmitsNoSettleOrEvictionAndWaitsForTheAdmit
 
 	service.stopAccepting()
 
-	// settleOwedNow asks the gate for a settle count of its own with no read of stopping before
-	// it, so settles' stop alone refuses it. A count the gate gave is released before the test
-	// fails, so no wait of the test's or of its cleanups holds on a count nobody releases.
 	if service.admit(&service.settles) {
 		service.settles.Done()
 		t.Fatal("the gate admitted a settle asked for after the stop, want settles to refuse it")
 	}
-	// A settle scheduled after the stop returns at scheduleSettleAfterLocked's advisory read of
-	// stopping, which stopAccepting stored, and never asks the gate: this shows that read arms no
-	// timer, and would pass were settles not stopped.
 	late := newRoomState()
 	late.mu.Lock()
 	service.scheduleSettleAfterLocked("late", late, time.Hour)
@@ -187,9 +167,6 @@ func TestAFailedRoomsEvictionAfterTheStopStillRunsAndReleasesItsReaders(t *testi
 	}
 }
 
-// doneAsked is a context that reports the first time its Done channel is asked for: a reader of a
-// failed room asks for it only to wait on it, once it has read the room's failure
-// (awaitRoomRecovery), so a test reads from it that the reader is waiting.
 type doneAsked struct {
 	context.Context
 	asked chan struct{}

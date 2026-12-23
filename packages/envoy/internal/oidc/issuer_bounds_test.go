@@ -156,9 +156,9 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 		})
 	}
 	// A transport failure also releases a still-live arm.
-	transport := tokenTimeoutTransport{base: bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	transport := NewArmedTransport(bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
-	}), arm: later}
+	}), later, TokenTimeout)
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, answering.URL, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -177,5 +177,17 @@ func TestALazyVerifiersKeyReadRunsUnderItsBound(t *testing.T) {
 	cancel()
 	if !bounded || deadline.Before(before.Add(DefaultKeysFetchTimeout)) || deadline.After(after.Add(DefaultKeysFetchTimeout)) {
 		t.Fatalf("keys no test armed: a read's deadline %v (bounded %t), want FetchTimeout (%s) from its start", deadline, bounded, DefaultKeysFetchTimeout)
+	}
+}
+
+func TestADirectKeyReadRunsUnderItsBound(t *testing.T) {
+	keys := NewKeysAt("https://issuer.example/keys")
+	before := time.Now()
+	ctx, cancel := keys.fetchContext(context.Background())
+	after := time.Now()
+	deadline, bounded := ctx.Deadline()
+	cancel()
+	if !bounded || deadline.Before(before.Add(DefaultKeysFetchTimeout)) || deadline.After(after.Add(DefaultKeysFetchTimeout)) {
+		t.Fatalf("direct keys: read deadline %v (bounded %t), want DefaultKeysFetchTimeout (%s) from the read's start", deadline, bounded, DefaultKeysFetchTimeout)
 	}
 }

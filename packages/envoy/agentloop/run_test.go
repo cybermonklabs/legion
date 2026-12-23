@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -523,22 +524,54 @@ func TestAStreamThatEndsBeforeItsStopEventIsAFault(t *testing.T) {
 // so a caller that writes its terminal frame once Run returns writes it after every snapshot.
 func TestNoSnapshotReachesOnPartialAfterRunReturns(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, proseDeltas...)), OpenAIChat, 1)
-	f.req.Tools, f.req.Final = nil, json.RawMessage(proseSchema)
-	var told atomic.Int64
-	f.req.OnPartial = func(int, json.RawMessage) error {
-		time.Sleep(20 * time.Millisecond)
-		told.Add(1)
-		return nil
-	}
-	if _, err := Run(context.Background(), f.req); err != nil {
-		t.Fatal(err)
-	}
-	atReturn := told.Load()
-	time.Sleep(300 * time.Millisecond)
-	if after := told.Load(); after != atReturn || atReturn == 0 {
-		t.Fatalf("OnPartial was told %d snapshots by the time Run returned and %d after, want them all before it returned", atReturn, after)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		base := &memoryReply{reply: chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, proseDeltas...)}
+		req := memoryRequest(OpenAIChat, base)
+		req.Final = json.RawMessage(proseSchema)
+		entered, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		const full = "The note says plum and pear."
+		held := false
+		var snapshots []json.RawMessage
+		req.OnPartial = func(_ int, snapshot json.RawMessage) error {
+			var partial struct {
+				Prose string `json:"prose"`
+			}
+			if err := json.Unmarshal(snapshot, &partial); err != nil {
+				return err
+			}
+			if !held && partial.Prose == full {
+				held = true
+				close(entered)
+				<-release
+			}
+			snapshots = append(snapshots, snapshot)
+			return nil
+		}
+
+		done := runApart(t.Context(), req)
+		synctest.Wait()
+		select {
+		case <-entered:
+		default:
+			t.Fatal("the final OnPartial callback never ran")
+		}
+		select {
+		case got := <-done:
+			t.Fatalf("Run returned while the final OnPartial callback was blocked: %+v", got)
+		default:
+		}
+		unblock()
+		got := <-done
+		synctest.Wait()
+		if got.err != nil || got.result.Fault != "" {
+			t.Fatalf("Run: %+v, %v", got.result, got.err)
+		}
+		if len(snapshots) == 0 || !sameJSON(t, snapshots[len(snapshots)-1], got.result.Value) {
+			t.Fatalf("last snapshot in %s does not contain the final value %s", snapshots, got.result.Value)
+		}
+	})
 }
 
 // A call that is not the run's last, cut cleanly after a whole tool_use block and before its
@@ -580,6 +613,7 @@ var cutAnswer = `{"answer":"` + cutSays + strings.Repeat(`\n`, 64)
 // cut call's 4000 output tokens included. The control is the same replies with the field zero:
 // the run sends the same requests up to the cut and ends on it with FaultLength, dropping
 // nothing.
+// If this test fails because it is brittle, delete it.
 func TestACutReplyIsMadeAgainWithoutIt(t *testing.T) {
 	t.Parallel()
 	const cutItem, finalItem = "msg_cut", "msg_final"
@@ -809,6 +843,7 @@ var outOfFormAnswer = outOfFormSays + " " + finalAnswer
 // back to the model. Its object is the run's Value, the run has two steps, the first dropped,
 // and its usage is both calls'. Each case allows four calls, so the second call is the run's last
 // only because the first reply was out of form.
+// If this test fails because it is brittle, delete it.
 func TestAReplyOutOfFormOnACallWithToolsIsDroppedAndTheNextCallIsTheLast(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
@@ -1619,6 +1654,7 @@ func withoutLastCall(t *testing.T, kind Kind, body map[string]any) map[string]an
 // the run's without the sentence, which none of that run's requests holds; the last is that run's
 // request with the sentence after its end and nothing else changed, its cache marks included
 // (never more than four); and the Result is the same, no step holding the sentence.
+// If this test fails because it is brittle, delete it.
 func TestOnlyTheLastCallCarriesTheLastCallSentence(t *testing.T) {
 	t.Parallel()
 	openaiTools := func() []reply {

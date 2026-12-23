@@ -464,7 +464,7 @@ func TestListingsFilterByIssueAndRoleToken(t *testing.T) {
 	}
 }
 
-// A role the deployment defines in its settings is stored as the six are: its entry is valid and
+// A role the issue's plan defines is stored as the six are: its entry is valid and
 // read back by its role token, and an issue lists its agents after the six, by role name. A token
 // is bounded by the longest role the grammar takes, 32 bytes, not by the longest of the six.
 func TestAnEntryOfADeploymentRoleIsValidAndListedAfterTheSix(t *testing.T) {

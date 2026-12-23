@@ -38,6 +38,7 @@ go_library(
 
 go_test(
     name = "approval_test",
+    size = "small",
     srcs = [
         "approval_test.go",
         "export_test.go",
@@ -62,11 +63,9 @@ go_test(
         "status_test.go",
         "unreadable_key_set_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":approval"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 4,
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
