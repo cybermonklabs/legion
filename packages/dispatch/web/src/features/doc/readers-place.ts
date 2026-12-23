@@ -330,25 +330,23 @@ function howFarIntoView(
  * containing block is a transformed ancestor does scroll with the page, and is one of the two
  * differences `placeInView` names.
  */
-function boxesThatScroll(element: HTMLElement): (HTMLElement | null)[] {
+function boxesThatScroll(element: HTMLElement, nearestBox: boolean): (HTMLElement | null)[] {
   const boxes: (HTMLElement | null)[] = [];
   if (window.getComputedStyle(element).position === "fixed") {
     return boxes;
   }
   for (let box = element.parentElement; box !== null; box = box.parentElement) {
+    if (nearestBox && (box === document.body || box === document.documentElement)) break;
     const style = window.getComputedStyle(box);
-    if (
-      style.overflowY !== "visible" &&
-      style.overflowY !== "clip" &&
-      box.scrollHeight > box.clientHeight
-    ) {
-      boxes.push(box);
+    if (style.overflowY !== "visible" && style.overflowY !== "clip") {
+      if (box.scrollHeight > box.clientHeight) boxes.push(box);
+      if (nearestBox) return boxes;
     }
     if (style.position === "fixed") {
       return boxes;
     }
   }
-  boxes.push(null);
+  if (!nearestBox) boxes.push(null);
   return boxes;
 }
 
@@ -359,6 +357,8 @@ function boxesThatScroll(element: HTMLElement): (HTMLElement | null)[] {
  *  over by every landing correction watching the same box (`refocus-when-settled.ts`); this one
  *  measures what that call would do and then writes it through `moveTheBox`, which says who
  *  did it.
+ *  With `nearestBox`, only the nearest scroll box can move: if its content already fits,
+ *  there is nothing to do, and the window is never a fallback.
  *
  *  It measures by the browser's own rule, `scroll-padding` and `scroll-margin` included, so
  *  `nearest` still moves nothing for an element already in the port and still brings the edge
@@ -390,13 +390,13 @@ function boxesThatScroll(element: HTMLElement): (HTMLElement | null)[] {
  *  scrolls it. */
 export function placeInView(
   element: HTMLElement,
-  options?: { readonly block?: ScrollLogicalPosition }
+  options?: { readonly block?: ScrollLogicalPosition; readonly nearestBox?: boolean }
 ): void {
   if (element.getClientRects().length === 0) {
     return;
   }
   const block = options?.block ?? "start";
-  for (const scroller of boxesThatScroll(element)) {
+  for (const scroller of boxesThatScroll(element, options?.nearestBox ?? false)) {
     moveTheBox(scroller, howFarIntoView(element, scroller, block));
   }
 }
