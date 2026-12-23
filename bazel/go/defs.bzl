@@ -231,6 +231,7 @@ def all_files(include_sleep_rule = True):
             srcs = native.glob(["*.go", "testdata/**"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
+
     # The package's Go sleep test (packages/envoy/internal/lint/testsleep/defs.bzl).
     if not native.existing_rule("go_sleep_test"):
         go_sleep_test()
