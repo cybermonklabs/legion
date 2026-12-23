@@ -143,6 +143,7 @@ private theorem nativeTerminalFrames {s t : TerminalState} {p : Part} {e : Termi
   cases move <;> intro f other <;> first
   | rfl
   | exact everyWriteUsesFactOwner (by assumption) f other
+  | exact everyWriteUsesFactOwner (TerminalCommit.worldMove (by assumption)) f other
   | contradiction
 
 private theorem engineCapacity {s t : V7.State} {p : Part} {e : V7.Action}
@@ -291,7 +292,7 @@ private theorem terminalSlotsStable {s t : TerminalState} {p : Part} {e : Termin
     (move : TerminalStep s p e t) (ok : allowTerminal e) :
     t.engine.world.daemon.slots = s.engine.world.daemon.slots := by
   cases move <;> try solve | rfl | contradiction
-  exact everyWriteUsesFactOwner (by assumption) .slot (by decide : Part.dispatch ≠ .daemon)
+  exact everyWriteUsesFactOwner (TerminalCommit.worldMove (by assumption)) .slot (by decide : Part.dispatch ≠ .daemon)
 
 theorem slotsAgreePreserved {s t : State} {p : Part} {e : Action} (step : Step s p e t)
     (before : s.slotsAgree) : t.slotsAgree := by
@@ -366,6 +367,23 @@ theorem r9A_fleetTerminalAnswered (run : Run) (fair : run.dispatchAvailable) (id
     (pending : (run.state n).finalReplies id = none) :
     ∃ m > n, ∃ reply, (run.state m).finalReplies id = some reply :=
   r9A_terminalRequestAnswered run.terminal id n req sent pending (terminalFairnessProjects run fair)
+
+theorem r9C_fleetFinalRequestHandled (run : Run) (fair : run.dispatchAvailable) (id n : Nat)
+    (req : TerminalRequest) (sent : (run.state n).finalRequests id = some req)
+    (pending : (run.state n).finalReplies id = none) :
+    ∃ m ≥ n, run.event m = .terminal (.answer id) ∧
+      (req.ready (run.state m).engine.world →
+        (run.state (m + 1)).finalReplies id = some .committed ∧
+        TerminalCommit req (run.state m).engine.world (run.state (m + 1)).engine.world) := by
+  obtain ⟨m, later, projected, payload⟩ := r9C_correlatedTerminalAnswer run.terminal id n req sent pending
+    (terminalFairnessProjects run fair)
+  change (run.event m).terminalView = .answer id at projected
+  have event : run.event m = .terminal (.answer id) := by
+    cases h : run.event m <;> simp_all [Action.terminalView]
+  refine ⟨m, later, event, fun ready => ?_⟩
+  have step := stepProjectsTerminal (run.valid m)
+  rw [event] at step
+  exact authorizedTerminalAnswerCommitsExactPayload step payload ready
 
 theorem staleReleaseCannotReopen {s t : State} {episode newer : Nat}
     (moved : s.release = .active newer) (stale : episode ≠ newer) :

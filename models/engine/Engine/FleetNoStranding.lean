@@ -75,7 +75,7 @@ private theorem nonStartTracks {s t : Fleet.State} {p : Part} {e : Fleet.Action}
   | terminal _ _ next move allowed =>
     have same : next.engine.world.daemon.attempts = s.engine.world.daemon.attempts := by
       cases move <;> try solve | rfl | contradiction
-      exact everyWriteUsesFactOwner (by assumption) .attempt (by decide : Part.dispatch ≠ .daemon)
+      exact everyWriteUsesFactOwner (TerminalCommit.worldMove (by assumption)) .attempt (by decide : Part.dispatch ≠ .daemon)
     change Tracks next.engine.world.daemon.attempts starts
     rw [same]
     exact tracked

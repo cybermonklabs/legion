@@ -169,9 +169,9 @@ theorem finalRequestCommitAndRefusalControl :
     (∃ t, TerminalStep (closing true) .dispatch (.answer 2) t ∧ request.completed t.engine.world) ∧
     (∃ t, TerminalStep (closing false) .dispatch (.answer 2) t ∧
       t.replies 2 = some .refused ∧ t.architectNext 2 = some 0 ∧ ¬ request.completed t.engine.world) := by
-  obtain ⟨after, committed⟩ := readyFinalMoves request _ readyClose
-  refine ⟨⟨_, .accept (closing true) 2 request after rfl rfl readyClose committed,
-    finalMoveWritesReceipt request readyClose committed⟩, ?_⟩
+  obtain ⟨after, committed⟩ := readyTerminalCommit request _ readyClose
+  refine ⟨⟨_, .accept (closing true) 2 request after rfl rfl committed,
+    committed.completed⟩, ?_⟩
   refine ⟨_, .refuse (closing false) 2 request rfl rfl missingClose, rfl, rfl, ?_⟩
   rintro ⟨x, found, closed | stopped⟩
   · have same : { baseIssue with closeBasis := closeBasis false } = x := Option.some.inj found
@@ -204,15 +204,56 @@ theorem authorizedCloseHasFairInfiniteWitness :
       (run.state 0).outbox 2 = some request ∧
       (run.state 0).replies 2 = none ∧
       request.completed (run.state 1).engine.world := by
-  obtain ⟨world, commit⟩ := readyFinalMoves request _ readyClose
+  obtain ⟨world, commit⟩ := readyTerminalCommit request _ readyClose
   let before := closing true
   let after := { before with
     engine := { before.engine with world }
     replies := put before.replies 2 (some .committed) }
-  let run := answerThenReboot before after 2 (.accept before 2 request world rfl rfl readyClose commit)
-  refine ⟨run, ?_, rfl, rfl, finalMoveWritesReceipt request readyClose commit⟩
+  let run := answerThenReboot before after 2 (.accept before 2 request world rfl rfl commit)
+  refine ⟨run, ?_, rfl, rfl, commit.completed⟩
   intro id n enabled
   obtain ⟨_, step⟩ := enabled (n + 1) (Nat.le_succ _)
+  obtain ⟨⟨payload, sent⟩, pending⟩ := answerRequiresPending step
+  change put (fun _ => none) 2 (some request) id = some payload at sent
+  change put (fun _ => none) 2 (some TerminalReply.committed) id = none at pending
+  by_cases same : id = 2
+  · simp [put, same] at pending
+  · simp [put, same] at sent
+
+theorem closeCanBecomeReadyBeforeHandling :
+    ∃ run : TerminalRun, run.dispatchAvailable ∧
+      (run.state 0).outbox 2 = some request ∧ (run.state 0).replies 2 = none ∧
+      ¬ request.ready (run.state 0).engine.world ∧ run.action 1 = .answer 2 ∧
+      request.ready (run.state 1).engine.world ∧
+      TerminalCommit request (run.state 1).engine.world (run.state 2).engine.world := by
+  obtain ⟨world, commit⟩ := readyTerminalCommit request _ readyClose
+  let before := closing true
+  let after := { before with
+    engine := { before.engine with world }
+    replies := put before.replies 2 (some .committed) }
+  let suffix := answerThenReboot before after 2 (.accept before 2 request world rfl rfl commit)
+  let run : TerminalRun := {
+    state | 0 => closing false | n + 1 => suffix.state n
+    owner | 0 => .dispatch | n + 1 => suffix.owner n
+    action | 0 => .engine (.engine (.basisRecorded 0)) | n + 1 => suffix.action n
+    valid n := by
+      cases n with
+      | zero =>
+        have basis := Move.recordBasis (closeWorld false) 0
+          { baseIssue with closeBasis := closeBasis false } (closeBasis true) rfl rfl
+        have updated : Move (closeWorld false) .dispatch (.basisRecorded 0) (closeWorld true) := by
+          have overwrite : ∀ (a b : Issue), put (put root.dispatch.issues 0 (some a)) 0 (some b) =
+              put root.dispatch.issues 0 (some b) := by
+            intro a b
+            funext i
+            by_cases h : i = 0 <;> simp [put, h]
+          simpa only [closeWorld, overwrite] using basis
+        exact .engine _ .dispatch (.engine (.basisRecorded 0)) before.engine
+          (.engine _ _ _ _ updated rfl)
+      | succ k => exact suffix.valid k }
+  refine ⟨run, ?_, rfl, rfl, missingClose, rfl, readyClose, commit⟩
+  intro id n enabled
+  obtain ⟨_, step⟩ := enabled (n + 2) (by omega)
   obtain ⟨⟨payload, sent⟩, pending⟩ := answerRequiresPending step
   change put (fun _ => none) 2 (some request) id = some payload at sent
   change put (fun _ => none) 2 (some TerminalReply.committed) id = none at pending

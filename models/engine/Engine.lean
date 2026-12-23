@@ -78,3 +78,8 @@ import Engine.FleetNoStranding
 #print axioms Engine.V7.TimedFleet.answeredWaitWithNoArchitectEnablesRestart
 #print axioms Engine.V7.TimedFleet.refusalRecordsCurrentArchitectDuty
 #print axioms Engine.V7.TimedFleet.currentArchitectCanDecideRefusal
+#print axioms Engine.V7.r9C_correlatedTerminalAnswer
+#print axioms Engine.V7.authorizedTerminalAnswerCommitsExactPayload
+#print axioms Engine.V7.TerminalCommit.stopKeepsActor
+#print axioms Engine.V7.TimedFleet.r9C_finalRequestHandled
+#print axioms Engine.V7.closeCanBecomeReadyBeforeHandling

@@ -243,6 +243,37 @@ def Run.fleetView (r : Run) : Fleet.Run where
   event n := (r.event n).project
   valid n := projectsFleet (r.valid n)
 
+def Run.terminalHandlersFair (run : Run) : Prop :=
+  ∀ id n, (∀ m ≥ n, ∃ t, Step (run.state m) .dispatch (.base (.terminal (.answer id))) t) →
+    ∃ m ≥ n, run.event m = .base (.terminal (.answer id))
+
+theorem r9C_finalRequestHandled (run : Run) (fair : run.terminalHandlersFair) (id n : Nat)
+    (req : TerminalRequest) (sent : (run.state n).fleet.finalRequests id = some req)
+    (pending : (run.state n).fleet.finalReplies id = none) :
+    ∃ m ≥ n, run.event m = .base (.terminal (.answer id)) ∧
+      (req.ready (run.state m).fleet.engine.world →
+        (run.state (m + 1)).fleet.finalReplies id = some .committed ∧
+        TerminalCommit req (run.state m).fleet.engine.world (run.state (m + 1)).fleet.engine.world) := by
+  let view := run.fleetView.terminal
+  have dispatch : view.dispatchAvailable := by
+    intro id n enabled
+    obtain ⟨m, later, fired⟩ := fair id n (fun m later => by
+      obtain ⟨next, answer⟩ := enabled m later
+      have move : Fleet.Step (run.state m).fleet .dispatch (.terminal (.answer id)) _ :=
+        .terminal _ _ _ next answer trivial
+      exact ⟨_, .base _ _ _ _ move trivial trivial⟩)
+    exact ⟨m, later, by simp [view, Fleet.Run.terminal, Run.fleetView, fired, Event.project, Fleet.Action.terminalView]⟩
+  obtain ⟨m, later, projected, payload⟩ := r9C_correlatedTerminalAnswer view id n req sent pending dispatch
+  have handled : run.event m = .base (.terminal (.answer id)) := by
+    change (run.event m).project.terminalView = .answer id at projected
+    cases h : run.event m <;> simp_all [Event.project, Fleet.Action.terminalView]
+    case base e => cases e <;> simp_all
+  refine ⟨m, later, handled, fun ready => ?_⟩
+  have step := view.valid m
+  have event : view.action m = .answer id := projected
+  rw [event] at step
+  exact authorizedTerminalAnswerCommitsExactPayload step payload ready
+
 def Run.daemonFair (r : Run) : Prop :=
   ∀ e n, (∀ m ≥ n, ∃ t, Step (r.state m) .daemon e t) → ∃ m ≥ n, r.event m = e
 
@@ -320,7 +351,7 @@ theorem fleetFramesAttempt {s t : Fleet.State} {p : Part} {e : Fleet.Action} {id
     have frame {s t : TerminalState} {p : Part} {e : TerminalAction} (nativeStep : TerminalStep s p e t)
         (native : Fleet.allowTerminal e) : t.engine.world.daemon.attempts = s.engine.world.daemon.attempts := by
       cases nativeStep <;> try solve | rfl | contradiction
-      exact everyWriteUsesFactOwner (by assumption) .attempt (by decide : Part.dispatch ≠ .daemon)
+      exact everyWriteUsesFactOwner (TerminalCommit.worldMove (by assumption)) .attempt (by decide : Part.dispatch ≠ .daemon)
     exact congrFun (frame step allowed) id
   | releaseBegan | releaseFinished | clock => rfl
 

@@ -18,6 +18,51 @@ inductive TerminalAction where
   | engine (action : Action) | external | submit (id : Nat) | answer (id : Nat)
   deriving DecidableEq, Repr
 
+/-- The result is indexed by the submitted payload, including its actor.
+    The event label alone carries only the issue ID and cannot supply this fence. -/
+inductive TerminalCommit : TerminalRequest → World → World → Prop where
+  | close (s : World) (key : EscalationKey) (actor : Nat) (x : Issue)
+      (found : s.dispatch.issues key.issue = some x) (epoch : key = x.key key.issue)
+      (active : x.active) (custody : actor = x.custody.architect)
+      (basis : x.closeBasis.holds x.row.basis.revision) :
+      TerminalCommit (.close key actor) s { s with dispatch := { s.dispatch with
+        issues := put s.dispatch.issues key.issue (some { x with
+          row := x.row.edit .done true
+          closed := some key }) } }
+  | stop (s : World) (key : EscalationKey) (actor : StopActor) (x : Issue)
+      (found : s.dispatch.issues key.issue = some x) (epoch : key = x.key key.issue)
+      (active : x.active) (authority : x.custody.authorizesStop actor) :
+      TerminalCommit (.stop key actor) s { s with dispatch := { s.dispatch with
+        issues := put s.dispatch.issues key.issue (some { x with
+          row := x.row.edit .backlog true
+          stopped := some ⟨key, actor, key.epoch + 1⟩ }) } }
+
+theorem TerminalCommit.worldMove {req : TerminalRequest} {s t : World}
+    (commit : TerminalCommit req s t) : Move s .dispatch req.action t := by
+  cases commit
+  · exact .close _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+  · exact .stop _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+
+theorem TerminalCommit.completed {req : TerminalRequest} {s t : World}
+    (commit : TerminalCommit req s t) : req.completed t := by
+  cases commit <;> simp [TerminalRequest.completed, TerminalRequest.key, put]
+
+theorem TerminalCommit.stopKeepsActor {s t : World} {key : EscalationKey} {actor : StopActor}
+    (commit : TerminalCommit (.stop key actor) s t) :
+    ∃ x, t.dispatch.issues key.issue = some x ∧ x.stopped = some ⟨key, actor, key.epoch + 1⟩ := by
+  cases commit
+  simp [put]
+
+theorem readyTerminalCommit (req : TerminalRequest) (s : World) (ready : req.ready s) :
+    ∃ t, TerminalCommit req s t := by
+  cases req with
+  | close key actor =>
+    obtain ⟨x, found, epoch, active, custody, basis⟩ := ready
+    exact ⟨_, .close s key actor x found epoch active custody basis⟩
+  | stop key actor =>
+    obtain ⟨x, found, epoch, active, authority⟩ := ready
+    exact ⟨_, .stop s key actor x found epoch active authority⟩
+
 inductive TerminalStep : TerminalState → Part → TerminalAction → TerminalState → Prop where
   | engine (s : TerminalState) (owner : Part) (action : Action) (next : State)
       (step : Step s.engine owner action next) :
@@ -28,7 +73,7 @@ inductive TerminalStep : TerminalState → Part → TerminalAction → TerminalS
       TerminalStep s .agent (.submit id) { s with outbox := put s.outbox id (some req) }
   | accept (s : TerminalState) (id : Nat) (req : TerminalRequest) (after : World)
       (sent : s.outbox id = some req) (pending : s.replies id = none)
-      (ready : req.ready s.engine.world) (commit : Move s.engine.world .dispatch req.action after) :
+      (commit : TerminalCommit req s.engine.world after) :
       TerminalStep s .dispatch (.answer id) { s with
         engine := { s.engine with world := after }, replies := put s.replies id (some .committed) }
   | refuse (s : TerminalState) (id : Nat) (req : TerminalRequest)
@@ -62,8 +107,8 @@ private theorem answerEnabled (s : TerminalState) (id : Nat) (req : TerminalRequ
     (sent : s.outbox id = some req) (pending : s.replies id = none) :
     ∃ t, TerminalStep s .dispatch (.answer id) t := by
   by_cases ready : req.ready s.engine.world
-  · obtain ⟨after, commit⟩ := readyFinalMoves req _ ready
-    exact ⟨_, .accept s id req after sent pending ready commit⟩
+  · obtain ⟨after, commit⟩ := readyTerminalCommit req _ ready
+    exact ⟨_, .accept s id req after sent pending commit⟩
   · exact ⟨_, .refuse s id req sent pending ready⟩
 
 private theorem answerRecordsResult {s t : TerminalState} {p : Part} {id : Nat} {req : TerminalRequest}
@@ -74,11 +119,11 @@ private theorem answerRecordsResult {s t : TerminalState} {p : Part} {id : Nat} 
   case accept =>
     apply Or.inl
     refine ⟨by simp [put], ?_⟩
-    rename_i payload _ _ _ _ _
+    rename_i payload _ _ _ _
     have found : s.outbox id = some payload := by assumption
     have same : payload = req := Option.some.inj (found.symm.trans sent)
     subst req
-    exact finalMoveWritesReceipt payload (by assumption) (by assumption)
+    exact TerminalCommit.completed (by assumption)
   case refuse =>
     apply Or.inr
     rename_i payload _ _ _
@@ -86,44 +131,6 @@ private theorem answerRecordsResult {s t : TerminalState} {p : Part} {id : Nat} 
     have same : payload = req := Option.some.inj (found.symm.trans sent)
     subst req
     exact ⟨by simp [put], by simp [put], by assumption⟩
-
-/-- The receiver chooses commit or refusal from canonical state. Even a close
-    that is refused discharges the engine's reply and posts the architect's act. -/
-theorem r9A_terminalRequestAnswered (run : TerminalRun) (id n : Nat) (req : TerminalRequest)
-    (sent : (run.state n).outbox id = some req) (pending : (run.state n).replies id = none)
-    (dispatch : run.dispatchAvailable) : ∃ m > n, ∃ reply, (run.state m).replies id = some reply := by
-  apply Classical.byContradiction
-  intro unanswered
-  have stillSent (k : Nat) : (run.state (n + k)).outbox id = some req := by
-    induction k with
-    | zero => exact sent
-    | succ k ih => exact outboxPersists (run.valid (n + k)) ih
-  obtain ⟨m, later, answered⟩ := dispatch id n (fun m later => by
-    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
-    apply answerEnabled _ id req (stillSent k)
-    cases k with
-    | zero => exact pending
-    | succ k =>
-      cases h : (run.state (n + (k + 1))).replies id with
-      | none => rfl
-      | some reply => exact (unanswered ⟨_, by omega, reply, h⟩).elim)
-  have sentAtAnswer : (run.state m).outbox id = some req := by
-    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
-    exact stillSent k
-  have step := run.valid m
-  rw [answered] at step
-  rcases answerRecordsResult step sentAtAnswer with ⟨commit, _⟩ | ⟨refuse, _⟩
-  · exact unanswered ⟨m + 1, by omega, .committed, commit⟩
-  · exact unanswered ⟨m + 1, by omega, .refused, refuse⟩
-
-theorem r9B_refusedTerminalRequestLeavesArchitect {s t : TerminalState} {p : Part} {id : Nat}
-    {req : TerminalRequest} (answer : TerminalStep s p (.answer id) t)
-    (sent : s.outbox id = some req) (refused : t.replies id = some .refused) :
-    t.architectNext id = some req.key.issue := by
-  rcases answerRecordsResult answer sent with ⟨commit, _⟩ | ⟨_, next, _⟩
-  · have bad := Option.some.inj (commit.symm.trans refused)
-    cases bad
-  · exact next
 
 private theorem otherStepKeepsReply {s t : TerminalState} {p : Part} {e : TerminalAction}
     (step : TerminalStep s p e t) {id : Nat} (other : e ≠ .answer id) :
@@ -136,6 +143,66 @@ private theorem otherStepKeepsReply {s t : TerminalState} {p : Part} {e : Termin
       subst id
       exact (other rfl).elim
     · rfl
+
+/-- The receiver chooses commit or refusal from canonical state. Even a close
+    that is refused discharges the engine's reply and posts the architect's act. -/
+theorem r9C_correlatedTerminalAnswer (run : TerminalRun) (id n : Nat) (req : TerminalRequest)
+    (sent : (run.state n).outbox id = some req) (pending : (run.state n).replies id = none)
+    (dispatch : run.dispatchAvailable) :
+    ∃ m ≥ n, run.action m = .answer id ∧ (run.state m).outbox id = some req := by
+  apply Classical.byContradiction
+  intro unanswered
+  have stays (k : Nat) : (run.state (n + k)).outbox id = some req ∧
+      (run.state (n + k)).replies id = none := by
+    induction k with
+    | zero => exact ⟨sent, pending⟩
+    | succ k ih =>
+      have notAnswer : run.action (n + k) ≠ .answer id :=
+        fun eq => unanswered ⟨_, by omega, eq, ih.1⟩
+      exact ⟨outboxPersists (run.valid (n + k)) ih.1,
+        (otherStepKeepsReply (run.valid (n + k)) notAnswer).trans ih.2⟩
+  obtain ⟨m, later, answered⟩ := dispatch id n (fun m later => by
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+    exact answerEnabled _ id req (stays k).1 (stays k).2)
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  exact unanswered ⟨_, by omega, answered, (stays k).1⟩
+
+theorem authorizedTerminalAnswerCommitsExactPayload {s t : TerminalState} {p : Part} {id : Nat}
+    {req : TerminalRequest} (answer : TerminalStep s p (.answer id) t)
+    (sent : s.outbox id = some req) (ready : req.ready s.engine.world) :
+    t.replies id = some .committed ∧ TerminalCommit req s.engine.world t.engine.world := by
+  cases answer
+  case accept =>
+    rename_i payload _ _ _ _
+    have found : s.outbox id = some payload := by assumption
+    have same : payload = req := Option.some.inj (found.symm.trans sent)
+    subst payload
+    exact ⟨by simp [put], by assumption⟩
+  case refuse =>
+    rename_i payload _ _ _
+    have found : s.outbox id = some payload := by assumption
+    have same : payload = req := Option.some.inj (found.symm.trans sent)
+    subst payload
+    exact (show ¬ req.ready s.engine.world from by assumption) ready |>.elim
+
+theorem r9A_terminalRequestAnswered (run : TerminalRun) (id n : Nat) (req : TerminalRequest)
+    (sent : (run.state n).outbox id = some req) (pending : (run.state n).replies id = none)
+    (dispatch : run.dispatchAvailable) : ∃ m > n, ∃ reply, (run.state m).replies id = some reply := by
+  obtain ⟨m, later, event, payload⟩ := r9C_correlatedTerminalAnswer run id n req sent pending dispatch
+  have step := run.valid m
+  rw [event] at step
+  rcases answerRecordsResult step payload with ⟨written, _⟩ | ⟨written, _⟩
+  · exact ⟨m + 1, by omega, .committed, written⟩
+  · exact ⟨m + 1, by omega, .refused, written⟩
+
+theorem r9B_refusedTerminalRequestLeavesArchitect {s t : TerminalState} {p : Part} {id : Nat}
+    {req : TerminalRequest} (answer : TerminalStep s p (.answer id) t)
+    (sent : s.outbox id = some req) (refused : t.replies id = some .refused) :
+    t.architectNext id = some req.key.issue := by
+  rcases answerRecordsResult answer sent with ⟨commit, _⟩ | ⟨_, next, _⟩
+  · have bad := Option.some.inj (commit.symm.trans refused)
+    cases bad
+  · exact next
 
 theorem r9C_durableFinalRequestTerminates (run : TerminalRun) (id n : Nat) (req : TerminalRequest)
     (sent : (run.state n).outbox id = some req) (pending : (run.state n).replies id = none)
