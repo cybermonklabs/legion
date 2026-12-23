@@ -32,7 +32,7 @@ var (
 
 // TestAnswerContractOnEachAPI runs the pinned Oh My Pi against a stand-in of each API INFRA's agents
 // use. The engine resumes the agent's files-store session and sends one prompt holding the system
-// prompt, the note of what changed on the issue and the question; it runs the gh call the stand-in
+// prompt, the current issue facts and the question; it runs the gh call the stand-in
 // asks for and returns its output, which the stand-in's next request holds; of the two replies the
 // stand-in's next turn makes, it takes the first as the answer and never runs the second; and the
 // process has ended. A new Oh My Pi process then reads the session through RPC, which holds the
@@ -59,7 +59,7 @@ func TestAnswerContractOnEachAPI(t *testing.T) {
 				t.Fatalf("the stand-in got %d model requests for the answer; want 2 (the gh call's, then the replies')", len(requests))
 			}
 			first, second := requests[0].body, requests[1].body
-			for _, text := range []string{"Legion resumed your conversation for one message to you", "head 4f2a9c1", r.request().Question.Text, "the code word is plum"} {
+			for _, text := range []string{questionMark(r.request().Question.ID), "head 4f2a9c1", r.request().Question.Text, "the code word is plum"} {
 				if !holds(first, text) {
 					t.Errorf("the answer's first request does not hold %q:\n%.3000s", text, first)
 				}

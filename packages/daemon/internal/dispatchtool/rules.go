@@ -50,23 +50,13 @@ type Place struct {
 
 // commandRefusal is the reason a command outside ReadCommands and WriteCommands is refused, which
 // the model reads and its reply says.
-const commandRefusal = "the daemon runs only these dispatch commands for a stopped agent: the reads %s; and the writes %s. " +
-	"Your session holds no claim now, so a status write, a claim, an ask or a document edit would stand as a person's move, " +
-	"and the daemon writes only replies in your name. A request for such a write is work your tools cannot do now: say so in your reply."
+const commandRefusal = "Reads: %s. Writes: %s. If the message asks for an unavailable write, say so in your reply."
 
 // fileRefusal is the reason an option that hands dispatch a file of the daemon's host is refused.
-const fileRefusal = "`%s` hands dispatch a file of the daemon's host, and the daemon hands it none: " +
-	"give the text as the call's stdin and write `--<field>-file -`, which reads it."
+const fileRefusal = "`%s` cannot read a host file. Pass the value in `stdin` with `--<field>-file -`."
 
-// PlaceAdvice is what placeRefusal tells the model to do instead of a write aimed where the loop
-// posts the answer, which the dispatch tool's description says in the same words
-// (internal/answer's dispatchDescription).
-const PlaceAdvice = "Put what you would post there in your reply: the daemon posts it there."
-
-// placeRefusal is the reason a write aimed where the loop posts the answer is refused: the option
-// that aims it as given, the command, and that place, then PlaceAdvice.
-const placeRefusal = "`%s` aims this `dispatch %s` where the daemon posts your reply to this question itself, %s, " +
-	"so it would be a second reply there. " + PlaceAdvice
+// placeRefusal names a blocked destination and directs the answer to the reply tool.
+const placeRefusal = "`%s` would make `dispatch %s` post a second reply %s. Include that text in your `reply` call instead."
 
 // EventBodyMax is the most of a body, in UTF-16 units (Units16), that a Dispatch comment or
 // message event carries whole: Dispatch's contracts.DispatchEventBodyMax (DISPATCH_EVENT_BODY_MAX
@@ -91,9 +81,8 @@ func Units16(s string) int {
 // longer than a Dispatch event carries whole (EventBodyMax), so the event would leave the mark off
 // and the loop could read the post as a question: the body's length, the bound, and the most the
 // body may be beside the mark, each in Dispatch's count.
-const eventRefusal = "this body is %d characters (UTF-16 units, as Dispatch counts them), and with the daemon's mark added it passes " +
-	"the %d characters a Dispatch event carries of a body whole, so the event would lose the mark that tells the daemon the post is its own. " +
-	"Post a body of at most %d characters."
+const eventRefusal = "This body is %d UTF-16 units. With the answer loop's mark it exceeds the %d-unit limit. " +
+	"Shorten the body to at most %d UTF-16 units."
 
 // refusal is the reason argv is refused before dispatch starts, "" for none: its command, the
 // first argument, is none of ReadCommands and WriteCommands, a command the CLI adds later among
@@ -109,7 +98,7 @@ func refusal(argv []string) string {
 		if len(argv) > 0 {
 			command += " " + argv[0]
 		}
-		return fmt.Sprintf("`%s` is none of the commands this tool runs. ", command) +
+		return fmt.Sprintf("`%s` is not allowed here. ", command) +
 			fmt.Sprintf(commandRefusal, strings.Join(ReadCommands, ", "), strings.Join(WriteCommands, ", "))
 	}
 	for i := 1; i < len(argv); i++ {
@@ -119,7 +108,7 @@ func refusal(argv []string) string {
 		}
 		switch {
 		case name == "--image":
-			return fmt.Sprintf(fileRefusal, argv[i])
+			return fmt.Sprintf("`%s` cannot upload an image here. Use text instead.", argv[i])
 		case strings.HasSuffix(name, "-file") && (!ok || value != "-"):
 			given := argv[i]
 			if ok && !inline {
@@ -304,10 +293,8 @@ func withMark(argv []string, stdin, mark string) ([]string, string, int) {
 	return run, stdin, longest
 }
 
-// UnknownOutcome is the result a restart records for a dispatch call the daemon stopped while it
-// ran: Dispatch is not read for it, since the loop's mark is no key Dispatch can be searched by,
-// so the model is told to read before it writes again.
-const UnknownOutcome = "The daemon stopped while this call ran; what it did is unknown. Read Dispatch before you repeat a write."
+// UnknownOutcome tells the agent how to check a Dispatch call that has no recorded result.
+const UnknownOutcome = "Legion has no result for this call. Confirm in Dispatch that a write did not take effect before retrying."
 
 // Write is one dispatch call that writes which the answer loop ran for a question (Writes): its
 // seq among the question's calls, its command, and dispatch's exit status, nil where dispatch
