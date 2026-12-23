@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -389,6 +390,120 @@ func TestAPinnedConnectionEndedBeforeALateTokenRewriteIsReplacedWithTheLaterToke
 	}
 	if replacement := r.replaced(t); replacement == original || r.proxy.Relayed() != 2 {
 		t.Fatalf("after the late rewrite the replica stands on client %p (the first was %p), over %d relayed connections; want one new dial", replacement, original, r.proxy.Relayed())
+	}
+}
+
+// pinnedEndBound is how soon after the callout admits its CONNECT a pinned connection ends that
+// has no end to wait for, or whose end has already come: at once, and the rest of the bound is room
+// for a loaded machine.
+const pinnedEndBound = 10 * time.Second
+
+// presentAtNextDial ends the replica's first pinned connection and has its next dial present
+// token, which the callout admits until expiry: the token reaches the file after the replica read
+// the file to dial (connectPinned) and before the dial's CONNECT. It freezes the proxy, so the
+// first connection's silent-cut detection ends it and the next dial, made with the file still
+// holding the first token, reaches the proxy and waits there for the server's INFO; it then writes
+// token and restores the proxy, and the CONNECT reads the file afresh. It returns when the callout
+// admitted that CONNECT.
+func (r pinnedTokenRig) presentAtNextDial(t *testing.T, token string, expiry time.Time) time.Time {
+	t.Helper()
+	original, err := catchup.PinnedForTest(r.service)
+	if err != nil {
+		t.Fatalf("the started replica has no pinned client: %v", err)
+	}
+	r.proxy.Freeze()
+	pinnedEnded(t, original)
+	testwait.Until(t, "the replica's next pinned dial to reach the frozen proxy", func() (int, bool) {
+		relayed := r.proxy.Relayed()
+		return relayed, relayed >= 2
+	})
+	r.cluster.WriteToken(t, token, expiry)
+	restored := time.Now()
+	r.proxy.Restore()
+	if dial := r.admittedPinnedDial(t, token, restored, lateRewriteBound); dial == nil {
+		t.Fatalf("no pinned dial presented the token written while the dial waited at the proxy within %s of the proxy's restore, want the waiting dial's CONNECT", lateRewriteBound)
+	}
+	return time.Now()
+}
+
+// admittedPinnedDial is the callout's record of an admitted pinned dial presenting token, or nil
+// once bound has passed since since with none.
+func (r pinnedTokenRig) admittedPinnedDial(t *testing.T, token string, since time.Time, bound time.Duration) *testnats.CatchupCalloutRequest {
+	t.Helper()
+	return testwait.Until(t, "an admitted pinned dial presenting the token, or the end of its bound", func() (*testnats.CatchupCalloutRequest, bool) {
+		for _, request := range r.cluster.Callout().Requests() {
+			if strings.HasPrefix(request.Name, pinnedName) && request.Token == token && request.Admitted {
+				return &request, true
+			}
+		}
+		return nil, time.Since(since) > bound
+	})
+}
+
+// secondPinnedClosed is member 0's record of the second pinned connection the replica made, once
+// the member holds it closed, or nil once pinnedEndBound has passed since admitted with that
+// connection still open.
+func (r pinnedTokenRig) secondPinnedClosed(t *testing.T, admitted time.Time) *natsserver.ConnInfo {
+	t.Helper()
+	return testwait.Until(t, "member 0 to hold the second pinned connection closed, or the end of pinnedEndBound", func() (*natsserver.ConnInfo, bool) {
+		var pinned []*natsserver.ConnInfo
+		for _, conn := range r.cluster.Servers[0].Connections(t) {
+			if strings.HasPrefix(conn.Name, pinnedName) {
+				pinned = append(pinned, conn)
+			}
+		}
+		slices.SortFunc(pinned, func(a, b *natsserver.ConnInfo) int { return cmp.Compare(a.Cid, b.Cid) })
+		if len(pinned) >= 2 && pinned[1].Stop != nil {
+			return pinned[1], true
+		}
+		return nil, time.Since(admitted) > pinnedEndBound
+	})
+}
+
+// A pinned connection whose CONNECT presented a token whose expiry cannot be read has no end to
+// wait for, so the replica ends it at once, and member 0 records it closed by its client. While the
+// token file holds that token the replica dials no other pinned connection, since one made with it
+// could not end before the server ends it; once the file holds a readable token, it dials with that
+// one within lateRewriteBound.
+func TestAPinnedConnectionPresentingATokenWhoseExpiryCannotBeReadEndsAndIsNotDialedAgain(t *testing.T) {
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{}, catchup.Hooks{PinnedRenewBefore: time.Minute})
+	const unreadable = "a-token-that-is-no-jwt"
+	if _, err := natscred.Expiry(unreadable); err == nil {
+		t.Fatalf("natscred reads an expiry from %q, the token whose expiry cannot be read", unreadable)
+	}
+	admitted := r.presentAtNextDial(t, unreadable, time.Now().Add(time.Hour))
+	dials := r.pinnedDials(t)
+	closed := r.secondPinnedClosed(t, admitted)
+	if closed == nil {
+		t.Fatalf("the pinned connection that presented a token whose expiry cannot be read still stands %s after the callout admitted it, want it ended at once", pinnedEndBound)
+	}
+	if closed.Reason != natsserver.ClientClosed.String() {
+		t.Fatalf("member 0 records the pinned connection that presented a token whose expiry cannot be read closed for %q, want %q: its replica ends it", closed.Reason, natsserver.ClientClosed.String())
+	}
+	testwait.Quiet(t, "a pinned dial while the token file holds a token whose expiry cannot be read", dials, 3*time.Second,
+		"the replica reads the token file again every second (storeRetryWait), and a replica that dials with a token whose expiry it cannot read dials at once; nothing records a dial the replica decided against")
+	waitPinnedUnavailable(t, r.service)
+	rewrote := time.Now()
+	r.cluster.RenewToken(t)
+	if dial := r.admittedPinnedDial(t, r.liveToken(t), rewrote, lateRewriteBound); dial == nil {
+		t.Fatalf("no pinned dial presented the readable token the file took within %s of the rewrite, want one: the replica reads the file again every second", lateRewriteBound)
+	}
+}
+
+// A pinned connection whose CONNECT presented a token whose end, natscred.ServiceRenewBefore
+// before its expiry (here Hooks.PinnedRenewBefore, a minute), had already come ends at once, at
+// that end, before the server would end it at the token's expiry 45 seconds on, so member 0
+// records it closed by its client.
+func TestAPinnedConnectionPresentingATokenWhoseEndHasComeEndsAtOnce(t *testing.T) {
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{}, catchup.Hooks{PinnedRenewBefore: time.Minute})
+	expiry := time.Now().Add(45 * time.Second)
+	admitted := r.presentAtNextDial(t, testnats.CatchupToken(t, expiry), expiry)
+	closed := r.secondPinnedClosed(t, admitted)
+	if closed == nil {
+		t.Fatalf("the pinned connection that presented a token whose end had come still stands %s after the callout admitted it, want it ended at once", pinnedEndBound)
+	}
+	if closed.Reason != natsserver.ClientClosed.String() {
+		t.Fatalf("member 0 records the pinned connection that presented a token whose end had come closed for %q, want %q: its replica ends it before the token's expiry", closed.Reason, natsserver.ClientClosed.String())
 	}
 }
 

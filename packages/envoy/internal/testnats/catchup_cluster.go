@@ -89,7 +89,11 @@ type CatchupClusterConfig struct {
 	SessionIDs []string
 	// StoreRoom is the room, in bytes, that the three members' stores need free under /dev/shm for
 	// the test's writes, which StartCatchupCluster checks before it starts a member
-	// (requireMemoryRoom), or 0 for none. Tests that run beside it share that room.
+	// (requireMemoryRoom): 1.5 times the largest size of the test's stores, sampled each second
+	// with the test alone, rounded up to 8 MiB; the margin covers growth between samples and the
+	// Raft logs, which nats-server compacts only at 8 MiB a group or on a timer. A test the
+	// sampling did not measure leaves it 0, which states the largest measured room
+	// (largestCatchupStoreRoom). Tests that run beside it share that room.
 	StoreRoom uint64
 	// Callout is the cluster's auth callout, through which catch-up's two kinds connect; nil is
 	// &CatchupCallout{}.
@@ -106,6 +110,10 @@ type CatchupClusterConfig struct {
 	// monitoring endpoints; every other method of Cluster reads servers in this process.
 	Image string
 }
+
+// largestCatchupStoreRoom is the largest room the sampling of CatchupClusterConfig.StoreRoom
+// measured: the thousand-cycle collection test's 112 MiB.
+const largestCatchupStoreRoom = 112 << 20
 
 // CatchupUser is one nkey user of a catch-up cluster, with the inbox prefix its grant lets it take
 // replies on.
@@ -216,6 +224,9 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 	t.Helper()
 	if config.ResponseThreshold <= 0 {
 		t.Fatalf("a catch-up cluster's response threshold is a duration above 0, not %v", config.ResponseThreshold)
+	}
+	if config.StoreRoom == 0 {
+		config.StoreRoom = largestCatchupStoreRoom
 	}
 	_, ready := User(t)
 	c := &CatchupCluster{

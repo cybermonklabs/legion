@@ -1508,12 +1508,56 @@ func landedAgain(t *testing.T, r *rig, c *contextClient) (first, again uint64) {
 	return first, again
 }
 
+// resolutionHold holds back, on a replica's pinned connection, every read of the context bucket's
+// state from the first classification of the armed context on until the armed send has its answer,
+// so a change that resolves its registration again after its step 2 classified it waits on that read
+// until its bound, and is answered unavailable.
+type resolutionHold struct {
+	mu       sync.Mutex
+	proxy    *testnats.Proxy
+	sid, cid string
+	held     *testnats.Withheld
+}
+
+// config is config with h's Classified hook.
+func (h *resolutionHold) config(config replicaConfig) replicaConfig {
+	config.hooks.Classified = h.classified
+	return config
+}
+
+func (h *resolutionHold) classified(_ context.Context, sid, cid string, _ uint64, _ catchup.Class) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.proxy != nil && h.held == nil && sid == h.sid && cid == h.cid {
+		h.held = h.proxy.Withhold("$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream, "")
+	}
+}
+
+// during arms h for c on proxy, sends, and then sends on what h held back.
+func (h *resolutionHold) during(proxy *testnats.Proxy, c *contextClient, send func() (*native.ContextCommitAnswer, *native.ContextRefusal)) (*native.ContextCommitAnswer, *native.ContextRefusal) {
+	h.mu.Lock()
+	h.proxy, h.sid, h.cid = proxy, c.sid, c.ctx
+	h.mu.Unlock()
+	result, refusal := send()
+	h.mu.Lock()
+	held := h.held
+	h.proxy, h.held = nil, nil
+	h.mu.Unlock()
+	if held != nil {
+		held.Release()
+	}
+	return result, refusal
+}
+
 // A commit answer names the change's own record, the first copy, at which the change took effect,
 // never a later copy that repeats it. A restore of ENVOY_NOTIFICATIONS keeps every sequence under a
 // new identity, and its new epoch's source lands the head again, later than the first copy that the
 // restored stream still holds. A follow sent again under its own id, over a head that is its own
 // record, and a session's own retirement under a new change id over the retirement in force each
 // answer the first copy's sequence, the commit answer the change was first given, and write nothing.
+// The follow's step 2 classifies its head registered at the pair it answers, so it resolves that
+// registration no second time: from that classification on, every read of the context bucket's
+// state on the replica's pinned connection is held back until the answer comes (resolutionHold).
 func TestACommitAnswerNamesTheFirstCopyOnceANewEpochLandsTheHeadAgain(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -1535,7 +1579,8 @@ func TestACommitAnswerNamesTheFirstCopyOnceANewEpochLandsTheHeadAgain(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
-			r.start("a", 0, recoveryReplicaConfig())
+			hold := &resolutionHold{}
+			a := r.start("a", 0, hold.config(recoveryReplicaConfig()))
 			c := r.contextOf(1, rigSession, 0)
 			c.registered(alphaTopic)
 			committed, send := row.commit(t, c)
@@ -1544,7 +1589,7 @@ func TestACommitAnswerNamesTheFirstCopyOnceANewEpochLandsTheHeadAgain(t *testing
 				t.Fatalf("the change's own record is at %d, want its commit answer's %d", first, committed.Seq)
 			}
 			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-			result, refusal := send()
+			result, refusal := hold.during(a.pinned, c, send)
 			if got := stored(t, "the change sent again", result, refusal); got != first {
 				t.Errorf("the change sent again answered the sequence %d, want the first copy's %d, not the later copy's %d", got, first, again)
 			}

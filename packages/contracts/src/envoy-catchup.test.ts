@@ -201,6 +201,7 @@ for (const type of CATCHUP_WIRE_TYPES) {
     expect(file.valid.length).toBeGreaterThan(0);
     expect(file.refused.length).toBeGreaterThan(0);
     for (const row of file.valid) {
+      expect(() => decodeCatchup(type as CatchupWireTypeName, row.value), row.name).not.toThrow();
       const decoded = decodeCatchup(type as CatchupWireTypeName, row.value);
       const encoded = encodeCatchup(type as CatchupWireTypeName, decoded);
       expect({ name: row.name, encoded }).toEqual({
@@ -1462,9 +1463,7 @@ test("the slot record's largest case encodes in at most 10,426 bytes, and 65 ent
     encodeCatchup("CatchupSlotRecord", { slots: [entry(0)] }).length - emptyBytes
   ).toBeLessThanOrEqual(CATCHUP_SLOT_ENTRY_MAX_BYTES);
   expect(
-    encodeCatchup("CatchupSlotRecord", { ...empty, latch }).length -
-      emptyBytes -
-      ',"latch":'.length
+    encodeCatchup("CatchupSlotRecord", { ...empty, latch }).length - emptyBytes - ',"latch":'.length
   ).toBeLessThanOrEqual(CATCHUP_SLOT_LATCH_MAX_BYTES);
   const entries = Array.from({ length: slots }, (_, n) => entry(n));
   const largest = encodeCatchup("CatchupSlotRecord", { slots: entries, latch });

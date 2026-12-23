@@ -3,8 +3,10 @@
 package testnats
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,6 +73,51 @@ func TestACatchupClusterThatDoesNotFitInDevShmIsRefusedBeforeAnyMemberStarts(t *
 	if len(started) != 0 {
 		t.Errorf("the catch-up cluster whose stores need %d bytes, more than %s's %d free, started %d members before its refusal (%v): %s", room, memoryRoot, free, len(started), started, refused.message)
 	}
+}
+
+// A catch-up cluster whose test states no StoreRoom, as a test the sampling did not measure,
+// checks the largest measured room (largestCatchupStoreRoom) before it starts a member: what the
+// check says, its log line where /dev/shm has that room free and its refusal where it has less,
+// names /dev/shm and that room.
+func TestACatchupClusterThatStatesNoRoomChecksTheLargestMeasuredRoom(t *testing.T) {
+	t.Parallel()
+	requireMemoryFilesystem(t, memoryRoot)
+	checked := &logRecorder{fatalRecorder: &fatalRecorder{TB: t}}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		StartCatchupCluster(checked, CatchupClusterConfig{ResponseThreshold: time.Minute})
+	}()
+	testwait.Receive(t, "the start of a catch-up cluster that states no room to end", ended)
+	room := strconv.FormatUint(largestCatchupStoreRoom, 10)
+	said := append(checked.logged(), checked.message)
+	for _, line := range said {
+		if strings.Contains(line, memoryRoot) && strings.Contains(line, room) {
+			return
+		}
+	}
+	t.Fatalf("the start of a catch-up cluster whose test states no room checked no room of %s bytes at %s; it said %q", room, memoryRoot, said)
+}
+
+// logRecorder is fatalRecorder with each line logged through it recorded too.
+type logRecorder struct {
+	*fatalRecorder
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *logRecorder) Logf(format string, args ...any) {
+	l.mu.Lock()
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+	l.mu.Unlock()
+	l.fatalRecorder.Logf(format, args...)
+}
+
+// logged is every line logged through l so far.
+func (l *logRecorder) logged() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.lines...)
 }
 
 // serverAddresses is the relay address of each server this package started that has not stopped
