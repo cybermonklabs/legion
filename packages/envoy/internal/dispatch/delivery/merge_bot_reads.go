@@ -1,10 +1,5 @@
 package delivery
 
-// The reads of GitHub the merge bot makes of a pull-request head that left the merge queue
-// (mergebot.GitHubReads, which mergebotgithub answers through these): the runs of the merge group
-// it was held in, the pull request's head and merge, and the files its change touches. Each is a
-// read: nothing here writes to GitHub.
-
 import (
 	"context"
 	"encoding/json"
@@ -57,8 +52,6 @@ func FetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *github
 	return fetchedRunFromItem(item), nil
 }
 
-// decodeWorkflowRunsPage decodes one page of a run listing: its runs, and how many the listing has
-// in all.
 func decodeWorkflowRunsPage(body []byte) ([]FetchedRun, int, error) {
 	var payload workflowRunsPayload
 	if err := json.Unmarshal(body, &payload); err != nil {

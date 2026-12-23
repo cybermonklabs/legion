@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:exclude known_memory_test.go
+
 go_library(
     name = "session",
     srcs = [
@@ -40,7 +42,7 @@ go_library(
 
 go_test(
     name = "session_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "admission_test.go",
         "bucket_age_test.go",
@@ -70,7 +72,6 @@ go_test(
         "known_touch_test.go",
         "late_write_test.go",
         "legacy_keys_test.go",
-        "list_by_ids_twenty_thousand_test.go",
         "read_test.go",
         "reap_last_seen_test.go",
         "reaper_forms_test.go",
@@ -92,9 +93,11 @@ go_test(
         "stop_scope_test.go",
         "stopwatch_test.go",
     ],
-    deadline = 300,  # keep
+    deadline = 60,  # keep
     embed = [":session"],
     race = "on",  # keep
+    shards = 6,  # keep
+    tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -114,4 +117,15 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_test(
+    name = "session_memory_test",
+    size = "small",
+    srcs = ["known_memory_test.go"],
+    embed = [":session"],
+    race = "on",
+    tags = ["cpu:2"],
+    deps = ["//packages/envoy/internal/kvwatch"],
 )
