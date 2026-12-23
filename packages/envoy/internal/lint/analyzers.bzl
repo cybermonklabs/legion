@@ -44,7 +44,6 @@ CODE_RULES = [
     "schemawake",
     "searchcallers",
     "searchlabel",
-    "senderlocks",
     "specgraphimports",
     "storereads",
     "storewriters",

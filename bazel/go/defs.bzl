@@ -26,9 +26,7 @@ Each aggregate holds its package's own files and the aggregate of each subpackag
 it, so no file lists the packages of a directory: a package added below one is in its aggregates
 through its own all_files().
 
-Each also declares its package's `test_files`, once: every file of the package but its BUILD file
-and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
-document under testdata or another directory is a fixture and stays).
+Each also declares its package's `test_files`, once: its `.go` files and files under `testdata/`.
 
 Each also declares its package's sleep_rule test, once, where it holds a TypeScript test file the
 sleep rule of the TypeScript tests reads (packages/test-fixtures/sleep-rule/sleep_rule.bzl), so a
@@ -37,16 +35,12 @@ package that gains its first such file gets the test with no edit.
 go_test also holds its package's `test_files` and //:bazel_pins (.bazelversion) in its data.
 rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
-finds it there only through data. The bytes of the package's BUILD file and top-level documents
-are no input of a Go test of the package that does not name them in its data (the file, or
-:all_files): an edit to a document, or to a part of the BUILD file no rule of the test reads (a
-comment, another target), changes no such test's key, while an edit to the test's own attributes
-(its args, deps or data) still does, and an external test still runs on every route that requests
-it. A test that lists its own directory lists only the files it reads (filepath.Glob("*.go") for
-its Go files, which test_files holds), since a listing of everything would see fewer files and
-could pass having read less; a file test_files leaves out, it names in its data. Bazel reads the
-pin as no label, so this is how a change to it reaches every Go test, and its runfile is where a
-test that runs in the checkout finds the checkout (packages/envoy/testcheckout).
+finds it there only through data. Files outside these defaults, such as a fixture alongside the
+test, belong in the data of the test that reads them. A test that lists its own directory lists
+only what it reads (for example, `filepath.Glob("*.go")`), so a narrower runfiles tree cannot make
+it silently pass after reading less. `.bazelversion` has no implicit input edge: declaring
+`//:bazel_pins` makes pin changes reach every Go test and gives tests that run in the checkout a
+way to find it (packages/envoy/testcheckout).
 
 go_test with `services` starts its servers with rules_itest. `<name>_inner` is the manual,
 ci-inner Go test; `<name>_run` runs it after service health checks. The public label is a
@@ -212,11 +206,6 @@ def _services_of(test):
 # the context keeps, so a package whose kept file this leaves out fails that check.
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
-# The files of a package that no Go test holds unless it names them in its data: its BUILD file and
-# its top-level documents. A glob's * stops at a slash, so a document under testdata stays a
-# fixture of the package's tests.
-TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
-
 def all_files(include_sleep_rule = True):
     """The package's filegroups and their recursive aggregates, once.
 
@@ -236,10 +225,9 @@ def all_files(include_sleep_rule = True):
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("test_files"):
-        # Empty where the package holds only its BUILD file and documents.
         native.filegroup(
             name = "test_files",
-            srcs = native.glob(["**"], exclude = TEST_EXCLUDED, allow_empty = True),
+            srcs = native.glob(["*.go", "testdata/**"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("go_files"):
@@ -817,7 +805,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
         target_compatible_with = target_compatible_with,
     )
 
-def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, **attrs):
+def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
     this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
     runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
@@ -836,6 +824,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       deadline: the hard outer deadline, in whole seconds.
       check: the label of an executable run over the inner's output once it passes.
       images: the images it loads, `of`'s unless it names its own ([] for none; go_test_part).
+      shards: the count of its shards, as go_test's shards.
       **attrs: the test's own attributes, which win over `of`'s.
     """
     public, build = _of(name, of)
@@ -859,7 +848,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     given_images = _image_inheritance(public) if images == None else images
     if not given_images:
         tags = without_docker(tags)
-    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs)
+    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards)
 
 def go_tagged_inner(name, of, tag, data = None, visibility = None):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name

@@ -417,7 +417,7 @@ func treeSequences() []sequence {
 			},
 		},
 		{
-			name: "a task held before its retro stands at its retro: the report of a step it left is recorded, and its retro's role reports no phase",
+			name: "a task held before its retro stands at its retro: the report of a step it left is recorded, and its retro's role's report of its implementing step, which the task left, is refused",
 			control: "a task held for its children is read at held rather than at its retro; the held retro's step works no role there; and, at the " +
 				"second event, a task held for its children stands nowhere held",
 			start: heldParent,
@@ -427,7 +427,7 @@ func treeSequences() []sequence {
 				{NewReport(300, implementerHeld), with(heldRecorded, func(s *State) {
 					s.Applied = []Applied{{Key: "implementer-held", Report: implBody}, {Key: "reviewer", Report: reviewBody}}
 					s.LastEffect = 2
-				}), []Effect{refuse(2, 409, notCurrent, "the implementer does not run phase held of LEG-7; this completion changed nothing")}},
+				}), []Effect{refuse(2, 409, notCurrent, "the implementer's completion is of step 2 of task a of LEG-7, and the task stands at step 5; this completion changed nothing")}},
 			},
 		},
 		{
