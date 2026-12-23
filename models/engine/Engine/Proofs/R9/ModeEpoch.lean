@@ -132,7 +132,10 @@ private theorem gapEpoch {rules : Rules} {s : RuleRunner.State} {cursor : GapCon
   exact frame
 theorem afterWorkerClockIssueRows (rules : Rules) (f : TimedFleet.State) (event : NativeWorker.Event) :
     (rules.afterWorkerClock f event).fleet.engine.world.dispatch.issues = f.fleet.engine.world.dispatch.issues := by
-  cases event <;> simp [RuleRunner.Rules.afterWorkerClock, NativeTiming.mapDaemon]
+  cases event <;> try rfl
+  by_cases heartbeat : rules.fleet = .restartsWorkerProgressOnHeartbeat
+  · simp only [RuleRunner.Rules.afterWorkerClock, ite_eq_left heartbeat] <;> rfl
+  · simp only [RuleRunner.Rules.afterWorkerClock, ite_eq_right heartbeat]
 
 
 private theorem stepEpoch {rules : Rules} {s t : RuleRunner.State} {p e limits}

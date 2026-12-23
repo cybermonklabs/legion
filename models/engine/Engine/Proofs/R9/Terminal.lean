@@ -32,6 +32,7 @@ theorem terminalLabel {event : RuleRunner.Event} {act : TerminalAction}
     exact Or.inr (congrArg (fun a => RuleRunner.Event.gap (.fleet a)) (Option.some.inj label))
   case dutyInput duty attempt => cases duty <;> cases label
   case acceptReady => cases label
+  case eligibility => cases label
   case duties e =>
     cases e with
     | delivery duty attempt => cases duty <;> cases label
@@ -93,7 +94,8 @@ theorem terminalCannotBeSubmittedBeforeIssueExists (r : Runner Original) (n id :
   obtain ⟨recorded, _, authority, exactPayload⟩ := terminalSubmissionOrigin r n id chosen
   have same := Option.some.inj (exactPayload.symm.trans proposed)
   subst recorded
-  cases req <;> obtain ⟨row, found, _⟩ := authority <;> rw [absent] at found <;> cases found
+  cases req <;> obtain ⟨row, found, _⟩ := authority <;>
+    simp only [TerminalRequest.key] at absent <;> rw [absent] at found <;> cases found
 
 #print axioms terminalCannotBeSubmittedBeforeIssueExists
 
