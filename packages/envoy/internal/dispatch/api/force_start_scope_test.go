@@ -42,7 +42,8 @@ func requireForceStartCredential(t *testing.T, served *server, request func() *h
 		t.Errorf("Credential.Holds(force-start) = %v, want %v: scopes=%v", got, want, actor.Credential.Scopes)
 	}
 	response := httptest.NewRecorder()
-	served.gateRouteScopes([]string{model.ScopeForceStart}, func(w http.ResponseWriter, _ *http.Request) {
+	route := apiRoute{routeRow: routeRow{OAuthScopes: []string{model.ScopeForceStart}}}
+	served.gateRouteScopes(route, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})(response, request())
 	if want {

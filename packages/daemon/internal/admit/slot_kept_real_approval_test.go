@@ -1,8 +1,8 @@
 package admit
 
 import (
-	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,14 +12,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // reviewedRoot records key as a root of a live tree of its own in reviewing, holding the cap's
@@ -341,28 +338,44 @@ func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
 			if change == "restart" {
 				pwApplied(t, pool, admission, "dispatch", "restart", status(work, "todo", 2))
 			} else {
-				var deletion *bindingAtTaskRemoval
 				task := "a"
 				if change == "replacement" {
 					task = "b"
-					deletion = &bindingAtTaskRemoval{Store: record.NewStore(), key: work, task: "a"}
-					admission.engine = workflow.New(deletion, workflow.Config{Project: testProject, Repositories: testRepositories,
-						Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, silent(), workflowtest.Core)
 				}
-				applyOwnersCall(t, pool, admission, "new-plan", intake.PlanGiven{Issue: work, Generation: 1,
+				version := intake.PlanGiven{Issue: work, Generation: 1,
 					GivenBy: architectClaim(t, work), Plan: plan.Plan{ArtifactID: pathsArtifact, Version: 2,
-						Tasks: []plan.Task{{ID: task, Text: "Build the replacement widget.", Steps: []plan.Step{{Role: "implementer"}, {Role: "tester"}}}}}})
-				if got := taskOf(t, pool, work); got.Task != task || got.PlanVersion != 2 || got.Place.Position != 1 {
-					t.Fatalf("new plan left task %+v", got)
-				}
+						Tasks: []plan.Task{{ID: task, Text: "Build the replacement widget.", Steps: []plan.Step{{Role: "implementer"}, {Role: "tester"}}}}}}
 				if change == "replacement" {
-					if !deletion.removed {
-						t.Fatal("the plan replacement did not exercise the deletion of task a")
+					got, err := applyRankedFact(t, t.Context(), pool, "api", "replace-work", asRead(t, pool, version), admission.engine, admission)
+					want := intake.PlanRefused([]plan.Refusal{intake.TaskWorkRemoved("a", []string{
+						"the branch " + claim.IssueBranch(work), "pull request #42",
+						"a run of step 1", "a run of step 2", "a run of step 3",
+					})})
+					if err != nil || !reflect.DeepEqual(got.Refusal, want) {
+						t.Fatalf("replacing approved implementation work: refusal %+v, error %v; want %+v", got.Refusal, err, want)
 					}
+					if old := taskOf(t, pool, work); old.Task != "a" || old.PlanVersion != 1 || old.State != record.TaskStopped {
+						t.Fatalf("refusing replacement changed the stopped task: %+v", old)
+					}
+					assertBinding(t, pool, work, &binding)
+
+					// The workflow refused to drop implementation work. Exercise the store's
+					// cleanup separately, so starting a replacement cannot hide a stale approval.
+					inTx(t, pool, func(tx pgx.Tx) {
+						if err := record.NewStore().DeleteTasks(t.Context(), tx, work, 1, []string{"a"}); err != nil {
+							t.Fatal(err)
+						}
+					})
+					assertBinding(t, pool, work, nil)
 					var old int
 					if err := pool.QueryRow(t.Context(), "select count(*) from plan_tasks where issue = $1 and task = 'a'", work).Scan(&old); err != nil || old != 0 {
 						t.Fatalf("removed task a still has %d rows: %v", old, err)
 					}
+					return
+				}
+				applyOwnersCall(t, pool, admission, "new-plan", version)
+				if got := taskOf(t, pool, work); got.Task != task || got.PlanVersion != 2 || got.Place.Position != 1 {
+					t.Fatalf("new plan left task %+v", got)
 				}
 			}
 			standsIn(t, pool, work, phase.Implementing, "new attempt starts at its first step")
@@ -492,30 +505,4 @@ func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
 		standsIn(t, pool, work, phase.Retro, "clean forward merge keeps the current task")
 		assertBinding(t, pool, work, &binding)
 	})
-}
-
-// The new task's restart can clear obsolete approval by itself. Read immediately
-// after deletion to check that the old task's removal also clears it.
-type bindingAtTaskRemoval struct {
-	record.Store
-	key, task string
-	removed   bool
-}
-
-func (s *bindingAtTaskRemoval) DeleteTasks(ctx context.Context, tx pgx.Tx, key string, generation uint64, tasks []string) error {
-	if err := s.Store.DeleteTasks(ctx, tx, key, generation, tasks); err != nil {
-		return err
-	}
-	if key != s.key || !slices.Contains(tasks, s.task) {
-		return nil
-	}
-	got, err := s.Issue(ctx, tx, key)
-	if err != nil {
-		return err
-	}
-	if got == nil || got.SlotBinding != nil {
-		return fmt.Errorf("%s did not clear the approval for task %s when it was deleted", key, s.task)
-	}
-	s.removed = true
-	return nil
 }
