@@ -322,11 +322,11 @@ func parameters(sql string) int {
 	return most
 }
 
-// claimWordsVersion is the version of 20261222043457_idle_release_removed, the first migration of
+// claimWordsVersion is the version of 20261222232922_idle_release_removed, the first migration of
 // the claim words of INFRA-3570: it and every migration after it, claims_over among them, drop or
 // rename what main's statements read (claims-statements-at-main.txt), claims.suspended_by and
 // claims.retired.
-const claimWordsVersion = 20261222043457
+const claimWordsVersion = 20261222232922
 
 // claimsAtMeasurementBase applies the merge base's migrations in version order, including
 // claims_reads: every embedded migration but claims_without_deduplication and those from the claim
@@ -1557,7 +1557,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 }
 
 func measureWithStore(ctx context.Context, meter *pgplan.Meter, pool *Pool, statement *pgplan.Statement, form pgplan.Form, settings map[string]string) (pgplan.Measurement, error) {
-	conn, unmark, err := pool.acquire(ctx)
+	conn, unmark, err := pool.PG().Acquire(ctx)
 	if err != nil {
 		return pgplan.Measurement{}, err
 	}

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -276,7 +277,7 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 				tc.edit(&released)
 			}
 			r.h, r.s = refusingHarness(t, released, func(h *harness) {
-				h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+				h.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
 					r.lookReads.Add(1)
 					if r.lookReadFails {
 						return false, errors.New("read the look of LEGION-209: connection refused")
@@ -392,7 +393,7 @@ func TestABootRelaunchRefusalIsNotRetriedWhenItsFinalLookReadFails(t *testing.T)
 		t.Run(refusal, func(t *testing.T) {
 			h := newBareHarness(t)
 			reads := 0
-			h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+			h.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
 				reads++
 				if reads > 1 {
 					return false, context.DeadlineExceeded

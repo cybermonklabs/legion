@@ -35,7 +35,7 @@ type claimIndex struct {
 // row version, as claims_live and claims_issue do (20261212194018_claims_without_deduplication says
 // why), and it reads role and over, which no write of a turn or a step changes, so
 // those writes stay HOT (TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites). A database
-// that built it before 20261222043505_claims_over reads `NOT retired`, which that migration's
+// that built it before 20261222232929_claims_over reads `NOT retired`, which that migration's
 // rename of the column makes `NOT over`, so the build keeps it.
 var claimIndexes = []claimIndex{{
 	name:      "claims_architect",
@@ -113,7 +113,7 @@ const claimIndexRead = `select pg_describe_object('pg_class'::regclass, c.oid, 0
 func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	config := s.pool.Config().ConnConfig.Copy()
 	config.Tracer = nil
-	conn, err := pgx.ConnectConfig(ctx, config)
+	conn, err := pg.Dial(ctx, config, pg.ClassHold, s.pool.pg.Counts())
 	if err != nil {
 		return fmt.Errorf("store: dial the claim index build's connection: %w", err)
 	}
@@ -159,7 +159,7 @@ func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 
 // buildClaimIndex builds index on conn unless the catalog holds it valid, of its parts (steps 3
 // and 4 of BuildClaimIndexes).
-func buildClaimIndex(ctx context.Context, conn *pgx.Conn, index claimIndex) error {
+func buildClaimIndex(ctx context.Context, conn *pg.Conn, index claimIndex) error {
 	found, err := readClaimIndex(ctx, conn, index)
 	if err != nil {
 		return err
@@ -193,7 +193,7 @@ func buildClaimIndex(ctx context.Context, conn *pgx.Conn, index claimIndex) erro
 // concurrently sends statement, the build or the drop of an index of claimIndexes, on conn outside
 // any transaction, where PostgreSQL alone runs a create index concurrently or a drop index
 // concurrently.
-func concurrently(ctx context.Context, conn *pgx.Conn, statement string) error {
+func concurrently(ctx context.Context, conn *pg.Conn, statement string) error {
 	_, err := conn.Exec(ctx, statement)
 	return err
 }
@@ -209,7 +209,7 @@ type claimIndexState struct {
 }
 
 // readClaimIndex reads the relation of index's name on conn (claimIndexRead).
-func readClaimIndex(ctx context.Context, conn *pgx.Conn, index claimIndex) (claimIndexState, error) {
+func readClaimIndex(ctx context.Context, conn *pg.Conn, index claimIndex) (claimIndexState, error) {
 	return ReadOnly(ctx, conn, "store: read "+index.name+" in the catalog", func(ctx context.Context, tx pgx.Tx) (claimIndexState, error) {
 		var state claimIndexState
 		err := tx.QueryRow(ctx, claimIndexRead, "claims", index.name).Scan(&state.described, &state.isIndex, &state.table,

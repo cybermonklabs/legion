@@ -519,8 +519,8 @@ type IdleView struct {
 	// report. An active look holds the pod of an issue that waits in verifying, and that of an
 	// issue out of the workflow or in a lingering tree (workflow.LeftPodClose). It
 	// holds nothing of the pod of an issue that works a change again, whether a new run or its
-	// next change while the check stays open. Between looks an open check keeps the pod eligible
-	// for ordinary release, with its workspace and other-role safety checks.
+	// next change while the check stays open. Between looks an open check can keep a pod
+	// eligible for ordinary release after the issue has left the workflow.
 	RoleStopQueued     bool
 	IssueSuspendQueued bool
 	CheckLookOpen      bool
@@ -734,14 +734,21 @@ func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 // same count of commits and the same change) keeps At and tells nobody (store's
 // DeclineIssueRelease): the role was told at At, and telling it again would start another turn for
 // nothing.
+//
+// ControllerTold is whether the row is the project's controller's, which told the controller of
+// the pod the row names: its role is the controller, and the pod the row told of is that pod, or
+// one the runtime could not name (store's recordDecline, which queues the controller's
+// update-stalled notice in the transaction that writes such a row). Every other decline told the
+// controller nothing.
 type IdleDecline struct {
-	At           time.Time
-	CheckedAt    time.Time
-	Reason       string
-	StartedRow   int64
-	PodUID       string
-	Work         bool
-	Confirmation ReleaseConfirmation
+	At             time.Time
+	CheckedAt      time.Time
+	Reason         string
+	StartedRow     int64
+	PodUID         string
+	Work           bool
+	ControllerTold bool
+	Confirmation   ReleaseConfirmation
 }
 
 // Stands is whether the decline still holds the pod at now, so that the pass marks no release,
@@ -812,19 +819,19 @@ func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.Sta
 
 // TurnedSince is whether a claim whose newest turn started at turnStart started that turn after the
 // decline's last check (StartedSince).
-func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
+func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.Checked()) }
 
 // CheckedSince is whether the decline's last check began at at or after it, read against the
 // moment the oldest start or claim that waits on the pod began to wait: a decline checked before
 // every such wait began was read for nothing that waits now, so it holds back no update round for
 // them. A check at the very moment the wait began is read as one made for it.
-func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.checked().Before(at) }
+func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.Checked().Before(at) }
 
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and
 // DeclineUnreadRetry has passed at now since its last check (Stands). A decline of a pod no path
 // can read (DeclineWorkspaceNoReader) is never due: the same read gets the same answer.
 func (d IdleDecline) RetryDue(now time.Time) bool {
-	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.checked().Add(DeclineUnreadRetry))
+	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.Checked().Add(DeclineUnreadRetry))
 }
 
 // Confirmed is whether the decline is of a pod no path can read (DeclineWorkspaceNoReader), names
@@ -847,9 +854,10 @@ func (d IdleDecline) podMoved(v IdleView) bool {
 	return d.PodUID != "" && v.PodUID != "" && d.PodUID != v.PodUID
 }
 
-// checked is the moment of the decline's last check, which is its first moment where no later
-// check has read the same work.
-func (d IdleDecline) checked() time.Time {
+// Checked is the moment of the decline's last check, which is its first moment where no later
+// check has read the same work: a turn that ends the decline starts after it (TurnedSince), and
+// the retry of a read that failed is due DeclineUnreadRetry after it (RetryDue).
+func (d IdleDecline) Checked() time.Time {
 	if d.CheckedAt.Before(d.At) {
 		return d.At
 	}

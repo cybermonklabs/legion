@@ -13,9 +13,11 @@ import (
 // holder is told. It is how the daemon reaches a worker with something to read rather than a task
 // to do - a settled head's check results, which move nothing (workflow's tellChecks).
 // A role with no live holder is told nothing: the row finishes, since the message is of a moment
-// that has passed by the time anyone claims the role.
+// that has passed by the time anyone claims the role. One exception is a role the daemon's boot
+// starts after a project release: the row waits until that role's session holds the role again
+// and is published then (the daemon's roleMessage).
 //
-// One exception is a row a project's pause held for a role the pause stopped: without the
+// The other exception is a row a project's pause held for a role the pause stopped: without the
 // pause the role would have had the message, so the row waits for the role to come back after the
 // resume and is published to it then (internal/daemon's outbox.roleMessage).
 // A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
@@ -260,12 +262,16 @@ func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 	return MessagePost{Body: body, HookPrompts: &p}
 }
 
-// UpdateAsk is an update round's ask to one role of the issue, on that role's own Envoy topic:
-// the daemon opened Round over Pod and will replace that pod, and Text is the whole ask, as the
-// sweep built it with supervise.UpdateTask from the round's recorded reasons and its recorded
-// opening. Role is the recipient: a phase worker or the issue's architect, since every role whose
-// process runs in the pod loses that process at the replacement. Pod is the pod the round was
-// opened over: the sweep asks only a round whose claims record one.
+// UpdateAsk is an ask to one role of the issue, on that role's own Envoy topic: an update round's,
+// or the project release's. Text is the whole ask. Role is the recipient: a phase worker or the
+// issue's architect, since every role whose process runs in the pod loses that process when the
+// pod goes. Pod is the pod the ask is about: the pod an update round was opened over (the sweep
+// asks only a round whose claims record one), or the pod the release deletes at its bound.
+//
+// An update round's ask: the daemon opened Round over Pod and will replace that pod, and Text is
+// what the sweep built with supervise.UpdateTask from the round's recorded reasons and its
+// recorded opening. The project release's ask (supervise.ReleaseTask): Round is the running
+// release's own round, "release:<id>", which no claim's round columns record.
 //
 // The row carries the finished text rather than the facts to build it from, for two reasons.
 // record does not import supervise, which owns the words. And the round's terms are fixed when
@@ -273,11 +279,16 @@ func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 // opened for.
 //
 // The ask is best effort: the round ends at its bound whether or not the role reads it. So a
-// row whose role no live session holds finishes undelivered, and a row whose round the claim no
-// longer records, or whose claim's session the daemon ended after the row was queued, finishes without
-// a publish (the daemon's updateAsk). The daemon marks a claim asked only once its row's publish
-// reached a session, so an ask that finished undelivered is lost, not given, and the daemon's
-// sweep writes the claim a new row of this kind at a later tick.
+// row whose role no live session holds finishes undelivered, and a row of an update round the
+// claim no longer records, or whose claim's session the daemon ended after the row was queued,
+// finishes without a publish (the daemon's updateAsk). The daemon marks a claim asked only once its row's
+// publish reached a session, so an ask that finished undelivered is lost, not given, and the
+// daemon's sweep writes the claim a new row of this kind at a later tick. A release's ask is
+// checked against the running release's round instead of the claim's, and marks no claim, and one
+// of a release that no longer runs finishes without a publish.
+//
+// The project release names Claim for the agent of a key on a step of Role, whose topic is its own
+// token's; a release's ask to a role's own claim names none (ClaimOf).
 type UpdateAsk struct {
 	Role claim.Role `json:"role"`
 	// Claim identifies the claim this round asked. An empty value names the role's own claim.
@@ -288,6 +299,11 @@ type UpdateAsk struct {
 }
 
 func (UpdateAsk) OutboxKind() OutboxKind { return OutboxKindUpdateAsk }
+
+// ClaimOf is the claim p, an update-ask row of issue, stands for: the claim it names, else its role's own token.
+func (p UpdateAsk) ClaimOf(project, issue string) (claim.Token, error) {
+	return rowClaimOf(project, issue, p.Role, p.Claim)
+}
 
 // Message is what the runner publishes for issue: the text the sweep built, unchanged. Nothing is
 // put in front of it, since the text names the round and the topic it goes to is the claim's the

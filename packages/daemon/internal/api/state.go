@@ -129,6 +129,14 @@ type State struct {
 	// with no workflow has none, and a body served a caller below intakeGiveUpsContract carries no
 	// such key (shaping.go's withoutIntakeGiveUps, contract 228).
 	IntakeGiveUps IntakeGiveUpsView `json:"intakeGiveUps"`
+	// ProjectRelease is the newest project release of the project (a
+	// released daemon still serves its API, and `legion state --json` shows the release and its
+	// result): its record's id, times and bound, who ended it, and its result as the release last
+	// recorded it, the same body its own `GET /legion/v1/operator/project/release` answers.
+	// Absent while no release of the project was ever recorded, and from a body served a caller
+	// below the project release entry's number (entryNumber(projectReleaseContract), shaping.go's
+	// withoutProjectRelease).
+	ProjectRelease *ProjectReleaseResponse `json:"projectRelease,omitempty"`
 	// wakesWaitingHidden is set on the copy the state route serves a caller whose plugin is older
 	// than the contract that added WakesWaiting (api's withoutWakesWaiting, below shaping.go's
 	// wakesWaitingContract): that reader knows no `wakesWaiting` and refuses the key as surely
@@ -532,13 +540,21 @@ type AgentSecretsLoginView struct {
 // dispatch_token_transition_file, and LastTransitionLaunchAt, when the latest of them was sent,
 // null before the first; and LiveLaunchesWithDispatchToken, the live launches whose start carried a
 // Dispatch token, whichever daemon started them (sandbox.Runtime.DispatchTokens). A deployment
-// removes dispatch_token_transition_file once the last is zero: a pod started before the setting
-// holds the shared token while a generation started with it runs. Never a token.
+// removes dispatch_token_transition_file once that count is zero and complete: a pod started before
+// the setting holds the shared token while a generation started with it runs. LiveLaunchesComplete
+// is whether the count holds the current generation of every claim (sandbox.DispatchTokens'
+// Complete): a restarted daemon learns an earlier daemon's generations only as it reads each claim
+// it adopted, so the count can read low until this is true. It can be true for a short time while
+// a process its claim has let go still holds a token, between a relaunch's start and the earlier
+// process's stop or after a daemon stopped in the middle of a launch, until the claim's next launch
+// stops it. A pointer, so a caller below the entry that added it is served no key
+// (withoutLiveLaunchesComplete). Never a token.
 type DispatchCredentialView struct {
 	Session                       string     `json:"session"`
 	TransitionLaunches            int        `json:"transitionLaunches"`
 	LastTransitionLaunchAt        *time.Time `json:"lastTransitionLaunchAt"`
 	LiveLaunchesWithDispatchToken int        `json:"liveLaunchesWithDispatchToken"`
+	LiveLaunchesComplete          *bool      `json:"liveLaunchesComplete,omitempty"`
 }
 
 // MarshalJSON keeps `issues` an object and `pendingStatusWrites`, `heldOutboxRows`,
@@ -2702,18 +2718,19 @@ func (s ObservedState) MarshalJSON() ([]byte, error) {
 
 // ObservedIssue is one issue of the observed view: the members of the full view's issue (Issue) that
 // Dispatch observes, each spelled and valued as the full view spells and values it. Tree, Slot,
-// WaitingOn, StepRole and Architect are absent where the full view leaves them absent, and Workers
-// is absent where the full view's `workers` is empty. The full view's other members are not
-// served.
+// WaitingOn, StepRole and Architect are absent where the full view leaves them absent.
+// Generation is absent where the issue has no run, and Workers is absent where the full view's
+// `workers` is empty.
 type ObservedIssue struct {
-	Key       string                        `json:"key"`
-	Phase     phase.Phase                   `json:"phase"`
-	StepRole  string                        `json:"stepRole,omitempty"`
-	Tree      string                        `json:"tree,omitempty"`
-	Slot      *ObservedSlot                 `json:"slot,omitempty"`
-	WaitingOn *WaitingOnView                `json:"waitingOn,omitempty"`
-	Architect *ObservedClaim                `json:"architect,omitempty"`
-	Workers   map[claim.Role]ObservedWorker `json:"workers,omitempty"`
+	Key        string                        `json:"key"`
+	Generation uint64                        `json:"generation,omitempty"`
+	Phase      phase.Phase                   `json:"phase"`
+	StepRole   string                        `json:"stepRole,omitempty"`
+	Tree       string                        `json:"tree,omitempty"`
+	Slot       *ObservedSlot                 `json:"slot,omitempty"`
+	WaitingOn  *WaitingOnView                `json:"waitingOn,omitempty"`
+	Architect  *ObservedClaim                `json:"architect,omitempty"`
+	Workers    map[claim.Role]ObservedWorker `json:"workers,omitempty"`
 }
 
 // ObservedSlot is the admission slot of an issue as the observed view shows it: its index (the full
@@ -2752,7 +2769,7 @@ func observedOf(state State) ObservedState {
 	observed := ObservedState{Daemon: state.Daemon, Settings: state.Settings, Admission: admission,
 		Issues: make(map[string]ObservedIssue, len(state.Issues))}
 	for key, issue := range state.Issues {
-		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
+		view := ObservedIssue{Key: issue.Key, Generation: issue.Generation, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
 		if issue.Slot != nil {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}

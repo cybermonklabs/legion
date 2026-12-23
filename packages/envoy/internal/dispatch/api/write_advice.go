@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -798,7 +799,7 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		order by g.issue, array_position($2::text[], g.step)
 	`, artifactID, model.GatedStepsKnown,
 		// kept for one release: check-narrowings
-		model.GatedStepSpec, retiredDecisionsStep)
+		model.GatedStepSpec, inboxsql.RetiredDecisionsStep)
 	if err != nil {
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}

@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -28,8 +29,7 @@ func overHarness(t *testing.T) *harness {
 
 // A claim is over only queued with its row's over mark (ClaimOver): a mark memory holds beside
 // any other state is one from before a launch, whose own write clears it, and a queued claim whose
-// row is not marked is an ended claim of an issue still in the workflow. A failed claim is failed
-// or over (FailedOrOver) whatever its mark, and a claim in any other state is neither.
+// row is not marked is an ended claim of an issue still in the workflow.
 func TestOnlyAQueuedClaimMarkedOverIsOver(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady,
@@ -38,9 +38,6 @@ func TestOnlyAQueuedClaimMarkedOverIsOver(t *testing.T) {
 			c := Claim{State: state, Over: over}
 			if got, want := ClaimOver(&c), state == StateQueued && over; got != want {
 				t.Errorf("ClaimOver of a %s claim marked over %t = %t, want %t", state, over, got, want)
-			}
-			if got, want := FailedOrOver(&c), state == StateFailed || state == StateQueued && over; got != want {
-				t.Errorf("FailedOrOver of a %s claim marked over %t = %t, want %t", state, over, got, want)
 			}
 		}
 	}
@@ -86,8 +83,9 @@ func TestAMachineLeavesTheSupervisorOnlyOnceItsClaimIsOver(t *testing.T) {
 // store's trigger moved with no write of the claim's. A queued claim whose issue left is over, and
 // its machine leaves the supervisor once the decision ends with it idle (OnQuiescent); one whose
 // issue came back is not over again, and stays. A running claim's row, which the move left
-// unmarked, leaves the claim as it was. A read that fails leaves the mark memory holds, in either
-// direction. The event writes nothing and moves no state.
+// unmarked, leaves the claim as it was. A read that fails is the decision's error and leaves the
+// claim not over, in either direction: a machine kept for an over claim costs memory, and one
+// evicted for a live claim costs its supervision. The event writes nothing and moves no state.
 //
 // Without the port the event has no row and changes nothing, so the first two cases fail.
 func TestOverMovedTakesTheMarkItsRowHolds(t *testing.T) {
@@ -144,26 +142,27 @@ func TestOverMovedTakesTheMarkItsRowHolds(t *testing.T) {
 			t.Fatal("evicted the machine of a ready claim")
 		}
 	})
-	t.Run("a failed read keeps the mark memory holds", func(t *testing.T) {
+	t.Run("a failed read is the decision's error and leaves the claim not over", func(t *testing.T) {
 		t.Parallel()
 		for name, tc := range map[string]struct {
 			build func(*testing.T) *harness
 			move  func(*memStore, string)
-			over  bool
 		}{
-			"an issue that left":      {newHarness, (*memStore).leaveWorkflow, false},
-			"an issue that came back": {overHarness, (*memStore).returnToWorkflow, true},
+			"an issue that left":      {newHarness, (*memStore).leaveWorkflow},
+			"an issue that came back": {overHarness, (*memStore).returnToWorkflow},
 		} {
 			t.Run(name, func(t *testing.T) {
 				h := tc.build(t)
 				tc.move(h.store, h.claim().Issue)
 				h.store.fail("ReadClaim", errBoom)
-				h.must(OverMoved{Claim: h.token})
-				if c := h.claim(); c.Over != tc.over {
-					t.Fatalf("after a failed read the claim reads over %t, want the %t memory held", c.Over, tc.over)
+				if err := h.handle(OverMoved{Claim: h.token}); !errors.Is(err, errBoom) {
+					t.Fatalf("OverMoved over a failed read answered %v, want the read's failure", err)
 				}
-				if lines := h.logs.lines("the claim's over mark could not be read"); len(lines) != 1 {
-					t.Errorf("the failed read logged %q, want one line saying the mark could not be read", lines)
+				if c := h.claim(); c.Over {
+					t.Fatal("after a failed read the claim reads over, want it not over")
+				}
+				if h.m.Evict() {
+					t.Fatal("evicted the machine of a claim whose over mark could not be read")
 				}
 			})
 		}

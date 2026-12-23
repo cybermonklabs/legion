@@ -229,11 +229,13 @@ type heldMessage struct {
 // forwarded to this launch's session once it claims the role (the listener's
 // settledBeforeForward).
 //
-// Where m has an end, the row ends undelivered at a claim that failed or is over
-// (supervise.FailedOrOver: queued on an issue that left the workflow for good, whether its machine
-// is held or was evicted, which heldClaim reads alike), since no session of it holds the role
-// again, or delivered
-// after the publish. The delivery credits the launch read before the publish if the listener
+// Where m has an end, the row ends undelivered at a claim that failed or is over, since no session
+// of it holds the role again (claimNotComing), or delivered after the publish. Whether a queued
+// claim is over is read from the store's mark (overClaimsOf), not from the view of a machine the
+// supervisor holds: the store clears the mark as the claim's issue comes back, and a held machine
+// keeps the mark it held until its reread of the row (supervisor.takeOverMove), so a message read
+// by that machine's mark in between would be thrown away for a role that is live again.
+// The delivery credits the launch read before the publish if the listener
 // named that launch's session, or if it named no holder and m.creditUnnamedHolder is set.
 // A failed end leaves the row to retry, including the publish if the row was delivered.
 // A row tells no launch below the one it was sent at. It ends undelivered instead (endUndelivered).
@@ -242,7 +244,11 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if err != nil {
 		return err
 	}
-	if supervise.FailedOrOver(&held.Claim) {
+	gone, err := r.claimNotComing(ctx, held)
+	if err != nil {
+		return err
+	}
+	if gone != "" {
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return err
 		}
@@ -257,10 +263,19 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	}
 	// This runs before the publish, which would otherwise answer ErrNoHolder on every attempt while
 	// the launch waits. A launch the wake pacing holds is waited for until it runs, the claim read
-	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait).
-	if launch := r.claimLaunchOf(m.token); launch.parked {
-		return r.parkedWait(launch.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
-			m.what, m.role, launch.turn.UTC().Format(time.RFC3339)))
+	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait). A role the
+	// project release stopped is not woken by this row: the boot's start brings it back, and the row
+	// waits until that start's session holds the role (claimLaunch.bootStart, bootStartWait).
+	coming, err := r.deliveryLaunchOf(ctx, m.token)
+	if err != nil {
+		return err
+	}
+	if coming.parked {
+		return r.parkedWait(coming.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+			m.what, m.role, coming.turn.UTC().Format(time.RFC3339)))
+	}
+	if coming.bootStart {
+		return bootStartWait(m.what, coming.view, coming.bootUntil)
 	}
 	launch, err := r.heldClaim(ctx, nil, m.token)
 	if err != nil {

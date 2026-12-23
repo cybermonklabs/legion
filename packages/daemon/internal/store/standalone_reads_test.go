@@ -103,6 +103,10 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.OpenPodHold(ctx, "legion", "LEGION-208")
 			return err
 		}},
+		{name: "ProjectReleaseStopSet", run: func(ctx context.Context, s *Store) error {
+			_, err := s.ProjectReleaseStopSet(ctx, "legion")
+			return err
+		}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			ctx := context.Background()

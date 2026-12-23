@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -231,7 +232,7 @@ func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 	c.Pending = &Delivery{ID: "outbox:56", Task: "check", CheckLook: CheckLook{Look: 1, OpenedAt: epoch}, LookID: "look-1", QueuedAt: epoch}
 	h, s := refusingHarness(t, c, func(h *harness) {
 		stepStandsAnswering(&holds, nil)(&h.deps)
-		h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+		h.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
 			reads++
 			if reads >= 3 {
 				return false, context.DeadlineExceeded
@@ -273,7 +274,7 @@ func TestWindowRetirementRepairDoesNotPersistAnUnadmittedLaunch(t *testing.T) {
 	c.Generation, c.Session, c.SessionFile, c.SessionAgent = 1, session, sessionFile, "agent-a"
 	c.Pending = &Delivery{ID: "outbox:57", Task: "check", CheckLook: CheckLook{Look: 1, OpenedAt: epoch}, LookID: "look-1", QueuedAt: epoch}
 	h, s := refusingHarness(t, c, func(h *harness) {
-		h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+		h.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
 			return lookHolds, nil
 		}
 	})
@@ -330,7 +331,7 @@ func TestWindowRetirementKeepsTheDeferredLaunch(t *testing.T) {
 					c.Pending.LookID = "look-1"
 				}
 				h, s := refusingHarness(t, c, func(h *harness) {
-					h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+					h.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
 						return lookHolds, nil
 					}
 				})

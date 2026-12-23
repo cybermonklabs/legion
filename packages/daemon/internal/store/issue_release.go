@@ -10,9 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -68,9 +67,8 @@ const (
 	// ReleaseCauseOvertaken: the pod was given work after its release was marked — a claim of it
 	// started, resumed or holds a process, or a task, notice, message or start reached a role of it.
 	ReleaseCauseOvertaken
-	// ReleaseCauseUnauthorized: the run the release was taken against has moved on, the issue has
-	// left the workflow, its tree lingers, or its cleanup is reserved. None of those is a
-	// release's business, and each of them is a close's.
+	// ReleaseCauseUnauthorized: the issue started verifying, left the workflow, its run moved
+	// on, its tree lingers, or its cleanup is reserved.
 	ReleaseCauseUnauthorized
 	// ReleaseCausePaused: the project is paused at the release's workspace check. The pause deletes
 	// no pod, so the release is cancelled before its teardown (IssueReleaseCheck).
@@ -300,21 +298,21 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 }
 
 // IssueRelease decides whether the release of a pod no claim owns may now stop its issue's
-// Sandbox, in one short transaction under the shared serializer. It is ReleaseOver for a row the
+// Sandbox, in one short transaction under the project barrier. It is ReleaseOver for a row the
 // release's mark does not hold, which is a teardown of a release that is over.
 //
-// It cancels the release — the pod stays — when the run it released has moved on, when the issue
-// has left the workflow or its tree lingers and no open production check or retro after a close
-// uses its pod (a close's business, not a release's), when the tree's cleanup is reserved, which
-// deletes the Sandbox this release would, or when the pod went on working after the mark: a claim
-// started, resumed or holding a process now, or a start of a role of the pod queued outside the
-// release's own rows. It waits while the release's own workspace check is unfinished, or a stored
-// claim of the issue may still hold a process. outOfWorkflow is the workflow's rule for a status
-// that takes an issue out of it (record.OutOfWorkflow), which the store does not restate; the gate
-// itself is the one every other path that acts on a pod reads (pods.InWorkflowNotLingering), down
-// to the issue's own linger, and to a pod an open production check or a retro after a close holds
-// (checkHoldsPod, retroHoldsPod), whose release the gate takes as it takes an issue's in the
-// workflow.
+// It cancels the release — the pod stays — when the issue starts verifying, when the run it
+// released has moved on, when the issue has left the workflow or its tree lingers and no open
+// production check or retro after a close uses its pod (a close's business, not a release's), when
+// the tree's cleanup is reserved, which deletes the Sandbox this release would, or when the pod
+// went on working after the mark: a claim started, resumed or holding a process now, or a start of
+// a role of the pod queued outside the release's own rows. It waits while the release's own
+// workspace check is unfinished, or a stored claim of the issue may still hold a process.
+// outOfWorkflow is the workflow's rule for a status that takes an issue out of it
+// (record.OutOfWorkflow), which the store does not restate; the gate itself is the one every other
+// path that acts on a pod reads (pods.InWorkflowNotLingering), down to the issue's own linger, and
+// to a pod an open production check or a retro after a close holds (checkHoldsPod, retroHoldsPod),
+// whose release the gate takes as it takes an issue's in the workflow.
 //
 // A release whose teardown recorded it has taken its pod (ReleaseDecision.PodTaken), and the
 // teardown's later step failed: this row is that teardown run again. Nothing undoes a pod that is
@@ -325,8 +323,8 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 //
 // This is IssueSuspension's shape with its authorization inverted: a close acts only once its
 // issue has left the workflow or its tree lingers, and a release acts only while the issue is
-// still in the workflow and its tree is live, or while an open production check or a retro after a
-// close uses its pod.
+// in the workflow, not verifying, and its tree is live, or while an open production check or a
+// retro after a close uses the pod of an issue that left the workflow.
 func (s *Store) IssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, false)
 }
@@ -352,11 +350,8 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
 		mark, held, err := readReleaseMark(ctx, tx, project, release.Issue, release.Row)
 		if err != nil || !held {
 			return err
@@ -384,6 +379,9 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		}
 		if err != nil {
 			return err
+		}
+		if phase.Phase(issuePhase) == phase.Verifying {
+			return nil
 		}
 		live := pods.InWorkflowNotLingering(
 			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds, CheckOpen: checkOpen},
@@ -437,10 +435,11 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		if checking {
 			return wait.Errorf("issue %s release waits for its workspace check", release.Issue)
 		}
-		decision.Act, decision.Cause = ReleaseActs, ReleaseCauseNone
 		if !commit {
+			decision.Act, decision.Cause = ReleaseActs, ReleaseCauseNone
 			return nil
 		}
+		decision.Act, decision.Cause = ReleaseActs, ReleaseCauseNone
 		if _, err := tx.Exec(ctx, `update issue_releases set committed = true where project = $1 and issue = $2`,
 			project, release.Issue); err != nil {
 			return fmt.Errorf("mark the release of %s committed: %w", release.Issue, err)

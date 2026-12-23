@@ -31,10 +31,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -590,7 +590,7 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 	if !ok {
 		t.Fatal("the claim is not supervised")
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if final := m.Claim(); final.Generation != 1 || final.State != supervise.StateLaunching {
 		t.Fatalf("claim after the boot pass = %+v, want untouched", final)
 	}
@@ -714,7 +714,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	testwait.Eventually(t, "the stale-plugin relaunch of the live claim at its turn's end", func() bool {
 		return len(resumesOf(rt, live)) == 1
 	})
-	m.Wait()
+	testwait.Returns(t, "the live claim's machine's decisions in flight to end", m.Wait)
 	if c := m.Claim(); c.State != supervise.StateLaunching {
 		t.Fatalf("the live claim after its turn's end is %s, want %s", c.State, supervise.StateLaunching)
 	}
@@ -722,7 +722,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 		t.Fatalf("resumed the queued claim %v, want it left queued: it has no process to replace", calls)
 	}
 	q, _ := sup.Machine(queued)
-	q.Wait()
+	testwait.Returns(t, "the queued claim's machine's decisions in flight to end", q.Wait)
 	if c := q.Claim(); c.State != supervise.StateQueued {
 		t.Fatalf("the queued claim after the boot's two passes is %s, want %s", c.State, supervise.StateQueued)
 	}
@@ -774,7 +774,7 @@ func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testi
 	if got := posts.Load(); got != 1 {
 		t.Fatalf("the boot pass posted the claim %d times, want once for its marked pending work", got)
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if held := m.Claim(); held.State != supervise.StateWorking {
 		t.Fatalf("the claim after the boot pass = %s, want it left %s: its turn is not the boot pass's to cut",
 			held.State, supervise.StateWorking)
@@ -784,7 +784,7 @@ func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testi
 		t.Fatalf("the turn ended: %v", err)
 	}
 
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if err := m.Handle(context.Background(), supervise.RequestEnd{Claim: token}); err != nil {
 		t.Fatalf("the end asked again after the turn = %v, want the session ended", err)
 	}
@@ -880,7 +880,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 	c.Pending = &supervise.Delivery{ID: "outbox:probe", Task: "probe the change", QueuedAt: time.Now(),
 		MinPluginContract: api.DaemonAPIVersion()}
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{c}})
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -914,7 +914,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 	}
 	t.Cleanup(func() {
 		stop()
-		s.wg.Wait()
+		testwait.Returns(t, "the supervision's lanes to return after the stop", s.wg.Wait)
 		sup.stop()
 	})
 

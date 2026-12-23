@@ -36,7 +36,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -220,6 +222,9 @@ type keptRace struct {
 // claim whose holder is gone. Its role read is fakeRoleListener's.
 type keptPublisher struct {
 	fakeRoleListener
+	// t is the run's test: a raced publish runs on its goroutine (raceRow's runOne), and waits
+	// for the operation it holds open within testwait's span.
+	t         *testing.T
 	mu        sync.Mutex
 	mode      keptPublishMode
 	delivered []outboxPublish
@@ -265,7 +270,7 @@ func (p *keptPublisher) publish(topic, message string, payload any, key string, 
 			defer close(done)
 			raced.err = raced.run()
 		}()
-		<-done
+		testwait.Receive(p.t, "the operation raced with the publish ("+raced.what+") to end", done)
 		raced.ran = true
 	}
 	p.mu.Lock()
@@ -1086,7 +1091,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		trees:      trees,
 		claims:     keptClaimStore{Store: trees},
 		rt:         &keptRuntime{Runtime: fake.NewRuntime()},
-		publisher:  &keptPublisher{genAt: map[string]uint64{}},
+		publisher:  &keptPublisher{t: t, genAt: map[string]uint64{}},
 		stateDir:   t.TempDir(),
 		at:         time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC),
 		told:       map[string][]keptTelling{},
@@ -1204,7 +1209,13 @@ func (r *keptRun) restart() {
 		r.sup.stop()
 	}
 	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
-	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.stateDir, quietLogger())
+	// The supervisor reads claims from the run's store, as the daemon's does (daemon_supervision.go):
+	// the machine of a claim that is over leaves it once a decision leaves the machine quiet
+	// (supervisor.evict), and the next lookup builds it again from the claim's row, its pending
+	// delivery and the decisions that delivery holds included (supervisor.MachineOf). With no store,
+	// that lookup finds no claim, and the start that follows admits a new one over the stored row
+	// (keptClaimStore.AdmitClaim writes it), at generation 0 and with no pending delivery in memory.
+	sup := newSupervisor(r.ctx, r.claims.Store, "legion", "LEGION", r.stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
 		// The daemon's own readings of whether a root architect's task may be sent and of what that
@@ -1748,7 +1759,7 @@ func (r *keptRun) takeSlot(key string) error {
 		if err := r.records.PutSlot(r.ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		return openTreeTx(r.ctx, tx, "LEGION", key)
+		return openTreeTx(ctx, tx, "LEGION", key)
 	})
 }
 
@@ -1756,12 +1767,12 @@ func (r *keptRun) takeSlot(key string) error {
 // ended confirm it once every claim of the tree has retired (store.CleanupReservedTree). Those
 // rows are among the ones this run does not drive, so their one lasting mark is written here.
 func (r *keptRun) closeTreeLifecycle(key string) {
-	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		lifecycle, err := treelifecycle.ReserveCleanup(r.ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
+	if err := store.TransactScoped(r.ctx, r.pool, "close a tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		lifecycle, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
 		if err != nil {
 			return err
 		}
-		return treelifecycle.ConfirmCleanup(r.ctx, tx, "legion", key, lifecycle.Epoch)
+		return treelifecycle.ConfirmCleanup(ctx, tx, "legion", key, lifecycle.Epoch)
 	}); err != nil {
 		r.fatalf("close the tree lifecycle of %s: %v", key, err)
 	}
@@ -2318,7 +2329,7 @@ func (r *keptRun) runTogether() {
 			errs[i] = r.runner.execute(r.worker(), rows[i])
 		}(i)
 	}
-	wg.Wait()
+	testwait.Returns(r.t, fmt.Sprintf("the %d rows run together to end, at seed %d, step %d", len(rows), r.seed, r.step), wg.Wait)
 	r.waitMachines()
 	what := make([]string, 0, len(rows)+len(refused))
 	note := func(row record.OutboxRow, outcome string) {
@@ -2997,18 +3008,24 @@ func (r *keptRun) turnEnabled(tree *keptTree) bool {
 
 // turn is the architect's turn on the task it holds, from the stream's agent_start to its
 // agent_end, which retires the delivery. A claim already working is in the turn: only its end is
-// left, and the agent's own state says so no longer (SetStreaming).
+// left, and the agent's own state says so no longer (SetStreaming). A turn of a claim that runs no
+// process reaches nothing the machine acts on, and one of a claim that is over may find its
+// machine gone from the supervisor between the two events (turnEvent).
 func (r *keptRun) turn(tree *keptTree) {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
 		r.fatalf("the architect claim of %s is gone", tree.key)
 	}
 	if machine.Claim().State != supervise.StateWorking {
-		r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
+		if !r.turnEvent(tree, machine, supervise.StreamTurnStart{Claim: tree.token}) {
+			return
+		}
 		r.waitMachines()
 	}
 	tree.conn.SetStreaming(false)
-	r.endTurn(tree, machine)
+	if !r.endTurn(tree, machine) {
+		return
+	}
 	r.waitMachines()
 	r.tracef("turn tree=%s state=%s pending=%t", tree.key, machine.Claim().State, machine.Claim().Pending != nil)
 }
@@ -3017,13 +3034,38 @@ func (r *keptRun) turn(tree *keptTree) {
 // task's prompt ran, that prompt's result, which is what retires the delivery now that a role's
 // own background work can start turns the daemon never prompted (supervise's promptResulted). A
 // turn no confirmed task was running in ends with no result, as on the wire; a result for a
-// delivery the claim no longer holds is fenced out by the machine.
-func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) {
+// delivery the claim no longer holds is fenced out by the machine. It answers false where the
+// machine had left the supervisor (turnEvent).
+func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) bool {
 	pending := machine.Claim().Pending
-	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
-	if pending != nil && !pending.ConfirmedAt.IsZero() {
-		r.handle(machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
+	if !r.turnEvent(tree, machine, supervise.StreamTurnEnd{Claim: tree.token}) {
+		return false
 	}
+	if pending != nil && !pending.ConfirmedAt.IsZero() {
+		return r.turnEvent(tree, machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
+	}
+	return true
+}
+
+// turnEvent hands machine one event of a turn, and answers false where the machine had already
+// left the supervisor. A claim that is over — queued, with its issue out of the workflow — runs
+// no process, and its machine leaves the supervisor once a decision leaves it quiet
+// (supervisor.evict), whatever event that decision ignored, so no stream event of a turn can reach
+// it: such an event is the rig's alone. ErrEvicted from any other claim fails the run.
+func (r *keptRun) turnEvent(tree *keptTree, machine *supervise.Machine, ev supervise.Event) bool {
+	r.t.Helper()
+	err := machine.Handle(r.ctx, ev)
+	if !errors.Is(err, supervise.ErrEvicted) {
+		if err != nil {
+			r.fatalf("handle %T: %v", ev, err)
+		}
+		return true
+	}
+	if held := machine.Published(); !supervise.ClaimOver(&held) {
+		r.fatalf("handle %T: %v, and the claim %s is not over (state %s)", ev, err, tree.token, held.State)
+	}
+	r.tracef("turn tree=%s: the claim is over, and its machine left the supervisor; the %T reached nothing", tree.key, ev)
+	return false
 }
 
 // awaitingConfirmation is whether the root's architect holds a task that names kept decisions and
@@ -3549,7 +3591,7 @@ func (r *keptRun) passHeldHours() bool {
 		}
 		r.tracef("the hour of %s's failed launches passes: its held launch is raised at %s", tree.key, held.At.Format(time.RFC3339Nano))
 		clock.passTheHold(held.At)
-		machine.Wait()
+		testwait.Returns(r.t, fmt.Sprintf("%s's architect's machine's decisions in flight to end, at seed %d, step %d", tree.key, r.seed, r.step), machine.Wait)
 		passed = true
 	}
 	return passed
@@ -4273,7 +4315,7 @@ func (r *keptRun) waitsForItsSlot(tree *keptTree) bool {
 func (r *keptRun) waitMachines() {
 	for _, tree := range r.roots {
 		if machine, found := r.sup.Machine(tree.token); found {
-			machine.Wait()
+			testwait.Returns(r.t, fmt.Sprintf("%s's architect's machine's decisions in flight to end, at seed %d, step %d", tree.key, r.seed, r.step), machine.Wait)
 		}
 	}
 }

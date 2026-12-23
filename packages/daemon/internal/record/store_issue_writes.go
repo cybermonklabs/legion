@@ -31,7 +31,7 @@ type StandingWrite struct {
 	// OverMoved is whether the write moved the issue's status into or out of the statuses that take
 	// it out of the workflow for good (LeftWorkflowForGood), and so moved the over mark of each
 	// queued claim of it, which the store's trigger moves in the write's own statement
-	// (issues_status_moves_claims_over, migration 20261222043505_claims_over). A first write of an
+	// (issues_status_moves_claims_over, migration 20261222232929_claims_over). A first write of an
 	// issue moves it where the issue is written in one of those statuses.
 	OverMoved bool
 }

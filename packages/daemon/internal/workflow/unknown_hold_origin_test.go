@@ -30,13 +30,14 @@ func legacyHeldRoot(t *testing.T, pool *pgxpool.Pool, key string, heldFrom any) 
 	legacyRoot(t, pool, key, phase.Held, heldFrom, "in_progress")
 }
 
-// legacyRoot records a generation-one root in the release-before columns and opens its lifecycle.
+// legacyRoot records a generation-one root in the release-before columns and opens its lifecycle,
+// both as the release before wrote them (legacyTreeLifecycle).
 func legacyRoot(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, heldFrom any, status string) {
 	t.Helper()
 	execSQL(t, pool, `insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq,
 		repo, default_branch, github_repo) values ($1, $1, 'LEGION', $1, $2, $3, 1, $4, 'U', 1, 'sjawhar/legion', 'main',
 		'sjawhar/legion')`, key, string(at), heldFrom, status)
-	seedTreeLifecycle(t, pool, key)
+	legacyTreeLifecycle(t, pool, key)
 }
 
 // legacyHoldRules are the two slot rules that tell held from admitted, each the daemon's own with
@@ -301,13 +302,13 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 // step runs that a declared wait and an issue's wait on its open children stand on
 // (20261208231848_step_run_waits.up.sql, 20261209072212_children_wait_owner.up.sql): a rollback runs
 // their ways back, newest first, before the step runs'. idleReleaseRemovedMigration
-// (20261222043457_idle_release_removed.up.sql) has a way back that makes again the table the step
+// (20261222232922_idle_release_removed.up.sql) has a way back that makes again the table the step
 // run waits' way back rewrites, and constrains claims.suspended_by, which
-// claimSuspensionRemovedMigration (20261222043500_claim_suspension_removed.up.sql) drops and its way
+// claimSuspensionRemovedMigration (20261222232925_claim_suspension_removed.up.sql) drops and its way
 // back puts back, so that one runs first.
 const (
 	stepRunWaitsMigration           = 20261208231848
 	childrenWaitOwnerMigration      = 20261209072212
-	idleReleaseRemovedMigration     = 20261222043457
-	claimSuspensionRemovedMigration = 20261222043500
+	idleReleaseRemovedMigration     = 20261222232922
+	claimSuspensionRemovedMigration = 20261222232925
 )

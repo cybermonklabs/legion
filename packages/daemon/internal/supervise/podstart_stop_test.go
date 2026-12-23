@@ -64,7 +64,7 @@ func (h *harness) wantNoStartsAfter(roles ...*podRole) {
 	}
 	h.clock.Advance(podLoadBound + podLoadSettle)
 	for i, r := range roles {
-		r.m.Wait()
+		testwait.Returns(h.t, "the decisions in flight of "+string(r.token)+"'s machine to end", r.m.Wait)
 		if got := h.starts(r.token); got != before[i] {
 			h.t.Fatalf("the runtime was asked to start %s %d times, want %d: nothing is left to start", r.token, got, before[i])
 		}
@@ -138,7 +138,7 @@ func aRetirementOfTheWaitingClaim(t *testing.T) {
 
 	// Nothing waits on the retired claim to launch it again.
 	h.clock.Advance(testProbe)
-	second.m.Wait()
+	testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 	h.wantClaimState(second, StateQueued)
 	h.wantStarts(second.token, 0)
 	h.loadEnds(first)
@@ -353,7 +353,7 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 			testwait.Eventually(t, "the second's grant to reach its machine", func() bool {
 				return len(h.podRecords("supervise: dropped a stale event", second.token)) == 1
 			})
-			second.m.Wait()
+			testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 			h.wantStarts(second.token, 0)
 			h.wantClaimState(second, tc.state)
 		})
@@ -476,7 +476,7 @@ func grantedDuringAPause(t *testing.T) (h *harness, second *podRole, flag *pause
 	testwait.Eventually(t, "the second's grant, during the pause, to start its process or to post the end of its session for the pause", func() bool {
 		return h.starts(second.token) > 0 || pauseStopPosted(second)
 	})
-	second.m.Wait()
+	testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 	if n := h.starts(second.token); n != 0 {
 		t.Fatalf("the runtime was asked to start the second %d times, want none: its start was granted while the project was paused", n)
 	}
@@ -497,7 +497,7 @@ func aGrantWhileTheProjectIsPaused(t *testing.T) {
 	h, second, _ := grantedDuringAPause(t)
 
 	h.clock.Advance(0)
-	second.m.Wait()
+	testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 	if c := second.m.View().Claim; c.State != StateQueued || c.Locator != nil {
 		t.Fatalf("the second is %s recording %+v, want it queued for the pause with no process", c.State, c.Locator)
 	}

@@ -2,19 +2,23 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // A queued claim of an issue still in the workflow keeps its machine, however idle and unpinned it
@@ -195,53 +199,212 @@ func TestAnIssueThatComesBackSupervisesItsClaimAgainAndSoDoesTheNextBoot(t *test
 // clears the over mark of the claim's row, and the supervisor takes the move
 // (supervisor.takeOverMove): each live claim of the issue is pinned and decides the reread of its
 // mark (supervise.OverMoved) before that pin goes, so the machine the request holds is no longer
-// over by the time the request lets go of it, and it stays.
+// over by the time the request lets go of it, and it stays. It stays too where the machine's
+// first read of the row fails (LEGION-442): the failed reread leaves the claim not over.
 //
 // The feed of the claim's machine is held at any reread posted to it (overrides.beforeDecision),
 // as a feed busy with the events before it is. A reread posted there, and not decided under a pin,
 // leaves the machine over until its feed decides it: the request's release of the last pin evicts
 // the machine, which closes the feed with the reread in it, and no machine supervises the live
-// claim. That is the case's failure; without the port nothing is over and the case passes.
+// claim. A failed reread that kept the mark memory held would evict it the same way. Either is
+// the case's failure; without the port nothing is over and the case passes.
 func TestAnIssueThatComesBackKeepsTheMachineARequestHeldWhileItsClaimWasOver(t *testing.T) {
 	t.Parallel()
-	r := newOverRig(t, "LEGION-441")
-	held := make(chan struct{})
+	for _, tc := range []struct {
+		name  string
+		issue string
+		// failReads is how many of the machine's first reads of its claim's row fail.
+		failReads int32
+	}{
+		{"the reread lands", "LEGION-441", 0},
+		{"the first read of the mark fails", "LEGION-442", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOverRig(t, tc.issue)
+			reads := &failingClaimReads{Store: r.st}
+			reads.failing.Store(tc.failReads)
+			r.sup.deps.Store = reads
+			held := make(chan struct{})
+			var letGo sync.Once
+			release := func() { letGo.Do(func() { close(held) }) }
+			t.Cleanup(release)
+			r.sup.beforeDecision = func(_ claim.Token, ev supervise.Event) {
+				if _, rereads := ev.(supervise.OverMoved); rereads {
+					<-held
+				}
+			}
+
+			over := putOverClaim(t, r.st, r.pool, r.queued(tc.issue, claim.RoleImplementer))
+			machine, unpin, found, err := r.sup.MachineOf(r.ctx, over.Token)
+			if err != nil || !found {
+				t.Fatalf("the request's lookup of the over implementer of %s: found=%t err=%v", tc.issue, found, err)
+			}
+			if got := machine.Claim(); !supervise.ClaimOver(&got) {
+				t.Fatalf("fixture: the machine the request holds is %s with over %t, want it over", got.State, got.Over)
+			}
+
+			r.setStatus(tc.issue, "in_progress")
+			r.sup.takeOverMove(r.ctx, tc.issue, false)
+			unpin()
+			release()
+			r.settled(over.Token)
+
+			if got := reads.failed.Load(); got != tc.failReads {
+				t.Fatalf("fixture: %d reads of the claim's row failed, want %d", got, tc.failReads)
+			}
+			kept, ok := r.sup.Machine(over.Token)
+			if !ok {
+				t.Fatalf("the supervisor holds no machine of %s once %s came back and the request let go, want the one the request held", over.Token, tc.issue)
+			}
+			if kept != machine {
+				t.Fatalf("the supervisor holds another machine of %s than the one the request held, want that one kept", over.Token)
+			}
+			if got := kept.Claim(); got.State != supervise.StateQueued || got.Over {
+				t.Fatalf("the kept machine holds %s with over %t, want queued and not over", got.State, got.Over)
+			}
+			if stored := r.stored(over.Token); stored.Over {
+				t.Fatalf("the implementer of %s is stored over once its issue came back", tc.issue)
+			}
+		})
+	}
+}
+
+// failingClaimReads is the claims store whose first reads of a claim's row (ReadClaim), as many as
+// failing holds, fail as a database that drops the connection under them would; failed counts them.
+type failingClaimReads struct {
+	supervise.Store
+	failing, failed atomic.Int32
+}
+
+func (s *failingClaimReads) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	if s.failing.Add(-1) >= 0 {
+		s.failed.Add(1)
+		return supervise.Claim{}, false, errors.New("the database did not answer the read of the claim")
+	}
+	return s.Store.ReadClaim(ctx, token)
+}
+
+// An issue that leaves the workflow for good while a claim of it is being admitted evicts the
+// machine that admission adds: the implementer of LEGION-451 is admitted queued
+// (supervisor.Create) while LEGION-451 is in progress, so the admission's write answers it not
+// over, and the admission is held between its commit and the add of its machine. LEGION-451 is
+// then set done in SQL, which marks the claim's row over, and the supervisor takes the move
+// (supervisor.takeOverMove) while it holds no machine of the claim to tell. The admission then adds
+// its machine, which rereads its mark, since a move was taken between its read and its add
+// (supervisor.overMoves), and the machine leaves once the creation lets go of it. A machine added
+// with the mark its admission answered would stay in memory until a write of its claim, which a
+// queued claim of a closed issue may never make, and that is the case's failure.
+func TestAnIssueThatLeavesWhileAClaimOfItIsAdmittedEvictsTheAdmittedMachine(t *testing.T) {
+	t.Parallel()
+	r := newOverRig(t, "LEGION-451")
+	admitted, proceed := make(chan supervise.Claim, 1), make(chan struct{})
 	var letGo sync.Once
-	release := func() { letGo.Do(func() { close(held) }) }
+	release := func() { letGo.Do(func() { close(proceed) }) }
 	t.Cleanup(release)
-	r.sup.beforeDecision = func(_ claim.Token, ev supervise.Event) {
-		if _, rereads := ev.(supervise.OverMoved); rereads {
-			<-held
-		}
+	r.sup.deps.Store = &admissionHeldAfterCommit{Store: r.st, admitted: admitted, proceed: proceed}
+
+	c := r.queued("LEGION-451", claim.RoleImplementer)
+	type creation struct {
+		machine *supervise.Machine
+		release func()
+		err     error
+	}
+	created := make(chan creation, 1)
+	go func() {
+		machine, unpin, _, err := r.sup.Create(r.ctx, c, "")
+		created <- creation{machine: machine, release: unpin, err: err}
+	}()
+	if bound := testwait.Receive(t, "the admission of the implementer of LEGION-451 to commit", admitted); bound.Over {
+		t.Fatal("fixture: the admission of a queued claim of an issue in progress answered it over")
 	}
 
-	over := putOverClaim(t, r.st, r.pool, r.queued("LEGION-441", claim.RoleImplementer))
+	r.setStatus("LEGION-451", record.DoneStatus)
+	if stored := r.stored(c.Token); !supervise.ClaimOver(&stored) {
+		t.Fatalf("fixture: the implementer of the done LEGION-451 is stored %s with over %t, want it over", stored.State, stored.Over)
+	}
+	r.sup.takeOverMove(r.ctx, "LEGION-451", true)
+	if _, held := r.sup.Machine(c.Token); held {
+		t.Fatal("fixture: the supervisor held the admitted machine when it took the move, want the admission still holding it back")
+	}
+	release()
+	got := testwait.Receive(t, "the creation of the implementer of LEGION-451 to return", created)
+	if got.err != nil {
+		t.Fatalf("admit the implementer of LEGION-451: %v", got.err)
+	}
+	got.release()
+	r.awaitEvicted(c.Token, "the admitted implementer of LEGION-451 to leave the supervisor once its issue is done")
+	if mark := got.machine.Claim(); !supervise.ClaimOver(&mark) {
+		t.Fatalf("the evicted machine holds %s with over %t, want it over", mark.State, mark.Over)
+	}
+}
+
+// admissionHeldAfterCommit is the claims store with each admission (AdmitClaim) held once it
+// commits: it sends the admitted claim on admitted and answers only once proceed is closed.
+type admissionHeldAfterCommit struct {
+	supervise.Store
+	admitted chan<- supervise.Claim
+	proceed  <-chan struct{}
+}
+
+func (s *admissionHeldAfterCommit) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	bound, err := s.Store.AdmitClaim(ctx, c)
+	if err != nil {
+		return bound, err
+	}
+	s.admitted <- bound
+	<-s.proceed
+	return bound, nil
+}
+
+// A held message to a role whose issue came back waits for the role, though the role's machine
+// still holds the over mark from while the issue was out: the tester of LEGION-461 is over,
+// LEGION-461 done, and a lookup holds its machine. A held message to it ends undelivered, the
+// case's control: no session of an over claim holds the role again. LEGION-461 is then set back to
+// in_progress in SQL, which clears the mark of the claim's row, and the machine's reread of it is
+// held back (no takeOverMove runs), so the held machine still reads over. The next held message
+// reads the store's mark (deliverHeld, claimNotComing) and waits for a session to hold the role.
+// Read by the held machine's mark it would end undelivered, the message lost for a role that is
+// live again, and that is the case's failure.
+func TestAHeldMessageWaitsForARoleWhoseIssueCameBackBeforeItsMachineRereadsItsMark(t *testing.T) {
+	t.Parallel()
+	r := newOverRig(t, "LEGION-461")
+	over := putOverClaim(t, r.st, r.pool, r.queued("LEGION-461", claim.RoleTester))
 	machine, unpin, found, err := r.sup.MachineOf(r.ctx, over.Token)
 	if err != nil || !found {
-		t.Fatalf("the request's lookup of the over implementer of LEGION-441: found=%t err=%v", found, err)
+		t.Fatalf("the lookup of the over tester of LEGION-461: found=%t err=%v", found, err)
 	}
+	defer unpin()
+	publisher := &holderPublisher{}
+	publisher.setAbsent(notify.RoleTopicPrefix + string(over.Token))
+	runner := &outbox{supervisor: r.sup, project: "legion", log: quietLogger(), notices: publisher, pool: r.pool, records: record.NewStore()}
+	deliver := func() (bool, error) {
+		ended := false
+		err := runner.deliverHeld(r.ctx, record.OutboxRow{}, heldMessage{token: over.Token, role: claim.RoleTester,
+			what: "the held message", message: "a message for the tester", claimEnded: "ended", delivered: "delivered",
+			end: func(_ context.Context, delivered bool, _ uint64) error {
+				ended = !delivered
+				return nil
+			}})
+		return ended, err
+	}
+
+	if ended, err := deliver(); err != nil || !ended {
+		t.Fatalf("control: the held message to the over tester of the done LEGION-461 ended undelivered=%t, %v; want it ended undelivered", ended, err)
+	}
+	r.setStatus("LEGION-461", "in_progress")
 	if got := machine.Claim(); !supervise.ClaimOver(&got) {
-		t.Fatalf("fixture: the machine the request holds is %s with over %t, want it over", got.State, got.Over)
-	}
-
-	r.setStatus("LEGION-441", "in_progress")
-	r.sup.takeOverMove(r.ctx, "LEGION-441", false)
-	unpin()
-	release()
-	r.settled(over.Token)
-
-	kept, ok := r.sup.Machine(over.Token)
-	if !ok {
-		t.Fatalf("the supervisor holds no machine of %s once LEGION-441 came back and the request let go, want the one the request held", over.Token)
-	}
-	if kept != machine {
-		t.Fatalf("the supervisor holds another machine of %s than the one the request held, want that one kept", over.Token)
-	}
-	if got := kept.Claim(); got.State != supervise.StateQueued || got.Over {
-		t.Fatalf("the kept machine holds %s with over %t, want queued and not over", got.State, got.Over)
+		t.Fatalf("fixture: the held machine holds %s with over %t once LEGION-461 came back unread, want the over mark it held", got.State, got.Over)
 	}
 	if stored := r.stored(over.Token); stored.Over {
-		t.Fatalf("the implementer of LEGION-441 is stored over once its issue came back")
+		t.Fatal("fixture: the tester of LEGION-461 is stored over once its issue came back")
+	}
+	ended, err := deliver()
+	if ended {
+		t.Fatal("the held message to the tester of LEGION-461, whose issue came back, ended undelivered, want it to wait for the role")
+	}
+	if !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the held message to the tester of LEGION-461, whose issue came back, answered %v, want a wait for the role", err)
 	}
 }
 

@@ -65,6 +65,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -163,7 +164,7 @@ func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *
 	r := newClaimCompactionLive(t)
 	r.step("step1-the-panes-run-the-deployments-overlays-and-a-short-session-can-be-compacted", r.overlaysAreTheDeployments)
 	r.step("step2-the-operator-compacts-a-phase-worker-the-ladder-holds", r.operatorCompactsAPhaseWorker)
-	r.step("step3-the-controller-compacts-and-the-run-of-errors-is-told-a-second-time", r.controllerCompactsAndIsToldTwice)
+	r.step("step3-the-controller-compacts-and-the-run-of-errors-is-told-a-second-time", r.controllerCompactsAndTheArchitectIsToldTwice)
 	r.step("step4-a-root-architect-that-owes-no-task-is-sent-nothing-and-says-already-compacted", r.architectIsSentNothing)
 	r.step("step5-a-held-summary-outlasts-the-rpc-timeout-and-refuses-a-fresh-session", r.heldSummaryOutlastsTheTimeout)
 	r.step("step6-every-refusal-gets-its-own-message-through-both-doors", r.everyRefusalGetsItsMessage)
@@ -203,7 +204,7 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	// every copy of the Config shares it, which is how internal/daemon's own pod-update tests
 	// put a role on this backend too (podupdate_test.go:1986).
 	r.cfg.WorkerBackends = r.backends
-	version, err := exec.Command(omp, "--version").Output()
+	version, err := exec.CommandContext(testwait.Context(t), omp, "--version").Output()
 	if err != nil {
 		t.Fatalf("read the Oh My Pi version of %s: %v", omp, err)
 	}
@@ -556,13 +557,14 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		r.pane(token).stand.turnsHolding(marker))
 }
 
-// controllerCompactsAndIsToldTwice drives the controller's own door — a controller grant minted
-// from its registration, then `POST /legion/v1/claims/compact` naming the issue and the role —
-// and the one thing only a compaction that ran makes possible: a second notice. The run of
-// provider-error turns reaches six, the issue's architect is told once, the compaction puts that
-// run back to zero, and six more such turns tell it again.
-// This step reads the architect's copies (providerErrorNotices); the controller is told nothing.
-func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
+// controllerCompactsAndTheArchitectIsToldTwice drives the controller's own door — a controller
+// grant minted from its registration, then `POST /legion/v1/claims/compact` naming the issue and
+// the role — and the one thing only a compaction that ran makes possible: a second notice. The run
+// of provider-error turns reaches six and the issue's architect is told once, the compaction puts
+// that run back to zero, and six more such turns tell it again. A provider outage sends the
+// project's controller no notice, though it is registered and holds its role here
+// (awaitProviderErrorsNotices).
+func (r *claimCompactionLive) controllerCompactsAndTheArchitectIsToldTwice() {
 	t := r.t
 	token := r.token(r.notice, claim.RoleImplementer)
 	r.awaitReady(token)
@@ -571,9 +573,9 @@ func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	for run := 1; run <= 6; run++ {
 		r.erroredTurn(token, run)
 	}
-	r.awaitArchitectNotices(r.notice, 1)
-	told := r.providerErrorNotices(r.notice)
-	r.note("the issue's architect was told once on %s: %q", notify.RoleTopicPrefix+string(r.token(r.notice, claim.RoleArchitect)), told[0])
+	r.awaitProviderErrorsNotices(r.notice, 1)
+	told := r.providerErrorsNotices(r.notice)
+	r.note("%s's architect was told once: %q", r.notice, told[0])
 	// Six refused turns in a row, twice launch_failure_limit's default, fail no claim: a 529 can
 	// clear, so each turn's task went to the same session again (dispatch://INFRA-4508).
 	if held := r.claim(token); claimHeldIn(held, supervise.StateFailed, nil) {
@@ -603,12 +605,12 @@ func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	for run := 2; run <= 6; run++ {
 		r.erroredTurn(token, run)
 	}
-	r.awaitArchitectNotices(r.notice, 2)
-	told = r.providerErrorNotices(r.notice)
+	r.awaitProviderErrorsNotices(r.notice, 2)
+	told = r.providerErrorsNotices(r.notice)
 	if told[1] != told[0] {
 		r.note("the second notice reads %q", told[1])
 	}
-	r.note("after six more refused turns the architect was told a second time, which only the compaction's count reset allows")
+	r.note("after six more refused turns the architect was told a second time, which only the compaction's count reset allows, and the controller was told nothing")
 }
 
 // architectIsSentNothing compacts the one claim that owes no task — an idle root architect — and
@@ -708,7 +710,7 @@ func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 	r.refusedThroughBothDoors("a second compaction while the first runs", compactDoors, token, r.refusing, claim.RoleTester,
 		http.StatusConflict, "CLAIM_IN_A_TURN", "is being compacted already")
 
-	run := <-answered
+	run := testwait.Receive(t, "the held compaction's answer", answered)
 	waited := time.Since(started)
 	if run.err != nil {
 		t.Fatalf("the held compaction failed after %s: %v\n%s", waited.Round(time.Second), run.err, run.out)
@@ -1397,47 +1399,34 @@ func (r *claimCompactionLive) awaitFreshPane(token claim.Token, old string) api.
 	return now
 }
 
-// providerErrorNotices is the reason of every provider-errors notice the daemon has published to
-// the role topic of issue's architect, oldest first.
-func (r *claimCompactionLive) providerErrorNotices(issue string) []string {
+// providerErrorsNotices is the reason of every provider-errors notice the daemon has published to
+// the role topic of issue's architect, oldest first (architectNotices).
+func (r *claimCompactionLive) providerErrorsNotices(issue string) []string {
 	r.t.Helper()
-	return r.providerErrorReasons(notify.RoleTopicPrefix+string(r.token(issue, claim.RoleArchitect)), issue)
-}
-
-// providerErrorReasons is the reason of every provider-errors notice of issue published on topic,
-// oldest first, read off the notice's own summary line (noticeSummary).
-func (r *claimCompactionLive) providerErrorReasons(topic, issue string) []string {
-	r.t.Helper()
-	want := noticeSummary(record.ProviderErrorsNotice, issue)
 	var reasons []string
-	for _, published := range r.notices.acceptedOn(topic) {
-		if published.Message != want {
-			continue
-		}
-		var payload struct {
-			Kind   string `json:"kind"`
-			Reason string `json:"reason"`
-		}
-		if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-			r.t.Fatalf("decode the notice %q on %s: %v", published.Payload, topic, err)
-		}
-		reasons = append(reasons, payload.Reason)
+	for _, published := range r.architectNotices(issue, string(record.ProviderErrorsNotice)) {
+		reasons = append(reasons, published.Payload)
 	}
 	return reasons
 }
 
-// awaitArchitectNotices waits for count provider-errors notices of issue to its architect, and
-// holds that the controller was told none (a provider outage sends it no notice).
-func (r *claimCompactionLive) awaitArchitectNotices(issue string, count int) {
+// awaitProviderErrorsNotices waits for issue's architect to be told count provider-errors notices,
+// and fails where it was told more. A provider outage sends the project's controller no notice, so
+// its role topic, which the registered controller holds (registerController), carries none.
+func (r *claimCompactionLive) awaitProviderErrorsNotices(issue string, count int) {
 	r.t.Helper()
 	r.await(fmt.Sprintf("%s's provider-errors notices to number %d", issue, count), 3*time.Minute, func() bool {
-		return len(r.providerErrorNotices(issue)) >= count
+		return len(r.providerErrorsNotices(issue)) >= count
 	})
-	if got := r.providerErrorNotices(issue); len(got) != count {
-		r.t.Fatalf("the architect was told %d times about %s, want %d: %v", len(got), issue, count, got)
+	if got := r.providerErrorsNotices(issue); len(got) != count {
+		r.t.Fatalf("%s's architect was told %d times of its run of provider errors, want %d: %v", issue, len(got), count, got)
 	}
-	if got := r.providerErrorReasons(notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)), issue); len(got) != 0 {
-		r.t.Fatalf("the controller was told about %s: %v, want nothing", issue, got)
+	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
+	for _, published := range r.notices.acceptedOn(topic) {
+		if kind, _ := decodeNotice(r.t, published.Payload); kind == string(record.ProviderErrorsNotice) {
+			r.t.Fatalf("the controller was told of a run of provider errors on %s: %q; a provider outage sends the controller no notice",
+				topic, published.Payload)
+		}
 	}
 }
 
@@ -1547,7 +1536,7 @@ func (r *claimCompactionLive) paneModels(token claim.Token) []paneModel {
 // paneOmp is one Oh My Pi command under a pane's own environment: the run's home and profile, and
 // the claim's own PI_CONFIG_FILES in the order the runtime composes it.
 func (r *claimCompactionLive) paneOmp(token claim.Token, args ...string) *exec.Cmd {
-	cmd := exec.Command(r.omp, args...)
+	cmd := exec.CommandContext(testwait.Context(r.t), r.omp, args...)
 	cmd.Dir = r.t.TempDir()
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "OMP_PROFILE=" + r.profile,
@@ -1677,10 +1666,13 @@ type paneStandin struct {
 	summaries  int
 }
 
+// newPaneStandin serves a pane's stand-in for the rest of t. A turn still held when t ends is let
+// go before the server's close, which waits for every handler.
 func newPaneStandin(t *testing.T, name string) *paneStandin {
 	t.Helper()
 	s := &paneStandin{modelStandin: &modelStandin{name: name}}
 	s.serve(t, s)
+	t.Cleanup(s.releaseTurn)
 	return s
 }
 
@@ -1729,7 +1721,11 @@ func (s *paneStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		writeInvalidRequest(w, anthropicRefusal("messages: unexpected role"))
 	case turnHolds:
 		if release != nil {
-			<-release
+			select {
+			case <-release:
+			case <-req.Context().Done():
+				return
+			}
 		}
 		streamAnthropicText(w, s.name, "HELD-TURN-OVER")
 	case turnAnswers:

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PauseStopEnd is how a pause's stop of one role ended (project_pause_stops.ended_as).
@@ -146,6 +147,9 @@ func LockIssueForPause(ctx context.Context, tx pgx.Tx, issue string) error {
 // OpenPauseStopsTx are pause's open stops through tx's snapshot, oldest first: the claims whose
 // stop the pause still waits on, which the state names (decision 25).
 func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+pauseStopColumns+` from project_pause_stops
 		where pause_id = $1 and ended_at is null order by id`, pause)
 	if err != nil {

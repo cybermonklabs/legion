@@ -290,7 +290,7 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 					}
 					return tc.newerHolds, nil
 				}
-				deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) { return tc.fenceHolds, nil }
+				deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) { return tc.fenceHolds, nil }
 				deps.RetroWakeHolds = func(context.Context, string) (bool, error) { return tc.fenceHolds, nil }
 				deps.RetroAfterCloseHolds = func(context.Context, string, RetroRun) (bool, error) { return tc.fenceHolds, nil }
 			})
@@ -613,7 +613,7 @@ func TestARequestRevivedAtItsWindowsEndIsMadeAgainWhereTheStoreDidNotAnswer(t *t
 			c.Pending = tc.task
 			found := c.State
 			h, s := refusingHarness(t, c, func(h *harness) {
-				h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+				h.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
 					if lookFails.Load() {
 						return false, errors.New("read the look of LEGION-209: connection refused")
 					}

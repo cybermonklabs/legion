@@ -54,6 +54,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 
 	attempts := heldRowAttempts(t, r, message)
 	before := len(r.rt.launches())
+	workerBefore := len(r.rt.launchesOf(worker))
 	r.resumeProject()
 	testwait.Eventually(t, "the held role message's first attempt after the resume", func() bool { return attempts() != 0 })
 	if attempts() == -1 {
@@ -62,12 +63,11 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	}
 	r.applyFact("listener", "held-role-message-gone", intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(worker), At: r.clock.Now(), Report: "report-of-the-held-role-message"})
-	r.runPacing(before, 1, func(launch waveLaunch) {
-		if launch.claim == worker {
-			r.ready(worker)
-			r.envoy.hold(worker)
-		}
-	}, func(api.State) {})
+	// Wait for the worker's own launch: the controller's held launch can be released first, and a
+	// wait for the first launch of any claim would leave the worker never readied.
+	r.awaitLaunch(worker, workerBefore+1)
+	r.ready(worker)
+	r.envoy.hold(worker)
 	testwait.WithinPolling(t, 6*time.Minute, 200*time.Millisecond, "the held role message to reach the role after its launch", func() bool {
 		return len(r.envoy.publishedTo(worker)) > 0 && attempts() == -1
 	})
@@ -108,16 +108,14 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	const body = "The checks of your head settled."
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: body})
 	attempts := heldRowAttempts(t, r, message)
-	before := len(r.rt.launches())
+	workerBefore := len(r.rt.launchesOf(worker))
 	r.resumeProject()
 	testwait.Eventually(t, "the held role message's first attempt after the resume", func() bool { return attempts() != 0 })
 	r.applyFact("listener", "held-role-message-gone", intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(worker), At: r.clock.Now(), Report: "report-of-the-held-role-message"})
-	r.runPacing(before, 1, func(launch waveLaunch) {
-		if launch.claim == worker {
-			r.ready(worker)
-		}
-	}, func(api.State) {})
+	// Wait for the worker's own launch, as the test above does.
+	r.awaitLaunch(worker, workerBefore+1)
+	r.ready(worker)
 	atReady := attempts()
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the row's next attempt after the role's ready, its topic not yet claimed", func() bool {
 		n := attempts()

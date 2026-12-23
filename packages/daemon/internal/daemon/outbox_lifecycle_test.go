@@ -197,7 +197,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
@@ -371,7 +371,7 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
@@ -414,7 +414,7 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the waiting end_session: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Stop")) != 1 {
 		t.Fatalf("after the row's retry the planner is %s on %q with %d stops, want its session ended once and kept", got.State, got.Session, len(rt.CallsOf("Stop")))
 	}
@@ -475,7 +475,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: task, Phase: p, Generation: 1}); err != nil {
 				t.Fatalf("deliver the %s's task: %v", role, err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the "+string(role)+"'s machine's decisions in flight to end", machine.Wait)
 			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 				t.Fatalf("start the %s's turn: %v", role, err)
 			}
@@ -501,7 +501,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run %s: %v", what, err)
 		}
-		implementer.Wait()
+		testwait.Returns(t, "the implementer's machine's decisions in flight to end", implementer.Wait)
 	}
 	const reason = "the fix does not cover the empty list"
 	moveBackTasks := func() int {
@@ -1267,7 +1267,7 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 					if err := machine.Handle(ctx, event); err != nil {
 						t.Fatalf("bring up the %s claim with %T: %v", state, event, err)
 					}
-					machine.Wait()
+					testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				}
 				prompts := conn.Prompts()
 				if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:93" ||
@@ -1306,7 +1306,7 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("start the %s claim: %v", state, err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if !handedOver {
 				t.Fatal("the start did not reach the task handover")
 			}
@@ -1442,7 +1442,7 @@ func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T)
 			}
 			conn := fake.NewConn()
 			sup.deps.Conns.(*fake.Conns).Register(token, conn)
-			if err := relaunched(machine); err != nil {
+			if err := relaunched(t, machine); err != nil {
 				t.Fatal(err)
 			}
 			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != held.ID || !strings.Contains(prompts[0].Message, legacy) {
@@ -1521,7 +1521,7 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 			}
 			conn := fake.NewConn()
 			sup.deps.Conns.(*fake.Conns).Register(token, conn)
-			if err := relaunched(machine); err != nil {
+			if err := relaunched(t, machine); err != nil {
 				t.Fatal(err)
 			}
 			if got := len(rt.CallsOf("Resume")); got != 1 {
@@ -1543,7 +1543,7 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 					Entry: tc.bEntry, ResendEntry: true}); err != nil {
 					t.Fatalf("give the shared claim B's own delivery: %v", err)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			}
 			prompts := conn.Prompts()
 			if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:82" ||

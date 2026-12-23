@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 var _ api.Supervisor = (*supervisor)(nil)
@@ -84,6 +84,11 @@ type supervisor struct {
 	all atomic.Pointer[[]*supervise.Machine]
 	// loading serializes a token's store read or admission without holding mu over I/O.
 	loading map[claim.Token]chan struct{}
+	// overMoves counts the moves of an issue's over mark the supervisor took (takeOverMove), under
+	// mu. A load (acquire) reads it before its store read or admission and again as it adds its
+	// machine: a move between the two found no member to tell, and the read may hold the mark from
+	// before it, so the machine it adds rereads its mark (supervise.OverMoved).
+	overMoves uint64
 }
 
 // member is one claim's machine, its event queue, and its lookup pins.
@@ -123,6 +128,19 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.supervisedMachine(token)
+}
+
+// sendHeldTasks asks machines to recheck pending sends when a failed project release clears
+// its mark. Idle or ready claims otherwise need another event to reconsider the send.
+func (s *supervisor) sendHeldTasks() {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.stopped {
+		return
+	}
+	for token, member := range s.everyMember {
+		member.inbox.put(supervise.ProjectReleaseCleared{Claim: token})
+	}
 }
 
 // OnDurableState applies one durable-state callback to every current and future machine.
@@ -178,6 +196,7 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 		}
 		ready := make(chan struct{})
 		s.loading[token] = ready
+		moves := s.overMoves
 		s.mu.Unlock()
 
 		var c supervise.Claim
@@ -215,6 +234,9 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 			s.add(token, machine)
 			held, _ := s.supervisedMember(token)
 			release = s.pinLocked(token, held)
+			if s.overMoves != moves {
+				held.inbox.put(supervise.OverMoved{Claim: token})
+			}
 		}
 		close(ready)
 		s.mu.Unlock()
@@ -292,7 +314,14 @@ func (s *supervisor) overMoved(issue string, left bool) {
 //
 // Where the issue came back, no claim of it is over, and each gets its machine as the boot builds
 // one for every live claim (superviseLiveClaimsOf).
+//
+// Either way the move is counted (overMoves) before any machine is told, so a load whose read may
+// have come before the move, and whose machine the supervisor did not hold to tell, has its
+// machine reread the mark as it adds it (acquire).
 func (s *supervisor) takeOverMove(ctx context.Context, issue string, left bool) {
+	s.mu.Lock()
+	s.overMoves++
+	s.mu.Unlock()
 	if !left {
 		s.superviseLiveClaimsOf(ctx, issue)
 		return
@@ -317,8 +346,9 @@ func (s *supervisor) takeOverMove(ctx context.Context, issue string, left bool) 
 // live claim with no machine. The pin this holds through the decision keeps the machine supervised
 // until its mark is the row's, after which it is no longer over and stays.
 //
-// A failed read, build or reread is logged, and that claim's machine is built, or takes its mark,
-// on demand, as an over claim's is.
+// A failed read or build is logged, and that claim's machine is built on demand, as an over
+// claim's is. A failed reread is logged too, and leaves the machine's claim not over
+// (supervise.OverMoved), so the machine stays.
 func (s *supervisor) superviseLiveClaimsOf(ctx context.Context, issue string) {
 	claims, err := s.store.IssueClaims(ctx, s.project, issue)
 	if err != nil {
@@ -340,7 +370,7 @@ func (s *supervisor) superviseLiveClaimsOf(ctx context.Context, issue string) {
 			continue
 		}
 		if err := machine.Handle(ctx, supervise.OverMoved{Claim: c.Token}); err != nil {
-			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not reread its over mark; it is supervised on demand",
+			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not reread its over mark; its machine stays, its claim taken as not over",
 				"claim", c.Token, "issue", issue, "error", err)
 		}
 		release()
@@ -525,7 +555,8 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 }
 
 // decisionFailed logs err, a decision on token's claim failing (what names it: the event its
-// machine handled, or the release of an uncertain launch), as failed says: at Error, unless the
+// machine handled, or the release of an uncertain launch), as failed says: at
+// supervise.DecisionErrorLevel (Debug for routine waits alone, Error for every other), unless the
 // daemon's stop ended it, which is no fault, since the next boot takes the claim up, or unless it
 // answers only that the launch it ran was of a start whose work its issue left
 // (supervise.StartLeftAlone), which left the claim queued with no process started and is no fault
@@ -549,7 +580,7 @@ func (s *supervisor) decisionFailed(token claim.Token, what string, err error, f
 			"claim", token, "event", what, "error", err)
 		return false
 	}
-	s.log.Error(failed, "claim", token, "event", what, "error", err)
+	s.log.Log(s.ctx, supervise.DecisionErrorLevel(err), failed, "claim", token, "event", what, "error", err)
 	return true
 }
 
@@ -694,42 +725,17 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 }
 
 // countLateFinal settles pending counts after the launch key's final totals are kept
-// (supervision.finalKept), in a transaction under the fact lock, bounded by keepFinalBound.
-// If that transaction fails, a later count pass or boot retries from stored finals.
-//
-// It takes the pool's fact turn before it begins the transaction, as every fact does
-// (store.Pool.FactTurn, intake.ApplyFact). The transaction holds the fact lock until it commits,
-// so a connection taken before the turn would be held for the whole wait on the lock, and a burst
-// of ended launches — a pod's roles released, a pause — would hold every connection of the pool
-// behind one long fact, the cycle poolguard.ErrNestedAcquire and FactTurn describe, and each count
-// would wait its bound (which feeds the end's own bound). The turn moves that wait out of the
-// pool: at most one count waits on the lock holding a connection. The launch's final write is
-// already kept before this runs (writeFinal in keepFinal), so a ctx that ends while it waits for
-// the turn — the bound passed, or the daemon stopping — leaves the line holding nothing, and the
-// count is retried the next time a final is kept or counted.
+// (supervision.finalKept), in a transaction under the project barrier held exclusive, bounded by
+// keepFinalBound. If that transaction fails, a later count pass or boot retries from stored finals.
 func (s *supervision) countLateFinal(key record.LaunchKey) {
 	if s.finalKept == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(pg.Worker(s.supervisor.ctx, pg.ClassFacts), keepFinalBound)
 	defer cancel()
-	notCounted := func(err error) {
+	if err := store.TransactScoped(ctx, s.supervisor.store.Pool(), "count a late final", treelock.Exclusive(), s.finalKept); err != nil {
 		s.log.Warn("worker stream: the pass triggered by a kept final over this project's late counts failed, so the steps awaiting final totals are not counted yet; a later kept final or the boot retries it",
 			"trigger_claim", string(key.Claim), "trigger_generation", key.Generation, "error", err)
-	}
-	turn, err := s.supervisor.store.Pool().FactTurn(ctx)
-	if err != nil {
-		notCounted(err)
-		return
-	}
-	defer turn()
-	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		return s.finalKept(ctx, tx)
-	}); err != nil {
-		notCounted(err)
 	}
 }
 

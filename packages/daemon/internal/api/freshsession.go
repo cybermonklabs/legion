@@ -205,6 +205,11 @@ func outcomeOf(started bool) freshOutcome {
 // launch the pause holds (refusedWhilePaused).
 func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.Asker) (status int, notRestarted string, effect freshOutcome, ok bool) {
+	// A fresh session stops the claim and starts it again, which the project release holds at
+	// both doors, before anything of the claim is read or asked.
+	if s.releaseRefused(w, r, "fresh-session") {
+		return 0, "", freshStarted, false
+	}
 	c := m.Claim()
 	if c.Role == claim.RoleController {
 		// It is the one place the keeper is named in full, and the compaction's refusals of the
@@ -349,7 +354,7 @@ func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error) 
 	var holds bool
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		holds, err = record.ReadLookHolds(ctx, s.records, tx, c.Issue, pending.CheckLook, pending.LookID)
+		holds, err = record.ReadLookHolds(ctx, s.records, tx, c.Issue, c.Role, pending.CheckLook, pending.LookID)
 		return err
 	})
 	return holds, err

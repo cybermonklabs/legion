@@ -96,9 +96,20 @@ func (w *workflowRuntime) tickIdle(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			w.releaseUnownedPods(ctx)
+			w.idlePass(ctx)
 		}
 	}
+}
+
+// idlePass is one tick of the release of a pod no claim owns (tickIdle). While the project release
+// holds every pod it decides none: that release stops and deletes every pod of the project itself,
+// and a release of a pod started beside it would read workspaces and delete pods the project
+// release has taken over.
+func (w *workflowRuntime) idlePass(ctx context.Context) {
+	if w.releaseMark.held() {
+		return
+	}
+	w.releaseUnownedPods(ctx)
 }
 
 // releaseUnownedPods decides each pod of the project that no claim of its issue can use: an
@@ -427,15 +438,15 @@ func (w *workflowRuntime) runningPod(issue string) string {
 // place a streak ends outside a hold of another reason.
 //
 // Every other value is a reason worth a row, the ones that are working as designed
-// (background_work, in_turn, delivery_waiting) as much as the ones that are not (unreported,
-// unpushed_work, workspace_unread, overtaken, unauthorized): a deployment reads the pass's health
-// from which of them it sees, so leaving the healthy ones out would leave it unable to tell a pod
-// kept for good reason from one never decided at all. IdleHoldTreeNotLive is recorded too: it
-// holds a pod of an issue the workflow has taken out only while a close of that pod is still to
-// come or still running (workflow.LeftPodClose) — a tree that lingers, a root out of the workflow,
-// an open look of the issue's production check, a role stop or a Sandbox suspension of the issue
-// still queued — so a deployment that sees it every tick past a linger's end or a look's bound is
-// seeing a close that is stuck.
+// (background_work, in_turn, delivery_waiting, verifying) as much as the ones that are not
+// (unreported, unpushed_work, workspace_unread, overtaken, unauthorized): a deployment reads the
+// pass's health from which of them it sees, so leaving the healthy ones out would leave it unable
+// to tell a pod kept for good reason from one never decided at all. IdleHoldTreeNotLive is recorded
+// too: it holds a pod of an issue the workflow has taken out only while a close of that pod is
+// still to come or still running (workflow.LeftPodClose) — a tree that lingers, a root out of the
+// workflow, an open look of the issue's production check, a role stop or a Sandbox suspension of
+// the issue still queued — so a deployment that sees it every tick past a linger's end or a look's
+// bound is seeing a close that is stuck.
 //
 // The second rule's other two — IdleHoldUnownedClaimProcess and IdleHoldUnownedDelivery — are
 // recorded for the same reason: a pod with no live claim can hold its reservation (2 CPU and 8 GiB

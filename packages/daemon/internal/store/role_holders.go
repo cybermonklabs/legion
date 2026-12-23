@@ -14,8 +14,9 @@ import (
 
 // The publication of an issue's role sessions to Dispatch is an outbox row the daemon's board lane
 // runs (record.RoleHoldersPublish, PUT /api/v2/issues/{key}/role-holder-session-set), and it reads from the
-// claims when it runs the set of sessions whose claims hold their roles (supervise.HoldsRole).
-// Once the daemon has turned the publication on
+// claims when it runs the set of sessions whose claims hold their roles (supervise.HoldsRole): a
+// claim the project release stopped, queued over the session it kept, is in it. Once the daemon
+// has turned the publication on
 // (PublishRoleHolders), the claim write that changes the session holding a role queues it in that
 // write's own transaction (putClaim), where every write of a claim's state and session converges,
 // so the change and the obligation to publish it commit together or not at all: no change of a

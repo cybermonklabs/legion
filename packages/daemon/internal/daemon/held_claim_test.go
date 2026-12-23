@@ -18,7 +18,7 @@ import (
 // that left the workflow for good), from the store, outside a transaction and inside one: the view
 // the machine gave before it left, but for the pods its agents registered in, which only memory
 // holds. The read builds no machine, a read that fails is the caller's error, and a held message to
-// the claim ends undelivered (deliverHeld, supervise.FailedOrOver).
+// the claim ends undelivered (deliverHeld, claimNotComing).
 func TestHeldClaimReadsAnEvictedOverClaim(t *testing.T) {
 	t.Parallel()
 	db := newObservedRig(t)
@@ -42,7 +42,7 @@ func TestHeldClaimReadsAnEvictedOverClaim(t *testing.T) {
 	if r.sup.count() != 0 {
 		t.Fatal("the over claim's machine was not evicted")
 	}
-	runner := &outbox{supervisor: r.sup, project: r.project, log: quietLogger()}
+	runner := &outbox{supervisor: r.sup, project: r.project, log: quietLogger(), pool: db.claims.Pool(), records: record.NewStore()}
 	got, err := runner.heldClaim(ctx, nil, token)
 	if err != nil {
 		t.Fatal(err)

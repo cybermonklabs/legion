@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -1188,7 +1189,7 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 }
 
 // waitingOnTheSerializer is whether a backend of this test's database other than the reader waits
-// on an advisory lock: the shared serializer (treelifecycle.Serialize) is the only one the store
+// on an advisory lock: the project barrier (treelock) is the only one the store
 // takes by that name outside a migration, so a waiter here is a transaction held at its head. The
 // wait is read from pg_locks (lockwaittest.WaitingOn, whose package comment says why not from the
 // wait event).

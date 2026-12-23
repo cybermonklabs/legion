@@ -125,14 +125,14 @@ func (w *workflowRuntime) bootRelaunches(token claim.Token) bool {
 // state, so it is worth landing even while the daemon is going down, and nothing of the stop can
 // make it untrue.
 //
-// No deadline ends it either: the fact waits its turn on the fact serializer (intake.ApplyFact's
-// one advisory lock) for as long as the facts queued ahead of it take, and is applied once the
-// serializer is free. That lock is a queue behind every fact, and intake gives a message at least
+// No deadline ends it either: the fact waits its turn on the project barrier (intake.ApplyFact's
+// exclusive scope) for as long as the facts queued ahead of it take, and is applied once the
+// barrier is free. That barrier is a queue behind every fact, and intake gives a message at least
 // ten minutes for the same wait (intake.HandlerLimitFor), so a wait of tens of seconds is load and
 // not a fault; and an error here ends the workflow (w.failed) and with it the daemon, so a bound
 // would turn a slow queue into a restart. The wait still ends
 // when the real work ahead of it ends. By default the pool's connections carry the idle bound
-// (internal/store's idleBound, 30 s), so a holder of the serializer that sits in its transaction
+// (internal/store's idleBound, 30 s), so a holder of the barrier that sits in its transaction
 // with no statement running loses its connection, and the lock with it. A DSN can override or
 // disable that default (store.Open).
 // The boot's bound stays the boot's own:
@@ -162,8 +162,16 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 }
 
 // claimDurableState is the daemon's one durable-state callback, because a supervisor keeps one
-// (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal).
+// (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal). Two
+// of the three states it reports also end the wait a delivery makes for a claim a boot found
+// stopped by a project release (releaseStoppedClaims): working is a session that holds its role,
+// and a failed claim holds it no more. A ready ends no such wait: the plugin takes the role after
+// the ready, at the session's first turn or at the first-turn bound (supervise.SaidReady), and the
+// set reads that bound from the claim's own ready (releaseStoppedClaims.comingBack).
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
+	if state == supervise.StateWorking || state == supervise.StateFailed {
+		w.releaseStopped.settled(c.Token)
+	}
 	if state == supervise.StateReady || state == supervise.StateFailed {
 		w.terminal(c, state)
 	}
@@ -288,17 +296,18 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 }
 
 // claimWriteRefused applies the fact that the store refused a claim write for good (supervise's
-// Deps.ClaimWriteRefused): the workflow tells the architect that providerErrorRunReached's rule
-// names and the controller (workflow's claimWriteRefused). The machine tells it inside the refused
-// decision, once for each refusal, with the claim as memory held it; the event id names the claim,
-// the refused claim's generation, the SQLSTATE and the constraint, so a second refusal with the
-// same key, made again at the next window or by the next boot's machine over the same row, tells
-// nobody. A claim whose every write is refused makes that second refusal at each probe interval, so
-// it is read as applied first (intake.Applied) and opens no fact transaction, which would wait on
-// the daemon's one fact lock only to skip it. A refusal the store made in Go has no SQLSTATE, and
-// its rule word stands in the constraint's place (supervise.RowRefusedError.Rule), so its id has an
-// empty SQLSTATE between two colons. The controller's own claim and a claim with no issue are told
-// to nobody (applySessionFact): the refusal's line in the machine's log is the whole of its record.
+// Deps.ClaimWriteRefused): the workflow tells the architect that owns the claim's issue, where an
+// architect stands above the claim, and the controller (workflow's claimWriteRefused). The machine
+// tells it inside the refused decision, once for each refusal, with the claim as memory held it;
+// the event id names the claim, the refused claim's generation, the SQLSTATE and the constraint,
+// so a second refusal with the same key, made again at the next window or by the next boot's
+// machine over the same row, tells nobody. A claim whose every write is refused makes that second
+// refusal at each probe interval, so it is read as applied first (intake.Applied) and opens no
+// fact transaction, which would wait on the daemon's one fact lock only to skip it. A refusal the
+// store made in Go has no SQLSTATE, and its rule word stands in the constraint's place
+// (supervise.RowRefusedError.Rule), so its id has an empty SQLSTATE between two colons. The
+// controller's own claim and a claim with no issue are told to nobody (applySessionFact): the
+// refusal's line in the machine's log is the whole of its record.
 func (w *workflowRuntime) claimWriteRefused(r supervise.WriteRefusal) {
 	c := r.Claim
 	w.applySessionFact(c, fmt.Sprintf("claim-write-refused:%s:%d:%s:%s", c.Token, c.Generation, r.SQLState, r.Constraint),
@@ -341,23 +350,34 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 // docs/site/src/content/docs/legion/troubleshooting.md, which changes with it:
 //
 //   - a run of a phase worker's claim tells the architect that owns the issue;
+//   - a run of the tree root's architect's own claim tells nobody (the first check below says why);
 //   - a run of a child's own architect's claim tells the architect above that child
-//     (record.NoticeStartsAtParent), which is who can narrow that child's work;
-//   - a run of the tree root's architect's own claim tells nobody: the notice would reach the
-//     failing claim itself, since no architect stands above the root (OwningIssue's walk from the
-//     root ends at the root), and waking a session whose provider keeps refusing it adds one more
-//     failing turn.
+//     (record.NoticeStartsAtParent).
 //
-// A provider outage sends the controller nothing, however many claims it reaches. The machine
-// decides when a claim has reached the threshold and calls this inside that decision, so the
-// notice is written on a goroutine of its own, in a transaction that owns the commit hook its write
-// registers (projectRecords, pg.OnCommit), and the row's lane is woken once it has committed.
+// A provider outage sends the project's controller no notice.
+//
+// The machine counts the run and decides when to tell, and this names the notice kind, since
+// supervise records nothing of internal/record. The architect is told in a notice row, which the
+// notice executor delivers (deliverNotice): narrowing the work the provider keeps refusing is the
+// architect's. The machine calls it inside its own decision, so the notice is queued on a
+// goroutine of its own, bounded by readyReleaseTimeout; a failure is logged and is not the
+// daemon's end, since the run goes on and the task is sent again either way.
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || w.admission == nil || !claim.KeyOfProject(w.dispatchProject, c.Issue) || claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+	// The tree root's architect's own run tells no architect. The notice would reach the failing
+	// claim itself, since no architect stands above the root (OwningIssue's walk from the root ends
+	// at the root), and waking a session whose provider keeps refusing it adds one more failing
+	// turn. A child's own architect's run does tell an architect: the notice's walk starts at the
+	// child's parent (record.NoticeStartsAtParent), so the architect above the child hears it,
+	// which is who can narrow that child's work.
+	if c.Issue == "" || !claim.KeyOfProject(w.dispatchProject, c.Issue) || claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return
 	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
 	go func() {
+		// This goroutine runs beside the machine that started it and every other, so it takes a
+		// hold mark of its own (pg.Worker). The notice is its own transaction, so it owns the
+		// commit hook its write registers (projectRecords, pg.OnCommit), as ApplyFact does for a
+		// fact's rows: the row's lane is woken once it commits.
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -136,9 +137,13 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // queued or failed — so the forget writes no record of a process that still runs.
 //
 // The claims it starts — spawned, retried, given a fresh session — record no process, so its
-// launch lets none go and records nothing of one (noEnd). Each was raised by a request, which the
-// pod's start gate puts first among the starts waiting in the claim's pod (launchAfter's
-// requested, podQueue.next).
+// launch lets none go and records nothing of one (noEnd). requested is whether a request raised
+// the start, which the pod's start gate puts first among the starts waiting in the claim's pod
+// (launchAfter's requested, podQueue.next). Every caller passes true but the workflow's spawn of a
+// claim the project release ended (spawn, Claim.ProjectReleased): that is the daemon's next boot
+// starting every role of the pods the release deleted at once, which the gate orders as the
+// starts no request raised. The admission takes the release's mark off the claim
+// (Claim.ProjectReleaseStopped) in the write that admits it, so the boot starts it once.
 //
 // The admission writes the claim as memory holds it, normalized as every claim write is
 // (stored), so one that lands is the repair of any claim write the machine owed
@@ -157,7 +162,7 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 //
 // A revive in the window after a refused claim write's read makes no write and is made again at the
 // window's end (reviveAfterWindow).
-func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
+func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
 	leave := another || newSession != ""
 	if leave {
@@ -166,7 +171,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		}
 	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, request, exempt, start, newSession, admitted)
+		m.reviveAfterWindow(until, request, exempt, requested, start, newSession, admitted)
 		return nil
 	}
 	// The admission writes the claim row alone, so a take-back the claim must carry goes first
@@ -176,6 +181,10 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	c := m.stored()
 	c.Start = start.kept()
+	// The launch the admission starts is the claim's next one, so the project release's mark goes
+	// with this write (Claim.ProjectReleaseStopped): the boot that starts a claim the release ended
+	// starts it once, and a later end of its session is not the release's.
+	c.ProjectReleaseStopped = false
 	held := m.claim.SessionAgent
 	var abandoned AbandonedSession
 	if leave {
@@ -218,7 +227,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
 	}
 	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
-	m.claim.Start = start.kept()
+	m.claim.Start, m.claim.ProjectReleaseStopped = start.kept(), false
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
@@ -237,7 +246,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	if admitted != nil {
 		admitted()
 	}
-	return m.launchAfter(ctx, false, exempt, true, place, noEnd)
+	return m.launchAfter(ctx, false, exempt, requested, place, noEnd)
 }
 
 // SessionOfAnotherAgent is whether the claim's session is the session of another agent than agent,
@@ -255,7 +264,7 @@ func otherAgent(held, agent plan.AgentID) bool {
 
 // reviveAfterWindow is a revive that met the window after a refused claim write's read. Its
 // admission reaches no store before until, the window's end, and a launch with no admission starts
-// nothing, so the revive is made again then, as the request asked it (request, exempt, admitted),
+// nothing, so the revive is made again then, as the request asked it (request, exempt, requested, admitted),
 // over the claim as the request found it: the state is put back first, so the admission writes what
 // the request's own would have written, and one the tree lifecycle refuses leaves the claim exactly
 // as it was (revive). Whether the session is another agent's is judged again then, over the claim
@@ -293,7 +302,7 @@ func otherAgent(held, agent plan.AgentID) bool {
 // start's work, with a task the claim holds meanwhile (startLeftWhileParked). A launching write the
 // window holds back needs nothing of this: its launch is tried again at the probe interval from
 // that try (writeTry, relaunchAtProbe), which is past the window's end already.
-func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool, start StartWork, newSession string, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, newSession string, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
@@ -310,10 +319,10 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool
 			case held != nil:
 				m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
 					"state", found, "error", held)
-				m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
+				m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
 				return nil
 			}
-			err = m.revive(ctx, request, exempt, nil, start, newSession, func() {
+			err = m.revive(ctx, request, exempt, requested, nil, start, newSession, func() {
 				admissionLanded = true
 				if admitted != nil {
 					admitted()
@@ -327,10 +336,10 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool
 			"request", request, "state", found, "error", err)
 		if admissionLanded {
 			return m.retryLaunchAtProbe(ctx, func(ctx context.Context) error {
-				return m.launchAfter(ctx, false, exempt, false, nil, noEnd)
+				return m.launchAfter(ctx, false, exempt, requested, nil, noEnd)
 			}, err)
 		}
-		m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
+		m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
 		return nil
 	})
 	m.relaunch.beforeAdmission = found
@@ -481,7 +490,9 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // task of its phase retired: nothing launches it until a start of its role brings it back, the
 // workflow's next one or the boot's start of the queued owners. Any other failure is not the tree's
 // — a store that did not answer — and ends nothing: the relaunch waits (retryLaunchAtProbe), as a
-// stop that fails does.
+// stop that fails does. A refusal made of routine waits alone — a project release holding every
+// start — waits at the probe interval the same way with no error returned, logged at Info when the
+// wait begins and at Debug after that (launchCheckWaiting).
 //
 // A claim that keeps its process keeps it as it stands. Only the tree's own refusal ends the
 // start it was owed: reserved cleanup, a stale epoch, a closed lifecycle or an absent lifecycle.
@@ -514,8 +525,19 @@ func (m *Machine) relaunchRefused(ctx context.Context, relaunch func(context.Con
 		m.log.Warn("supervise: the tree's lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session", "error", err)
 		return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 	}
-	m.log.Warn("supervise: the lifecycle check of the retired process's relaunch failed; trying it again at the probe interval", "error", err)
-	return m.retryLaunchAtProbe(ctx, relaunch, err)
+	if !wait.OnlyRoutine(err) {
+		m.launchCheckWaiting = false
+		m.log.Warn(relaunchRefusedLine, "error", err)
+		return m.retryLaunchAtProbe(ctx, relaunch, err)
+	}
+	m.relaunchLater(m.deps.Timeouts.Probe, m.retryHolding(m.pluginRelaunch, relaunch))
+	level := slog.LevelDebug
+	if !m.launchCheckWaiting {
+		level = slog.LevelInfo
+	}
+	m.launchCheckWaiting = true
+	m.log.Log(ctx, level, relaunchWaitLine, "error", err)
+	return m.persist(ctx)
 }
 
 // openRunTask is the work of the task the claim holds where that task is of the tree's open run,
@@ -608,7 +630,7 @@ func (m *Machine) admitForOpenRun(ctx context.Context, relaunch func(context.Con
 		"error", stale, "delivery", m.claim.Pending.ID, "phase", string(start.Phase), "generation", start.Generation, "agent", string(start.Agent))
 	admitted := false
 	m.claim.State = StateQueued
-	err := m.revive(ctx, "relaunch", false, nil, start, "", func() {
+	err := m.revive(ctx, "relaunch", false, true, nil, start, "", func() {
 		admitted = true
 		m.claim.State = StateLaunching
 		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
@@ -637,6 +659,16 @@ func (m *Machine) retryLaunchAtProbe(ctx context.Context, relaunch func(context.
 	m.relaunchLater(m.deps.Timeouts.Probe, m.retryHolding(m.pluginRelaunch, relaunch))
 	return errors.Join(err, m.persist(ctx))
 }
+
+// relaunchWaitLine is the line of a relaunch the launch check refused with nothing but routine
+// waits (relaunchRefused): at Info at the refusal that begins the wait, and at Debug at each retry
+// it refuses after that (launchCheckWaiting).
+const relaunchWaitLine = "supervise: the relaunch waits: the launch check holds it; trying it again at the probe interval"
+
+// relaunchRefusedLine is the line of a relaunch the launch check refused with anything but routine
+// waits alone (relaunchRefused), a wait of another kind and a fault joined to a routine wait
+// included, at Warn at each retry it refuses.
+const relaunchRefusedLine = "supervise: the lifecycle check of the retired process's relaunch failed; trying it again at the probe interval"
 
 // watchAgain arms again what watches the process the claim records, where that is not armed: the
 // timers the claim's state calls for, which are the ones a restart reading this claim back from
@@ -712,16 +744,18 @@ type waitingRelaunch struct {
 
 // relaunchLater leaves a claim whose process is already let go waiting launching with no process,
 // its task kept, and tries relaunch again after wait (TimerRelaunch, relaunchAgain): a relaunch
-// whose lifecycle check the store did not answer (relaunchRefused), or a launch whose write failed
-// or whose hold of the session the store did not answer (relaunchAtProbe), each at the probe
-// interval, a start the session store could not answer or that waits for its pod's update
-// round, each at its own minute (startWaitsForStore, startWaitsForPodRound), a row the rebuild
-// after a refused claim write found naming a launch no process carries, at the probe interval
-// (rebuild), a request's revive the window after a refused claim write held back, at the
+// whose lifecycle check the store did not answer, or that the launch check refused while a project
+// release holds every start, which takes the same retry (relaunchRefused), a launch whose write
+// failed or whose hold of the session the store did not answer (relaunchAtProbe), and a start the
+// runtime refused because a project release holds the claim's pod (startWaitsForRelease), each at
+// the probe interval, a start the session store could not answer or that waits for its pod's
+// update round, each at its own minute (startWaitsForStore, startWaitsForPodRound), a row the
+// rebuild after a refused claim write found naming a launch no process carries, at the probe
+// interval (rebuild), a request's revive the window after a refused claim write held back, at the
 // window's end and again at the probe interval where the store did not answer it there
-// (reviveAfterWindow), the boot's relaunch of a launch it released that a store that
-// did not answer left unmade, at the probe interval (relaunchUnfinishedAtProbe), and a launch held
-// for its claim's failed launches, at the moment the oldest of them is an hour old
+// (reviveAfterWindow), the boot's relaunch of a launch it released that a store that did not
+// answer left unmade, at the probe interval (relaunchUnfinishedAtProbe), and a launch held for its
+// claim's failed launches, at the moment the oldest of them is an hour old
 // (waitOutLaunchFailures). Nothing else would relaunch such a claim before a restart, which takes
 // it up from what the store last holds.
 //

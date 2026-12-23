@@ -11,8 +11,9 @@ script=packages/daemon/internal/core/lean/compare.sh
 work=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}/compare-test
 rm -rf "$work"
 tree=$work/bin/target.runfiles
-mkdir -p "$tree/_main/bazel/tools" "$work/bin" "$work/tmp"
+mkdir -p "$tree/_main/bazel/tools" "$tree/_main/bazel/sh" "$work/bin" "$work/tmp"
 cp "$script" "$work/bin/target"
+cp bazel/sh/deadline.sh "$tree/_main/bazel/sh/deadline.sh"
 cat > "$tree/_main/bazel/tools/with-tools.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'TEST_SRCDIR=%s\nTEST_TIMEOUT=%s\nTEST_UNDECLARED_OUTPUTS_DIR=%s\nTEST_TMPDIR=%s\nARGS=%s\n' \
@@ -20,9 +21,12 @@ printf 'TEST_SRCDIR=%s\nTEST_TIMEOUT=%s\nTEST_UNDECLARED_OUTPUTS_DIR=%s\nTEST_TM
 [ -d "$TEST_TMPDIR" ] && echo "tmp existed" >> "$RECORD"
 echo "a line before"
 echo "leancompare: target=stub seeds=1 differences=${STUB_DIFFERENCES:-0} first_seed=1 last_seed=1 seconds=0"
+if [ "${STUB_EXIT:-0}" != 0 ]; then
+  printf 'go test fuzz v1\nuint64(2)\n' > "$TEST_UNDECLARED_OUTPUTS_DIR/reproducer"
+fi
 exit "${STUB_EXIT:-0}"
 EOF
-chmod +x "$tree/_main/bazel/tools/with-tools.sh" "$work/bin/target"
+chmod +x "$tree/_main/bazel/tools/with-tools.sh" "$tree/_main/bazel/sh/deadline.sh" "$work/bin/target"
 
 failed=0
 check() { if [ "$2" = true ]; then echo "PASS: $1"; else echo "FAIL: $1" >&2; failed=1; fi; }
@@ -43,7 +47,7 @@ run clean "LEANCOMPARE_OUTPUTS=$work/kept"
 record=$(cat "$work/clean.record")
 check "clean: exits 0" "$(is "$status" 0)"
 check "clean: the last line on stdout is the run's" "$(is "$(tail -n 1 <<< "$out")" "leancompare: target=stub seeds=1 differences=0 first_seed=1 last_seed=1 seconds=0")"
-check "clean: TEST_TIMEOUT is the target's LEANCOMPARE_TIMEOUT" "$(has "$record" '^TEST_TIMEOUT=1860$')"
+check "clean: the deadline wrapper leaves five seconds for Go to exit" "$(has "$record" '^TEST_TIMEOUT=1855$')"
 check "clean: TEST_SRCDIR is the runfiles tree beside the program" "$(has "$record" "^TEST_SRCDIR=$(cd "$tree" && pwd -P)\$")"
 check "clean: the outputs are LEANCOMPARE_OUTPUTS" "$(has "$record" "^TEST_UNDECLARED_OUTPUTS_DIR=$work/kept\$")"
 check "clean: the args pass on" "$(has "$record" '^ARGS=seeded entry.json$')"
@@ -57,6 +61,15 @@ check "difference: the last line on stdout is the run's" "$(has "$(tail -n 1 <<<
 named=$(sed -n 's/.* keeps what it finds in //p' <<< "$err")
 check "difference: with no LEANCOMPARE_OUTPUTS, a new directory is named on stderr and used" \
   "$([ -n "$named" ] && [ -d "$named" ] && grep -q "^TEST_UNDECLARED_OUTPUTS_DIR=$named\$" "$work/difference.record" && echo true || echo false)"
+
+# A file cannot serve as the output directory, even as root. The run must still execute,
+# preserve the reproducer elsewhere, and return the wrapped command's status.
+: > "$work/not-a-directory"
+run blocked "LEANCOMPARE_OUTPUTS=$work/not-a-directory" STUB_EXIT=37 STUB_DIFFERENCES=1
+named=$(sed -n 's/.* keeps what it finds in //p' <<< "$err")
+check "blocked output: keeps the child status" "$(is "$status" 37)"
+check "blocked output: the fallback contains the reproducer" \
+  "$([ -n "$named" ] && [ -s "$named/reproducer" ] && echo true || echo false)"
 
 rm -rf "$tree"
 run none

@@ -41,10 +41,10 @@ const claimsWithoutDeduplicationVersion = 20261212194018
 // writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
 // file was written, not the time it merged, so a database can record versions above one it has
 // not run, and Migrate applies each version a database has not recorded, wherever that version
-// stands in the order (Store.migrate): on such a database it applies claims_reads after them. A
+// stands in the order (pg.Pool.Migrate): on such a database it applies claims_reads after them. A
 // database migrated only through the versions below claims_reads' would lack those migrations.
 // A test applies the three, and builds the online indexes, with migrateClaimsAtHead. The
-// migrations from 20261222043505_claims_over on are left out as well: claims_over turns the column
+// migrations from 20261222232929_claims_over on are left out as well: claims_over turns the column
 // claims_reads adds into the mark over, so it can run only after it, and migrateClaimsAtHead
 // applies it before it builds the online indexes.
 func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
@@ -410,7 +410,7 @@ func overDisagreements(t *testing.T, st *Store) int {
 }
 
 // claims.over is whether a claim is queued and its issue has left the workflow for good, on every
-// row: after 20261222043505_claims_over's backfill of a populated table, its retired rows queued
+// row: after 20261222232929_claims_over's backfill of a populated table, its retired rows queued
 // among them; after the end of a claim's session in a done issue; after its issue's re-admission,
 // which reuses the claim's row and makes it live again in the transaction of the status write; and
 // after the claim's next start. Out of the workflow, the claim is out of claims_live; back in it, it

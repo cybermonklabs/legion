@@ -44,7 +44,8 @@ const (
 	IdleHoldNoPod
 	// IdleHoldReleasing: an act of this daemon's on the pod is already in progress: a release of it
 	// is marked, or the close's workspace check of it waits on the lane. A release cancelled at its
-	// teardown records IdleHoldOvertaken or IdleHoldUnauthorized instead.
+	// teardown records the hold of its cancel instead: IdleHoldOvertaken, IdleHoldUnauthorized or
+	// IdleHoldPaused.
 	IdleHoldReleasing
 	// IdleHoldUnpushedWork: the close's check read the issue's workspace through a live role and
 	// found a commit that no branch or tag on origin holds, or a working-copy change, so the close
@@ -61,10 +62,9 @@ const (
 	// was started or resumed, or holds a process, at the release's teardown — so the teardown
 	// cancelled the release and the roles go on in the same pod (store.ReleaseCauseOvertaken).
 	IdleHoldOvertaken
-	// IdleHoldUnauthorized: the store no longer authorized the teardown when it asked — the run
-	// the release was taken against has moved on, the issue has left the workflow, its tree
-	// lingers or its cleanup is reserved — so the teardown cancelled the release instead of
-	// deleting the pod (store.ReleaseCauseUnauthorized).
+	// IdleHoldUnauthorized: the store withheld permission to tear down the pod. The issue
+	// started verifying, its run moved on, it left the workflow, its tree lingers, or its
+	// cleanup is reserved. The teardown cancelled the release (store.ReleaseCauseUnauthorized).
 	IdleHoldUnauthorized
 
 	// The unowned holds below are for the release of a pod no claim owns
@@ -138,6 +138,10 @@ const (
 	// IdleHoldUnownedWorkspaceNoReader: IdleHoldWorkspaceNoReader for a pod with no live claim
 	// (NoRoleDiskHold), where the act deletes the disk.
 	IdleHoldUnownedWorkspaceNoReader
+
+	// IdleHoldVerifying: the issue is verifying, so the release of a pod no claim owns
+	// (UnownedPodRelease) keeps the pod while its close awaits verification.
+	IdleHoldVerifying
 )
 
 var idleHoldNames = map[IdleHold]string{
@@ -170,6 +174,7 @@ var idleHoldNames = map[IdleHold]string{
 
 	IdleHoldUnownedUnpushedWork:    "unowned_unpushed_work",
 	IdleHoldUnownedWorkspaceUnread: "unowned_workspace_unread",
+	IdleHoldVerifying:              "verifying",
 
 	// Named by the reason the decline records, as the two decline holds above are.
 	IdleHoldWorkspaceNoReader:        pods.DeclineWorkspaceNoReader,
@@ -532,12 +537,14 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //   - the daemon's project is not paused (pods.IdleView.Paused). The release's own transaction
 //     marks no release while the project is paused (store.Store.ReleaseIdleIssue, decision 12 of
 //     dispatch://INFRA-3759), so a pod this rule would otherwise release is kept, and the hold
-//     says what kept it (IdleHoldPaused).
+//     says what kept it (IdleHoldPaused);
 //
-// The quiet conjunct comes before the last three, so that a pass records a hold only for a pod
-// that has already stood past the period: a pod inside it is simply not this rule's yet, while
-// every other hold names something true of a pod that has stood past it. The pause's comes last,
-// since a pause keeps only a pod this rule would release.
+//   - the issue is not verifying (IdleHoldVerifying). The pod stays even though no live claim
+//     owns it.
+//
+// The quiet conjunct comes before the verifying, disk and pause holds, so a pass records those
+// holds only for a pod that has stood past the idle period. A verifying hold does not hide
+// a workspace problem or a pause that already keeps the pod.
 //
 // The decision names no roles. No claim is live, so the release this answers
 // changes no claim at all: it takes the Sandbox, the pod and the disk, and every path that starts
@@ -580,6 +587,9 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	}
 	if view.Paused {
 		return IdleDecision{Hold: IdleHoldPaused}
+	}
+	if view.Phase == phase.Verifying {
+		return IdleDecision{Hold: IdleHoldVerifying}
 	}
 	return IdleDecision{Release: true, Read: !view.KeptVolume}
 }
