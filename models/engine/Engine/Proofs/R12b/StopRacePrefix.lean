@@ -292,14 +292,20 @@ theorem raceQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) (settledSe
     rw [absent]
     cases (NativeDrain.world (settled faulty).fleet).dispatch.issues i <;> exact ⟨⟨_, rfl⟩, rfl⟩
   refine {
-    unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_,
+    unattached := ?_, ungapped := ?_, unbuffered := ?_, unqueued := ?_,
     ready := ?_, noReleaseActor := ?_, ended := ?_, noCandidate := noCandidate faulty,
     noAdmitted := Settled.noAdmittedOfEmpty (emptySlots faulty), noAge := ?_, noRetry := ?_,
-    noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_, noWork := ?_,
+    noWake := (fun _ _ waiting => by cases faulty <;> cases waiting),
+    askCommitted := (fun _ _ intent => by cases faulty <;> cases intent),
+    noReport := ?_,
+    decisionClosed := (fun _ _ found => by cases faulty <;> cases found),
+    workAnswered := (fun _ _ found => by cases faulty <;> cases found),
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
-    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_,
+    outcomeRecorded := (fun _ _ impossible => by cases faulty <;> cases impossible),
+    recordPublished := (fun _ _ impossible => by cases faulty <;> cases impossible),
     ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2,
-    grantAnswered := recordedGrant faulty, terminalAnswered := ?_, mailReceived := exactSender faulty,
+    grantAnswered := recordedGrant faulty, terminalAnswered := ?_, mailReceived := fun req _ => exactSender faulty req,
     notOffered := ?_, notExpired := ?_ }
   all_goals cases faulty <;> first
     | rfl
@@ -409,8 +415,8 @@ theorem raceInputsFit {faulty : Bool} (tail : Runner (rules faulty)) (uniform in
 
 private def policy (faulty : Bool) : Policy (rules faulty) Nat Unit := by
   cases faulty
-  · exact Settled.policy (raceQuiet false) .original (emptySlots false)
-  · exact Settled.policy (raceQuiet true) .stopRace (emptySlots true)
+  · exact Settled.policy (raceQuiet false) .original (emptySlots false) rfl
+  · exact Settled.policy (raceQuiet true) .stopRace (emptySlots true) rfl
 
 private theorem raceCarry (faulty : Bool) : (racePrefix faulty).ReleaseCarry := by
   intro n inside episode active _

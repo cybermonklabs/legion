@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b.SettledClock
+import Engine.Proofs.R12b.RetryServices
 
 namespace Engine.V7.Proofs.R12b.Settled
 
@@ -11,7 +12,6 @@ erasing those records or narrowing the scheduler's notion of an offer. -/
 structure CutQuiet (s : RuleRunner.State) (mail : SenderState) : Prop where
   unattached : s.modeIssue = none
   ungapped : s.gap = none
-  untracked : s.request = none
   unbuffered : s.native.pendingInput = none
   unqueued : s.native.pendingRelease = none
   ready : ∃ episode, (fleet s).release = .ready episode
@@ -21,11 +21,11 @@ structure CutQuiet (s : RuleRunner.State) (mail : SenderState) : Prop where
   noAdmitted : ∀ key, ¬ (fleet s).hasAdmittedSlot key
   noAge : ∀ key, (fleet s).engine.eligibleSince key = none
   noRetry : ∀ key, (fleet s).engine.retries key = none
-  noWait : ∀ i, (world s).daemon.personWaits i = none
-  noAsk : ∀ id, (world s).agents.personAskIntents id = none
+  noWake : ∀ i id, (world s).daemon.personWaits i = some id → (world s).dispatch.personAnswers id ≠ some ()
+  askCommitted : ∀ id ask, (world s).agents.personAskIntents id = some ask → (world s).dispatch.personAsks id ≠ none
   noReport : ∀ id, (world s).agents.reports id = none
-  noDecision : ∀ id, (world s).agents.decisions id = none
-  noWork : ∀ id, (fleet s).workRequests id = none
+  decisionClosed : ∀ id d, (world s).agents.decisions id = some d → (world s).dispatch.decided id ≠ none
+  workAnswered : ∀ id duty, (fleet s).workRequests id = some duty → (fleet s).workReplies id ≠ none
   noParentPending : ∀ key, (fleet s).engine.pending key = none
   noParentOwed : ∀ key, (fleet s).engine.owed key = none
   noParentChoice : ∀ key, (fleet s).engine.parentChoices key = none
@@ -33,13 +33,15 @@ structure CutQuiet (s : RuleRunner.State) (mail : SenderState) : Prop where
   noFailure : ∀ id, s.native.duties.failures id = none
   noWorkerDue : ∀ id since, s.native.workers.due (id, since) = none
   noSavedReady : ∀ id, s.native.savedReady id = none
-  noOutcome : ∀ key, s.native.finalization.outcomes key = none
-  noRecorded : ∀ key, s.native.finalization.recorded key = none
+  outcomeRecorded : ∀ key result, s.native.finalization.outcomes key = some result →
+    s.native.finalization.recorded key ≠ none
+  recordPublished : ∀ key result, s.native.finalization.recorded key = some result →
+    s.native.finalization.published key ≠ none
   ledgerActive : ∀ i, ∃ mode, (s.native.drain.ledger s.fleet i).phase = .active mode
   ledgerRunning : ∀ i, (s.native.drain.ledger s.fleet i).process = .running
   grantAnswered : ∀ id res, (fleet s).grants id = some res → (fleet s).grantReplies id ≠ none
   terminalAnswered : ∀ id req, (fleet s).finalRequests id = some req → (fleet s).finalReplies id ≠ none
-  mailReceived : ∀ req, DurableReply s req ≠ none → mail.reply req ≠ none
+  mailReceived : ∀ req, (∀ id, req ≠ .work id) → DurableReply s req ≠ none → mail.reply req ≠ none
   notOffered : ∀ req, mail.offered req = none
   notExpired : ∀ req, mail.expired req = none
 
@@ -77,7 +79,9 @@ theorem emptyReleaseQuiet {s : RuleRunner.State} (empty : (fleet s).occupied = [
 private theorem noWorkReady {s mail} (q : CutQuiet s mail) (duty : DispatchDuty) : ¬ duty.effect.ready (world s) := by
   cases duty with
   | deliver id => rintro ⟨_, _, found, _⟩; exact impossible (q.noReport id) found
-  | commit id _ => rintro ⟨_, _, _, _, _, _, found, _⟩; exact impossible (q.noDecision id) found
+  | commit id _ =>
+    rintro ⟨_, _, _, _, _, _, found, _, undecided, _⟩
+    exact q.decisionClosed id _ found undecided
 
 private def daemonTimed (e : TimedFleet.Event) : Prop :=
   DaemonHandler e ∨ (match e with | .start .. | .base (.work (.enqueue ..)) => True | _ => False)
@@ -119,8 +123,8 @@ private theorem noDaemonBase {s mail action next} (q : CutQuiet s mail)
     case engine event =>
       cases event <;> try simp at selected
       case wakePersonWait =>
-        obtain ⟨_, _, _, waiting, _⟩ := guard
-        exact impossible (q.noWait _) waiting
+        obtain ⟨id, _, _, waiting, answered, _⟩ := guard
+        exact q.noWake _ id waiting answered
       case nudgeArchitect =>
         cases move
         cases ‹V7.Step _ _ _ _›
@@ -164,7 +168,7 @@ private theorem noDispatchBase {s mail action next} (q : CutQuiet s mail)
   case work action =>
     cases action <;> try simp at selected
     cases move
-    cases ‹WorkStep _ _ _ _› <;> exact impossible (q.noWork _) (by assumption)
+    cases ‹WorkStep _ _ _ _› <;> exact q.workAnswered _ _ (by assumption) (by assumption)
   case terminal action =>
     cases action <;> try simp at selected
     cases move
@@ -176,7 +180,7 @@ private theorem noDispatchBase {s mail action next} (q : CutQuiet s mail)
       cases move
       cases ‹V7.Step _ _ _ _›
       cases ‹Move _ _ _ _›
-      exact impossible (q.noAsk _) (by assumption)
+      exact q.askCommitted _ _ (by assumption) (by assumption)
     all_goals
       cases move
       cases ‹V7.Step _ _ _ _› <;> first
@@ -205,7 +209,8 @@ private theorem noNativeTimed {s mail p e t rules} (q : CutQuiet s mail)
 /-- The settled arms share service coverage. The selected fault changes
 only the admissibility of its own service, not the clock schedule. -/
 inductive Profile where
-  | original | staleBlocker | unsolicited | lostSlot | stopRace
+  | original | staleBlocker | unsolicited | lostSlot | stopRace | protectedVerdict | preGrant | prematureRelease
+  | missingRetry | wrongRetry
 
 def Profile.rules : Profile → Rules
   | .original => Original
@@ -213,6 +218,11 @@ def Profile.rules : Profile → Rules
   | .unsolicited => { fleet := .startsUnrequestedWorker }
   | .lostSlot => { admission := .dropsStoppedSlotRelease }
   | .stopRace => { admission := .commitsStoppedGrant }
+  | .protectedVerdict => { admission := .missesProtectedVerdict }
+  | .preGrant => { fleet := .startsBeforeGrant }
+  | .prematureRelease => { fleet := .releasesSlotOnRegisteredWait }
+  | .missingRetry => { request := .dropsTimedOutRetry }
+  | .wrongRetry => { request := .removesRetryContract }
 
 private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQuiet s mail)
     (move : RuleRunner.Step profile.rules s p event t) (label : timedEvent event = some e)
@@ -220,7 +230,13 @@ private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQu
   cases move <;> try simp at label
   case fleet =>
     subst e
-    cases ‹Audit.MoveWith _ _ _ _ _› <;> first
+    cases ‹Audit.MoveWith _ _ _ _ _›
+    case startsBeforeGrant =>
+      obtain ⟨res, _, _, _, asked, waiting, _⟩ := ‹s.fleet.grantInFlight _›
+      exact q.grantAnswered res.id res asked waiting
+    case releasesSlotOnRegisteredWait =>
+      exact q.noAdmitted _ ⟨_, (by assumption), rfl, (by assumption)⟩
+    all_goals first
       | exact noNativeTimed q (by assumption) selected release (by assumption)
       | exact slotImpossible q _ (by assumption)
       | cases profile <;> contradiction
@@ -273,7 +289,8 @@ private theorem noInDrain {s mail i} (q : CutQuiet s mail)
   exact noDraining q draining
 
 private theorem nativeQuiet {s mail} {profile : Profile} (q : CutQuiet s mail)
-    (release : ReleaseQuiet profile.rules s) {p selects} (need : NativeNeed p selects) :
+    (release : ReleaseQuiet profile.rules s) (transport : RetryTrace.NoAutomaticRequest profile.rules s)
+    {p selects} (need : NativeNeed p selects) :
     ¬ NativeOffer profile.rules ⟨s, mail⟩ p selects := by
   rintro ⟨e, t, selected, step, _⟩
   cases need
@@ -292,11 +309,9 @@ private theorem nativeQuiet {s mail} {profile : Profile} (q : CutQuiet s mail)
     cases step
     obtain ⟨_, tracked⟩ : ∃ cursor, s.gap = some cursor := ⟨_, by assumption⟩
     exact impossible q.ungapped tracked
-  case retry | receive | publishReply =>
-    subst e
-    cases step
-    obtain ⟨_, tracked⟩ : ∃ cursor, s.request = some cursor := ⟨_, by assumption⟩
-    exact impossible q.untracked tracked
+  case retry => subst e; exact transport.2.2 _ _ step
+  case receive => subst e; exact transport.2.1 _ _ step
+  case publishReply => subst e; exact transport.1 _ _ step
   case expire => subst e; cases step; exact noPending q _ _ (by assumption)
   case workerDue | workerExhaust =>
     subst e
@@ -327,13 +342,13 @@ private theorem nativeQuiet {s mail} {profile : Profile} (q : CutQuiet s mail)
     cases step
     · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
       cases ‹NativeFinalization.Step _ _ _ _ _ _›
-      exact impossible (q.noOutcome _) (by assumption)
+      exact q.outcomeRecorded _ _ (by assumption) (by assumption)
     · expose_names
       cases profile <;> simp [Profile.rules, RuleRunner.Rules.creditsWrongDelivery] at fault
     · cases profile <;> contradiction
   case publishFinal =>
     subst e; cases step; cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
-    exact impossible (q.noRecorded _) (by assumption)
+    exact q.recordPublished _ _ (by assumption) (by assumption)
   case drainBoot => subst e; cases step; cases ‹NativeDrain.Step _ _ _ _ _ _›; exact noCrashed q (by assumption)
   case attachedBoot =>
     subst e; cases step
@@ -363,7 +378,7 @@ private theorem scopedQuiet {s mail} {profile : Profile} (q : CutQuiet s mail) {
     obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
     exact noDraining q draining
   case rejectDecision =>
-    exact impossible (q.noDecision _) selected.1.2.1
+    exact q.decisionClosed _ _ selected.1.2.1 selected.1.2.2.1
 
 private theorem senderQuiet {s mail p action} {profile : Profile} (q : CutQuiet s mail) (need : SenderNeed p action) :
     ¬ SenderOffer profile.rules ⟨s, mail⟩ p action := by
@@ -373,7 +388,7 @@ private theorem senderQuiet {s mail p action} {profile : Profile} (q : CutQuiet 
       | _ => False := by cases need <;> trivial
   cases edge <;> try cases handled
   all_goals first
-    | exact q.mailReceived _ (by assumption) (by assumption)
+    | exact q.mailReceived _ (by assumption) (by assumption) (by assumption)
     | exact impossible (q.notOffered _) (by assumption)
     | exact impossible (q.notExpired _) (by assumption)
 
@@ -384,14 +399,14 @@ private theorem dutyQuiet {s mail} {profile : Profile} (q : CutQuiet s mail) (du
   exact noArchitect q (by assumption)
 
 private theorem quietAtClock {s mail} (q : CutQuiet s mail) (n : Nat) : CutQuiet (atClock s n) mail :=
-  { unattached := q.unattached, ungapped := q.ungapped, untracked := q.untracked,
+  { unattached := q.unattached, ungapped := q.ungapped,
     unbuffered := q.unbuffered, unqueued := q.unqueued, ready := q.ready, noReleaseActor := q.noReleaseActor,
     ended := q.ended, noCandidate := q.noCandidate, noAdmitted := q.noAdmitted, noAge := q.noAge,
-    noRetry := q.noRetry, noWait := q.noWait, noAsk := q.noAsk, noReport := q.noReport,
-    noDecision := q.noDecision, noWork := q.noWork, noParentPending := q.noParentPending,
+    noRetry := q.noRetry, noWake := q.noWake, askCommitted := q.askCommitted, noReport := q.noReport,
+    decisionClosed := q.decisionClosed, workAnswered := q.workAnswered, noParentPending := q.noParentPending,
     noParentOwed := q.noParentOwed, noParentChoice := q.noParentChoice, noParentDecision := q.noParentDecision,
     noFailure := q.noFailure, noWorkerDue := q.noWorkerDue, noSavedReady := q.noSavedReady,
-    noOutcome := q.noOutcome, noRecorded := q.noRecorded, ledgerActive := q.ledgerActive,
+    outcomeRecorded := q.outcomeRecorded, recordPublished := q.recordPublished, ledgerActive := q.ledgerActive,
     ledgerRunning := q.ledgerRunning, grantAnswered := q.grantAnswered, terminalAnswered := q.terminalAnswered,
     mailReceived := q.mailReceived, notOffered := q.notOffered, notExpired := q.notExpired }
 
@@ -403,7 +418,9 @@ private def schedule : Schedule Nat Unit where
 /-- The fixed clock schedule is shared by every verified settled arm, with
 complete coverage for the handler and scoped-disposition families. -/
 def policyWithRelease {s mail} (q : CutQuiet s mail) (profile : Profile)
-    (release : ∀ n, ReleaseQuiet profile.rules (atClock s n)) : Policy profile.rules Nat Unit where
+    (release : ∀ n, ReleaseQuiet profile.rules (atClock s n))
+    (transport : ∀ n, RetryTrace.NoAutomaticRequest profile.rules (atClock s n)) :
+    Policy profile.rules Nat Unit where
   view := fun n => ⟨atClock s (s.fleet.now + n), mail⟩
   choice := fun _ => { owner := .daemon, event := .fleet .tick, senderEvent := none }
   scheduler := schedule
@@ -413,7 +430,8 @@ def policyWithRelease {s mail} (q : CutQuiet s mail) (profile : Profile)
     refine ⟨?_, rfl, ?_⟩
     · exact nextClock s profile.rules (s.fleet.now + n) q.unattached q.ungapped q.unbuffered q.unqueued q.ended
     · cases profile <;> exact Or.inr (Or.inl (by simp only [RuleRunner.Rules.allowsNormal, atClock, q.unbuffered]))
-  native need := ⟨1, fun n offer => (nativeQuiet (quietAtClock q _) (release (s.fleet.now + n)) need offer).elim,
+  native need := ⟨1, fun n offer => (nativeQuiet (quietAtClock q _) (release (s.fleet.now + n))
+    (transport (s.fleet.now + n)) need offer).elim,
     fun _ _ _ served => by cases served.1⟩
   stateService need := ⟨1, fun _ offer => (scopedQuiet (quietAtClock q _) need offer).elim, fun _ _ _ served => by cases served.1⟩
   sender need := ⟨1, fun _ offer => (senderQuiet (quietAtClock q _) need offer).elim, fun _ _ _ served => by cases served.1⟩
@@ -445,13 +463,20 @@ def policyWithRelease {s mail} (q : CutQuiet s mail) (profile : Profile)
     change (fleet s).release = .active episode at active
     cases ready.symm.trans active
 
-def policy {s mail} (q : CutQuiet s mail) (profile : Profile) (empty : (fleet s).occupied = []) :
-    Policy profile.rules Nat Unit :=
+theorem untrackedTransport (rules : Rules) {s : RuleRunner.State} (untracked : s.request = none) :
+    RetryTrace.NoAutomaticRequest rules s := by
+  refine ⟨?_, ?_, ?_⟩ <;> intro _ _ step <;> cases step <;>
+    exact impossible untracked (by assumption)
+
+def policy {s mail} (q : CutQuiet s mail) (profile : Profile) (empty : (fleet s).occupied = [])
+    (untracked : s.request = none) : Policy profile.rules Nat Unit :=
   policyWithRelease q profile (fun _ => emptyReleaseQuiet empty profile.rules)
+    (fun _ => untrackedTransport _ untracked)
 
 theorem sameClockSchedule {s t mail otherMail} (a : CutQuiet s mail) (b : CutQuiet t otherMail)
-    (left right : Profile) (aEmpty : (fleet s).occupied = []) (bEmpty : (fleet t).occupied = []) :
-    (policy b right bEmpty).scheduler = (policy a left aEmpty).scheduler := rfl
+    (left right : Profile) (aEmpty : (fleet s).occupied = []) (bEmpty : (fleet t).occupied = [])
+    (aUntracked : s.request = none) (bUntracked : t.request = none) :
+    (policy b right bEmpty bUntracked).scheduler = (policy a left aEmpty aUntracked).scheduler := rfl
 
 #print axioms sameClockSchedule
 

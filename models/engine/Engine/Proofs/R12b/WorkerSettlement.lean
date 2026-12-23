@@ -387,14 +387,21 @@ theorem settledWorkerQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) s
     rw [drainDefault]
     cases (NativeDrain.world (settled faulty).fleet).dispatch.issues i <;> exact ⟨⟨_, rfl⟩, rfl⟩
   refine {
-    unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_,
+    unattached := ?_, ungapped := ?_, unbuffered := ?_, unqueued := ?_,
     ready := ?_, noReleaseActor := ?_, ended := settledAttempts faulty, noCandidate := settledNoCandidate faulty,
     noAdmitted := Settled.noAdmittedOfEmpty (settledEmpty faulty),
-    noAge := ?_, noRetry := ?_, noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_,
-    noWork := ?_, noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
-    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
+    noAge := ?_, noRetry := ?_, noReport := ?_,
+    decisionClosed := (fun _ _ found => by cases faulty <;> cases found),
+    workAnswered := (fun _ _ found => by cases faulty <;> cases found),
+    noWake := (fun _ _ waiting => by cases faulty <;> cases waiting),
+    askCommitted := (fun _ _ intent => by cases faulty <;> cases intent),
+    noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_,
+    outcomeRecorded := (fun _ _ impossible => by cases faulty <;> cases impossible),
+    recordPublished := (fun _ _ impossible => by cases faulty <;> cases impossible),
     ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2, grantAnswered := ?_,
-    terminalAnswered := ?_, mailReceived := settledMailComplete faulty, notOffered := ?_, notExpired := ?_ }
+    terminalAnswered := ?_, mailReceived := fun req _ => settledMailComplete faulty req,
+    notOffered := ?_, notExpired := ?_ }
   all_goals try (cases faulty <;> first | rfl | exact ⟨0, rfl⟩ | exact (fun _ => rfl) | exact (fun _ _ => rfl))
   · intro id grant present
     by_cases eq : id = 3
@@ -622,8 +629,8 @@ private theorem workerCausalComparison (good : Runner Original) (bad : Runner un
 
 private noncomputable def workerPolicy (faulty : Bool) : Policy (workerRules faulty) Nat Unit := by
   cases faulty
-  · exact Settled.policy (settledWorkerQuiet false) .original (settledEmpty false)
-  · exact Settled.policy (settledWorkerQuiet true) .unsolicited (settledEmpty true)
+  · exact Settled.policy (settledWorkerQuiet false) .original (settledEmpty false) rfl
+  · exact Settled.policy (settledWorkerQuiet true) .unsolicited (settledEmpty true) rfl
 
 private theorem workerReleaseCarry (faulty : Bool) : (settledPrefix faulty).ReleaseCarry := by
   intro n early episode active _

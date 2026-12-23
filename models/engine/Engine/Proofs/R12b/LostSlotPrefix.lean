@@ -238,14 +238,21 @@ theorem stoppedQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) receive
     rw [absent]
     cases (NativeDrain.world (settled faulty).fleet).dispatch.issues i <;> exact ⟨⟨_, rfl⟩, rfl⟩
   refine {
-    unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_,
+    unattached := ?_, ungapped := ?_, unbuffered := ?_, unqueued := ?_,
     ready := ?_, noReleaseActor := ?_, ended := ?_, noCandidate := quietCandidate faulty,
     noAdmitted := quietNoAdmitted faulty, noAge := ?_, noRetry := ?_,
-    noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_, noWork := ?_,
+    noWake := (fun _ _ waiting => by cases faulty <;> cases waiting),
+    askCommitted := (fun _ _ intent => by cases faulty <;> cases intent),
+    noReport := ?_,
+    decisionClosed := (fun _ _ found => by cases faulty <;> cases found),
+    workAnswered := (fun _ _ found => by cases faulty <;> cases found),
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
-    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_,
+    outcomeRecorded := (fun _ _ impossible => by cases faulty <;> cases impossible),
+    recordPublished := (fun _ _ impossible => by cases faulty <;> cases impossible),
     ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2,
-    grantAnswered := answerRecorded faulty, terminalAnswered := ?_, mailReceived := mailboxComplete faulty,
+    grantAnswered := answerRecorded faulty, terminalAnswered := ?_,
+    mailReceived := fun req _ => mailboxComplete faulty req,
     notOffered := ?_, notExpired := ?_ }
   all_goals cases faulty <;> first
     | rfl
@@ -370,8 +377,9 @@ theorem stoppedNewStop {faulty : Bool} (tail : Runner (rules faulty)) (uniform i
 
 private def policy (faulty : Bool) : Policy (rules faulty) Nat Unit := by
   cases faulty
-  · exact Settled.policy (stoppedQuiet false) .original rfl
+  · exact Settled.policy (stoppedQuiet false) .original rfl rfl
   · exact Settled.policyWithRelease (stoppedQuiet true) .lostSlot noStoppedReleaseOffer
+      (fun _ => Settled.untrackedTransport _ rfl)
 
 private theorem noActiveRelease (faulty : Bool) : (stoppedPrefix faulty).ReleaseCarry := by
   intro n bound episode active _

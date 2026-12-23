@@ -12,27 +12,58 @@ def NoAutomaticRequest (rules : Rules) (s : RuleRunner.State) : Prop :=
   (∀ id t, ¬ RuleRunner.Step rules s .daemon (.request (.receive id)) t) ∧
   (∀ id t, ¬ RuleRunner.Step rules s .daemon (.request (.retry id)) t)
 
-private theorem onlyReplayAtLost {merge : OpaqueMerge.State} {p event t}
-    (edge : RuleRunner.Step { request := .dropsTimedOutRetry } (lost merge) p (.request event) t) :
-    ∃ reply, event = .replay 5 reply := by
+private theorem trackedRequestMove {rules : Rules} {s t : RuleRunner.State} {c p event}
+    (atCursor : s.request = some c) (edge : RuleRunner.Step rules s p (.request event) t) :
+    ∃ next, RequestTransport.Step rules.request s.fleet c p event next := by
   cases edge
   expose_names
-  have exactCursor : ({ id := 5, timedOut := true, retained := some .committed } :
-      RequestTransport.Cursor) = cursor := Option.some.inj tracked
-  subst cursor
-  obtain ⟨reply, selected, _⟩ := noRetryPermitsOnlyRetainedReplay rfl rfl move
-  exact ⟨reply, selected⟩
+  cases Option.some.inj (atCursor.symm.trans tracked)
+  exact ⟨_, move⟩
+
+theorem committedCursorOffersExcluded {rules : Rules} {s : RuleRunner.State} {id : Nat}
+    (atCursor : s.request = some { id, receipt := some .committed }) :
+    NoAutomaticRequest rules s := by
+  constructor
+  · intro _ _ edge
+    obtain ⟨_, move⟩ := trackedRequestMove atCursor edge
+    cases move
+    have absent : some WorkReply.committed = none := by assumption
+    cases absent
+  · constructor
+    · intro _ _ edge
+      obtain ⟨_, move⟩ := trackedRequestMove atCursor edge
+      cases move
+      have sent : ∃ reply, (none : Option WorkReply) = some reply := ⟨_, by assumption⟩
+      obtain ⟨_, impossible⟩ := sent
+      cases impossible
+    · intro _ _ edge
+      obtain ⟨_, move⟩ := trackedRequestMove atCursor edge
+      cases move
+      expose_names
+      rcases allowed with ⟨⟨unseen, _, _⟩, _⟩ | ⟨_, refusal | timeout⟩
+      · cases unseen
+      · cases refusal.1
+      · cases timeout.1
+
+theorem strandedCursorOffersExcluded {s : RuleRunner.State} {c : RequestTransport.Cursor}
+    (atCursor : s.request = some c) (timedOut : c.timedOut = true) (offWire : c.wire = none) :
+    NoAutomaticRequest { request := .dropsTimedOutRetry } s := by
+  refine ⟨?_, ?_, ?_⟩ <;> intro _ _ edge <;>
+    obtain ⟨_, move⟩ := trackedRequestMove atCursor edge <;>
+    obtain ⟨_, impossible, _⟩ := noRetryPermitsOnlyRetainedReplay timedOut offWire move <;>
+    cases impossible
 
 theorem recoveredRequestOffersExcluded (merge : OpaqueMerge.State) :
-    NoAutomaticRequest Original (recovered merge) := by
-  refine ⟨?_, ?_, ?_⟩ <;> intro _ _ edge <;> exact originalReceiptClosesTransport rfl rfl edge
+    NoAutomaticRequest Original (recovered merge) :=
+  committedCursorOffersExcluded rfl
 
 theorem lostRequestOffersExcluded (merge : OpaqueMerge.State) :
-    NoAutomaticRequest { request := .dropsTimedOutRetry } (lost merge) := by
-  refine ⟨?_, ?_, ?_⟩ <;> intro _ _ edge <;>
-    obtain ⟨_, impossible⟩ := onlyReplayAtLost edge <;> cases impossible
+    NoAutomaticRequest { request := .dropsTimedOutRetry } (lost merge) :=
+  strandedCursorOffersExcluded rfl rfl rfl
 
 #print axioms NoAutomaticRequest
+#print axioms committedCursorOffersExcluded
+#print axioms strandedCursorOffersExcluded
 #print axioms recoveredRequestOffersExcluded
 #print axioms lostRequestOffersExcluded
 
