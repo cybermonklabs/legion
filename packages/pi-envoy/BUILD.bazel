@@ -62,7 +62,7 @@ _OMP_NATS = [
 
 _OMP_PARTS = {
     "extensions/session-surface-context-omp.test.ts": ("turn", "a (turn publishes its frame as it starts|replay after the turn carries)"),
-    "extensions/session-surface-omp.test.ts": ("no_window", "a switch to a model with no context window "),
+    "extensions/session-surface-omp.test.ts": ("fresh_sessions", "a (switch to a model with no context window |Send reading .GIT_DIR. )"),
 }
 
 bun_test(
@@ -137,7 +137,10 @@ bun_test(
     overlay = API_GENERATED,
     script = None,
     services = ["nats"] if src in _OMP_NATS else [],
-    tags = ["x86_64"],
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
 ) for src in _OMP for part, rows in ([
     (
