@@ -623,10 +623,26 @@ def Open (s : State) (i : IssueId) (a : Addr) (e : Effect) : Prop :=
 def Uncommitted (s : State) (i : IssueId) (a : Addr) (e : Effect) : Prop :=
   Open s i a e ∧ (s.rows i).receipts a = none
 
-/-- Generic dispositions must leave a matching pending start to the authorized
-daemon cancellation path. Other kinds at the same numeric ID are independent. -/
+/-- A pending start owns both its send intent and its first-turn grant.
+Neither address can be cancelled or transferred by a generic handler. -/
 abbrev NoLiveStart (f : TimedFleet.State) (i : IssueId) (a : Addr) : Prop :=
-  a.1 = .start → ∀ ticket, f.pending a.2 ticket → ticket.key.issue ≠ i
+  (a.1 = .start ∨ a.1 = .executionGrant) → ∀ ticket, f.pending a.2 ticket → ticket.key.issue ≠ i
+
+/-- A send receipt identifies the stamped start but does not settle it.
+The same attempt needs a durable result; a running result must also have
+consumed that epoch's execution grant. -/
+def State.mayCompleteStart (s : State) (f : TimedFleet.State) (i : IssueId)
+    (effect : Effect) (stamp : Nat) : Prop :=
+  effect.kind = .start →
+    stamp = effect.epoch ∧
+    ∃ ticket result phase,
+      f.starts effect.id = some ticket ∧ ticket.key.issue = i ∧
+      f.results effect.id = some result ∧
+      (world f).daemon.attempts effect.id = some ⟨ticket.key, ticket.role, phase⟩ ∧
+      phase ≠ .pending ∧
+      match result with
+      | .running _ => (s.rows i).receipts (.executionGrant, effect.id) = some effect.epoch
+      | _ => phase = .ended
 
 def State.workerCancellationEnabled (s : State) (f : TimedFleet.State) (issue attempt : Nat)
     (source : CommittedWorker) (successor : Option Nat) : Prop :=
@@ -693,7 +709,8 @@ inductive Step : State → TimedFleet.State → Part → Event → State → Tim
       Step s f .dispatch (.cancel i a) (s.setRows i ((s.rows i).dispose a .cancelled)) f
   | complete (s : State) (f : TimedFleet.State) (i : IssueId) (a : Addr) (effect : Effect) (stamp : Nat)
       (draining : InDrain s f i) (openRow : Open s i a effect)
-      (receipt : (s.rows i).receipts a = some stamp) (beforeFence : stamp < (s.ledger f i).epoch) :
+      (receipt : (s.rows i).receipts a = some stamp) (beforeFence : stamp < (s.ledger f i).epoch)
+      (settled : s.mayCompleteStart f i effect stamp := by intro notStart; cases notStart) :
       Step s f .dispatch (.complete i a) (s.setRows i ((s.rows i).dispose a .completed)) f
   | transfer (s : State) (f : TimedFleet.State) (i : IssueId) (a : Addr) (effect : Effect)
       (id : Nat) (x : Issue) (due : Nat)
@@ -845,7 +862,8 @@ theorem Step.cancelWithoutPending {s f p i a next t}
       (a.1 = .start → ∀ ticket, f.pending a.2 ticket → ticket.key.issue ≠ i) ∧
       (next.rows i).dispositions a = some .cancelled := by
   cases step
-  exact ⟨rfl, rfl, ⟨_, by assumption⟩, by assumption, by simp [State.setRows, Rows.dispose, put]⟩
+  refine ⟨rfl, rfl, ⟨_, by assumption⟩, ?_, by simp [State.setRows, Rows.dispose, put]⟩
+  exact fun kind => (show NoLiveStart f i a from by assumption) (Or.inl kind)
 
 /-- The daemon ends the authorized pending attempt; Dispatch's issue,
 obligation and other attempt rows are untouched. -/
@@ -901,7 +919,7 @@ theorem Step.transferRejectsPendingStart {s : State} {f : TimedFleet.State}
     ¬ Step s f p (.transfer i (.start, id) owed) next t := by
   intro step
   cases step
-  exact (show NoLiveStart f i (.start, id) from by assumption) rfl ticket pending sameIssue
+  exact (show NoLiveStart f i (.start, id) from by assumption) (Or.inl rfl) ticket pending sameIssue
 
 private def fixtureIssue : Issue := { row := ⟨.in_progress, true, ⟨0, 0⟩⟩ }
 private def fixtureFleet : TimedFleet.State := { fleet := { engine := { world := { dispatch := {
@@ -955,7 +973,7 @@ theorem twoIssueInterleave :
     .fence _ _ 1 fixtureIssue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide),
     .transfer _ _ 1 waitAddr waitEffect 8 { fixtureIssue with modeEpoch := 1 } 42
       live1 open1 rfl (by decide) rfl rfl preserveDue
-      (by intro wrong; cases wrong) (by intro _ wrong; cases wrong),
+      (by intro wrong; rcases wrong with wrong | wrong <;> cases wrong) (by intro _ wrong; cases wrong),
     .finishSwitch _ _ 1 { fixtureIssue with modeEpoch := 1 } .a2 .a1 1
       rfl (by decide) rfl rfl rfl (moved1.coveredAtSwitchOfNoneHeld _ _ _ covered1 noneHeld),
     ?_, ?_, ?_, ?_, rfl⟩ <;> simp [switched1, handed] <;> rfl
@@ -1030,7 +1048,7 @@ theorem workDecisionTransferPreservesOriginalClock :
       (decisionDrain.transferTime decisionCut ⟨1, 0⟩ decisionEffect) = .unavailable := by
   exact ⟨_, _, .transfer _ _ 0 decisionAddress decisionEffect 6 { fixtureIssue with modeEpoch := 1 } 17
       ⟨by decide, .a2, .a1, rfl⟩ ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
-      rfl (by decide) rfl rfl (by intro _ h; cases h) (by intro h; cases h)
+      rfl (by decide) rfl rfl (by intro _ h; cases h) (by intro h; rcases h with h | h <;> cases h)
       (by intro _ h; cases h) rfl, rfl, by decide, rfl,
       (show ¬ (99 : Nat) = 17 by decide), rfl⟩
 
