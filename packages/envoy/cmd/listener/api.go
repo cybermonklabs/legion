@@ -1438,14 +1438,14 @@ func writeLiveMoveRegistration(ctx context.Context, w http.ResponseWriter, r *ht
 		writeBusUnavailable(w, err)
 		return
 	case errors.Is(err, nats.ErrKeyNotFound):
-		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, sessionID, entry, session.Gone))
+		writeJSON(w, http.StatusNotFound, noLiveSession(ctx, d.sessions, sessionID, entry, session.Gone))
 		return
 	case err != nil:
 		writeBusUnavailable(w, err)
 		return
 	}
 	if state := d.sessions.EntryState(entry); state != session.Live {
-		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, sessionID, entry, state))
+		writeJSON(w, http.StatusNotFound, noLiveSession(ctx, d.sessions, sessionID, entry, state))
 		return
 	}
 	known, found, err := d.known.Read(ctx, sessionID)
