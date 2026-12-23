@@ -1,6 +1,8 @@
-load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
+load("@gazelle//:def.bzl", "gazelle")
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
+load("//bazel:tracked_tree.bzl", "tracked_tree")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
 # runs, fails a Go change whose BUILD.bazel change is missing; `bazel run //:gazelle` writes it.
@@ -19,11 +21,26 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 gazelle(name = "gazelle")
 
 # keep
-gazelle_test(
+tracked_tree(
+    name = "tracked_tree",
+    srcs = [":tree"],
+    listing = "@tracked_files//:tracked",
+    visibility = ["//visibility:public"],
+)
+
+# keep
+with_tools_test(
     name = "gazelle_test",
     size = "small",
-    data = [":tree"],
-    workspace = "//:BUILD.bazel",
+    args = ["bazel/gazelle-diff.sh"],
+    data = [
+        ":bazel_pins",
+        ":gazelle",
+        "//bazel:gazelle-diff.sh",
+    ],
+    env = {"GAZELLE": "$(rlocationpath :gazelle)"},
+    test = "//bazel/sh:checkout.sh",
+    tools = ["source_tree_tracked"],
 )
 
 # The Bazel version is an input of every test target through its macro.
@@ -181,19 +198,10 @@ filegroup(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-filegroup(
-    name = "testing_rule_guides",
-    srcs = glob(["docs/testing/*.md"]),
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
 # docs/testing.md and its per-rule guides under docs/testing, for the targets that read them all.
 filegroup(
     name = "testing_guides",
-    srcs = [
-        "docs/testing.md",
-        ":testing_rule_guides",
-    ],
+    srcs = ["docs/testing.md"] + glob(["docs/testing/*.md"]),
     visibility = ["//visibility:public"],
 )
 
