@@ -162,7 +162,8 @@ The way back fails when the migrations it left without a way back are any other 
 After the migrations, every record the seven tables held before is still there, by its key (an issue, claim, pause, stored plan or plan task) or by its issue (a step start or a phase).
 So is every record of the seven evidence tables main holds (`task_attestations`, `defects`, `check_states`, `check_state_sets`, `close_reads`, `close_comments` and `production_checks`), by its primary key, after the migrations and again after the first candidate boot.
 Only `defects`, `close_reads` and `production_checks` exist in the earlier releases' schema, and the writers' seed writes no row to any of the seven; a real-copy seed can.
-The person closes the open child with `dispatch issue-update --status done` and reads it with `dispatch read`, with a personal token of the person.
+While `dispatch read` still shows the legacy parent's child open, the candidate launches the parent's architect: no wait on the child holds the parent's claims, and that architect decides what work of the parent runs.
+The person then closes the open child with `dispatch issue-update --status done` and reads it with `dispatch read`, with a personal token of the person.
 Each owner gives its plan versions with `dispatch artifact --force` in its own session, the architect claim's session the earlier release recorded, with the scratch Dispatch's agent token.
 Both run this checkout's command line client against Dispatch's own routes.
 For each textless entry the migration writes the original open obligation but no empty start.
