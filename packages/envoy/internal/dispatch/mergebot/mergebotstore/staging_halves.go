@@ -212,14 +212,17 @@ func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUI
 // insertHalfDropsTx records, in its caller's transaction, each of drops as a departure of split,
 // the staging of repo whose half its member left (mergebot.StagingDrop.Left), so the next staging
 // step tells its issue (R8). A drop whose member is not of half is refused. A member that already
-// departed from split keeps its first departure.
+// departed from split keeps its first departure. Each insert is a try (store.TryWrite), as
+// RecordLandingDeparture's is: a writer of an earlier build inserts a departure without the
+// staging key, so one it has not committed is waited for outside the transaction, which the
+// caller's RunHolding rolls back and runs again.
 func insertHalfDropsTx(ctx context.Context, tx pgx.Tx, repo string, split uuid.UUID, half []int, drops []mergebot.StagingDrop) error {
 	for _, d := range drops {
 		if !slices.Contains(half, d.Member.Number) {
 			return fmt.Errorf("drop of #%d is not of the half %v of split %s", d.Member.Number, half, split)
 		}
 		l := d.Left(repo, split)
-		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log) values($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		if _, err := store.TryWrite(ctx, tx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log) values($1,$2,$3,$4,$5,$6,$7,$8,$9)
 			on conflict do nothing`, l.Repo, l.Staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log); err != nil {
 			return err
 		}

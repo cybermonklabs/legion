@@ -30,7 +30,7 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/mergebot/mergebotstore.(*Store).runStaging": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "StartStaging, transition, RecordStagingRefsDeleted, ConsumeStagingHalf, IntendMerge, FailLanding, FinishLanding, DiscardStaging and SettleStageEraHalves: the repository's StagingKey, and the staging's row, the repository's in-flight row or the splits a settle consumes, " +
 			"are waited for on the held connection before BEGIN and taken at once or NOWAIT in its first round trip, and RecordLandingDeparture holds the key alone; inside it reads and writes one repository's staging rows by key, " +
-			"IntendMerge's journal insert and RecordLandingDeparture's departure insert each a try (store.TryRow, store.TryWrite, lock_timeout 1 ms), and makes no network call; no statement_timeout"}},
+			"IntendMerge's journal insert, RecordLandingDeparture's departure insert and the departure insert of each drop a half's start or consumption records (insertHalfDropsTx) each a try (store.TryRow, store.TryWrite, lock_timeout 1 ms), and makes no network call; no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).tryMergeWrite": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "PostedSuccess, RecordStackMerge and RefuseMerge: one update of one landing journal row by key, a try (store.TryWrite, lock_timeout 1 ms); a busy row is waited for in rolled-back tries outside it; no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).updateMerge": {way: acquiredBegin, bound: transactionBound{text: "none",
@@ -40,7 +40,7 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"or an artifact row a removal holds, is waited for in rolled-back tries outside it and the batch run again; no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).RetireStagingHalf": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "the members' head link read locks, read in key order on the pool first (headLinkReadsInKeyOrder), then StagingKey, each member's head row and the parent's row " +
-			"are waited for before BEGIN and taken at once or NOWAIT inside; it reads the members' head versions and writes the parent's row; no statement_timeout"}},
+			"are waited for before BEGIN and taken at once or NOWAIT inside; it reads the members' head versions and writes the parent's row, and the departure of each member whose head moved, each a try (insertHalfDropsTx: store.TryWrite, lock_timeout 1 ms); no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).ClaimStagingStep": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "stagingClaimKey is held before BEGIN; its one upsert of the repository's claim row is a try (store.TryWrite, lock_timeout 1 ms), a busy row waited for in rolled-back tries outside it; no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).saveHalfCursor": {way: acquiredBegin, bound: transactionBound{text: "none",

@@ -46,14 +46,29 @@ func writer(release string, statements ...string) storetest.InvocationHold {
 }
 
 // The holdings of a site: a writer of this build, which holds the staging key or the claim key
-// before its rows, a writer of an earlier build, which holds its rows alone, and the head locks a
-// head write and a head stamp hold.
+// before its rows, a writer of an earlier build, which holds its rows alone, the head locks a
+// head write and a head stamp hold, and an earlier build's insert of a split half's departure,
+// which it makes without the staging key.
 const (
-	thisBuild    = "a writer of this build"
-	earlierBuild = "a writer of an earlier build"
-	headLinkRead = "a head write's head link read lock"
-	headStamp    = "a head stamp's head row"
+	thisBuild        = "a writer of this build"
+	earlierBuild     = "a writer of an earlier build"
+	headLinkRead     = "a head write's head link read lock"
+	headStamp        = "a head stamp's head row"
+	earlierDeparture = "an uncommitted insert of the departure by an earlier build"
 )
+
+// departureInsert is an earlier build's insert of member's departure from staging, not yet
+// committed: the key a half's drop inserts.
+func departureInsert(staging uuid.UUID, member mergebot.Member) storetest.InvocationHold {
+	return writer("rollback", fmt.Sprintf(`insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test)
+		values ('acme/widgets', '%s', %d, '%s', '', 'not_ready', 0, '')`, staging, member.Number, member.Head))
+}
+
+// requireDeparted fails t unless member departed from staging as a half's drop.
+func requireDeparted(t *testing.T, p *store.Pool, staging uuid.UUID, member mergebot.Member) {
+	t.Helper()
+	requireCount(t, p, "the half's drop", `select count(*) from merge_bot_staging_left where staging = $1 and number = $2 and head = $3 and reason = 'not_ready'`, staging, member.Number, member.Head)
+}
 
 // holdSite is one moved wait of the merge bot's store: the tables its protected writes write, the
 // holdings against it, and its setup, which answers the lock each holding holds, the call, which
@@ -177,8 +192,8 @@ var holdSites = []holdSite{
 	},
 	{
 		name:     "retire a split half",
-		tables:   []string{"merge_bot_stagings"},
-		holdings: []string{headLinkRead, headStamp, thisBuild},
+		tables:   []string{"merge_bot_stagings", "merge_bot_staging_left"},
+		holdings: []string{headLinkRead, headStamp, thisBuild, earlierDeparture},
 		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
 			parent, half := splitStaging(t, s, p)
 			var now time.Time
@@ -195,9 +210,10 @@ var holdSites = []holdSite{
 			headRow := fmt.Sprintf(`select 1 from pull_request_heads where repo = 'acme/widgets' and number = %d for no key update`, half[0])
 			return holdRun{
 				holds: map[string]storetest.InvocationHold{
-					headLinkRead: storetest.InvocationKey(`hashtextextended('pull-request-link-read:' || lower($1) || '#' || $2::bigint::text, 0)`, holdsRepo, int64(half[0])),
-					headStamp:    writer("rollback", headRow),
-					thisBuild:    thisBuildsWriter("rollback", stagingRow(parent.ID)),
+					headLinkRead:     storetest.InvocationKey(`hashtextextended('pull-request-link-read:' || lower($1) || '#' || $2::bigint::text, 0)`, holdsRepo, int64(half[0])),
+					headStamp:        writer("rollback", headRow),
+					thisBuild:        thisBuildsWriter("rollback", stagingRow(parent.ID)),
+					earlierDeparture: departureInsert(parent.ID, parent.Members[0]),
 				},
 				call: func(ctx context.Context, s *mergebotstore.Store) error {
 					changed, err := s.RetireStagingHalf(ctx, holdsRepo, parent.ID, half, []mergebot.StagingPullFact{fact})
@@ -207,29 +223,33 @@ var holdSites = []holdSite{
 					if got := consumed(t, p, parent.ID); !slices.Equal(got, []int{1}) {
 						t.Fatalf("the split consumed %v, want its first half", got)
 					}
+					requireDeparted(t, p, parent.ID, parent.Members[0])
 				},
 			}
 		},
 	},
 	{
 		name:     "consume a split half",
-		tables:   []string{"merge_bot_stagings"},
-		holdings: []string{thisBuild, earlierBuild},
+		tables:   []string{"merge_bot_stagings", "merge_bot_staging_left"},
+		holdings: []string{thisBuild, earlierBuild, earlierDeparture},
 		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
 			parent, half := splitStaging(t, s, p)
+			dropped := parent.Members[0]
 			return holdRun{
 				holds: map[string]storetest.InvocationHold{
-					thisBuild:    thisBuildsWriter("rollback", stagingRow(parent.ID)),
-					earlierBuild: writer("rollback", stagingRow(parent.ID)),
+					thisBuild:        thisBuildsWriter("rollback", stagingRow(parent.ID)),
+					earlierBuild:     writer("rollback", stagingRow(parent.ID)),
+					earlierDeparture: departureInsert(parent.ID, dropped),
 				},
 				call: func(ctx context.Context, s *mergebotstore.Store) error {
-					changed, err := s.ConsumeStagingHalf(ctx, holdsRepo, parent.ID, half, nil)
+					changed, err := s.ConsumeStagingHalf(ctx, holdsRepo, parent.ID, half, []mergebot.StagingDrop{{Member: dropped, Cause: "its head moved"}})
 					return answered(changed, err, "the consumption")
 				},
 				wrote: func(t *testing.T) {
 					if got := consumed(t, p, parent.ID); !slices.Equal(got, []int{1}) {
 						t.Fatalf("the split consumed %v, want its first half", got)
 					}
+					requireDeparted(t, p, parent.ID, dropped)
 				},
 			}
 		},
