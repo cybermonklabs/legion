@@ -489,7 +489,11 @@ A deployment that holds no private project and no restricted member answers ever
   A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
   `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only, and refuse a restricted member there alone.
   After that, the live socket's heartbeat re-checks the credential; the document socket's heartbeat re-checks its browser credential and whether its person still reads the room's document project (`signInStillReadsRoom`).
-  An access-change notification expires the live socket's cached viewer. The event feed discards queued frames from the old read and catches up from the last event sent; a replay whose log was reset ends with `behind` rather than using the replacement log's rows. Scoped delivery reads and agent replay retries use the renewed viewer. Document admission also renews its viewer if access changes during the room check. These steps do not change which rows the queries can read.
+  An access-change notification expires the live socket's cached viewer.
+  The event feed discards queued frames from the old read and catches up from the last event sent; a replay whose log was reset ends with `behind` rather than using the replacement log's rows.
+  Scoped delivery reads and agent replay retries use the renewed viewer.
+  Document admission also renews its viewer if access changes during the room check.
+  These steps do not change which rows the queries can read.
 
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
