@@ -126,7 +126,7 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
-import { pendingAnswer } from "./fake-mod"
+import { type PendingAnswer, pendingAnswer } from "./fake-mod"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { recordedTakes } from "./recorded-takes"
 
@@ -323,6 +323,8 @@ async function harness(input: {
    *  again where it failed (`userTurnState`'s `nativeRows`); no read is made where not given, as
    *  in a terminal session. */
   readonly nativeRows?: ReadonlySet<string> | UnreadNativeRows
+  /** The wait for the session's Stops still in flight (`UserTurnRouterOptions.stopsSettled`). */
+  readonly stopsSettled?: () => Promise<void>
 }): Promise<Harness> {
   const directory = input.directory ?? turnDirectory()
   const stateFile = userTurnStateFile(directory, SESSION)
@@ -402,6 +404,7 @@ async function harness(input: {
       logs.push(text)
     },
     ...(input.commandWaitingMs === undefined ? {} : { commandWaitingMs: input.commandWaitingMs }),
+    ...(input.stopsSettled === undefined ? {} : { stopsSettled: input.stopsSettled }),
     ...(input.inbox === undefined
       ? {}
       : { inbox: { notification: input.inbox, rows: input.inboxRows ?? "attempt" } }),
@@ -1258,6 +1261,7 @@ async function sameWordsSession(
     readonly taken?: UserTurnRouterOptions["taken"]
     readonly settled?: boolean
     readonly replyReason?: (messageId: string) => string | undefined
+    readonly stopsSettled?: () => Promise<void>
   } = {},
 ): Promise<SameWordsSession> {
   const { directory, repliesFail, rowSync, nativeRows, receiptFails, now, taken, settled } = options
@@ -1281,6 +1285,7 @@ async function sameWordsSession(
     ...(nativeRows === undefined ? {} : { nativeRows }),
     ...(now === undefined ? {} : { now }),
     ...(taken === undefined ? {} : { taken }),
+    ...(options.stopsSettled === undefined ? {} : { stopsSettled: options.stopsSettled }),
     dispatch: async () =>
       ({
         acceptMessageDelivery: accepted,
@@ -3881,49 +3886,53 @@ test("in a terminal session, a Send whose write the mod failed after it may have
   }
 })
 
-// In a terminal session the engine drops a person's Send as stopped, and the guarded recovery
-// sends its Enter key, after which its finish fails: the recovery may have submitted the prompt,
-// so no refusal reply posts, the Send stays handed, and its frame that comes back hands the mod no
-// second write. A recovery that fails before its Enter key is sent still posts its refusal, as the
-// rows of a failed pane guard show. Control: every failed recovery read as one that wrote nothing
-// (`failed-recovery-wrote-nothing`).
-test("in a terminal session, a Send whose guarded recovery failed after its Enter key was sent gets no refusal reply, stays handed, and its frame hands the mod no second write", async () => {
-  const key = `${MESSAGE}#1`
-  const mod = fakeMod({
-    "session.message": () => ({ as: "prompt", deny: HOST_STOPPED, wrote: "nothing" }),
-    "composer.prepare": () => ({}),
-    "composer.ready": () => ({ ready: true }),
-    "composer.finish": () => {
-      throw new Error("the composer's finish got no answer")
-    },
-  })
-  const session = await harness({
-    link: mod.link,
-    accept: () => ({ ...accepted("ship it"), write_receipt: "pending" }),
-    pane: {
-      verify: async () => undefined,
-      key: async (_, { ready, current, beforeWrite }) => {
-        if (!(await ready()) || !current()) return false
-        beforeWrite()
-        return true
+// In a terminal session the engine drops a person's Send as stopped, and the guarded recovery's
+// Enter key write starts, after which its finish fails, or tmux's answer to the key is lost: the
+// recovery may have submitted the prompt, so no refusal reply posts, the Send stays handed, and its
+// frame that comes back hands the mod no second write. A recovery that fails before its Enter key
+// write starts still posts its refusal, as the rows of a failed pane guard show. Controls: every
+// failed recovery read as one that wrote nothing (`failed-recovery-wrote-nothing`); a recovery
+// classed by tmux's answer to the key alone (`recovery-classed-by-sent`).
+test.each([
+  ["its finish fails", "the composer's finish got no answer", false],
+  ["tmux's answer to the key is lost", "tmux did not write to the verified pane", true],
+] as const)(
+  "in a terminal session, a Send whose guarded recovery's Enter key write started, after which %s, gets no refusal reply, stays handed, and its frame hands the mod no second write",
+  async (_name, failure, keyAnswerLost) => {
+    const key = `${MESSAGE}#1`
+    const mod = fakeMod({
+      "session.message": () => ({ as: "prompt", deny: HOST_STOPPED, wrote: "nothing" }),
+      "composer.prepare": () => ({}),
+      "composer.ready": () => ({ ready: true }),
+      "composer.finish": () => {
+        throw new Error(failure)
       },
-    },
-  })
-  try {
-    await expect(session.router.route(frame(personSends("ship it")))).rejects.toThrow(
-      "the composer's finish got no answer",
-    )
-    expect(session.state.record(key)).toMatchObject({ state: "handed", wrote: "failed" })
-    await session.router.route(frame(personSends("ship it"))).catch(() => undefined)
-    await session.router.idle()
-    expect(mod.madeOf("session.message")).toHaveLength(1)
-    expect(
-      session.replies.filter((reply) => reply.error === "the composer's finish got no answer"),
-    ).toEqual([])
-  } finally {
-    await session.close()
-  }
-})
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+      pane: {
+        verify: async () => undefined,
+        key: async (_, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current()) return false
+          beforeWrite()
+          if (keyAnswerLost) throw new Error(failure)
+          return true
+        },
+      },
+    })
+    try {
+      await expect(session.router.route(frame(personSends("ship it")))).rejects.toThrow(failure)
+      expect(session.state.record(key)).toMatchObject({ state: "handed", wrote: "failed" })
+      await session.router.route(frame(personSends("ship it"))).catch(() => undefined)
+      await session.router.idle()
+      expect(mod.madeOf("session.message")).toHaveLength(1)
+      expect(session.replies.filter((reply) => reply.error === failure)).toEqual([])
+    } finally {
+      await session.close()
+    }
+  },
+)
 
 /** The mod link's refusal of a request that never left this process before its bound. */
 const notSent = (): ModRequestNotSentError =>
@@ -3966,59 +3975,72 @@ test("in a terminal session, an offer that never reached the mod after a write a
 })
 
 // The same with a Stop: the restarted process hands the Send over again, a Stop comes while that
-// offer waits, and the offer then fails having never reached the mod. The earlier write may have
-// run, so the Stop names nothing of the Send, and the cover it made leaves the Send unknown, whose
-// cannot-tell reply waits for the Send's bound; no refusal reply posts and nothing is written a
-// second time. Control: today's unhand of any failure, after which the Stop withdraws and names
-// the Send (`not-sent-unhands`).
-test("in a terminal session, a Stop while an offer after a write a restart cut short waits, which then never reaches the mod, names nothing of the Send, whose cannot-tell reply waits for its bound", async () => {
-  let clock = 1_000_000
-  const key = `${MESSAGE}#1`
-  const directory = turnDirectory()
-  const first = await sameWordsSession([pendingAnswer().answer], { directory, now: () => clock })
-  void first.send(MESSAGE).catch(() => undefined)
-  await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
-  await first.session.close()
-  resetUserTurnAcceptsForTests()
-  clock += 1_000
-  const offer = Promise.withResolvers<never>()
-  void offer.promise.catch(() => undefined)
-  const restarted = await sameWordsSession([() => offer.promise], {
-    directory,
-    now: () => clock,
-  })
-  const channel = stopChannel(restarted.session)
-  try {
-    const sending = restarted.send(MESSAGE)
-    await waitFor(
-      async () => restarted.mod.madeOf("session.message").length === 1,
-      "the second offer",
-    )
-    const stop = channel.markWaitingPersonMessages()
-    expect(await stop.ids?.()).toEqual([])
-    offer.reject(notSent())
-    await expect(sending).rejects.toThrow(ModRequestNotSentError)
-    expect(await stop.finish([])).toEqual([])
-    expect(restarted.session.state.withdrawal(key)).toBeUndefined()
-    expect(restarted.session.state.record(key)).toMatchObject({
-      state: "cannot-tell",
-      cause: "unknown",
-      posted: false,
+// offer waits, and the offer then fails having never reached the mod, before or after the Stop's
+// answer. The earlier write may have run, so the Stop names nothing of the Send, and the cover it
+// made leaves the Send unknown, whose cannot-tell reply waits for the Send's bound; no refusal
+// reply posts and nothing is written a second time. Controls: today's unhand of any failure, after
+// which the Stop withdraws and names the Send (`not-sent-unhands`); every answer that says nothing
+// was written settling the Send by itself (`refusal-reads-answer-alone`).
+test.each([["before"], ["after"]] as const)(
+  "in a terminal session, a Stop while an offer after a write a restart cut short waits, which then never reaches the mod %s the Stop's answer, names nothing of the Send, whose cannot-tell reply waits for its bound",
+  async (when) => {
+    let clock = 1_000_000
+    const key = `${MESSAGE}#1`
+    const directory = turnDirectory()
+    const first = await sameWordsSession([pendingAnswer().answer], { directory, now: () => clock })
+    void first.send(MESSAGE).catch(() => undefined)
+    await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+    await first.session.close()
+    resetUserTurnAcceptsForTests()
+    clock += 1_000
+    const offer = Promise.withResolvers<never>()
+    void offer.promise.catch(() => undefined)
+    let channel: ChannelDeliveryPath | undefined
+    const restarted = await sameWordsSession([() => offer.promise], {
+      directory,
+      now: () => clock,
+      stopsSettled: () => channel?.stopsSettled() ?? Promise.resolve(),
     })
-    await restarted.session.recover()
-    expect(cannotTellOn(restarted, MESSAGE)).toBe(0)
-    clock = 1_001_000 + UNKNOWN_SEND_BOUND_MS
-    await restarted.session.recover()
-    await restarted.session.router.idle()
-    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
-    expect(
-      restarted.session.replies.filter((reply) => reply.error === NATIVE_WRITE_REFUSED_REPLY),
-    ).toEqual([])
-    expect(handedOver(restarted)).toEqual([MESSAGE])
-  } finally {
-    await restarted.session.close()
-  }
-})
+    channel = stopChannel(restarted.session)
+    try {
+      const sending = restarted.send(MESSAGE)
+      void sending.catch(() => undefined)
+      await waitFor(
+        async () => restarted.mod.madeOf("session.message").length === 1,
+        "the second offer",
+      )
+      const stop = channel.markWaitingPersonMessages()
+      expect(await stop.ids?.()).toEqual([])
+      if (when === "before") {
+        offer.reject(notSent())
+        await settled()
+        expect(await stop.finish([])).toEqual([])
+      } else {
+        expect(await stop.finish([])).toEqual([])
+        offer.reject(notSent())
+      }
+      await expect(sending).rejects.toThrow(ModRequestNotSentError)
+      expect(restarted.session.state.withdrawal(key)).toBeUndefined()
+      expect(restarted.session.state.record(key)).toMatchObject({
+        state: "cannot-tell",
+        cause: "unknown",
+        posted: false,
+      })
+      await restarted.session.recover()
+      expect(cannotTellOn(restarted, MESSAGE)).toBe(0)
+      clock = 1_001_000 + UNKNOWN_SEND_BOUND_MS
+      await restarted.session.recover()
+      await restarted.session.router.idle()
+      expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+      expect(
+        restarted.session.replies.filter((reply) => reply.error === NATIVE_WRITE_REFUSED_REPLY),
+      ).toEqual([])
+      expect(handedOver(restarted)).toEqual([MESSAGE])
+    } finally {
+      await restarted.session.close()
+    }
+  },
+)
 
 // A terminal Send whose write the mod answered late, which a Stop leaves unknown after its bound
 // already passed: its wait for a row of its words ends with that bound, so the first pass after
@@ -7345,6 +7367,443 @@ test("a Stop that withdraws a terminal Send while its record saves handed leaves
   }
 })
 
+// The same Stop where it names nothing of the Send: it leaves the handed record unknown while that
+// record still saves handed (`coverHanded`). The frame reads the record again once the save is
+// done, finds it no longer handed, and hands nothing over. Control: a frame that reads only the
+// withdrawal again after that save (`handed-save-reads-withdrawal-alone`).
+test("a Stop that leaves a terminal Send unknown while its record saves handed keeps the frame from handing it over", async () => {
+  const key = `${MESSAGE}#1`
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const session = await harness({
+    link: mod.link,
+    accept: () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+  })
+  const saving = Promise.withResolvers<void>()
+  const saved = Promise.withResolvers<void>()
+  const handOver = session.state.handOver
+  session.state.handOver = async (handed, ...rest) => {
+    const save = handOver(handed, ...rest)
+    saving.resolve()
+    await saved.promise
+    return save
+  }
+  try {
+    const sending = session.router.route(frame(personSends("ship it"))).catch(() => "rejected")
+    await saving.promise
+    await session.nativeRouter.coverHanded()
+    saved.resolve()
+    await sending
+    await session.router.idle()
+    expect(mod.madeOf("session.message")).toEqual([])
+    expect(session.state.record(key)).toMatchObject({ state: "cannot-tell", cause: "unknown" })
+  } finally {
+    saved.resolve()
+    await session.close()
+  }
+})
+
+// In a terminal session a Stop covers a Send while the mod writes it, names nothing of it and
+// answers; the mod then refuses the write having written nothing, as a dropped prompt or a refused
+// row. Nothing of the Send ran, so the attempt settles failed once, at once, with the reply that
+// says the session never took it, the text of what the refusal proves: no mark, no cannot-tell, no
+// unhand, and its frame and a second Stop leave it so. Controls: today's unhand, after which the
+// frame writes the Send again (`covered-refusal-unhands`); the cover made a mark whose cannot-tell
+// waits for the bound (`covered-refusal-marks`).
+test.each([
+  [
+    "drops it as a prompt",
+    { as: "prompt", deny: "a UserPromptSubmit hook blocked it", wrote: "nothing" },
+  ],
+  ["refuses its row", { as: "row", deny: "the session is busy", wrote: "nothing" }],
+] as const)(
+  "in a terminal session, a Send a Stop covered whose write the mod then refuses where it %s settles failed once with the never-took reply, and is never written again",
+  async (_name, refused) => {
+    const key = `${MESSAGE}#1`
+    const write = pendingAnswer()
+    const live = await sameWordsSession([write.answer])
+    const channel = stopChannel(live.session)
+    try {
+      const sending = live.send(MESSAGE).catch(() => "rejected")
+      await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+      const stop = channel.markWaitingPersonMessages()
+      expect(await stop.ids?.()).toEqual([])
+      expect(await stop.finish([])).toEqual([])
+      write.settle(refused)
+      await sending
+      await live.session.router.idle()
+      expect(live.session.replies.map(({ error, body }) => error ?? body)).toEqual([
+        NATIVE_WRITE_REFUSED_REPLY,
+      ])
+      expect(live.session.state.record(key)).toMatchObject({ state: "refused", posted: true })
+      await live.send(MESSAGE).catch(() => undefined)
+      await live.session.recover()
+      await live.session.router.idle()
+      expect(handedOver(live)).toEqual([MESSAGE])
+      expect(live.session.replies).toHaveLength(1)
+      const second = channel.markWaitingPersonMessages()
+      expect(await second.ids?.()).toEqual([])
+      expect(await second.finish([])).toEqual([])
+    } finally {
+      await live.session.close()
+    }
+  },
+)
+
+/** A terminal session whose mod answers its one Send's write as `write` settles it, and whose
+ *  router waits for the Stops in flight of the channel it returns, as a session's does. */
+async function stoppingSession(write: PendingAnswer, directory?: string) {
+  let channel: ChannelDeliveryPath | undefined
+  const live = await sameWordsSession([write.answer], {
+    ...(directory === undefined ? {} : { directory }),
+    stopsSettled: () => channel?.stopsSettled() ?? Promise.resolve(),
+  })
+  channel = stopChannel(live.session)
+  return { live, channel }
+}
+
+const DROPPED = {
+  as: "prompt",
+  deny: "a UserPromptSubmit hook blocked it",
+  wrote: "nothing",
+} as const
+
+// The same refusal landing before the Stop's answer: before the Stop's outcome, or after its cover
+// while the Stop's save is still to land. The refusal waits for the Stop, whose answer goes first
+// and names nothing of the Send, which the write still holds; then the Send settles failed once
+// with the never-took reply, and nothing writes it again. Controls: the refusal recording a Stop's
+// withdrawal of the Send, as one the Stop would name Not run (`covered-refusal-withdraws`); a
+// refusal that does not wait for the Stop, which then marks the Send unknown
+// (`refusal-waits-for-no-stop`).
+test.each([["before the Stop's outcome"], ["after its cover, before its save lands"]] as const)(
+  "in a terminal session, a refusal that wrote nothing landing %s waits for the Stop's answer, which names nothing, then settles the Send failed once",
+  async (when) => {
+    const key = `${MESSAGE}#1`
+    const write = pendingAnswer()
+    const { live, channel } = await stoppingSession(write)
+    const covering = Promise.withResolvers<void>()
+    const coverSaved = Promise.withResolvers<void>()
+    const stopCovered = live.session.state.stopCovered
+    live.session.state.stopCovered = async (...args) => {
+      const save = stopCovered(...args)
+      covering.resolve()
+      await coverSaved.promise
+      return save
+    }
+    try {
+      const sending = live.send(MESSAGE).catch(() => "rejected")
+      await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+      const stop = channel.markWaitingPersonMessages()
+      expect(await stop.ids?.()).toEqual([])
+      let finishing: Promise<readonly unknown[]> | undefined
+      if (when === "before the Stop's outcome") {
+        write.settle(DROPPED)
+        await settled()
+        expect(live.session.replies).toEqual([])
+        finishing = stop.finish([])
+      } else {
+        finishing = stop.finish([])
+        await covering.promise
+        write.settle(DROPPED)
+        await settled()
+      }
+      expect(live.session.replies).toEqual([])
+      coverSaved.resolve()
+      expect(await finishing).toEqual([])
+      await sending
+      await live.session.router.idle()
+      expect(live.session.replies.map(({ error, body }) => error ?? body)).toEqual([
+        NATIVE_WRITE_REFUSED_REPLY,
+      ])
+      expect(live.session.state.withdrawal(key)).toBeUndefined()
+      expect(live.session.state.record(key)).toMatchObject({ state: "refused", posted: true })
+      await live.send(MESSAGE).catch(() => undefined)
+      expect(handedOver(live)).toEqual([MESSAGE])
+    } finally {
+      coverSaved.resolve()
+      await live.session.close()
+    }
+  },
+)
+
+// The same refusal landing before the answer of a Stop that did not take: no cover is made, so the
+// ordinary rules apply once the Stop answered, and the dropped prompt gets its own reply. Control:
+// a refusal that settles failed whatever the Stop's outcome (`refusal-settles-untaken`).
+test("in a terminal session, a refusal that wrote nothing landing before the answer of a Stop that did not take gets the ordinary handling", async () => {
+  const key = `${MESSAGE}#1`
+  const write = pendingAnswer()
+  const { live, channel } = await stoppingSession(write)
+  try {
+    const sending = live.send(MESSAGE).catch(() => "rejected")
+    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    write.settle(DROPPED)
+    await settled()
+    expect(live.session.replies).toEqual([])
+    await stop.finish(undefined)
+    await sending
+    await live.session.router.idle()
+    expect(live.session.replies.map(({ error, body }) => error ?? body)).toEqual([
+      "This message was not run: the session dropped the prompt: a UserPromptSubmit hook blocked it",
+    ])
+    expect(live.session.state.record(key)).toMatchObject({ state: "refused", posted: true })
+  } finally {
+    await live.session.close()
+  }
+})
+
+// A process that ends after a refusal that wrote nothing and before the answer of the Stop that
+// covered the Send: the turn file holds the cover and the refusal, so the restarted process owes
+// the refusal, posts the never-took reply once, and hands nothing over. Control: today's restore,
+// which turns the saved cover into an unknown mark (`restored-cover-marks-refused`).
+test("in a terminal session, a restart between a refusal that wrote nothing and the covering Stop's answer settles the Send failed once and hands nothing over", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const write = pendingAnswer()
+  const { live, channel } = await stoppingSession(write, directory)
+  const answerHeld = Promise.withResolvers<void>()
+  const stopCovered = live.session.state.stopCovered
+  live.session.state.stopCovered = async (...args) => {
+    await stopCovered(...args)
+    await answerHeld.promise
+  }
+  let file: string
+  try {
+    void live.send(MESSAGE).catch(() => undefined)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    void stop.finish([]).catch(() => undefined)
+    await waitFor(async () => live.session.state.coveredByStop(key), "the cover")
+    write.settle(DROPPED)
+    await waitFor(
+      async () =>
+        (await readUserTurnState(live.session.stateFile)).attempts?.find(
+          (attempt) => attempt.key === key,
+        )?.wrote === "refused",
+      "the refusal's save",
+    )
+    file = readFileSync(live.session.stateFile, "utf8")
+  } finally {
+    answerHeld.resolve()
+    await live.session.router.idle()
+    await live.session.close()
+  }
+  await writeFile(live.session.stateFile, file)
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([], { directory })
+  try {
+    expect(restarted.session.state.record(key)).toMatchObject({ state: "refused", posted: false })
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(restarted.session.replies.map(({ error, body }) => error ?? body)).toEqual([
+      NATIVE_WRITE_REFUSED_REPLY,
+    ])
+    await restarted.send(MESSAGE).catch(() => undefined)
+    await restarted.session.router.idle()
+    expect(handedOver(restarted)).toEqual([])
+    expect(restarted.session.replies).toHaveLength(1)
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// In a Legion pane whose bridge writes each line under the attempt's own id, a Stop covers a Send
+// whose line waits for the bridge's answer, names nothing of it and answers; the bridge then
+// refuses the line having written nothing. The attempt settles failed once, at once: with the
+// never-took reply, or, where the refusal names a lasting drop the bridge classified, with that
+// drop's given-up reply; its frame writes no second line. Controls: today's unhand
+// (`covered-refusal-unhands`); a lasting drop answered with the never-took reply
+// (`covered-drop-never-took`).
+test.each([
+  ["a refusal", { ok: false, error: "the bridge refused the line" }, NATIVE_WRITE_REFUSED_REPLY],
+  [
+    "a hook's lasting drop",
+    { ok: false, error: "a UserPromptSubmit hook blocked it", drop: "hook" },
+    GIVEN_UP_REPLIES.hook,
+  ],
+] as const)(
+  "in a Legion pane, a Send a Stop covered whose line the bridge then answers with %s settles failed once, and gets no second line",
+  async (_name, answer, reply) => {
+    const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+    const line = Promise.withResolvers<never>()
+    void line.promise.catch(() => undefined)
+    const live = await harness({
+      link: fakeMod({}).link,
+      dispatch: pendingReceiptDispatch(),
+      inbox: async (sent) => {
+        lines.push(sent)
+        return lines.length === 1 ? line.promise : new Promise(() => undefined)
+      },
+      inboxRows: "attempt",
+    })
+    try {
+      const sending = live.router.route(frame(personSends("ship it"))).catch(() => "rejected")
+      await waitFor(async () => lines.length === 1, "the line to the bridge")
+      const stop = stopChannel(live, true).markWaitingPersonMessages()
+      expect(await stop.ids?.()).toEqual([])
+      expect(await stop.finish([])).toEqual([])
+      line.reject(refusal(MESSAGE, { ...answer }, "the line"))
+      await sending
+      await live.router.idle()
+      expect(live.replies.map(({ error }) => error)).toEqual([reply])
+      await live.router.route(frame(personSends("ship it"))).catch(() => undefined)
+      expect(lines).toHaveLength(1)
+    } finally {
+      await live.close()
+    }
+  },
+)
+
+/** A terminal session whose mod drops each Send as a prompt having written nothing, whose
+ *  Dispatch accepts and recovers each Send unsettled, and whose replies go as `replying` says. */
+const droppingSession = (replying: (index: number) => Promise<void>, repliesLand = false) =>
+  harness({
+    link: fakeMod({
+      "session.message": () => ({
+        as: "prompt",
+        deny: "a UserPromptSubmit hook blocked it",
+        wrote: "nothing",
+      }),
+    }).link,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+        recoverMessageDelivery: async () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+      }) as unknown as DispatchClient,
+    replying,
+    repliesLand,
+  })
+
+// A Send the session drops as a prompt having written nothing, with no Stop, gets its own reply,
+// which is owed from before it posts: where that post fails, the next recovery pass posts the
+// attempt's refusal reply, one reply in all reaches Dispatch, and the Send is settled. Control:
+// today's post that only warns where it fails, which nothing posts again (`dropped-reply-warns`).
+test("a dropped prompt whose reply's post fails is answered once by the next recovery pass", async () => {
+  const key = `${MESSAGE}#1`
+  const session = await droppingSession(async (index) => {
+    if (index === 0) throw new Error("Dispatch is unreachable")
+  })
+  try {
+    await session.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await session.router.idle()
+    expect(session.replies.map(({ error, body }) => error ?? body)).toEqual([
+      "This message was not run: the session dropped the prompt: a UserPromptSubmit hook blocked it",
+    ])
+    await session.recover()
+    await session.router.idle()
+    expect(session.replies.map(({ error, body }) => error ?? body).slice(1)).toEqual([
+      NATIVE_WRITE_REFUSED_REPLY,
+    ])
+    expect(session.state.record(key)).toMatchObject({ state: "refused", posted: true })
+    await session.recover()
+    await session.router.idle()
+    expect(session.replies).toHaveLength(2)
+  } finally {
+    await session.close()
+  }
+})
+
+// A dropped prompt's reply that reaches Dispatch with its answer lost counts as posted, so no
+// pass posts a second reply. Control: an owed reply posted again whatever the first post did
+// (`dropped-reply-twice`).
+test("a dropped prompt whose reply landed with its answer lost gets no second reply", async () => {
+  const session = await droppingSession(async () => undefined, true)
+  try {
+    await session.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await session.router.idle()
+    await session.recover()
+    await session.router.idle()
+    expect(session.replies).toHaveLength(1)
+  } finally {
+    await session.close()
+  }
+})
+
+// In a terminal session the guarded recovery's finish comes after the mod's own timer finished the
+// composer, once its prompt hook had already taken the Send: the mod answers that the composer
+// input expired, a refusal after which the Send may have run. No refusal reply posts, the Send
+// stays handed, and its frame hands the mod no second write. Control: every failed recovery read
+// as one that wrote nothing (`expired-recovery-wrote-nothing`).
+test("in a terminal session, a guarded recovery the mod answers expired after its prompt hook took the Send gets no refusal reply and no second write", async () => {
+  const key = `${MESSAGE}#1`
+  const mod = fakeMod({
+    "session.message": () => ({ as: "prompt", deny: HOST_STOPPED, wrote: "nothing" }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({
+      kind: "refused",
+      reason: "the guarded composer input expired",
+      wrote: "maybe",
+    }),
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+    pane: {
+      verify: async () => undefined,
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
+        return true
+      },
+    },
+  })
+  try {
+    await expect(session.router.route(frame(personSends("ship it")))).rejects.toThrow(
+      "the guarded composer input expired",
+    )
+    expect(session.state.record(key)).toMatchObject({ state: "handed", wrote: "failed" })
+    await session.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await session.router.idle()
+    expect(mod.madeOf("session.message")).toHaveLength(1)
+    expect(
+      session.replies.filter((reply) => reply.error === "the guarded composer input expired"),
+    ).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// In a Legion pane whose bridge writes each line under the attempt's own id, a Stop covers a Send
+// whose line waits for the bridge's answer, and the connection then ends unanswered, so the Send
+// is left unknown, its cannot-tell reply due at its bound. Before that bound a second Stop's
+// bridge answers that it removed the line untaken: that answer withdraws the Send, and the Stop's
+// answer names it Not run. Control: today's scan, which keeps a Send a Stop left unknown out of
+// every later Stop's answer (`host-removal-keeps-mark`).
+test("in a Legion pane, a Send a Stop left unknown is withdrawn and named by a later Stop whose bridge removed its line untaken", async () => {
+  const key = `${MESSAGE}#1`
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const line = Promise.withResolvers<never>()
+  void line.promise.catch(() => undefined)
+  const live = await harness({
+    link: fakeMod({}).link,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (sent) => {
+      lines.push(sent)
+      return line.promise
+    },
+    inboxRows: "attempt",
+  })
+  try {
+    const sending = live.router.route(frame(personSends("ship it"))).catch(() => "rejected")
+    await waitFor(async () => lines.length === 1, "the line to the bridge")
+    const first = stopChannel(live, true).markWaitingPersonMessages()
+    expect(await first.ids?.()).toEqual([])
+    expect(await first.finish([])).toEqual([])
+    line.reject(new InboxUnansweredError(MESSAGE, new Error("the bridge's connection ended")))
+    await sending
+    await live.router.idle()
+    expect(live.state.record(key)).toMatchObject({ state: "cannot-tell", cause: "unknown" })
+    const second = stopChannel(live, true).markWaitingPersonMessages()
+    expect(await second.ids?.()).toEqual([])
+    expect(await second.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
+    expect(live.state.withdrawal(key)).toBe("")
+  } finally {
+    await live.close()
+  }
+})
+
 // A terminal Send a Stop withdrew while its write ran, whose write the composer then refuses: the
 // Stop's withdrawal answers the attempt, so its refusal posts no reply. Control: a refusal that
 // posts its reply whatever a Stop did (`refusal-posts-on-withdrawn`).
@@ -9926,14 +10385,11 @@ test("a Send a Stop withdrew whose answer never reached Dispatch gets the Stop's
   expect(cards).toEqual(["the queue has drained"])
 })
 
-// A Send's first reply, the body saying the session dropped its prompt, was refused by Dispatch,
-// so the attempt stays reserved and unsettled, and a Stop then withdraws it as a reservation no
-// frame holds. The Stop's answer named it but never reached Dispatch. Once the Stop's answer
-// window has passed, a recovery pass owes the Stop's error reply, which goes through the router's
-// own post (`postHeld`) and not the body path that a withdrawal stops (`post`): it is posted once,
-// as the follow-up it is after the refused first reply.
-test("the Stop's error reply owed on a Send whose first reply Dispatch refused is still posted once, as a follow-up", async () => {
-  let clock = 1_000_000
+// A Send's first reply, the body saying the session dropped its prompt, was refused by Dispatch.
+// That reply is owed from before it posts, so the attempt is settled refused, not a reservation a
+// Stop may withdraw: a Stop names nothing of it, and the next recovery pass posts the owed refusal
+// reply once, as the follow-up it is after the refused first reply.
+test("a dropped prompt whose first reply Dispatch refused is withdrawn by no Stop, and its owed reply is posted once, as a follow-up", async () => {
   const key = `${MESSAGE}#1`
   const requests: string[] = []
   const mod = fakeMod({
@@ -9952,21 +10408,18 @@ test("the Stop's error reply owed on a Send whose first reply Dispatch refused i
         throw new DispatchServiceError("REPLY_REFUSED", 422, "Dispatch refused the reply")
       }
     },
-    now: () => clock,
   })
   expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
   await until("the dropped prompt's reply", () => session.replies.length === 1)
-  await actOnAttempt(key, () => undefined)
+  await session.router.idle()
   expect(session.warnings).toEqual([
     expect.stringContaining(`a reply to message ${MESSAGE} was not posted`),
   ])
-  expect(session.state.receiptAttempts()).toEqual([key])
   const stop = paneChannel(session, [], []).markWaitingPersonMessages()
-  expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
-  expect(await stop.finish([])).toEqual([{ id: MESSAGE, attempt: 1 }])
-  expect(session.state.withdrawal(key)).toBe("")
+  expect(await stop.ids?.()).toEqual([])
+  expect(await stop.finish([])).toEqual([])
+  expect(session.state.withdrawal(key)).toBeUndefined()
 
-  clock += STOP_ANSWER_WINDOW_MS
   await session.recover()
   await session.recover()
   const reply = { delivery: expect.objectContaining({ id: MESSAGE, attempt: 1 }) }
@@ -9976,10 +10429,9 @@ test("the Stop's error reply owed on a Send whose first reply Dispatch refused i
       body: "This message was not run: the session dropped the prompt: a UserPromptSubmit hook blocked it",
       followUp: false,
     },
-    { ...reply, error: STOP_WITHDREW_SEND, followUp: true },
+    { ...reply, error: NATIVE_WRITE_REFUSED_REPLY, followUp: true },
   ])
-  expect(session.state.receiptAttempts()).toEqual([])
-  expect(requests).toEqual([`accept ${MESSAGE}`, `recover ${MESSAGE}`])
+  expect(session.state.record(key)).toMatchObject({ state: "refused", posted: true })
   expect(mod.madeOf("session.message")).toHaveLength(1)
 })
 
