@@ -1836,6 +1836,21 @@ def DispositionAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : 
   | .obsolete => ∃ key, ActionScope (r.state origin) issue key action ∧ IssueReplaced r n key
   | .drained => RecoveryActionDrainAt r b origin n issue action
 
+/-- Allocation and send use the same per-launch joint recovery condition.
+The committed request fixes the reserved attempt, and only its actual
+issued ticket supplies the later send condition. -/
+def RecoveryActionLaunchAvailable {rules : Rules} (r : Runner rules) (b : Boundary)
+    (origin : Nat) (issue : IssueId) : ActionId → Prop
+  | .worker req => ∀ work, (world (r.state origin)).dispatch.work issue req = some work →
+      let key : EscalationKey := ⟨issue, req.runEpoch⟩
+      JointLaunchAvailability r b (.worker key work.worker) ∧
+      ∀ m ≥ origin, ∀ ticket, ticket.key = key → ticket.role = .worker →
+        Seen r m (.worker key work.worker) →
+        (∃ mode, (world (r.state (m+1))).daemon.workerTickets work.worker =
+          some ⟨key, req, work, work.worker, mode⟩) →
+        SubmittedStart r b m work.worker ticket → JointLaunchAvailability r b (.send work.worker ticket)
+  | _ => True
+
 def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   SourceAtomic r b ∧ ReportAtomic r ∧
   (∀ n id key d, (world (r.state n)).dispatch.obligations id = some d → d.key = key →
@@ -1851,6 +1866,7 @@ def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     (world (r.state n)).dispatch.decided id ≠ none → b.actionOf i id action →
     (∃ m < n, b.actionIntent m i action) ∨ ∃ m ≥ n, b.actionIntent m i action ∨ IssueReplaced r m d.key) ∧
   (∀ n i action, b.actionIntent n i action →
+    RecoveryActionLaunchAvailable r b (n+1) i action →
     ∃ m ≥ n, ∃ disposition, DispositionAt r b (n + 1) m i action disposition) ∧
   (∀ n i req m attempt, b.actionIntent n i (.worker req) → n ≤ m →
     WorkerFailureAt r b (n + 1) m i req attempt →
