@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -32,10 +33,10 @@ func sightTourRig(tour *routeTour) *brokerTokenRig {
 // document, a reference to that document, a review of its spec, a handoff, an issue's and a
 // document's subscriber, a document's ask and comment, a session's waiting ask, a decision, a plan
 // and its tasks, the role holders and their sessions, a finished issue with its plan, an
-// architecture source, a spec source, a Legion daemon and its observation, a controller, a check
-// of the spec files, a live and a proposed constraint, and a correction of the fixture's comment
-// and message. EMPTY holds none of them, so a row that reads them answers HIDDEN's values
-// otherwise than EMPTY's.
+// architecture source, a spec source, a Legion daemon and its observation, a controller, a raised
+// fence, a check of the spec files, a live and a proposed constraint, and a correction of the
+// fixture's comment and message. EMPTY holds none of them, so a row that reads them answers
+// HIDDEN's values otherwise than EMPTY's.
 func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	issue := tourIssue{Key: f.hidden.issue,
@@ -107,6 +108,11 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	seedExec(t, tour.database, "name HIDDEN's controller", `insert into project_controllers
 		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)`,
 		sightHidden, sightHiddenSession)
+	// Only the project's own Legion daemon raises its fence, with a broker credential the tour does
+	// not mint, so the raise is made as the fence's one writer makes it (legion.RaiseFence).
+	if _, err := legion.RaiseFence(t.Context(), tour.database.Pool, sightHidden, 1, sightHiddenSession, legion.RaiseHooks{}); err != nil {
+		t.Fatalf("raise HIDDEN's fence to 1: %v", err)
+	}
 	if asked := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way for HIDDEN's work?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
 	}, "alice"); asked.Code != http.StatusCreated {

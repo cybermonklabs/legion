@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "fencewriter",
+    srcs = ["fencewriter.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/fencewriter",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/sqltext",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "fencewriter_test",
+    size = "small",
+    srcs = ["fencewriter_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":fencewriter",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

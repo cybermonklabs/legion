@@ -82,14 +82,20 @@ func (s *Service) takeLoadedState(room string) []byte {
 	return nil
 }
 
-func (load *roomLoad) took(version persistence.Version) {
+// One hold of load.mu covers the check of load.instance, the mark and the move: start folds
+// load.appended into a new instance under the same lock, so this commit's versions go either all to
+// a started instance's cursor, under a cursor mark, or all to load.appended, under a load mark.
+func (load *roomLoad) takeMarked(marks *roomCursorMarks, room string, versions []persistence.Version) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	if load.instance != nil {
-		advanceRoomCursor(&load.instance.cursor, version)
+		marks.advance(&load.instance.cursor, versions)
 		return
 	}
-	load.appended = append(load.appended, int64(version))
+	marks.loads = append(marks.loads, roomLoadMark{room: room, load: load, appended: len(load.appended)})
+	for _, version := range versions {
+		load.appended = append(load.appended, int64(version))
+	}
 }
 
 func (load *roomLoad) start(deletes int64) *roomInstance {
@@ -103,13 +109,25 @@ func (load *roomLoad) start(deletes int64) *roomInstance {
 	return load.instance
 }
 
-func (s *Service) tookResidentVersion(room string, version persistence.Version) {
+func (s *Service) takeResidentVersions(marks *roomCursorMarks, room string, versions []persistence.Version) {
+	if len(versions) == 0 {
+		return
+	}
+	var load *roomLoad
 	if loading, ok := s.roomLoads.Load(room); ok {
-		loading.(*roomLoad).took(version)
+		load = loading.(*roomLoad)
 	}
+	var cursor *roomCursor
 	if live := s.srv.GetDoc(room); live != nil {
-		advanceRoomCursor(s.cursorOf(live), version)
+		cursor = s.cursorOf(live)
 	}
+	if s.afterResidentLookup != nil {
+		s.afterResidentLookup(room)
+	}
+	if load != nil {
+		load.takeMarked(marks, room, versions)
+	}
+	marks.advance(cursor, versions)
 }
 
 func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, deletes int64) *roomInstance {

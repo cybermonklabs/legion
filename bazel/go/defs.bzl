@@ -958,21 +958,21 @@ def go_code_rules_vet(name, command, tags = []):
 
     It runs `command`, bazel/sh/checkout.sh in the tree of its declared files (source_tree), with
     the declared go and module proxy (bazel/tools/defs.bzl), in the sandbox, as go_vet_linux runs,
-    so Bazel reuses a result until a file of the module, go_build_tags.py or go-vet-tool.sh
-    changes. The go tool gives go a GOCACHE under the test's own TEST_TMPDIR, so the vet starts
-    from an empty build cache, as it must: a vet result's cache key holds only the files the build
-    compiles, and some analyzers also read the files it leaves out (pass.IgnoredFiles; each says so
-    in its doc), so a cache an earlier tree warmed would reuse a package's result after a change to
-    one of those. The sets share that one cache, and code-rules runs through
-    .github/scripts/go-vet-tool.sh, which keeps the multichecker's -tags flag out of each package's
-    vet key (that script says why), so a package two sets build alike is compiled and vetted once.
-    The vet's cgo compiles (pg_query_go, which cmd/code-rules and the module link) use the runner's
-    C compiler, as go_vet_linux's do.
+    so Bazel reuses a result until a file of the module, a file `command` holds besides,
+    go_build_tags.py or go-vet-tool.sh changes. The go tool gives go a GOCACHE under the test's own
+    TEST_TMPDIR, so the vet starts from an empty build cache, as it must: a vet result's cache key
+    holds only the files the build compiles, and some analyzers also read the files it leaves out
+    (pass.IgnoredFiles; each says so in its doc), so a cache an earlier tree warmed would reuse a
+    package's result after a change to one of those. The sets share that one cache, and code-rules
+    runs through .github/scripts/go-vet-tool.sh, which keeps the multichecker's -tags flag out of
+    each package's vet key (that script says why), so a package two sets build alike is compiled and
+    vetted once. The vet's cgo compiles (pg_query_go, which cmd/code-rules and the module link) use
+    the runner's C compiler, as go_vet_linux's do.
 
     Args:
       name: the test's name.
-      command: an sh_binary of bazel/sh/checkout.sh whose data are the module's tree, //:go_work
-        and //:bazel_pins.
+      command: an sh_binary of bazel/sh/checkout.sh whose data are the module's tree, //:go_work,
+        //:bazel_pins and any other file an analyzer reads from disk.
       tags: the test's tags.
     """
     directory = native.package_name()

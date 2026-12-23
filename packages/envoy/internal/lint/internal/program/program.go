@@ -1,6 +1,7 @@
 // Package program summarises the programs of the module for the code rules that are about the
 // Dispatch server's program as a whole: the order the copy lock is taken in, the writes a keyed
-// route reaches, the raw query a /api/v2 handler reads, the decision-block check a route reaches,
+// route reaches, the writes and transactions a Legion daemon's write route reaches outside the
+// fence's step, the raw query a /api/v2 handler reads, the decision-block check a route reaches,
 // the projected tables a store write covers, and the fixture writers the server
 // imports. Those rules read one call graph of each root (IsRoot) from its source: every function,
 // method and function literal of the module's packages in the root's closure, read from their
@@ -16,8 +17,10 @@
 // package of the module exports a Summary of its own non-test files and of every package the
 // facts of its imports carry. A package fact reaches only the direct importers of its package, so
 // each package carries its whole closure forward. A summary keeps a function only where it holds
-// an effect a rule reads, calls a function a summary keeps, calls an interface method or a
-// function value, or serves a route, so it grows with what the rules read rather than with the
+// an effect a rule reads or a flow a rule follows (the functions it returns, the parameters it
+// stores in a field, and where each context it passes, returns or begins a transaction on comes
+// from), calls or returns a function a summary keeps, calls an interface method or a function
+// value, or serves a route, so it grows with what the rules read rather than with the
 // package; it keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check), so
 // a rule can tell one gone, and the declared function whose body holds a literal it keeps, which
 // names the literal. A file whose name ends _test.go adds nothing to a
@@ -188,6 +191,12 @@ type Function struct {
 	Assigned       []int
 	Uses           []ParameterUse
 	Carries        []int
+	Returns        []Value
+	ReturnCalls    []int
+	Fills          []Fill
+	ContextResults []Origin
+	Begins         []Begin
+	ContextFields  []ContextField
 	RawQueries     []Selector
 	Builds         []Selector
 	Projections    []Literal
@@ -206,26 +215,109 @@ type Value struct {
 
 // Call is one call of a function's body.
 type Call struct {
-	At       Pos
-	Names    Value
-	Var      int
-	Expr     string
-	Passed   []Value
-	PassedAt []int
-	Handed   []int
-	HandedAt []int
-	Field    int
-	Flags    Flags
-	After    []int
-	Args     []Arg
-	Arity    int
-	Inside   []int
-	Holds    []Held
+	At        Pos
+	Names     Value
+	Var       int
+	Expr      string
+	Passed    []Value
+	PassedAt  []int
+	Handed    []int
+	HandedAt  []int
+	Field     int
+	Flags     Flags
+	After     []int
+	Args      []Arg
+	Arity     int
+	Inside    []int
+	Holds     []Held
+	Through   ParamRef
+	Returning []ArgCall
+	Contexts  []ContextArg
 }
 
 // Held is an argument of a call, by its index, that is the calling function's parameter Param.
 type Held struct {
 	Arg, Param int
+}
+
+// ArgCall is an argument of a call, by its index, that is the call Call of the function's Calls.
+type ArgCall struct {
+	Arg, Call int
+}
+
+// ParamRef is the parameter Index, counted from 0, of the package's function Functions[Func-1].
+type ParamRef struct {
+	Func, Index int
+}
+
+// Fill is a struct field, Strings[Var] its key, that a function writes from its parameter Param.
+type Fill struct {
+	Param, Var int
+}
+
+// CallRef is the call Call of Functions[Func-1].Calls.
+type CallRef struct {
+	Func, Call int
+}
+
+// ContextArg is an argument of a call of type context.Context, by its index, and where it comes
+// from.
+type ContextArg struct {
+	Index   int
+	Origins []Origin
+}
+
+// Begin is one transaction of the shared pool a function begins, and where its context comes
+// from.
+type Begin struct {
+	At      Pos
+	Origins []Origin
+}
+
+// ContextField is a context a function writes to a struct field, Strings[Var] its key, and where
+// it comes from.
+type ContextField struct {
+	Var     int
+	Origins []Origin
+}
+
+// OriginKind is what a context comes from.
+type OriginKind uint8
+
+const (
+	// FromRequest is a request's own context, http.Request.Context, a context store.WithFenceStep
+	// gives the step the fence's check makes for a daemon's write (legion.TransactionStep), or nil.
+	FromRequest OriginKind = iota + 1
+	// FromNothing is a context made from no request, What saying how: a call of a function of
+	// no body in the module that takes no context (context.Background), a package variable, a
+	// variable no assignment fills, store.WithFenceStep with a step that is no request's, or an
+	// expression the summary does not follow.
+	FromNothing
+	// FromParam is a parameter of a function of the package, Param, named What.
+	FromParam
+	// FromField is a struct field, Strings[Var] its key, named What.
+	FromField
+	// FromCall is the context a call of a function of the module, Callee, returns, its context
+	// arguments Args.
+	FromCall
+	// FromStep is store.WithFenceStep with the step store.FenceStepOf reads off the context Of.
+	FromStep
+)
+
+// Origin is one place a context may come from; a list of them is every place one expression's
+// context may come from. A context that holds a request's values comes from no FromNothing.
+// For a call of a function of no body in the module (another module's, package context's, a
+// function value), the context it returns comes from its first context argument.
+type Origin struct {
+	Kind   OriginKind
+	At     Pos
+	In     int
+	What   string
+	Param  ParamRef
+	Var    int
+	Callee Value
+	Args   []ContextArg
+	Of     []Origin
 }
 
 // InterfaceStatement is one statement sent through an interface that may hold a bare pool.
@@ -361,10 +453,12 @@ type Interface struct {
 }
 
 // Store is one variable or field, Strings[Var] its key, and each function the package stores in
-// it.
+// it: Values, written in place or named, and what each call of Calls returns, a call the
+// package's function bodies store the result of in a variable or field of a function type.
 type Store struct {
 	Var    int
 	Values []Value
+	Calls  []CallRef
 }
 
 func run(pass *analysis.Pass) (any, error) {

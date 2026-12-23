@@ -1,10 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 
 go_library(
     name = "program",
     srcs = [
         "bodies.go",
         "carriers.go",
+        "flows.go",
         "order.go",
         "program.go",
         "projection.go",
@@ -22,5 +23,16 @@ go_library(
         "//packages/envoy/internal/lint/internal/sqltext",
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/types/objectpath",
+    ],
+)
+
+go_analysis_test(
+    name = "program_test",
+    size = "small",
+    srcs = ["flows_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":program",
+        "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

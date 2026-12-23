@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -289,6 +290,8 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 		{"a room failed by an error that wraps a closed issue's refusal", failedRoom(fmt.Errorf("ygo/websocket: inject refused: %w", docs.ErrIssueClosed)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a room failed by an invalid operation's error", failedRoom(&docs.ErrInvalidOp{Field: "markdown", Reason: "a fragment the document cannot hold"}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a room failed by a missing block's error", failedRoom(fmt.Errorf("place block: %w", pmdoc.ErrTargetNotFound)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a room failed by another write's stale-epoch refusal at its COMMIT", failedRoom(&store.RolledBackBeforeCommit{Err: &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a room failed by another write's isolation refusal at its COMMIT", failedRoom(&store.RolledBackBeforeCommit{Err: fmt.Errorf("%w: repeatable read", legion.ErrFenceIsolation)}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a live tree outside the schema", outsideSchema, http.StatusInternalServerError, apicode.DocSchema.V1Name()},
 		{"an unclassified failure", errors.New("unexpected document failure"), http.StatusInternalServerError, apicode.InternalError.V1Name()},
 	} {
@@ -338,6 +341,38 @@ func TestAnAskBlockRefusalWhoseReasonIsASchemaRefusalStaysThatRefusal(t *testing
 		t.Run(test.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			(&server{}).writeHandlerError(recorder, nil, test.err)
+			if recorder.Code != test.status || !strings.Contains(recorder.Body.String(), `"code":"`+test.code+`"`) {
+				t.Fatalf("status=%d body=%s, want %d %s", recorder.Code, recorder.Body.String(), test.status, test.code)
+			}
+		})
+	}
+}
+
+// A refusal of the Legion fence that failed a document room is the room's 503 to a request that
+// meets the room, unless it names the request's own project and epoch, which the fence stands above
+// too: that request answers 409 STALE_EPOCH, as its own refused commit does.
+func TestARoomTheFenceFailedIsItsFailureButAtTheRequestsOwnEpoch(t *testing.T) {
+	t.Parallel()
+	refused := &store.RolledBackBeforeCommit{Err: &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}}
+	failedRoom := fmt.Errorf("%w: %w", docs.ErrServiceUnavailable, refused)
+	stale, unavailable := apicode.StaleEpoch.V1Name(), apicode.DocServiceUnavailable.V1Name()
+	for _, test := range []struct {
+		name   string
+		ctx    context.Context
+		err    error
+		status int
+		code   string
+	}{
+		{"the request's own refused commit", withFencedWrite(context.Background(), "FENCEA", 1), refused, http.StatusConflict, stale},
+		{"a room failed at the request's own epoch", withFencedWrite(context.Background(), "FENCEA", 1), failedRoom, http.StatusConflict, stale},
+		{"a room failed below the request's epoch", withFencedWrite(context.Background(), "FENCEA", 2), failedRoom, http.StatusServiceUnavailable, unavailable},
+		{"a room failed by another project's write", withFencedWrite(context.Background(), "FENCEB", 1), failedRoom, http.StatusServiceUnavailable, unavailable},
+		{"a room failed, met by no daemon write", context.Background(), failedRoom, http.StatusServiceUnavailable, unavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequestWithContext(test.ctx, http.MethodPatch, "/api/v1/issues/FENCEA-1", nil)
+			(&server{}).writeHandlerError(recorder, request, test.err)
 			if recorder.Code != test.status || !strings.Contains(recorder.Body.String(), `"code":"`+test.code+`"`) {
 				t.Fatalf("status=%d body=%s, want %d %s", recorder.Code, recorder.Body.String(), test.status, test.code)
 			}

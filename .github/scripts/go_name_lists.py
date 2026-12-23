@@ -62,7 +62,13 @@ scenarios), which only the wrapper's public test runs, so it is no target here: 
 (a tools, tagged or deadline sh_test, or a service owner's service_test or timed_service_test) is,
 by its own label, read as its inner (the inner's package, race and build) with the arguments it
 passes the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go
-test, so it is no target here either.
+test, so it is no target here either. Nor is a model's leg: a step whose command, in the checkout
+(bazel/sh:checkout.sh), is tests/models/matrix-leg.sh, and which names the inner it holds in no
+$(rootpath) and no LEGION_WRAPPED_TEST (formal_model_dispatch_fence): the models command builds and
+runs the inner's package with go test itself, so the step passes the inner no arguments of its own
+to read; its model's manifest entry (tests/models/manifest.json) must list that package under
+go_tests, or the inner runs nowhere and the check fails. Any other step that holds an inner and
+names it nowhere fails.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -76,6 +82,7 @@ BAZEL names the Bazel command to run (default: bazel). Prints each problem, and 
 
 import itertools
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -98,6 +105,12 @@ TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
 RESERVATION_TAG = "resources:memory:"
 # A label a test's args name by a make variable, as $(rootpath <label>) and its kin write it.
 LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
+# A model's leg: the runner of a step's command in the checkout (bazel/sh/defs.bzl, step_test), the
+# command, whose models command runs a model's Go test with go test itself, and the manifest whose
+# go_tests name each model's Go test packages (read from the repository's root, as the check runs).
+CHECKOUT_RUNNER = "//bazel/sh:checkout.sh"
+MODELS_LEG = "tests/models/matrix-leg.sh"
+MANIFEST = Path("tests/models/manifest.json")
 
 # A test of a Go file: `go help test`'s Test, Fuzz and Example functions, a name that goes on with
 # no lower-case letter, in column 0 of gofmt'd code.
@@ -320,6 +333,28 @@ def absolute(label: str, package: str) -> str:
     return f"//{package}:{label.removeprefix(':')}"
 
 
+def label_of(word: str, package: str):
+    """The label a whole argument names by a make variable, as //p:name; None for any other word."""
+    variable = LABEL_VARIABLE.fullmatch(word)
+    return absolute(variable.group(1), package) if variable else None
+
+
+def models_leg_inners(args: list, package: str, held: list):
+    """For a model's leg (a step whose command in the checkout is tests/models/matrix-leg.sh, its
+    last word the model's id), the problems of the inners it holds: each must be a go_tests package
+    of that model's manifest entry, which the models command runs; None for any other wrapper.
+    step_test writes each word of its command shell-quoted ('tests/models/matrix-leg.sh')."""
+    words = [word.strip("'") for word in args]
+    if MODELS_LEG not in words or CHECKOUT_RUNNER not in (label_of(word, package) for word in args):
+        return None
+    model = words[-1]
+    entries = [entry for entry in json.loads(MANIFEST.read_text()).get("models", []) if entry.get("id") == model]
+    listed = {os.path.normpath(os.path.join(test["module"], test["package"]))
+              for entry in entries for test in entry.get("go_tests", [])}
+    return [f"its models leg runs {model}, whose manifest entry lists no go_tests package {inner[2:].partition(':')[0]}, "
+            "so the inner test it holds runs nowhere" for inner in held if inner[2:].partition(":")[0] not in listed]
+
+
 def attributes_of(rule: dict) -> dict:
     return {a.get("name"): a for a in rule.get("attribute", [])}
 
@@ -353,7 +388,9 @@ def go_tests(saved=None, *, graph=None) -> dict:
     A caller can supply an already evaluated, scoped graph instead of the full CI inventory.
 
     A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
-    its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
+    its args or LEGION_WRAPPED_TEST, but for a model's leg, which names it in neither: its models
+    command runs the inner's package with go test itself, so it is no target here
+    (models_leg_inners). A service_test or timed_service_test holds the inner in data;
     its args are the Go arguments, or the tagged/checked wrapper's arguments. A timed service
     has the deadline and service executable before those arguments. Internal service and runner
     tests are not independent targets.
@@ -395,9 +432,11 @@ def go_tests(saved=None, *, graph=None) -> dict:
         held = [item for item in data if item in inners]
         if not held:
             continue
-        named = [at for at, word in enumerate(args)
-                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) in held]
-        in_env = (variable := LABEL_VARIABLE.fullmatch(wrapped)) and absolute(variable.group(1), package) in held
+        named = [at for at, word in enumerate(args) if label_of(word, package) in held]
+        in_env = label_of(wrapped, package) in held
+        if not named and not in_env and (leg := models_leg_inners(args, package, held)) is not None:
+            problems.extend(f"{label}: {problem}" for problem in leg)
+            continue
         if len(named) + bool(in_env) != 1:
             how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
                    else "in more than one $(rootpath ...)" if len(named) > 1
@@ -410,11 +449,11 @@ def go_tests(saved=None, *, graph=None) -> dict:
             # With a deadline, deadline.sh runs with-tools.sh: the seconds and its $(rootpath) come first.
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
-            inner = inners[absolute(LABEL_VARIABLE.fullmatch(wrapped).group(1), package)]
+            inner = inners[label_of(wrapped, package)]
             tests[label] = GoTest(inner.package, args, inner.race, None, inner.build)
             continue
         at = named[0]
-        inner = inners[absolute(LABEL_VARIABLE.fullmatch(args[at]).group(1), package)]
+        inner = inners[label_of(args[at], package)]
         before, passed = args[:at], args[at + 1:]
         tag = None
         if "--tagged" in before and before.index("--tagged") + 2 < len(before):
@@ -447,8 +486,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
                 problems.append(f"{label}: timed service arguments lack the deadline and service executable")
                 continue
             args = args[2:]
-        named = [at for at, word in enumerate(args)
-                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) == held[0]]
+        named = [at for at, word in enumerate(args) if label_of(word, package) == held[0]]
         if len(named) > 1:
             problems.append(f"{label}: its args name the inner Go test more than once")
             continue

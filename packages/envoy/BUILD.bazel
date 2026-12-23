@@ -488,7 +488,8 @@ go_vet_darwin(
 # SDK and module proxy, run by checkout.sh in the tree of its declared files (source_tree): the
 # module's every file (:tree) and the workspace and module files (//:go_work). A file it does not
 # declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result. The tag
-# vets above and the code-rule vet below run the same command over the same tree.
+# vets above run the same command over the same tree; the code-rule vet below runs
+# code_rules_vet_command, the same tree with the Legion daemon's client beside it.
 # keep
 sh_binary(
     name = "go_vet_command",
@@ -528,6 +529,21 @@ with_tools_test(
     ],
 )
 
+# The code-rule vet's tree: go_vet_command's, and the files of the Legion daemon's client that the
+# analyzer fencewrite reads from disk, relative to the repository root, for the write routes it
+# calls and the sends no call of its transports shows.
+# keep
+sh_binary(
+    name = "code_rules_vet_command",
+    srcs = ["//bazel/sh:checkout.sh"],
+    data = [
+        ":tree",
+        "//:bazel_pins",
+        "//:go_work",
+        "//packages/daemon/internal/dispatch:client_go_files",
+    ],
+)
+
 # Job test-arm64: the code rules of internal/lint, cmd/code-rules run by go vet over the module for
 # linux, once for each tag set .github/scripts/go_build_tags.py prints, in one test that loops over
 # them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
@@ -538,7 +554,7 @@ with_tools_test(
 # keep
 go_code_rules_vet(
     name = "code_rules_vet",
-    command = ":go_vet_command",
+    command = ":code_rules_vet_command",
     tags = [
         "cpu:16",
         "exclusive-if-local",

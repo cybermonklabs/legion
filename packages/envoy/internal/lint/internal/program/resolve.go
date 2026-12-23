@@ -51,6 +51,7 @@ type CallSite struct {
 	Handed    []*Func
 	Arguments []Argument
 	Field     string
+	Into      []string
 }
 
 // Argument is one argument of a call, by its index, and the functions it passes.
@@ -179,18 +180,8 @@ func newProgram(packages []*Package) *Program {
 			site := &CallSite{Func: fn, Call: c}
 			site.Callee, site.Name = p.callee(pkg, c.Names)
 			site.Named = p.resolve(pkg, c.Names)
-			if c.Var > 0 {
-				site.Stored = p.stored[pkg.Strings[c.Var-1]]
-			}
-			for at, passed := range c.Passed {
-				resolved := p.resolve(pkg, passed)
-				site.Passed = appendNew(site.Passed, resolved...)
-				site.argument(c.PassedAt[at], resolved)
-			}
-			for at, handed := range c.Handed {
-				stored := p.stored[pkg.Strings[handed-1]]
-				site.Handed = appendNew(site.Handed, stored...)
-				site.argument(c.HandedAt[at], stored)
+			for _, passed := range c.Passed {
+				site.Passed = appendNew(site.Passed, p.resolve(pkg, passed)...)
 			}
 			if c.Field > 0 {
 				site.Field = pkg.Strings[c.Field-1]
@@ -198,7 +189,152 @@ func newProgram(packages []*Package) *Program {
 			fn.Calls[index] = site
 		}
 	}
+	p.link()
+	p.fill()
+	p.link()
 	return p
+}
+
+func (p *Program) link() {
+	for _, fn := range p.Functions {
+		pkg := fn.Package
+		for _, site := range fn.Calls {
+			c := site.Call
+			site.Stored, site.Handed, site.Arguments = nil, nil, nil
+			if c.Var > 0 {
+				site.Stored = p.stored[pkg.Strings[c.Var-1]]
+			}
+			for at, passed := range c.Passed {
+				site.argument(c.PassedAt[at], p.resolve(pkg, passed))
+			}
+			for at, handed := range c.Handed {
+				stored := p.stored[pkg.Strings[handed-1]]
+				site.Handed = appendNew(site.Handed, stored...)
+				site.argument(c.HandedAt[at], stored)
+			}
+		}
+	}
+}
+
+func (p *Program) fill() {
+	for _, pkg := range p.Packages {
+		for _, store := range pkg.Stores {
+			key := pkg.Strings[store.Var]
+			for _, ref := range store.Calls {
+				if site := p.site(pkg, ref); site != nil {
+					p.stored[key] = appendNew(p.stored[key], p.Returned(site)...)
+					site.Into = append(site.Into, key)
+				}
+			}
+		}
+	}
+	callers := map[*Func][]*CallSite{}
+	for _, fn := range p.Functions {
+		for _, site := range fn.Calls {
+			// A call of an interface method names the interface's method, whose parameters no body
+			// stores, so it hands an implementation's parameter nothing.
+			if site.Call.Names.Func == 0 {
+				continue
+			}
+			for _, callee := range site.Named {
+				callers[callee] = append(callers[callee], site)
+			}
+		}
+	}
+	for _, fn := range p.Functions {
+		for _, fill := range fn.Function.Fills {
+			key := fn.Package.Strings[fill.Var]
+			p.stored[key] = appendNew(p.stored[key], p.handedTo(fn, fill.Param, callers, map[ParamRef]bool{})...)
+		}
+	}
+}
+
+func (p *Program) handedTo(fn *Func, index int, callers map[*Func][]*CallSite, seen map[ParamRef]bool) []*Func {
+	at := ParamRef{Func: slices.Index(p.nodes[fn.Package], fn) + 1, Index: index}
+	if seen[at] {
+		return nil
+	}
+	seen[at] = true
+	var handed []*Func
+	for _, site := range callers[fn] {
+		handed = appendNew(handed, p.Argument(site, index)...)
+		caller := site.Func
+		for _, use := range caller.Function.Uses {
+			for _, hand := range use.Hands {
+				if hand.Arg == index && hand.Call < len(caller.Calls) && caller.Calls[hand.Call] == site {
+					handed = appendNew(handed, p.handedTo(caller, use.Param, callers, seen)...)
+				}
+			}
+		}
+	}
+	return handed
+}
+
+func (p *Program) site(pkg *Package, ref CallRef) *CallSite {
+	if ref.Func < 1 || ref.Func > len(p.nodes[pkg]) {
+		return nil
+	}
+	fn := p.nodes[pkg][ref.Func-1]
+	if ref.Call < 0 || ref.Call >= len(fn.Calls) {
+		return nil
+	}
+	return fn.Calls[ref.Call]
+}
+
+// Returned is each function a call returns: each function a return of a body the call runs gives
+// as a value, and what a call a return gives returns in turn, three calls deep.
+func (p *Program) Returned(site *CallSite) []*Func {
+	return p.returnedFrom(slices.Collect(site.Runs()), 3)
+}
+
+func (p *Program) returnedFrom(bodies []*Func, depth int) []*Func {
+	var returned []*Func
+	for _, body := range bodies {
+		for _, value := range body.Function.Returns {
+			returned = appendNew(returned, p.resolve(body.Package, value)...)
+		}
+		if depth == 0 {
+			continue
+		}
+		for _, index := range body.Function.ReturnCalls {
+			if index < len(body.Calls) {
+				returned = appendNew(returned, p.returnedFrom(slices.Collect(body.Calls[index].Runs()), depth-1)...)
+			}
+		}
+	}
+	return returned
+}
+
+// Argument is each function the call hands its argument at index: written in place or named,
+// held in a variable or field, or returned by a call the argument is.
+func (p *Program) Argument(site *CallSite, index int) []*Func {
+	var handed []*Func
+	for _, argument := range site.Arguments {
+		if argument.Index == index {
+			handed = appendNew(handed, argument.Funcs...)
+		}
+	}
+	for _, returning := range site.Call.Returning {
+		if returning.Arg == index && returning.Call < len(site.Func.Calls) {
+			handed = appendNew(handed, p.Returned(site.Func.Calls[returning.Call])...)
+		}
+	}
+	return handed
+}
+
+// At is the function Functions[index-1] of pkg, which a ParamRef, an Origin's In or a CallRef
+// names; nil for 0 and for an index the package does not hold.
+func (p *Program) At(pkg *Package, index int) *Func {
+	if index < 1 || index > len(p.nodes[pkg]) {
+		return nil
+	}
+	return p.nodes[pkg][index-1]
+}
+
+// Resolve is what value, a Value of pkg's summary, runs: the function it names, or the
+// implementations of the interface method it names.
+func (p *Program) Resolve(pkg *Package, value Value) []*Func {
+	return p.resolve(pkg, value)
 }
 
 func (p *Program) name(fn *Func, nodes []*Func) string {
@@ -221,11 +357,16 @@ func (p *Program) Func(path, name string) *Func {
 }
 
 // Handler is the function that serves declaration, a route of api's table, by the full name the
-// route reader gives its handler, a method of the package (types.Func.FullName:
-// "(*<path>.server).<name>"); nil where the reader could not read the handler or the closure keeps
-// no such function.
+// route reader gives its handler (Method); nil where the reader could not read the handler or the
+// closure keeps no such function.
 func (p *Program) Handler(declaration *routes.Declaration) *Func {
-	full := declaration.Handler
+	return p.Method(declaration.Handler)
+}
+
+// Method is the method whose full name is full (types.Func.FullName:
+// "(*<path>.server).<name>"); nil for a name of any other form and where the closure keeps no
+// such method.
+func (p *Program) Method(full string) *Func {
 	recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ").")
 	if !ok || !strings.HasPrefix(full, "(") {
 		return nil
@@ -233,6 +374,13 @@ func (p *Program) Handler(declaration *routes.Declaration) *Func {
 	recv = strings.TrimPrefix(recv, "*")
 	dot := strings.LastIndex(recv, ".")
 	return p.Func(recv[:max(dot, 0)], recv[dot+1:]+"."+method)
+}
+
+// Callee is the name of what value, a Value of pkg's summary, names, as CallSite.Name gives a
+// call's; empty for a literal.
+func (p *Program) Callee(pkg *Package, value Value) string {
+	_, name := p.callee(pkg, value)
+	return name
 }
 
 // Declaration is what a census entry that names a function by its file and its name ("F",
@@ -384,16 +532,19 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 // module> (declares <Declared>, imports <its imports of the module>, copy lock <CopyLock>, bodies
 // <Bodies, each less the module's path>): <function>; …", then each type of Types as "type <name>
 // {<the names of the methods a call runs something through>}" and each store as "store <variable
-// or field> {<what it holds>}". A function is "<name> {<effects, parameters and calls>}", a
-// literal named "<declaring name>.func@<line>"; a statement sent through an interface is "iface
-// <interface>.<method>", "recv <parameter>" where it is sent on one, and its SQL; "assigns
-// <parameters>" and "uses <parameter>" with "calls <calls>", "hands <call>:<argument>" and
-// "unfollowed" are its parameters (Function.Assigned, Function.Uses). A call is "<index> <what it
-// names>"; then, for a call of an interface method or through a variable or field, "-> <what it
-// runs>"; then "after <the calls that can come before it>", "passes <what it is passed>", "hands
-// <what the variables or fields it is handed hold>", "field <the receiver's field>", "go" or
-// "defer", "arg <index> <text>" for each argument Args reads, "inside <argument>" and "holds
-// <argument> as <parameter>", where they apply.
+// or field> {<what it holds>}", a call whose result it holds as "result <function>#<call>". A
+// function is "<name> {<effects, parameters and calls>}", a literal named "<declaring
+// name>.func@<line>"; a statement sent through an interface is "iface <interface>.<method>",
+// "recv <parameter>" where it is sent on one, and its SQL; "assigns <parameters>" and "uses
+// <parameter>" with "calls <calls>", "hands <call>:<argument>" and "unfollowed" are its
+// parameters (Function.Assigned, Function.Uses); "returns <functions>", "returns call <call>" and
+// "fills <field> from <parameter>" its Returns, ReturnCalls and Fills. A call is "<index> <what
+// it names>"; then, for a call of an interface method or through a variable or field, "-> <what
+// it runs>"; then "after <the calls that can come before it>", "passes <what it is passed>",
+// "hands <what the variables or fields it is handed hold>", "field <the receiver's field>", "go"
+// or "defer", "arg <index> <text>" for each argument Args reads, "inside <argument>" and "holds
+// <argument> as <parameter>", where they apply. A call's Through, Returning and Contexts, and
+// where contexts come from (Origin), are no part of it.
 func (p *Program) String() string {
 	parts := make([]string, 0, len(p.Packages))
 	for _, pkg := range p.Packages {
@@ -415,6 +566,11 @@ func (p *Program) String() string {
 			for _, value := range store.Values {
 				for _, fn := range p.resolve(pkg, value) {
 					values = append(values, short(fn))
+				}
+			}
+			for _, ref := range store.Calls {
+				if site := p.site(pkg, ref); site != nil {
+					values = append(values, fmt.Sprintf("result %s#%d", short(site.Func), ref.Call))
 				}
 			}
 			functions = append(functions, "store "+strings.TrimPrefix(pkg.Strings[store.Var], report.ModulePath+"/")+" {"+strings.Join(values, " ")+"}")
@@ -508,6 +664,21 @@ func (p *Program) render(fn *Func) string {
 			item += " unfollowed"
 		}
 		items = append(items, item)
+	}
+	if len(f.Returns) > 0 {
+		var returned []string
+		for _, value := range f.Returns {
+			for _, target := range p.resolve(fn.Package, value) {
+				returned = append(returned, short(target))
+			}
+		}
+		items = append(items, "returns "+strings.Join(returned, " "))
+	}
+	for _, call := range f.ReturnCalls {
+		items = append(items, fmt.Sprintf("returns call %d", call))
+	}
+	for _, fill := range f.Fills {
+		items = append(items, fmt.Sprintf("fills %s from %d", strings.TrimPrefix(fn.Package.Strings[fill.Var], report.ModulePath+"/"), fill.Param))
 	}
 	for _, read := range f.RawQueries {
 		items = append(items, "rawquery "+read.Name)

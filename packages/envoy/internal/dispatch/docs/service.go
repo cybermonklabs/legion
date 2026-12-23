@@ -197,6 +197,8 @@ type Service struct {
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)
+	afterRefusedCommit          func(room string)
+	afterResidentLookup         func(room string)
 	beforeFlushMeasure          func(room string)
 	afterBackfillRead           func(room string)
 	afterPublishRefused         func(room string)
@@ -1434,9 +1436,10 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
+	var marks roomCursorMarks
 	if flush := ledger.flushFor(room); flush != nil {
 		appended = flush.appended(nil)
-		advanceRoomCursorThrough(flush.cursor, appended)
+		marks.advance(flush.cursor, appended)
 		advanced = len(appended) > 0
 		captures = append(captures, flushCapture(flush))
 	}
@@ -1444,7 +1447,12 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if s.beforeSettleCommit != nil {
 		s.beforeSettleCommit(room)
 	}
-	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
+	if err := s.commitConsuming(marks.commitContext(ctx), tx, captures, ended); err != nil {
+		if errors.As(err, new(*store.RolledBackBeforeCommit)) {
+			// The refusal set the flush's cursor back before the rollback (roomCursorMarks.setBack),
+			// so the room's cursor holds none of this commit's versions: advanced is false.
+			return false, err
+		}
 		return advanced, err
 	}
 	if advanced {

@@ -589,13 +589,12 @@ func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []
 	if len(comments) == 0 && len(messages) == 0 {
 		return nil
 	}
-	_, err := s.deps.Store.Pool.Exec(ctx, `
+	return s.execRecord(ctx, `
 		insert into going_request_posts (request_id, comment_id, message_id)
 		select $1::uuid, post, null::uuid from unnest($2::uuid[]) as post
 		union all
 		select $1::uuid, null::uuid, post from unnest($3::uuid[]) as post
 	`, requestID, comments, messages)
-	return err
 }
 
 // scanGoingRequest decodes one goingRequestColumns row.

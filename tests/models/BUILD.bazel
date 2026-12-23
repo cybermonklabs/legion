@@ -29,6 +29,7 @@ _MANIFEST_READS = [
     "//packages/envoy/internal/dispatch/githubapp:all_files",
     "//packages/envoy/internal/fold:all_files",
     "//packages/envoy/internal/mergestate:all_files",
+    ":dispatch_fence_manifest_paths",
     "//packages/envoy/internal/store:all_files",
     "//packages/envoy/internal/webhook:all_files",
     "//packages/envoy/listenerwire/native:all_files",
@@ -102,6 +103,8 @@ step_test(
         "delivery-promise-restore-streams-direct-unregistered",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_topic
         "delivery-promise-restore-streams-topic",
+        # //packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence
+        "dispatch-fence",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
         # //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch
@@ -172,6 +175,7 @@ exports_files(
     ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
@@ -181,6 +185,21 @@ exports_files(
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
+
+# The files of the dispatch-fence model that loading the manifest reads (its dir, README, code and
+# faults), for a target that loads the whole manifest in a tree of its declared files.
+# keep
+filegroup(
+    name = "dispatch_fence_manifest_paths",
+    srcs = [
+        "//packages/envoy/internal/dispatch/legion:fence.go",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:all_files",
+    ],
+    visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
+)
 
 # The models command reads the Quint models and their patches, as well as the
 # manifest, when the runner tests it inside a copied tree.

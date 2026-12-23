@@ -39,7 +39,8 @@
 #                       $RUNNER_TEMP/leg/go-tests, which ci-leg.sh prepare wrote from the graph:
 #                       each go_test of the part, and each wrapper whose data holds a ci-inner
 #                       go_test, whose test.log is that inner's output (bazel/go/defs.bzl,
-#                       .github/scripts/go_name_lists.py's rule). A package in no Go module of
+#                       .github/scripts/go_name_lists.py's rule), but a model's leg, whose
+#                       test.log is the models command's report. A package in no Go module of
 #                       the checkout is left out, as the action left it out.
 #   go-test-events/bazel/<job>-<leg>/bep.json and go-targets.txt
 #                       the rest of the run's Go ledger, where the run has one (the ledger form

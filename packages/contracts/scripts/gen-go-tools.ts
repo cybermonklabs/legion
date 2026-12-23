@@ -61,6 +61,9 @@ const recordingApi: SchemaApi<RecordedNode> = {
   number: (opts = {}) => recordedNode({ kind: "number", min: opts.min, max: opts.max }),
   boolean: () => recordedNode({ kind: "boolean" }),
   enum: (values) => recordedNode({ kind: "enum", values }),
+  literal: () => {
+    throw new Error("gen-go cannot record a literal set: no Go ToolField kind holds one");
+  },
   array: (item, opts = {}) =>
     recordedNode({ kind: "array", item: item.field, min: opts.min, max: opts.max }),
   unknown: () => recordedNode({ kind: "any" }),

@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/eventtypes"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
+	"github.com/sjawhar/envoy/internal/lint/fencewrite"
+	"github.com/sjawhar/envoy/internal/lint/fencewriter"
 	"github.com/sjawhar/envoy/internal/lint/fixtureimports"
 	"github.com/sjawhar/envoy/internal/lint/formgate"
 	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
@@ -80,6 +82,8 @@ var Analyzers = []*analysis.Analyzer{
 	eventinsert.Analyzer,
 	eventtypes.Analyzer,
 	expectsreply.Analyzer,
+	fencewrite.Analyzer,
+	fencewriter.Analyzer,
 	fixtureimports.Analyzer,
 	formgate.Analyzer,
 	goingauthorrule.Analyzer,

@@ -70,6 +70,7 @@ with_tools_test(
         "//packages/envoy/modelreplay/fixturelock:tree",
         "//packages/envoy/modelreplay/roleepoch:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:dispatch_fence_manifest_paths",
         "//tests/models:tree",
         "//tools:tree",
         "//tools/models/cmd/models",

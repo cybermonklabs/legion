@@ -1251,7 +1251,7 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
+	s.retryRecord(ctx, err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
 		"dispatch: related-item check not recorded", "rows", len(inserts))
 }
 
@@ -1259,16 +1259,18 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 // with err for a reason a retry can cure (relatedRecordRetryable): a related_checks row
 // (recordRelatedChecks) or a near_copy_checks row written after its create's commit
 // (recordNearCopyCheck). The retry runs on the server's lifetime bounded by
-// relatedRecordRetryTimeout, and waitBackground waits it out. At most relatedRecordRetryLimit
-// retries of either record run at once, each holding or waiting on a connection of the shared
-// pool; past them the record is dropped and logged under message with attrs, as it is when err is
-// one a retry cannot cure or the retry fails too, so a lock that holds up every record cannot take
-// the pool from the requests.
+// relatedRecordRetryTimeout, and waitBackground waits it out. It takes the Legion fence's step over
+// from request, the context of the request whose record it is (store.FenceStepOf), so a daemon
+// write's record checks the fence before its retry commits, as its first attempt did, and a raise
+// that returned in between refuses it. At most relatedRecordRetryLimit retries of either record
+// run at once, each holding or waiting on a connection of the shared pool; past them the record is
+// dropped and logged under message with attrs, as it is when err is one a retry cannot cure or the
+// retry fails too, so a lock that holds up every record cannot take the pool from the requests.
 //
 // write must be one that can run twice: pgx cancels a statement whose context ends only by a
 // cancel request it sends afterwards, and a lock released before that request arrives lets the
 // first attempt's statement land after all.
-func (s *server) retryRecord(err error, write func(context.Context) error, message string, attrs ...any) {
+func (s *server) retryRecord(request context.Context, err error, write func(context.Context) error, message string, attrs ...any) {
 	logged := func(err error) []any { return append(slices.Clip(attrs), "error", err) }
 	if !relatedRecordRetryable(err) {
 		s.log().Warn(message, logged(err)...)
@@ -1281,7 +1283,7 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 	}
 	s.detached.Go(func() {
 		defer s.relatedRecordRetrying.Add(-1)
-		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
+		ctx, cancel := s.clock().WithTimeout(store.WithFenceStep(s.lifetime, store.FenceStepOf(request)), relatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			s.log().Warn(message, logged(err)...)
@@ -1289,10 +1291,27 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 	})
 }
 
+// execRecord runs statement, a record's write, in a transaction of its own taken
+// store.WithoutBeforeCommit: it runs after the request's own transactions marked its key, and it
+// keeps the request's Legion fence step, so the record of a daemon's write is refused when a raise
+// returned before it commits (going_request_posts, search_records).
+func (s *server) execRecord(ctx context.Context, statement string, args ...any) error {
+	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // insertRelatedChecks writes inserts' related_checks rows in a transaction of its own, in one
-// round trip between its BEGIN and its COMMIT. A batch is built for each attempt: pgx keeps what it
-// learned of a statement on the batch's queued queries, which belongs to the connection that sent
-// it. The rows are no write of the request that ran the check: they record a write that has
+// round trip between its BEGIN and its COMMIT, and one more for a Legion daemon's write, whose
+// fence step sends its own batch before the COMMIT. A batch is built for each attempt: pgx keeps
+// what it learned of a statement on the batch's queued queries, which belongs to the connection
+// that sent it. The rows are no write of the request that ran the check: they record a write that has
 // already committed and marked its key, so they are made outside its transaction, under a context
 // with the request's commit step taken off (store.WithoutBeforeCommit), so that the record never
 // marks the request's Idempotency-Key, and a failure is only logged.
@@ -1325,11 +1344,14 @@ func relatedRecordRetryable(err error) bool {
 }
 
 // persistSuggestions records every item a check offered, so the outcome sweep has something to
-// resolve and a later count has something to count, in one round trip (store.Pool.SendBatch): up
-// to five rows, one per item. The check's own project's items come first, up to three under the
+// resolve and a later count has something to count, in one batch of its transaction: up to five
+// rows, one per item. The check's own project's items come first, up to three under the
 // role `related`, then the answered questions of the other projects, up to two under the role
-// `other_project` (Suggestions.OtherProjects), each ranked in the order it stands in. A row that
-// cannot be inserted is only logged.
+// `other_project` (Suggestions.OtherProjects), each ranked in the order it stands in. The rows go
+// in one transaction of their own, taken store.WithoutBeforeCommit as insertRelatedChecks takes
+// its: it commits after the write marked its key, and it keeps the request's fence step, so a
+// daemon write's suggestions are refused when a raise returned before they commit. Rows that
+// cannot be inserted are only logged.
 //
 // recordRelatedChecks calls this for an issue source and an ask source alone, so an ask create's
 // cross-project offers are recorded, on an issue and on a project document alike, and a new
@@ -1366,12 +1388,17 @@ func (s *server) persistSuggestions(ctx context.Context, source suggestionSource
 			source.actor.Kind, source.actor.ID, r.role, r.rank, r.item.Kind, r.item.ID, suggestedIssueKey(r.item),
 		)
 	}
-	results := s.deps.Store.Pool.SendBatch(ctx, batch)
-	for range rows {
-		if _, err := results.Exec(); err != nil {
-			slog.Warn("dispatch: write suggestion not recorded", "error", err)
-			break
-		}
+	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		slog.Warn("dispatch: write suggestion not recorded", "error", err)
+		return
 	}
-	_ = results.Close()
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		slog.Warn("dispatch: write suggestion not recorded", "error", err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		slog.Warn("dispatch: write suggestion not recorded", "error", err)
+	}
 }

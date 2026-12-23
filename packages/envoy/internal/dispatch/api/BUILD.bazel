@@ -278,6 +278,10 @@ go_test(
         # contracts manifest and tsconfig. bun_install_inputs holds the install's inputs (lock,
         # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
         "//packages/contracts:srcs",  # keep
+        # The raise test (TestARaiseRefusesEachDaemonRouteBeforeItCommits) reads the files of the
+        # daemon's client that fencewrite.ReadClient reads, for the write routes it calls
+        # (daemonClientWriteRoutes).
+        "//packages/daemon/internal/dispatch:client_go_files",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         # The broker's refusals that TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the
@@ -483,6 +487,7 @@ go_test(
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/lint/cirecordwriters",
+        "//packages/envoy/internal/lint/fencewrite",
         "//packages/envoy/internal/lint/itemwriters",
         "//packages/envoy/internal/lint/keyedwrite",
         "//packages/envoy/internal/lint/projectionwrites",
@@ -993,6 +998,24 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
+)
+
+# The fence's files of this package that the dispatch-fence model's target holds in its data
+# (beside the apicode library, whose codes they answer), so a change to one reaches the model's
+# run, whose trace driver imports none of them: the request check and its mount (legion_fence.go,
+# server.go, and the raise's route row, whose RaisesFence, declared in routes_versions.go, picks
+# its caller check over the epoch comparison), the fence's counters and barriers
+# (server_fence_state.go), and the handler errors.
+exports_files(
+    [
+        "handler_errors.go",
+        "legion_fence.go",
+        "route_api_v2_projects_{key}_legion_fence+put.go",
+        "routes_versions.go",
+        "server.go",
+        "server_fence_state.go",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
 )
 
 # keep

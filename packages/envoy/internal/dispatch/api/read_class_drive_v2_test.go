@@ -27,7 +27,7 @@ func init() {
 		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/me/github-account",
 		"/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
-		"/projects/{key}/legion/observations", "/projects/{key}/plans", "/reference-targets",
+		"/projects/{key}/legion/fence", "/projects/{key}/legion/observations", "/projects/{key}/plans", "/reference-targets",
 		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
 	} {
 		copyRead(path, path, "")

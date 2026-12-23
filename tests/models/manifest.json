@@ -169,6 +169,76 @@
       ]
     },
     {
+      "id": "dispatch-fence",
+      "kind": "quint",
+      "protocol": "This model covers the Legion fence of one Dispatch project: the step that refuses a daemon write's transaction below the fence before it commits, and the raise that waits for the gate before it writes the fence and returns.",
+      "owner": "INFRA-7307",
+      "dir": "packages/envoy/internal/dispatch/legion/fencemodel",
+      "code": ["packages/envoy/internal/dispatch/legion/fence.go"],
+      "quint": { "main": "fence.qnt", "module": "fence", "tests": ["fence.qnt"] },
+      "properties": [
+        { "name": "noOlderCommitAfterRaise", "kind": "hold" },
+        { "name": "fenceCodeAgrees", "kind": "hold", "go_test": "replay" }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./internal/dispatch/legion/fencemodel",
+          "run": "^TestTheFenceCodeAgreesWithItsModel$",
+          "postgres": true
+        }
+      ],
+      "faults": [
+        {
+          "name": "no-epoch-comparison",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/no-epoch-comparison.patch",
+          "violates": "noOlderCommitAfterRaise"
+        },
+        {
+          "name": "read-before-gate",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/read-before-gate.patch",
+          "violates": "noOlderCommitAfterRaise"
+        },
+        {
+          "name": "go-no-epoch-comparison",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-no-epoch-comparison.patch",
+          "violates": "fenceCodeAgrees"
+        },
+        {
+          "name": "go-step-reads-before-gate",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-step-reads-before-gate.patch",
+          "violates": "fenceCodeAgrees"
+        },
+        {
+          "name": "go-raise-reads-before-gate",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-reads-before-gate.patch",
+          "violates": "fenceCodeAgrees"
+        },
+        {
+          "name": "go-raise-at-fence-waits",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-at-fence-waits.patch",
+          "violates": "fenceCodeAgrees"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "seeds": ["0x7307"],
+          "cases": 24,
+          "simulate": { "seed": "0x7307", "samples": 20000, "steps": 24 },
+          "exhaustive": { "workers": 1, "heap": "2G" }
+        },
+        "deep": {
+          "seeds": ["0x7307", "0x51a7", "0x6722", "0x7166"],
+          "cases": 100,
+          "simulate": { "samples": 500000, "steps": 30 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "stall-notice-envoy",
       "kind": "quint",
       "protocol": "Envoy reads GitHub merge state and delivers confirmed conflicts once per head to each subscribed session.",

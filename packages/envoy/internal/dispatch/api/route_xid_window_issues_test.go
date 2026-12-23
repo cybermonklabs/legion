@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-const roleHolderWriteWindow = "the clear of both role-holder tables, " +
+const roleHolderWriteWindow = "the clear of both role-holder tables with the revision's raise, " +
 	"the insert of the new set and its fold, the batch appending issue.role_holders_changed and the COMMIT ending them"
 
 const equalMoveWindow = "the run's rank write, the issue row's own update, the two reads that load the issue it answers with, " +
@@ -53,10 +53,10 @@ var issueRouteXidWindows = []routeXidWindowCase{
 			"the delete of the gates the publish no longer names, the upsert of the ones it names and the COMMIT ending them"),
 	},
 	// The issue holds the tester ses-a and the publication moves it to ses-b (readyRoleHolders), a
-	// change, so the write reaches both tables and appends issue.role_holders_changed. The route does
-	// every read — the issue, the by-session set it replaces and the v1 fold the event names — before
-	// its first write, so the window opens at the clear of the two tables and holds no read
-	// (roleHolderWriteWindow).
+	// change, so the write reaches both tables, raises the revision in the statement that clears them
+	// and appends issue.role_holders_changed. The route does every read — the issue, the by-session
+	// set it replaces and the v1 fold the event names — before its first write, so the window opens
+	// at the clear of the two tables and holds no read (roleHolderWriteWindow).
 	{
 		name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)",
 		ready: readyRoleHolders, window: xidwindowtest.XidWindowOf(4, roleHolderWriteWindow),

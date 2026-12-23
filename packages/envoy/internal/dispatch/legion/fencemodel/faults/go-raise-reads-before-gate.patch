@@ -1,0 +1,24 @@
+# go-raise-reads-before-gate: RaiseFence reads the fence before it takes the gate, so a raise queued behind a raise that moves the fence writes over it or fails, which violates fenceCodeAgrees.
+--- a/packages/envoy/internal/dispatch/legion/fence.go
++++ b/packages/envoy/internal/dispatch/legion/fence.go
+@@ -362,16 +362,16 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
+ 	if len(earlier) > 0 {
+ 		return RaiseResult{Fence: read}, &FenceNotCheckedError{Project: project, Epoch: epoch, Processes: earlier}
+ 	}
++	fence, err := ReadFence(ctx, tx, project)
++	if err != nil {
++		return failed(err)
++	}
+ 	if _, err := tx.Exec(ctx, raiseGate, FenceGateNamespace, project); err != nil {
+ 		return failed(fmt.Errorf("take the fence's gate: %w", err))
+ 	}
+ 	if hooks.AfterGate != nil {
+ 		hooks.AfterGate()
+ 	}
+-	fence, err := ReadFence(ctx, tx, project)
+-	if err != nil {
+-		return failed(err)
+-	}
+ 	raised := epoch > fence.Epoch
+ 	if raised {
+ 		var raisedAt time.Time

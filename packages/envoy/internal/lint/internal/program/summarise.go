@@ -73,6 +73,9 @@ type builder struct {
 	encoder  *objectpath.Encoder
 	fields   map[*types.Package]map[*types.Var]string
 	writers  map[*types.TypeName]bool
+	params   map[*types.Var]paramOf
+	defs     map[*types.Var][]def
+	callOf   map[*ast.CallExpr]*call
 }
 
 func (b *builder) writer(typeName *types.TypeName) bool {
@@ -93,6 +96,7 @@ func (b *builder) writer(typeName *types.TypeName) bool {
 type node struct {
 	object                                  *types.Func
 	body                                    *ast.BlockStmt
+	params                                  *ast.FieldList
 	at                                      token.Pos
 	name                                    string
 	receiver                                string
@@ -105,22 +109,32 @@ type node struct {
 	effects, handler, check, live, recorded bool
 	index                                   int
 	function                                Function
+	returns                                 []target
+	returnCalls                             []*call
+	fills                                   []fillOf
+	fieldWrites                             []fieldWrite
+	contextResults                          []*origin
+	begins                                  []beginOf
+	contextFields                           []contextFieldOf
 }
 
 type call struct {
-	expr     *ast.CallExpr
-	flags    Flags
-	first    int
-	after    bitset
-	names    target
-	variable *types.Var
-	passed   []target
-	passedAt []int
-	handed   []*types.Var
-	handedAt []int
-	field    *types.Var
-	live     bool
-	index    int
+	expr      *ast.CallExpr
+	node      *node
+	flags     Flags
+	first     int
+	after     bitset
+	names     target
+	variable  *types.Var
+	passed    []target
+	passedAt  []int
+	handed    []*types.Var
+	handedAt  []int
+	field     *types.Var
+	live      bool
+	index     int
+	returning []argCall
+	contexts  []contextArg
 }
 
 type target struct {
@@ -146,6 +160,9 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		encoder:  new(objectpath.Encoder),
 		fields:   map[*types.Package]map[*types.Var]string{},
 		writers:  map[*types.TypeName]bool{},
+		params:   map[*types.Var]paramOf{},
+		defs:     map[*types.Var][]def{},
+		callOf:   map[*ast.CallExpr]*call{},
 	}
 	for _, file := range pass.Files {
 		name := pass.Fset.File(file.Pos()).Name()
@@ -183,12 +200,17 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	}
 	for _, n := range b.nodes {
 		b.collectCalls(n)
+	}
+	b.indexFlows()
+	for _, n := range b.nodes {
+		b.readFlows(n)
 		b.readEffects(n)
 		n.uses = b.parameterUses(n)
 	}
 	b.markCarriers()
 	b.markHandlers()
 	b.keep()
+	b.readCallContexts()
 	b.record()
 	b.recordBodies()
 	return b.pkg
@@ -197,7 +219,8 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 func holds(fn *Function) bool {
 	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.RawQueries) > 0 ||
 		len(fn.Builds) > 0 || len(fn.Projections) > 0 || len(fn.RuntimeWrites) > 0 || len(fn.StoreWrites) > 0 ||
-		len(fn.DecisionChecks) > 0
+		len(fn.DecisionChecks) > 0 || len(fn.Returns) > 0 || len(fn.Fills) > 0 || len(fn.ContextResults) > 0 ||
+		len(fn.Begins) > 0 || len(fn.ContextFields) > 0
 }
 
 func (b *builder) declare() {
@@ -214,7 +237,7 @@ func (b *builder) declare() {
 				if !ok {
 					continue
 				}
-				n := &node{object: object, body: decl.Body, at: decl.Pos(), name: functionName(object), receiver: receiverOf(decl)}
+				n := &node{object: object, body: decl.Body, params: decl.Type.Params, at: decl.Pos(), name: functionName(object), receiver: receiverOf(decl)}
 				b.nodes = append(b.nodes, n)
 				b.declared[object] = n
 				b.addLiterals(decl.Body, n)
@@ -226,7 +249,7 @@ func (b *builder) declare() {
 func (b *builder) addLiterals(root ast.Node, declaring *node) {
 	ast.Inspect(root, func(visited ast.Node) bool {
 		if lit, ok := visited.(*ast.FuncLit); ok {
-			n := &node{body: lit.Body, at: lit.Pos(), declaring: declaring}
+			n := &node{body: lit.Body, params: lit.Type.Params, at: lit.Pos(), declaring: declaring}
 			b.nodes = append(b.nodes, n)
 			b.literals[lit] = n
 		}
@@ -276,9 +299,10 @@ func (b *builder) collectCalls(n *node) {
 				visit(x.Call, flags|InDefer)
 				return false
 			case *ast.CallExpr:
-				c := &call{expr: x, flags: flags, first: -1}
+				c := &call{expr: x, flags: flags, first: -1, node: n}
 				b.resolveCall(c)
 				n.calls = append(n.calls, c)
+				b.callOf[x] = c
 			}
 			return true
 		})
@@ -495,7 +519,7 @@ func (b *builder) readEffects(n *node) {
 	for _, c := range n.calls {
 		b.readCall(n, c, projections)
 	}
-	n.effects = holds(fn)
+	n.effects = holds(fn) || n.flows()
 	if n.object != nil {
 		switch guardName(n.object) {
 		case DecisionBlockRefusal, DecisionBlockCheck:
@@ -631,7 +655,7 @@ func (b *builder) keep() {
 					c.live = true
 				}
 			}
-			if !n.live && slices.ContainsFunc(n.calls, func(c *call) bool { return c.live }) {
+			if !n.live && (slices.ContainsFunc(n.calls, func(c *call) bool { return c.live }) || slices.ContainsFunc(n.returns, b.targetLive)) {
 				n.live, changed = true, true
 			}
 		}
@@ -685,6 +709,7 @@ func (b *builder) record() {
 		}
 		walkPaths(n)
 		fn.Calls = b.recordCalls(n)
+		b.recordFlows(n, &fn)
 		for index := range fn.Interfaces {
 			fn.Interfaces[index].Method = b.str(n.interfaceMethods[index])
 		}
@@ -799,6 +824,7 @@ func (b *builder) recordCalls(n *node) []Call {
 				}
 			}
 		}
+		b.recordCallFlows(c, &record)
 		calls[index] = record
 	}
 	return calls
@@ -983,6 +1009,7 @@ func (b *builder) recordTypes() {
 
 func (b *builder) recordStores() {
 	stored := map[string][]Value{}
+	calls := map[string][]CallRef{}
 	var keys []string
 	store := func(target types.Object, value ast.Expr) {
 		variable, ok := target.(*types.Var)
@@ -997,7 +1024,13 @@ func (b *builder) recordStores() {
 				}
 			}
 		}
-		if len(values) == 0 {
+		var called []CallRef
+		if inner, ok := ast.Unparen(value).(*ast.CallExpr); ok && isFunction(variable.Type()) {
+			if c := b.callOf[inner]; c != nil && c.index >= 0 && c.node.recorded {
+				called = append(called, CallRef{Func: c.node.index + 1, Call: c.index})
+			}
+		}
+		if len(values) == 0 && len(called) == 0 {
 			return
 		}
 		key := b.varKey(variable.Origin())
@@ -1005,6 +1038,7 @@ func (b *builder) recordStores() {
 			keys = append(keys, key)
 		}
 		stored[key] = append(stored[key], values...)
+		calls[key] = append(calls[key], called...)
 	}
 	info := b.pass.TypesInfo
 	for _, file := range b.sources {
@@ -1042,7 +1076,7 @@ func (b *builder) recordStores() {
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
-		b.pkg.Stores = append(b.pkg.Stores, Store{Var: b.str(key), Values: stored[key]})
+		b.pkg.Stores = append(b.pkg.Stores, Store{Var: b.str(key), Values: stored[key], Calls: calls[key]})
 	}
 }
 
