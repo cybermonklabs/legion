@@ -135,8 +135,6 @@ func (s *server) verifyTestReportRun(ctx context.Context, project string, run oa
 		return testReportIdentity{}, err
 	}
 
-	// For pull_request, GitHub names the pull request head on the attempt and job; the token's
-	// sha is the synthetic merge. Manual main runs can select a different checkout than their ref.
 	var mode string
 	if run.EventName == "workflow_dispatch" {
 		mode, err = s.testReportManualMode(ctx, run, owner, name, input.Commit)
@@ -181,8 +179,6 @@ func (s *server) verifyTestReportJob(ctx context.Context, owner, name string, ru
 		}
 		return testReportIdentityReadRefusal(err, fmt.Sprintf("jobs of %s run %d attempt %d", run.Repository, run.ID, run.Attempt))
 	}
-	// The job ID and check-run ID are independent. Membership comes from the verified attempt's
-	// job listing; only check_run_url connects its job to the token's check run.
 	var job *delivery.FetchedJob
 	for i := range jobs {
 		if jobs[i].CheckRunID != run.CheckRun {
@@ -227,7 +223,6 @@ func (s *server) testReportManualMode(ctx context.Context, run oauthwire.Run, ow
 	if err != nil {
 		return "", githubUnanswered(artifactName, apicode.CheckRunUnreadable, err)
 	}
-	// GitHub's run response names the ref, not the requested commit or the scope of its tests.
 	var event testreportwire.ManualEventFields
 	if err := json.Unmarshal(data, &event); err != nil {
 		return "", githubUnanswered(artifactName, apicode.CheckRunUnreadable, err)

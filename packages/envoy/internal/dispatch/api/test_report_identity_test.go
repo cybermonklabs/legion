@@ -406,7 +406,6 @@ func (run testReportRunFixture) event() (event, ref, sha string) {
 func (rig *testReportRig) postInput(t *testing.T, run testReportRunFixture, input any) *httptest.ResponseRecorder {
 	t.Helper()
 	rig.tokens++
-	// Check-run IDs identify immutable GitHub answers, even across reports of the same checkout.
 	run.checkRunID = 96 + int64(rig.tokens)
 	rig.github.run.Store(&run)
 	token := fmt.Sprintf("test-report-%d", rig.tokens)
@@ -416,7 +415,6 @@ func (rig *testReportRig) postInput(t *testing.T, run testReportRunFixture, inpu
 
 func (run testReportRunFixture) token(jkt, project string) ciphertoken.Introspection {
 	if run.expired {
-		// The broker answers an expired access token as inactive, with no expiry or other claims.
 		return ciphertoken.Introspection{}
 	}
 	const workflow = ".github/workflows/test-report.yaml"

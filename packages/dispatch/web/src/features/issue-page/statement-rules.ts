@@ -70,7 +70,6 @@ export type CheckStateReads = Pick<CheckBlock, "report" | "results" | "when"> & 
 export interface CheckStanding {
   readonly state: CheckState;
   readonly stands?: CheckResult;
-  /** The commit Dispatch names for a test-declared check's answer. */
   readonly reportCommit?: string;
 }
 

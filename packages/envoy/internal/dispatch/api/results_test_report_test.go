@@ -45,7 +45,6 @@ type readerReportBinding struct {
 	revision                    int
 }
 
-// Seed accepted evidence here so these tests isolate the readers from GitHub run authentication.
 func readerTestReport(t *testing.T, database *store.Store, commit, branch string, run int64, bindings ...readerReportBinding) {
 	t.Helper()
 	readerTestReportKind(t, database, commit, branch, "pull_request", run, bindings...)

@@ -179,7 +179,6 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 		walked++
 	}
 
-	// Name the report route independently of the mounted table so an absent mount cannot pass the walk.
 	path := "/api/v2/projects/" + resultsTokenProject + "/test-reports"
 	report := rig.serve(caller.presenting(t, http.MethodPost, path, presented, map[string]any{
 		"repository": "example-org/example-repo", "commit": "0123456789abcdef0123456789abcdef01234567",

@@ -5,8 +5,6 @@ import (
 	"fmt"
 )
 
-// A conflicting attempt is not evidence of a removal. Keep the declarations of all its
-// payloads; Decide will prevent that attempt from supplying a pass.
 const declarationInventory = `
 with held as (
     select r.id, r.repository_id, r.repository_owner_id, r.run_id, r.run_attempt

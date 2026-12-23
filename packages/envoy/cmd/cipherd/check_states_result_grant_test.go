@@ -65,7 +65,6 @@ func TestCheckStatesResultGrantFixture(t *testing.T) {
 			http.NotFound(w, req)
 			return true
 		}
-		// The TLS fixture records the body before handing the request to this relay.
 		req.Body = io.NopCloser(strings.NewReader(seen.Body))
 		proxy.ServeHTTP(w, req)
 		return true

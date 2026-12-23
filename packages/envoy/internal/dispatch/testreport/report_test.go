@@ -157,7 +157,6 @@ func TestAnIdenticalRetransmissionAddsNothing(t *testing.T) {
 		t.Fatal("first delivery did not insert")
 	}
 	r.Repository = "Acme/Widgets"
-	// A later resolution of accepted bindings must not change the original inventory.
 	replayed, added := insert(t, db, r, binding(testB, "fail", revision))
 	if added || replayed != id {
 		t.Fatalf("replay gave (%d, %v), want (%d, false)", replayed, added, id)

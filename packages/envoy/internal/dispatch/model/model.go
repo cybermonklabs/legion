@@ -2237,8 +2237,7 @@ type CheckStateChangedEventPayload struct {
 	Reason          string   `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
 	Roles           []string `json:"roles"`
 	Results         []string `json:"results"`
-	// CICase names the job's evidence or the test report's decision at this head.
-	CICase string `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,test_pass,test_fail,test_unknown,test_not_run,test_stale"`
+	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,test_pass,test_fail,test_unknown,test_not_run,test_stale"`
 	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
 	// issue across all its heads.
 	Serial int64 `json:"serial"`

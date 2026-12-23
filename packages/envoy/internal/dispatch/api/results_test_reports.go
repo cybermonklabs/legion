@@ -47,7 +47,6 @@ func (r testReportRead) declared(ctx context.Context, q queryer, check displaymo
 	if len(r.candidates) == 0 || !mayUseTestReports(check) {
 		return testReportCandidate{}, nil, nil
 	}
-	// Match the same attributed PR and check scope as the comparison, not just a matching SHA.
 	eligible := func(candidate testReportCandidate) bool {
 		if target.repo != "" && !strings.EqualFold(candidate.repo, target.repo) {
 			return false
@@ -262,8 +261,6 @@ func (r testReportRead) markReportResults(ctx context.Context, q queryer, check 
 	return nil
 }
 
-// An empty inventory can replace declarations, but only for a check some report has bound.
-// Without such a binding, ordinary results do not depend on pull request attribution.
 func hasTestReportBindings(ctx context.Context, q queryer, issue, repo string, blocks []string) (bool, error) {
 	if len(blocks) == 0 {
 		return false, nil

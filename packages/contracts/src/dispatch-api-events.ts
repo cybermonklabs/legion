@@ -408,7 +408,6 @@ export type DispatchEvent =
       readonly type: "result.retracted";
       readonly payload: CheckResultRetractedEventPayload;
     })
-  /** An accepted test report changed the evidence the issue's checks read. */
   | (DispatchEventBase & {
       readonly type: "test_report.recorded";
       readonly payload: Readonly<{

@@ -201,8 +201,6 @@ func TestAnOpenHeadReportEventComparesOnlyScopedDecidingEvidence(t *testing.T) {
 	group := storageFixture("group")
 	group.RunID, group.Branch = 101, "automation/merge-bot/report-test/1"
 	r.seedStaging(t, group, 70, 71)
-	// This accepted inventory predates the branch restriction. Its other-branch failure remains
-	// in history, but is not in the active declaration list.
 	if _, inserted, err := testreport.Insert(t.Context(), r.db.Pool, testreport.Report{
 		Project: "ACME", Repository: "acme/widgets", RepositoryID: 44, RepositoryOwnerID: 11,
 		Commit: group.Commit, RunID: group.RunID, RunAttempt: group.RunAttempt, RunKind: group.RunKind,

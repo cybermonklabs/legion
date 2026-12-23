@@ -71,7 +71,6 @@ func Insert(ctx context.Context, q Querier, report Report, bindings []Binding) (
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, fmt.Errorf("insert test report: %w", err)
 	}
-	// A concurrent insert can win the unique key without being visible to the inserting statement.
 	err = q.QueryRow(ctx, `select id`+replayMatch,
 		report.Project, report.Repository, report.RepositoryID, report.RepositoryOwnerID, report.RunID, report.RunAttempt, report.PayloadSHA256).Scan(&id)
 	if err != nil {

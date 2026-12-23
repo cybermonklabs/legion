@@ -90,8 +90,6 @@ type Observation struct {
 	Applicable        bool
 }
 
-// The attempt probe ranges over the report headers, so a payload that omits the check or falls
-// outside its current scope can still contradict a payload that binds it.
 const observationsAt = `
 select r.id, r.repository_id, r.repository_owner_id, r.run_id, r.run_attempt, r.run_kind, coalesce(r.dispatch_mode, ''), r.branch, r.project, r.repository,
        scope.compatible, scope.compatible and exists (select 1 from test_reports other

@@ -69,7 +69,6 @@ func validateTestReport(input *testReportInput, body []byte) error {
 		return errorf(apicode.ResultInput, "tests must be an array")
 	}
 
-	// The v2 decoder ignores unknown members. Use its original bytes to check nested objects too.
 	var raw struct {
 		Tests []json.RawMessage `json:"tests"`
 	}

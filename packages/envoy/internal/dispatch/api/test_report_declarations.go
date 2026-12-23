@@ -56,9 +56,6 @@ func (c testReportCandidate) basis() testreport.Basis {
 
 type testReportHeads []testReportCandidate
 
-// Load candidates only for attributed pull requests, including those known to this read but not stored.
-// Report receipt time cannot put an older push ahead of a newer one.
-// Keep staging attempts separate because a newer attempt may be outside the report basis.
 func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.AttributedHead, issue, project string) (testReportHeads, error) {
 	if len(heads) == 0 {
 		return nil, nil
@@ -222,7 +219,6 @@ func testReportHeadsForIssue(ctx context.Context, q queryer, issue string, heads
 	return candidates, project, err
 }
 
-// The predicate limits candidate heads, not whether the accepted list needs to mention a check.
 func (candidates testReportHeads) declarations(ctx context.Context, q queryer, issue, project string, eligible func(testReportCandidate) bool, branchScope func(string) func(string) bool) (testReportCandidate, map[string][]string, error) {
 	for _, candidate := range candidates {
 		if eligible != nil && !eligible(candidate) {
