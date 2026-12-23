@@ -473,7 +473,7 @@ const WRITABLE_SCOPE_LABELS: Readonly<Record<Exclude<DispatchTokenScope, "read">
   "issue-create": "Create issues",
   p0: "Set P0",
   person: "Act as you",
-  settings: "Settings",
+  settings: "Change settings",
 };
 
 /** Every choice of a scope that `dispatch-scope-choices.ts` exports, each with the description
@@ -980,10 +980,12 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
 
 // At 390 px on the phone project: the page does not scroll sideways, and each token's card, live
 // or ended, is at most three lines, its second line inside the card, and its third line cut
-// nowhere, the longest a card can draw included. The short-lived token expires 30 seconds after
-// its mint, and the row waits past that before it reads the cards.
+// nowhere, the longest a card can draw included. The every-scope card's labels do not fit their
+// line even tight, so they wrap: that card is four lines, each label whole inside the card and the
+// window. The short-lived token expires 30 seconds after its mint, and the row waits past that
+// before it reads the cards.
 // SLOW(>=2s): six tokens minted and a 30-second one waited out before the cards are read.
-test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each token's card is at most three lines @phone @phone-only", async ({
+test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each token's card is at most three lines, four where its scopes wrap @phone @phone-only", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -994,11 +996,45 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   await expect(cards).toBeVisible();
   await assertPageFits(page);
 
+  // A line whose overflow is hidden keeps the page from scrolling as a wrap does, and leaves its
+  // last labels outside the card.
+  const labels = await tokenCard(page, "Every scope").evaluate((card, name) => {
+    const style = getComputedStyle(card);
+    const box = card.getBoundingClientRect();
+    const left = box.left + Number.parseFloat(style.paddingLeft);
+    const right = box.right - Number.parseFloat(style.paddingRight);
+    const list = card.querySelector(`ul[aria-label="Scopes of ${name}"]`);
+    return [...(list?.children ?? [])].map((item) => {
+      const label = item.firstElementChild as HTMLElement;
+      const at = label.getBoundingClientRect();
+      return {
+        text: label.textContent ?? "",
+        insideCard: at.left >= left - 0.5 && at.right <= right + 0.5,
+        insideWindow: at.left >= 0 && at.right <= window.innerWidth,
+        whole: label.scrollWidth <= label.clientWidth,
+      };
+    });
+  }, "Every scope");
+  expect(
+    labels.map((label) => label.text),
+    "the every-scope card's labels"
+  ).toEqual(WRITABLE_SCOPES.map((scope) => WRITABLE_SCOPE_LABELS[scope]));
+  for (const label of labels) {
+    expect(label, `the label ${label.text}, whole, inside the card and the window`).toEqual({
+      text: label.text,
+      insideCard: true,
+      insideWindow: true,
+      whole: true,
+    });
+  }
+
   const live = ["Six days left", "Eight days left", tokens.hundred, "Every scope"];
   for (const name of live) {
     const card = tokenCard(page, name);
     await expect(card).toHaveCount(1);
-    expect(await drawnLinesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
+    const lines = await drawnLinesOf(card);
+    if (name === "Every scope") expect(lines, "the lines of the every-scope card").toBe(4);
+    else expect(lines, `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
   }
   // The every-scope card's second line, its prefix and all its labels, is the widest: it stands
   // inside the card's padding, cut nowhere. The widths are kept beside the run's other output.

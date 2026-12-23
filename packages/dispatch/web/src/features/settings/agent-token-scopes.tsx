@@ -189,14 +189,14 @@ const SCOPE_LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   p0: SET_P0.label,
   person: ACT_AS_YOU.label,
   read: READ_ONLY.label,
-  settings: "Settings",
+  settings: CHANGE_SETTINGS.label,
 };
 
-/** The scopes `held` as the token list shows them: one short label each, on one line, in the
- *  contract's order, or "No scope" for a token that holds none. `subject` names the list.
- *  `tight` leaves the pills' horizontal padding to the gaps between them, for a card whose line
- *  does not hold the padded pills beside the token prefix (`useTightLine`), so every writable
- *  scope still fits there without reducing the text size. */
+/** The scopes `held` as the token list shows them: one short label each, in the contract's order,
+ *  or "No scope" for a token that holds none. `subject` names the list. The padded labels stand on
+ *  one line. `tight` leaves the pills' horizontal padding to the gaps between them, for a card
+ *  whose line does not hold the padded pills beside the token prefix (`useTightLine`), and wraps
+ *  the labels that still do not fit onto a further line, so no set of scopes widens the page. */
 export function ScopeLabels({
   held,
   subject,
@@ -210,7 +210,10 @@ export function ScopeLabels({
     return <span className={`text-xs ${textMutedOnSurface}`}>No scope</span>;
   }
   return (
-    <ul aria-label={`Scopes of ${subject}`} className="flex shrink-0 gap-1">
+    <ul
+      aria-label={`Scopes of ${subject}`}
+      className={tight ? "flex min-w-0 flex-wrap gap-1" : "flex shrink-0 gap-1"}
+    >
       {held.map((scope) => (
         <li className="flex" key={scope}>
           <Pill className={tight ? "px-0!" : undefined}>{SCOPE_LABELS[scope]}</Pill>

@@ -321,7 +321,7 @@ function TokenRow({
 }
 
 /**
- * One token's card, three lines, in this order:
+ * One token's card, three lines, in this order, and a fourth only where its scopes need it:
  *
  * 1. The name, a button that opens the token's dialog, on one line: whole where it fits, and cut
  *    with an ellipsis only where it does not. Then Edit and Revoke (or "Revoked"), which stay on
@@ -331,7 +331,8 @@ function TokenRow({
  *    above the line and 8 px under it.
  * 2. The prefix, then the scopes' short labels. A card whose line does not hold them with the
  *    pills' padding takes the line's tight form (`useTightLine`): the pills without their side
- *    padding and the letters closer, at the same 12 px text, so the full writable set still fits.
+ *    padding and the letters closer, at the same 12 px text. Labels that the tight line still
+ *    cannot hold wrap onto a further line, beside which the prefix keeps the first line's place.
  * 3. When it was made and last used, and when it expires or how it ended (`CardFacts`).
  *
  * An ended token's card is muted, and its name opens its dialog too, which holds the whole name.
@@ -369,7 +370,7 @@ function TokenCard({
         <TokenButtons actions={actions} live={live} size="px-1" token={token} />
       </div>
       <div
-        className={`flex min-w-0 items-center gap-2 text-xs xl:mt-2 ${tight ? "tracking-tighter" : ""}`}
+        className={`flex min-w-0 gap-2 text-xs xl:mt-2 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}
         ref={line}
       >
         <span className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
