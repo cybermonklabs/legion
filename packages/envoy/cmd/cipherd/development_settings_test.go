@@ -27,8 +27,6 @@ func TestDevelopmentSettings(t *testing.T) {
 	}
 	for _, b := range stores {
 		t.Run(b.ID(), func(t *testing.T) {
-			// The memory store is the one development store (its registry entry's Development);
-			// every other store is a production one, whatever its entry claims.
 			development := b.ID() == "memory"
 			if b.Development() != development {
 				t.Errorf("%s: Development() = %t, want %t: the memory store is the one development store", b.Name(), b.Development(), development)

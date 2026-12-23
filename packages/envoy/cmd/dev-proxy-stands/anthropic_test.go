@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The account and the stored value of the one anthropic-federation secret these rows mint, in the
-// shape secrets.ParseValue takes. Nothing here is a credential.
 const (
 	standsAnthropicAccount = "anthropic-n@example-project.iam.gserviceaccount.com"
 	standsAnthropicSecret  = "AIRLOCK_ANTHROPIC_N"
@@ -106,7 +104,6 @@ func TestTheBrokersAnthropicMinterMintsAtTheStands(t *testing.T) {
 	}
 }
 
-// getJSON decodes the JSON one GET of url answers into into.
 func getJSON(t *testing.T, url string, into any) {
 	t.Helper()
 	status, body := askStand(t, http.MethodGet, url, nil, "")
@@ -118,7 +115,6 @@ func getJSON(t *testing.T, url string, into any) {
 	}
 }
 
-// askStand makes one request with the headers and the body given and answers its status and body.
 func askStand(t *testing.T, method, url string, headers map[string]string, body string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), method, url, strings.NewReader(body))

@@ -26,6 +26,7 @@ const approvalsEntries = "testdata/approvals-entries.json"
 // The named reverts: read every entry whatever its message, and the line that is not the grant
 // log's is a fifth wait; order the lines as the file holds them, and the wait after the session's
 // own revoke is read beside the grant the revoke has not yet ended.
+// If this test fails because it is brittle, delete it.
 func TestApprovalsCountPrintsDecisionsAndWaitsBySecretAndClass(t *testing.T) {
 	t.Parallel()
 	binPath := buildBroker(t)
@@ -160,7 +161,6 @@ func TestApprovalsCountRefusesABadPeriodAndInputItCannotRead(t *testing.T) {
 	if err := os.WriteFile(null, []byte(`null`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A grant-log line of a day after the period whose lifetime is a string, not a number.
 	outside := filepath.Join(dir, "outside.json")
 	if err := os.WriteFile(outside, []byte(`[{"timestamp": "2026-12-05T10:00:00Z", "jsonPayload": {"message": "broker: grant log", "kind": "request.created",
 		"request_id": "00000000-0000-4000-8000-000000000001", "lifetime_seconds": "900"}}]`), 0o600); err != nil {
