@@ -132,26 +132,23 @@ func advertisedIDs(out string) (ids []string, byBranch map[string]bool) {
 	return ids, byBranch
 }
 
-// commitTips runs one cat-file --batch-check in dir with env, which fetches nothing. It hands
-// git each id as "<sha> <sha>". Git prints the object it resolves to, then the asked sha; a sha
-// holds only where git resolved it to itself as a commit. A sha git resolves to itself as a tag, a
-// blob or a tree is returned in objects: an annotated tag's own line names a tag object, and a
-// peeled ^{} line, which names what a tag peels to, can name a blob or a tree. A sha dir lacks
-// prints "<sha> missing" and is returned as missing. A full-length id of the other hash can
-// resolve to another id: git reads 64 digits in a SHA-1 repository as a ref name, and 40 digits in
-// a SHA-256 repository as a ref name or an abbreviated id. Neither holds.
+// commitTips reads ids with cat-file --batch-check in dir with env, which fetches nothing
+// (Guard.batchCheck). It hands git each id as "<sha> <sha>". Git prints the object it resolves
+// to, then the asked sha; a sha holds only where git resolved it to itself as a commit. A sha git
+// resolves to itself as a tag, a blob or a tree is returned in objects: an annotated tag's own line
+// names a tag object, and a peeled ^{} line, which names what a tag peels to, can name a blob or a
+// tree. A sha dir lacks is answered "<sha> missing" and is returned as missing. A full-length id of
+// the other hash can resolve to another id: git reads 64 digits in a SHA-1 repository as a ref
+// name, and 40 digits in a SHA-256 repository as a ref name or an abbreviated id. Neither holds.
 func (g *Guard) commitTips(ctx context.Context, dir string, ids, env []string) (not string, objects, missing []string, err error) {
 	if len(ids) == 0 {
 		return "", nil, nil, nil
 	}
-	var shas strings.Builder
-	for _, sha := range ids {
-		shas.WriteString(sha)
-		shas.WriteByte(' ')
-		shas.WriteString(sha)
-		shas.WriteByte('\n')
+	shas := make([]string, len(ids))
+	for i, sha := range ids {
+		shas[i] = sha + " " + sha
 	}
-	types, err := g.gitFed(ctx, child{dir: dir, env: env, stdin: strings.NewReader(shas.String())}, nil, "cat-file", "--batch-check=%(objectname) %(objecttype) %(rest)")
+	types, err := g.batchCheck(ctx, dir, env, "%(objectname) %(objecttype) %(rest)", shas)
 	if err != nil {
 		return "", nil, nil, err
 	}

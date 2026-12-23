@@ -5,10 +5,11 @@ package api
 // (refs.ProjectRepositories), which the secrets broker holds the repositories of a GitHub
 // credential to (its client is internal/cipher/projectrepos). The list names a private project's
 // repositories, so only a verified service-account token whose subject and issuer an entry of
-// DISPATCH_PROJECT_REPOSITORY_READERS names reads it (readsProjectRepositories). While the setting
-// lists any entry, a verified service-account token is accepted as a listed entry on this route and
-// nowhere else: every route of the table, and the live socket, refuses any other as a credential
-// Dispatch does not know (serviceTokenActor, decideServiceToken).
+// DISPATCH_PROJECT_REPOSITORY_READERS names reads it (readsProjectRepositories). While that setting
+// or DISPATCH_ACCESS_ACCOUNTS lists any entry, a verified service-account token is accepted as a
+// listed reader on this route, and as an entry DISPATCH_ACCESS_ACCOUNTS lists on the access answers
+// (accessAnswerRoutes), and nowhere else: every route of the table, and the live socket, refuses
+// any other as a credential Dispatch does not know (serviceTokenActor, decideServiceToken).
 
 import (
 	"context"
@@ -30,20 +31,21 @@ import (
 const projectRepositoriesPattern = "/access/projects/{key}/repositories"
 
 // projectRepositoriesRoute is the route's one mount, by the name routeName gives a request's
-// route: the only route a service-account token is accepted on while a reader is listed.
+// route: the one route a reader's service-account token is accepted on while a reader is listed.
 const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositoriesPattern
 
-// errServiceTokenOffItsRoute is serviceTokenActor's refusal, while a reader is listed, of a
-// verified service-account token that is not a listed entry on projectRepositoriesRoute: the
-// answer a bearer Dispatch does not know gets, so the token reads as no credential at all. It is
-// one value, which decideServiceToken knows it by.
+// errServiceTokenOffItsRoute is serviceTokenActor's refusal, while any list names an entry, of a
+// verified service-account token that servesServiceToken does not accept on the request's route:
+// the answer a bearer Dispatch does not know gets, so the token reads as no credential at all. It
+// is one value, which decideServiceToken knows it by.
 var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
 
 // ServiceSubject is one entry of a list of the verified service-account tokens a route admits, as
-// cmd/dispatch reads DISPATCH_PROJECT_REPOSITORY_READERS: the subject a token carries, and the name
-// DISPATCH_OIDC_ISSUER gives the issuer that signed it, empty for its one bare issuer URL. A
-// subject is one service account only beside its issuer: two trusted clusters can each run a
-// service account of one name, and a token matches the entry only when both are its own.
+// cmd/dispatch reads DISPATCH_PROJECT_REPOSITORY_READERS and DISPATCH_ACCESS_ACCOUNTS: the subject
+// a token carries, and the name DISPATCH_OIDC_ISSUER gives the issuer that signed it, empty for its
+// one bare issuer URL. A subject is one service account only beside its issuer: two trusted
+// clusters can each run a service account of one name, and a token matches the entry only when
+// both are its own.
 type ServiceSubject struct {
 	Issuer, Subject string
 }
@@ -58,10 +60,17 @@ type serviceSubjectList struct {
 var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
 
 // serviceSubjectLists are the lists of verified service-account tokens this server admits, a row
-// for each list setting: DISPATCH_PROJECT_REPOSITORY_READERS at projectRepositoriesRoutes. Another
-// list setting is a row of its own, its entries read by cmd/dispatch's serviceSubjects.
-func (s *server) serviceSubjectLists() [1]serviceSubjectList {
-	return [1]serviceSubjectList{{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes}}
+// for each list setting: DISPATCH_PROJECT_REPOSITORY_READERS at projectRepositoriesRoutes, and
+// DISPATCH_ACCESS_ACCOUNTS at accessAnswerRoutes. Another list setting is a row of its own, its
+// entries read by cmd/dispatch's serviceSubjects. In a deployment the first two are two accounts:
+// the reader is cipherd (system:serviceaccount:cipher:cipherd) and the access account is the
+// secrets broker's, so without a row of its own, listing a reader would refuse the broker's token
+// on its own answers.
+func (s *server) serviceSubjectLists() [2]serviceSubjectList {
+	return [2]serviceSubjectList{
+		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
+		{entries: s.deps.AccessAccounts, routes: accessAnswerRoutes},
+	}
 }
 
 func listsAnySubject(lists []serviceSubjectList) bool {

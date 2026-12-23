@@ -85,7 +85,7 @@ type deployStop struct {
 func openDeployStop(t *testing.T, stop int) deployStop {
 	t.Helper()
 	ctx := context.Background()
-	database := openBefore(t, firstPriorityMembersDeployMigration, "TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy")
+	database := openBefore(t, firstPriorityMembersDeployMigration)
 	if err := database.MigrateThrough(ctx, stop); err != nil {
 		t.Fatalf("migrate through %d: %v", stop, err)
 	}
