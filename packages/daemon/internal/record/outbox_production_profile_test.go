@@ -36,6 +36,11 @@ type outboxExactCounts struct {
 	Slots      int    `json:"slots"`
 	Deliveries int    `json:"pending_task_deliveries"`
 	Releases   int    `json:"issue_releases"`
+	// The plan relations a queued start's fence reads (queuedStartStandsSQL): the plan tasks of the
+	// project's issues, their steps and the runs started at those steps.
+	PlanTasks  int `json:"plan_tasks"`
+	PlanSteps  int `json:"plan_steps"`
+	StepStarts int `json:"step_starts"`
 }
 
 func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
@@ -69,6 +74,11 @@ func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
 		if read.Slots < 2 || read.Deliveries <= 0 || read.Releases <= 0 {
 			t.Fatal("production profile needs positive estimates for slots, pending deliveries and issue releases")
 		}
+		// A profile read before queued starts were fenced on the plan holds no plan counts, and
+		// its plans would be sized on empty plan relations, so it is refused rather than read.
+		if read.PlanTasks <= 0 || read.PlanSteps < read.PlanTasks || read.StepStarts <= 0 {
+			t.Fatal("production profile needs positive counts of plan tasks, plan steps (at least one a task) and step starts")
+		}
 	}
 	t.Logf("production profile: %s", raw)
 	return &profile
@@ -83,12 +93,15 @@ func (p *outboxProductionProfile) selected() outboxExactCounts {
 
 // seed adds the production-shaped rows of every other relation. outboxRows is the fixture's outbox,
 // growth times the exact production count; the other relations stay at their production counts.
+// The plan tasks spread over the project's issues as its claims do, each issue with a plan, the
+// steps over the tasks and the started runs over the steps, each run ended.
 func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, project string, outboxRows, growth int) error {
 	size := p.selected()
 	if growth < 1 || outboxRows != size.Outbox*growth {
 		return fmt.Errorf("fixture outbox %d differs from %d times the exact production count %d", outboxRows, growth, size.Outbox)
 	}
-	if size.Issues <= size.Slots || size.Deliveries > size.LiveClaims || size.Claims > 6*(size.Issues-2) {
+	if size.Issues <= size.Slots || size.Deliveries > size.LiveClaims || size.Claims > 6*(size.Issues-2) ||
+		size.PlanSteps < size.PlanTasks {
 		return fmt.Errorf("production profile cannot construct the requested linked fixture: %+v", size)
 	}
 	queries := []struct {
@@ -122,6 +135,26 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, pr
 		{`insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row)
 		 select lower($2), $2 || '-' || (100000 + i), 1, 1, 0, 'implementer', 1, 1 from generate_series(1, $1::int) i`,
 			[]any{size.Releases, project}},
+		{`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		 select distinct $3 || '-' || (100001 + (i - 1) % $2::int), 1, 1, 'owner', 'doc-fixture',
+		        'legion-' || lower($3) || '-' || lower($3) || '-' || (100001 + (i - 1) % $2::int) || '-architect', now()
+		 from generate_series(1, $1::int) i`, []any{size.PlanTasks, size.Issues - 2, project}},
+		{`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+		 select $3 || '-' || (100001 + (i - 1) % $2::int), 1, 't' || ((i - 1) / $2::int + 1), 1, 'fixture', 'waiting'
+		 from generate_series(1, $1::int) i`, []any{size.PlanTasks, size.Issues - 2, project}},
+		{`insert into plan_steps (issue, generation, task, position, role, type, agent)
+		 with numbered as (select issue, task, row_number() over (order by issue, task) as rn from plan_tasks)
+		 select t.issue, 1, t.task, (j - 1) / $2::int + 1, 'implementer', 'implementation', 'implementer'
+		 from generate_series(1, $1::int) j join numbered t on t.rn = (j - 1) % $2::int + 1`,
+			[]any{size.PlanSteps, size.PlanTasks}},
+		{`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+		 with numbered as (select issue, task, position, row_number() over (order by issue, task, position) as rn from plan_steps)
+		 select s.issue, 1, s.task, 'step', s.position, (k - 1) / $2::int + 1,
+		        'legion-' || lower($3) || '-' || lower(s.issue) || '-implementer', now() - interval '1 day', 'ended',
+		        jsonb_build_object('task', s.task, 'kind', 'step', 'step', s.position, 'generation', 1), 0,
+		        'legion/' || s.issue, step_run_role(s.issue, 1, s.task, 'step', s.position)
+		 from generate_series(1, $1::int) k join numbered s on s.rn = (k - 1) % $2::int + 1`,
+			[]any{size.StepStarts, size.PlanSteps, project}},
 	}
 	for _, q := range queries {
 		if _, err := db.Exec(ctx, q.sql, q.args...); err != nil {
@@ -152,6 +185,9 @@ func (p *outboxProductionProfile) requirePlanCensus(t testing.TB, capture *outbo
 		"slots":                   selected.Slots,
 		"pending_task_deliveries": selected.Deliveries,
 		"issue_releases":          selected.Releases,
+		"plan_tasks":              selected.PlanTasks,
+		"plan_steps":              selected.PlanSteps,
+		"step_starts":             selected.StepStarts,
 	}
 	counts := map[string]int64{}
 	for _, relation := range capture.relations {

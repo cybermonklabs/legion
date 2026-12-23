@@ -10,6 +10,7 @@ func outboxCaptureBoundaryProfile(t *testing.T, rows int) string {
 	counts := outboxExactCounts{
 		At: "2026-01-01T00:00:00Z", Outbox: rows, Claims: 1, Issues: 4,
 		LiveClaims: 1, Resumes: 1, Pauses: 1, Slots: 2, Deliveries: 1, Releases: 1,
+		PlanTasks: 2, PlanSteps: 3, StepStarts: 1,
 	}
 	profile := outboxProductionProfile{
 		Shape: "linux", Query: "SELECT * FROM public.legion_read_counts() ORDER BY relation_name;",
