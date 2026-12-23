@@ -902,12 +902,23 @@ func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) 
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskWaiting},
-		keyedTask{id: "y", steps: []string{"tester:k"}, state: record.TaskWaiting},
+		keyedTask{id: "y", steps: []string{"tester:k"}, needs: []string{"x"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "y", claim.TaskBranch(root.Key, "y"))
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, root.Key, root.Generation, "y"), stepPlace(1), record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, root.Key, root.Generation, "y", stepClock); err != nil {
+			return err
+		}
+		return records.KeepWaitedStart(ctx, tx, root.Key, root.Generation, "y", record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true})
+	})
 	firstStepRaw(t, pool, engine, root.Key)
 	original := tasksOf(t, pool, engine, root.Key)["y"]
-	if original.StepWait != record.StepWaitAgent || !original.StartFirst {
-		t.Fatalf("the waiting first start = %+v, want a marked wait for its agent", original)
+	if original.StepWait != record.StepWaitJoin || !original.StartFirst {
+		t.Fatalf("the waiting first start = %+v, want a marked legacy join wait", original)
 	}
 	readTask := func(t *testing.T, generation uint64) record.PlanTask {
 		t.Helper()

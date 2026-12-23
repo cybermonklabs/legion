@@ -293,11 +293,10 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 			at := time.Now().UTC()
 
 			copy := "Working copy: branch " + tc.branch + ", directory /work/acme/widgets/" + strings.TrimPrefix(tc.branch, "legion/") + ".\n"
-			body := "Continue Workflow. Issue: " + key + ". Phase: " + string(tc.at) + ". Task: work." + savedReport
+			body := "Continue Workflow. Issue: " + key + ". Phase: " + string(tc.at) + ". Task: work." + savedReport + "Keep this start's decoration.\n"
 			if tc.at != phase.Merging {
 				body += ownersPart
 			}
-			body += "Keep this start's decoration.\n"
 			var legacyOffer string
 			if tc.at != phase.Implementing {
 				legacyOffer = "`legion working-copy --branch legion/LEGION-208.work` makes this task's working copy where it is not there yet and prints its directory." +

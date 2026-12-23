@@ -468,13 +468,12 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	return err
 }
 
-// runWorkingCopy is the agent of token running `legion working-copy --branch branch`, which its
-// task offers: it records the run and makes the working copy it names where it is not there yet
-// (copyDir), or, in a pod on the older image (olderImage), is refused and makes nothing.
-func (p *tasksPod) runWorkingCopy(token claim.Token, branch string) error {
+// runWorkingCopy plays the agent's offered working-copy command: the CLI for preparation,
+// or checkout in the shared clone for a later role. Only the CLI needs the newer image.
+func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.olderImage {
+	if p.olderImage && !checkoutOnly {
 		err := errors.New(`unknown command "working-copy" for "legion"`)
 		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
 		return err
@@ -789,7 +788,7 @@ func (r *tasksRig) prepareLegacyTask(c *stepClaimant, step taskStep, inputs ...s
 	if seen != 1 {
 		r.t.Fatalf("the external agent left %d open pull requests for %s, want one", seen, step.branch)
 	}
-	if err := r.pod.runWorkingCopy(c.token, step.branch); err != nil {
+	if err := r.pod.runWorkingCopy(c.token, step.branch, true); err != nil {
 		r.t.Fatalf("open the prepared working copy of %s: %v", step.branch, err)
 	}
 }
@@ -1142,8 +1141,18 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 		r.t.Fatalf("the daemon asked the runtime to adopt a working copy %d times (%+v): want each send to change no copy, and each role to make its own with `legion working-copy`", len(adopted), adopted)
 	}
 	branch, from, offered := workingCopyStart(step.text)
+	checkoutOnly := false
 	if !offered {
-		return
+		_, rest, ok := strings.Cut(step.text, "\nOpen this task's working copy: `")
+		if !ok {
+			return
+		}
+		checkout, _, _ := strings.Cut(rest, "`")
+		branch, checkoutOnly = step.branch, true
+		if !strings.Contains(checkout, " --branch "+branch+" ") ||
+			!strings.Contains(checkout, "jj workspace add") || strings.Contains(checkout, "gh api") {
+			r.t.Fatalf("%s's checkout does not open just %s: %q", c.token, branch, checkout)
+		}
 	}
 	if from != "" && r.repo.Head(r.t, branch) == "" {
 		if from == "<revision>" {
@@ -1160,8 +1169,8 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 			r.t.Fatalf("the working copy of %s stood on the pod's disk before %s ran `legion working-copy --branch %s`: want the send to make none", branch, c.token, branch)
 		}
 	}
-	if err := r.pod.runWorkingCopy(c.token, branch); err != nil {
-		r.t.Fatalf("%s's `legion working-copy --branch %s`: %v", c.token, branch, err)
+	if err := r.pod.runWorkingCopy(c.token, branch, checkoutOnly); err != nil {
+		r.t.Fatalf("%s opening the working copy of %s: %v", c.token, branch, err)
 	}
 }
 
