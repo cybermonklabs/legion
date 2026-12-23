@@ -9,9 +9,7 @@ async function expectTouchTarget(locator: Locator): Promise<void> {
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
 }
 
-test("opens the issue label picker without downloading any issue rows @pr", async ({
-  browser,
-}) => {
+test("opens the issue label picker without downloading any issue rows @pr", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OTHER", name: "Other" });
   const edited = await createIssue({ project: "CORE", title: "Editable issue" });
@@ -24,15 +22,17 @@ test("opens the issue label picker without downloading any issue rows @pr", asyn
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.goto(`/issues/${edited.key}`);
     const paths: string[] = [];
     const pickerRead = (url: URL) =>
-      (url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "CORE") ||
+      ((url.pathname === "/api/v1/issues" || url.pathname === "/api/v2/issues") &&
+        url.searchParams.getAll("project").includes("CORE")) ||
+      url.pathname === "/api/v2/projects/CORE/issues" ||
       url.pathname === "/api/v2/projects/CORE/labels";
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (request.method() === "GET" && pickerRead(url)) paths.push(url.pathname);
     });
+    await page.goto(`/issues/${edited.key}`);
     const [answer] = await Promise.all([
       page.waitForResponse((response) => pickerRead(new URL(response.url()))),
       page.getByRole("button", { name: "Edit labels" }).click(),
@@ -40,15 +40,102 @@ test("opens the issue label picker without downloading any issue rows @pr", asyn
     expect(answer.ok()).toBe(true);
     await expect(page.getByRole("option", { name: "closed-only", exact: true })).toBeVisible();
     await expect(page.getByRole("option", { name: "outside-project", exact: true })).toHaveCount(0);
-    const bytes = (await answer.body()).length;
+    const body = await answer.body();
+    const bytes = body.length;
     console.log(`Label picker: ${paths.length} project reads, ${bytes} decoded body bytes`);
     expect(paths).toEqual(["/api/v2/projects/CORE/labels"]);
-    expect(JSON.parse((await answer.body()).toString())).toEqual({
+    expect(JSON.parse(body.toString())).toEqual({
       labels: ["closed-only", "selected"],
     });
+
+    const forty = "a".repeat(40);
+    await createIssue({
+      project: "CORE",
+      title: "Another labelled issue",
+      labels: ["Selected", forty],
+    });
+    await expect(page.getByRole("option", { name: forty, exact: true })).toBeVisible();
+    await expect(page.getByRole("option", { name: /^selected$/i })).toHaveCount(1);
+    await expect(page.getByRole("option", { name: "selected", exact: true })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    const tooLong = "b".repeat(41);
+    await page.getByRole("combobox", { name: "Search or create label" }).fill(tooLong);
+    await page.getByRole("option", { name: `Create "${tooLong}"`, exact: true }).click();
+    await expect(page.getByText("Labels must be 1–40 characters.")).toBeVisible();
+    await expect(page.getByRole("option", { name: tooLong, exact: true })).toHaveCount(0);
+
+    const otherPage = await context.newPage();
+    await otherPage.goto(`/issues/${outsider.key}`);
+    const [otherAnswer] = await Promise.all([
+      otherPage.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/api/v2/projects/OTHER/labels"
+      ),
+      otherPage.getByRole("button", { name: "Edit labels" }).click(),
+    ]);
+    expect(await otherAnswer.json()).toEqual({ labels: ["outside-project"] });
+    await expect(
+      otherPage.getByRole("option", { name: "outside-project", exact: true })
+    ).toBeVisible();
+    await expect(otherPage.getByRole("option", { name: "closed-only", exact: true })).toHaveCount(
+      0
+    );
   } finally {
     await context.close();
   }
+});
+
+test("the project label answer stays the same after 100 issues reuse its labels", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Editable issue",
+    labels: ["Frontend", "api"],
+  });
+  await createIssue({ project: "CORE", title: "Documentation", labels: ["Frontend", "docs"] });
+  await createIssue({ project: "CORE", title: "Backend", labels: ["backend", "docs"] });
+  const readLabels = async () => {
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await page.goto(`/issues/${issue.key}`);
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (answer) => new URL(answer.url()).pathname === "/api/v2/projects/CORE/labels"
+        ),
+        page.getByRole("button", { name: "Edit labels" }).click(),
+      ]);
+      expect(response.ok()).toBe(true);
+      for (const name of ["Frontend", "api", "backend", "docs"]) {
+        await expect(page.getByRole("option", { name, exact: true })).toBeVisible();
+      }
+      return (await response.body()).toString();
+    } finally {
+      await context.close();
+    }
+  };
+  const before = await readLabels();
+  expect(JSON.parse(before)).toEqual({ labels: ["Frontend", "api", "backend", "docs"] });
+  for (let start = 0; start < 100; start += 10) {
+    await Promise.all(
+      Array.from({ length: 10 }, (_, offset) =>
+        createIssue({
+          force: true,
+          labels: ["Frontend", "api", "backend", "docs"],
+          project: "CORE",
+          title: `Issue with existing labels ${start + offset}`,
+        })
+      )
+    );
+  }
+  const after = await readLabels();
+  console.log(
+    `Label answer with 3 and 103 issues: ${Buffer.byteLength(before)} / ${Buffer.byteLength(after)} decoded body bytes`
+  );
+  expect(after).toBe(before);
 });
 
 test("edits issue labels from a searchable multi-select and filters project issues by every selected label", async ({

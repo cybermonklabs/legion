@@ -18,6 +18,7 @@ import {
   myRepliesKey,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
+  projectLabelsQuery,
   projectsQuery,
   userAgentStateQuery,
   userStateQuery,
@@ -815,6 +816,9 @@ function issueWriteTargets(
     targets.push({ queryKey: projectsKey });
   }
   if (project !== undefined) {
+    if (moved("labels")) {
+      targets.push({ exact: true, queryKey: projectLabelsQuery(project).queryKey });
+    }
     if (moved("status") || moved("parent") || moved("components")) {
       targets.push({ queryKey: ["components", project] }, { queryKey: ["architecture", project] });
     } else if (!created) {
