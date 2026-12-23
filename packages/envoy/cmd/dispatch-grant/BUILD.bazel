@@ -16,6 +16,7 @@ go_binary(
 
 go_test(
     name = "dispatch-grant_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":dispatch-grant_lib"],
     deps = [

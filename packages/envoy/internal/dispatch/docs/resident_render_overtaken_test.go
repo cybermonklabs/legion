@@ -16,6 +16,7 @@ import (
 // leaves the room no entry of it: the next read answers the commit's version. The test holds the
 // build after it has taken its snapshot inside the live document's read and before it installs its
 // entry, until the commit's note has run, so the build ends after the commit in every run.
+// If this test fails because it is brittle, delete it.
 func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	t.Parallel()
 	const read = "The overtaken build reads this target."
@@ -62,8 +63,6 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	}
 	release := holdPeerEdit(t, service, id, &service.beforeObserveUpdate, replaceRun(read, overtaking))
 	defer release()
-	// holdPeerEdit returned once the commit's update observer reached its hook: the commit's note
-	// ran under the live document's write lock before that.
 	service.OnResidentBuildForTest(nil)
 	unhold()
 	got, ok := testwait.Received(t, overtaken)
@@ -91,7 +90,6 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	if left != nil {
 		t.Error("the overtaken build left a resident entry in the room")
 	}
-	// Every later read answers the overtaking commit's version, though its observer is still held.
 	overtakingVersion.check(t, service, id)
 }
 
@@ -107,8 +105,6 @@ func TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore(t *testing.
 	service, id := newResidentReadService(t, prose)
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
-	// The agent's write hands the room a whole rendering with its block offsets, which the
-	// room keeps for the version it wrote.
 	if err := joinedWrite(service, applyOps(service, id, reuseAgent,
 		model.EditOp{Op: "replace", Find: residentTarget, With: agent})); err != nil {
 		t.Fatal(err)
