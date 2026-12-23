@@ -10,8 +10,6 @@ go_test(
         "report_test.go",
     ],
     data = [
-        # The captured artifacts (testdata/artifacts) and Bazel's captured outputs
-        # (testdata/bazel) the tests read through artifactDir and shapeDir.
         "//tools:bazelci_testdata",  # keep
     ],
     deadline = 900,  # keep
