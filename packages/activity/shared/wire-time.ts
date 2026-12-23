@@ -12,6 +12,7 @@ const fields: Record<string, readonly TimeField[]> = {
     ["sessions.*.markers.*.at"],
     ["markers.*.at"],
   ],
+  "/api/sessions-by-issue": [["readAt"], ["issues.*.latestActivity"]],
   "/api/timeline/leads": [["leads.*.at"]],
   "/api/timeline/transcript": [["entries.*.at"]],
   "/api/status-since": [
@@ -20,9 +21,11 @@ const fields: Record<string, readonly TimeField[]> = {
     ["checkpoint.at"],
     ["changes.*.at"],
     ["changes.*.time"],
+    ["filed.*.time"],
     ["asks.*.at"],
     ["comments.*.at"],
     ...pullTimes("open.*"),
+    ...pullTimes("opened.*"),
     ...pullTimes("merged.*"),
     ...pullTimes("unknown.*"),
   ],
@@ -65,6 +68,7 @@ export function wireInstants(path: string) {
     return parts.join(".");
   });
   if (path === "/api/timeline") named.push("window.from", "window.to", "readAt");
+  if (path === "/api/sessions-by-issue") named.push("window.from", "window.to");
   if (path === "/api/ask") named.push("receipt.window.from", "receipt.window.to");
   if (path === "/api/discovery")
     named.push(

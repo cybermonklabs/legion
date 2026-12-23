@@ -3,6 +3,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import type { TimelineSession, TranscriptPage } from "../../../../shared/timeline";
 import type { TimeWindow } from "../../../../shared/types";
 import { api } from "../../lib/api";
+import { AskAbout, ExternalRecordLink, RecordLink } from "../../lib/view-ui";
 import { markerColor, type Selection } from "./canvas";
 
 const clock = new Intl.DateTimeFormat(undefined, {
@@ -14,7 +15,13 @@ const clock = new Intl.DateTimeFormat(undefined, {
   timeZone: "UTC",
 });
 
-function Transcript({ session, window }: { session: TimelineSession; window: TimeWindow }) {
+function Transcript({
+  session,
+  window,
+}: {
+  session: Pick<TimelineSession, "id" | "host">;
+  window: TimeWindow;
+}) {
   const result = useInfiniteQuery({
     queryKey: ["transcript", session.host, session.id, window],
     initialPageParam: 0,
@@ -102,17 +109,18 @@ export function TimelineDetails({
           </div>
           {"session" in selection ? (
             <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-text-muted">
-              <span>
-                {selection.session.tie.issueKey} · {selection.session.tie.source}
-              </span>
-              <a
-                className="font-medium text-accent hover:underline"
-                href={selection.session.link}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open session ↗
-              </a>
+              {selection.session.tie && (
+                <>
+                  <RecordLink issue={selection.session.tie.issueKey}>
+                    {selection.session.tie.issueKey}
+                  </RecordLink>
+                  <span>{selection.session.tie.source}</span>
+                </>
+              )}
+              <AskAbout
+                session={{ ...selection.session, issue: selection.session.tie?.issueKey }}
+              />
+              {selection.session.link && <ExternalRecordLink href={selection.session.link} />}
             </div>
           ) : selection.issueLink ? (
             <a
@@ -147,14 +155,11 @@ export function TimelineDetails({
                     {marker.detail}
                   </p>
                 )}
-                <a
-                  href={marker.link}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-fit font-medium text-accent hover:underline"
-                >
-                  Open record ↗
-                </a>
+                <div className="flex items-center gap-2">
+                  <RecordLink issue={marker.issueKey}>{marker.issueKey}</RecordLink>
+                  <AskAbout issue={marker.issueKey} />
+                  <ExternalRecordLink href={marker.link} />
+                </div>
               </li>
             ))}
             {selection.markers.length === 0 && (

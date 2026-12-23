@@ -28,7 +28,11 @@ export const markerColor: Record<MarkerSource, string> = {
 };
 export type Extent = [from: number, to: number];
 export type Selection =
-  | { session: TimelineSession }
+  | {
+      session: Pick<TimelineSession, "id" | "host" | "label" | "link"> & {
+        tie?: TimelineSession["tie"];
+      };
+    }
   | { markers: TimelineMarker[]; title: string; issueLink?: string };
 
 type Value = [number, number, number, string, number?];

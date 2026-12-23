@@ -1,11 +1,12 @@
 import { Button, Dialog, DialogClose, DialogPopup, DialogTitle } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TimelineData, TimelineLeadPage } from "../../../../shared/timeline";
 import type { TimeWindow } from "../../../../shared/types";
 import { api, scopeParams } from "../../lib/api";
 import { useTimeWindow } from "../../lib/time-window";
+import { Metric, RecordLink, ViewHeading } from "../../lib/view-ui";
 import type { ViewProps } from "../../routes";
 import {
   type Extent,
@@ -32,7 +33,7 @@ const dayTime = new Intl.DateTimeFormat(undefined, {
   hourCycle: "h23",
   timeZone: "UTC",
 });
-const count = new Intl.NumberFormat();
+const question = "What happened in this issue tree?";
 
 function queryString({ rootKey, tree }: ViewProps, window: TimeWindow) {
   const query = scopeParams(rootKey, tree.relatedRoots);
@@ -106,15 +107,15 @@ function LeadsDrawer({ query, close }: { query: string; close: () => void }) {
                 className="flex items-start justify-between gap-3 px-4 py-2 text-sm"
               >
                 <div className="min-w-0">
-                  <a
-                    href={lead.link}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="block truncate font-medium hover:underline"
+                  <RecordLink
+                    session={{ id: lead.id, host: lead.host, issue: lead.issueKey }}
+                    external={lead.link}
                   >
                     {lead.label}
-                  </a>
-                  <span className="text-xs text-text-muted">Mentioned {lead.issueKey}</span>
+                  </RecordLink>
+                  <div className="text-xs text-text-muted">
+                    Mentioned <RecordLink issue={lead.issueKey}>{lead.issueKey}</RecordLink>
+                  </div>
                 </div>
                 <span className="shrink-0 text-xs text-text-muted">{dayTime.format(lead.at)}</span>
               </li>
@@ -170,7 +171,20 @@ function TimelineContent({
 }: Pick<ViewProps, "tree"> & { data: TimelineData; query: string; window: TimeWindow }) {
   const bounds = useMemo<Extent>(() => [Date.parse(window.from), Date.parse(window.to)], [window]);
   const fit = useMemo(() => fitExtent(data, bounds), [data, bounds]);
-  const [selection, select] = useState<Selection | null>(null);
+  const [selection, select] = useState<Selection | null>(() => {
+    const params = new URLSearchParams(globalThis.location.search);
+    const id = params.get("session");
+    const host = params.get("host");
+    if (!id || !host) return null;
+    return {
+      session: data.sessions.find((item) => item.id === id && item.host === host) ?? {
+        id,
+        host,
+        label: "Agent transcript",
+        link: "",
+      },
+    };
+  });
   const [showLeads, setShowLeads] = useState(false);
   const [manualRange, setRange] = useState<Extent | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
@@ -184,6 +198,13 @@ function TimelineContent({
     overscan: 4,
     getItemKey: (index) => lanes[index]?.id ?? index,
   });
+  const sought = useRef(new URLSearchParams(globalThis.location.search).get("focus"));
+  useEffect(() => {
+    if (!sought.current) return;
+    const index = lanes.findIndex((row) => "issue" in row && row.issue.key === sought.current);
+    if (index >= 0) virtual.scrollToIndex(index, { align: "start" });
+    sought.current = null;
+  }, [lanes, virtual]);
   const range = manualRange ?? fit;
   const move = useCallback(
     (factor: number, center: number, shift: number) => {
@@ -216,20 +237,14 @@ function TimelineContent({
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">
-            What happened in this issue tree?
-          </h1>
-          <p className="mt-1 text-sm text-text-muted">
-            <strong className="text-text">{count.format(tree.nodes.length)}</strong> issues{" "}
-            <span aria-hidden="true">·</span>{" "}
-            <strong className="text-text">{count.format(sessionCount)}</strong> sessions{" "}
-            <span aria-hidden="true">·</span>{" "}
-            <strong className="text-text">{count.format(totalMarkers)}</strong> events
-          </p>
+        <ViewHeading question={question} readAt={data.readAt} />
+        <div className="flex flex-wrap gap-3">
+          <Metric value={tree.nodes.length} label="issues" />
+          <Metric value={sessionCount} label="sessions" />
+          <Metric value={totalMarkers} label="events" />
         </div>
         <Button variant="secondary" onClick={() => setShowLeads(true)}>
-          Text leads
+          Text mentions
         </Button>
       </div>
       <div className="mt-3 mb-2">
@@ -395,7 +410,6 @@ function TimelineContent({
             ? "No activity recorded in this period."
             : "Blank time has no recorded activity."}
         </span>
-        <span>Read {time.format(Date.parse(data.readAt))} UTC</span>
       </div>
       <TimelineDetails selection={selection} window={window} close={() => select(null)} />
       {showLeads && <LeadsDrawer query={query} close={() => setShowLeads(false)} />}
@@ -413,9 +427,7 @@ export function Timeline(props: ViewProps) {
   if (result.isPending || result.error)
     return (
       <section className="grid gap-2">
-        <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">
-          What happened in this issue tree?
-        </h1>
+        <ViewHeading question={question} />
         {result.error ? (
           <div className="flex items-start gap-3">
             <p role="alert" className="pt-2 text-sm text-danger">

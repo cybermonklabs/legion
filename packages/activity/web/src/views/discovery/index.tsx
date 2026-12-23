@@ -1,13 +1,9 @@
 import { Button, Collapsible } from "@legion/design/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import type {
-  Candidate,
-  Decision,
-  DiscoveryRun,
-  DiscoveryScope,
-} from "../../../../server/discovery-store";
+import type { Candidate, Decision, DiscoveryRun } from "../../../../server/discovery-store";
 import { api, scopeParams } from "../../lib/api";
+import { Metric, useDiscoveryScope, ViewHeading } from "../../lib/view-ui";
 import type { ViewProps } from "../../routes";
 
 interface DiscoveryData {
@@ -104,7 +100,7 @@ function CandidateRow({
 export function DiscoveryView({ tree, rootKey }: ViewProps) {
   const client = useQueryClient();
   const [includeReviewed, setIncludeReviewed] = useState(false);
-  const [scope, selectScope] = useState<DiscoveryScope>("tree");
+  const scope = useDiscoveryScope();
   const [page, setPage] = useState(0);
   const query = scope === "tree" ? scopeParams(rootKey, tree.relatedRoots) : new URLSearchParams();
   query.set("scope", scope);
@@ -146,31 +142,16 @@ export function DiscoveryView({ tree, rootKey }: ViewProps) {
   return (
     <section
       aria-labelledby="discovery-title"
-      className="mx-auto min-h-0 w-full min-w-0 max-w-5xl flex-1 space-y-4 overflow-y-auto"
+      className="min-h-0 w-full min-w-0 flex-1 space-y-4 overflow-y-auto"
     >
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 id="discovery-title" className="text-2xl font-semibold tracking-tight">
-            Discovery
-          </h1>
-          <p className="mt-1 max-w-prose text-sm leading-relaxed text-text-muted">
-            Hourly checks look back 24 hours. Check the evidence before you confirm or dismiss a
-            candidate.
-          </p>
-        </div>
-        <select
-          aria-label="Discovery scope"
-          className="min-h-11 rounded-md border border-border-strong bg-surface px-2 text-sm"
-          value={scope}
-          onChange={(event) => {
-            selectScope(event.target.value === "all" ? "all" : "tree");
-            setPage(0);
-          }}
-        >
-          <option value="tree">Current tree</option>
-          <option value="all">All projects</option>
-        </select>
-      </header>
+      <ViewHeading
+        id="discovery-title"
+        question="Which records are worth checking?"
+        readAt={checked?.to}
+      />
+      <p className="text-sm text-text-muted">
+        Hourly checks look back 24 hours. Review the evidence before confirming a lead.
+      </p>
       {read.isPending ? (
         <p role="status" className="text-sm text-text-muted">
           Loading candidates…
@@ -190,9 +171,8 @@ export function DiscoveryView({ tree, rootKey }: ViewProps) {
             <p className="text-sm text-text-muted">
               {checked ? (
                 <>
-                  Last checked {localDate.format(new Date(checked.to))}
                   {scope === "tree" && checkedIssues < tree.nodes.length
-                    ? ` · ${checkedIssues} of ${tree.nodes.length} selected issues`
+                    ? `${checkedIssues} of ${tree.nodes.length} selected issues checked`
                     : ""}
                 </>
               ) : scope === "tree" ? (
@@ -201,10 +181,12 @@ export function DiscoveryView({ tree, rootKey }: ViewProps) {
                 "The first run has not finished."
               )}
             </p>
-            <p className="text-sm text-text-muted">
-              {read.data.candidates.filter((candidate) => candidate.status === "candidate").length}{" "}
-              to review
-            </p>
+            <Metric
+              value={
+                read.data.candidates.filter((candidate) => candidate.status === "candidate").length
+              }
+              label="to review"
+            />
             <Button
               variant="secondary"
               aria-pressed={includeReviewed}

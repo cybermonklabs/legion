@@ -94,6 +94,11 @@ export const apiContracts: Record<string, ApiContract> = {
     summary: "Read sessions, activity spans and recorded events for a tree",
     query: z.strictObject({ ...tree, ...windowFields }),
   },
+  "/api/sessions-by-issue": {
+    method: "GET",
+    summary: "Count verified sessions and list credited pull requests by issue",
+    query: z.strictObject({ ...tree, ...windowFields }),
+  },
   "/api/timeline/leads": {
     method: "GET",
     summary: "Read text mentions separately from verified issue ties",

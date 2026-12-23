@@ -18,10 +18,11 @@ import {
   getSortedRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AskAnswer, AskReceipt, AskStage, Row } from "../../../../server/ask";
 import { scopeParams } from "../../lib/api";
 import { useTimeWindow } from "../../lib/time-window";
+import { Metric, ViewHeading } from "../../lib/view-ui";
 import type { ViewProps } from "../../routes";
 
 function display(value: unknown): string {
@@ -274,6 +275,10 @@ function Composer() {
   const busy = useAuiState((state) => state.thread.isRunning);
   const empty = useAuiState((state) => state.composer.isEmpty);
   const aui = useAui();
+  useEffect(() => {
+    const question = new URLSearchParams(globalThis.location.search).get("question");
+    if (question) aui.composer().setText(question.slice(0, 2000));
+  }, [aui]);
   return (
     <ComposerPrimitive.Root className="flex items-end gap-2 rounded-xl border border-border bg-surface p-2">
       <ComposerPrimitive.Input
@@ -299,6 +304,7 @@ function Composer() {
 
 export function AskView({ tree, rootKey }: ViewProps) {
   const time = useTimeWindow();
+  const [readAt, setReadAt] = useState<number>();
   const scope = scopeParams(rootKey, tree.relatedRoots).toString();
   const request = useRef({ scope, time });
   request.current = { scope, time };
@@ -336,6 +342,7 @@ export function AskView({ tree, rootKey }: ViewProps) {
           if (!body || typeof body.reading !== "string")
             throw new Error("Ask did not return a readable answer.");
           const answer: AskAnswer = body;
+          setReadAt(Date.now());
           return {
             content: [{ type: "text", text: answer.reading }],
             metadata: { custom: { answer } },
@@ -359,17 +366,19 @@ export function AskView({ tree, rootKey }: ViewProps) {
   return (
     <section
       aria-labelledby="ask-title"
-      className="mx-auto min-h-0 w-full min-w-0 max-w-4xl flex-1 space-y-5 overflow-y-auto"
+      className="min-h-0 w-full min-w-0 flex-1 space-y-4 overflow-y-auto"
     >
-      <header>
-        <h1 id="ask-title" className="text-2xl font-semibold tracking-tight">
-          Ask the data
-        </h1>
-        <p className="mt-1 text-sm leading-relaxed text-text-muted">
-          Ask about this issue tree or name a different scope. Check the rows and SQL behind each
-          answer.
+      <ViewHeading
+        id="ask-title"
+        question="What can the activity records tell me?"
+        readAt={readAt}
+      />
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <Metric value={tree.nodes.length} label="issues in scope" />
+        <p className="text-sm text-text-muted">
+          Each answer includes the query and records it used.
         </p>
-      </header>
+      </div>
       <AssistantRuntimeProvider runtime={runtime}>
         <ThreadPrimitive.Root className="flex min-w-0 flex-col gap-3">
           <ThreadPrimitive.Viewport
