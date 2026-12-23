@@ -6,6 +6,7 @@
       {
         "name": "to",
         "in": "query",
+        "required": true,
         "schema": {
           "type": "string"
         }
@@ -13,6 +14,7 @@
       {
         "name": "surface",
         "in": "query",
+        "required": true,
         "schema": {
           "enum": [
             "header",
@@ -24,6 +26,7 @@
       {
         "name": "kind",
         "in": "query",
+        "required": true,
         "schema": {
           "items": {
             "type": "string"
@@ -35,6 +38,7 @@
       {
         "name": "node_kind",
         "in": "query",
+        "required": true,
         "schema": {
           "items": {
             "type": "string"

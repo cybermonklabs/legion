@@ -11,12 +11,14 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -32,14 +34,14 @@ var referencedByRowsList = listBounds{Default: 20, Max: 200}
 // and the kinds the page draws (refs.ReferencedByQuery).
 type referencedByFilter struct {
 	// To is the dispatch:// reference of the issue whose list is read.
-	To string `query:"to"`
+	To string `query:"to" required:"true"`
 	// Surface is the surface that draws the list: header, today's issue page, or details, the
 	// new page's Details, which leaves out the issue's own conversation.
-	Surface string `query:"surface" enum:"header,details"`
+	Surface string `query:"surface" enum:"header,details" required:"true"`
 	// Kind is the edge kinds the page draws and NodeKind the citing node kinds it draws: an edge
-	// of any other kind is no row. Each is required.
-	Kind     []string `query:"kind,comma"`
-	NodeKind []string `query:"node_kind,comma"`
+	// of any other kind is no row.
+	Kind     []string `query:"kind,comma" required:"true"`
+	NodeKind []string `query:"node_kind,comma" required:"true"`
 }
 
 // referencedByRowsV2Query is GET /api/v2/reference-rows' query: the list and the page of it.
@@ -105,6 +107,9 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		if page, err = refs.ReferencedByRows(ctx, tx, who, listing, query.Offset, query.Limit); err != nil || page.Node.Kind == "" {
 			return err
 		}
+		if err = withholdUnreadIssues(ctx, tx, who, listing.Viewer, &page); err != nil {
+			return err
+		}
 		edges := refs.Query{Origins: listing.Origins, Direction: "in", Kind: "issue", ID: listing.Issue}
 		if err = refs.SetDocumentMentionExcerpts(ctx, tx, who, edges, page.Edges); err != nil {
 			return err
@@ -124,7 +129,7 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if page.Node.Kind == "" {
-		s.writeHandlerError(w, r, referencedByIssueMissing(listing))
+		s.writeHandlerError(w, r, referencedByIssueMissing(query.To))
 		return
 	}
 	// An issue is no document's block, so its node's texts take no prefix (readGraphPrefixes).
@@ -149,6 +154,53 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
+// withholdUnreadIssues takes from the page's nodes each issue they name that the caller may not
+// read: an issue's parent, which may stand in another project, and the issue a node belongs to,
+// each held to its project as the gate holds an issue key (issueKeyHiddenSQL) and to its own
+// reservation (refs.VisibleKind), for who and viewer. The whole read answers each such key.
+func withholdUnreadIssues(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, page *refs.ReferencedByPage) error {
+	nodes := []*model.GraphNode{&page.Node}
+	for index := range page.Edges {
+		nodes = append(nodes, &page.Edges[index].Node)
+	}
+	var keys []string
+	for _, node := range nodes {
+		if node.Parent != nil && node.Parent.Kind == "issue" {
+			keys = append(keys, node.Parent.ID)
+		}
+		if node.IssueKey != nil {
+			keys = append(keys, *node.IssueKey)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.Sort(keys)
+	args := []any{slices.Compact(keys), refs.VisibilityArg(who)}
+	hidden := `not ` + refs.VisibleKind("issue", "k.key", "$2")
+	if !viewerSeesEveryRow(viewer) {
+		args = append(args, access.VisibilityArgument(viewer))
+		hidden += ` or ` + issueKeyHiddenSQL("k.key", "$3")
+	}
+	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) k(key) where `+hidden, args...)
+	if err != nil {
+		return fmt.Errorf("read which issues a page of %s names the caller may not read: %w", page.Node.ID, err)
+	}
+	withheld, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read which issues a page of %s names the caller may not read: %w", page.Node.ID, err)
+	}
+	for _, node := range nodes {
+		if node.Parent != nil && node.Parent.Kind == "issue" && slices.Contains(withheld, node.Parent.ID) {
+			node.Parent, node.ParentVersion = nil, nil
+		}
+		if node.IssueKey != nil && slices.Contains(withheld, *node.IssueKey) {
+			node.IssueKey = nil
+		}
+	}
+	return nil
+}
+
 // getReferenceRowCountV2 answers GET /api/v2/reference-row-count (and its /api/v1 path): how many
 // rows the surface's list holds (refs.ReferencedByCount), in one statement that counts them from
 // each link's ids with every check the pages make, and reads no node of a row. The issue is read and
@@ -156,7 +208,8 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 // of its own, one pipeline that sets jit off as the pages' read does and plans the count
 // generically.
 func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) {
-	listing, who, ok := s.referencedByListing(w, r, v2Query[referencedByCountV2Query](r).referencedByFilter)
+	filter := v2Query[referencedByCountV2Query](r).referencedByFilter
+	listing, who, ok := s.referencedByListing(w, r, filter)
 	if !ok {
 		return
 	}
@@ -167,7 +220,7 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !found {
-		s.writeHandlerError(w, r, referencedByIssueMissing(listing))
+		s.writeHandlerError(w, r, referencedByIssueMissing(filter.To))
 		return
 	}
 	count, err := refs.ReferencedByCount(ctx, s.deps.Store.Pool, who, listing)
@@ -200,10 +253,10 @@ func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, fil
 	return listing, actor.Recorded(), true
 }
 
-// referencedByIssueMissing is the 404 of an issue the list cannot be read of, the one the whole
-// read answers for an issue that does not exist (readReferences).
-func referencedByIssueMissing(listing refs.ReferencedByQuery) error {
-	return errorf(apicode.NotFound, "no issue at %s", listing.Issue)
+// referencedByIssueMissing is the 404 of an issue the list cannot be read of, one that does not
+// exist and one the caller may not read alike, naming only the reference the request sent.
+func referencedByIssueMissing(to string) error {
+	return errorf(apicode.NotFound, "no issue at %s", strings.TrimSpace(to))
 }
 
 // referencedByListingOf is the list filter names: to, read by parseRequestRef, which refuses a

@@ -114,8 +114,7 @@ func ReferencedByIssue(ctx context.Context, q store.Queryer, who model.Actor, qu
 // for who. A surface that is neither ReferencedByHeader nor ReferencedByDetails, a query that
 // names no issue, a negative offset and a limit below one are refused. The issue is read first
 // (ReferencedByIssue), and an issue the list has none of answers a page with no node and no row
-// having read none of its links. No node of the page names an issue the reader may not read
-// (withholdUnreadIssues).
+// having read none of its links.
 func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, offset, limit int) (ReferencedByPage, error) {
 	if offset < 0 || limit < 1 {
 		return ReferencedByPage{}, fmt.Errorf("read the referenced by rows of %s: offset %d and limit %d must be at least 0 and 1", query.Issue, offset, limit)
@@ -157,34 +156,7 @@ func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, que
 			at++
 		}
 	}
-	withholdUnreadIssues(&page, query.Viewer)
 	return page, nil
-}
-
-// withholdUnreadIssues takes from the page's nodes each issue they name of a project the reader
-// may not read: an issue's parent, which may stand in another project, and the issue a node
-// belongs to. The whole read answers each such key; a page gives the reader no name of an issue it
-// may not read, and tests a key's project as ReferencedByIssue tests the listed issue's.
-func withholdUnreadIssues(page *ReferencedByPage, viewer model.Viewer) {
-	if viewer.All {
-		return
-	}
-	unread := func(key string) bool {
-		at := strings.LastIndex(key, "-")
-		return at < 0 || !slices.Contains(viewer.Sees, key[:at])
-	}
-	withhold := func(node *model.GraphNode) {
-		if node.Parent != nil && node.Parent.Kind == "issue" && unread(node.Parent.ID) {
-			node.Parent, node.ParentVersion = nil, nil
-		}
-		if node.IssueKey != nil && unread(*node.IssueKey) {
-			node.IssueKey = nil
-		}
-	}
-	withhold(&page.Node)
-	for index := range page.Edges {
-		withhold(&page.Edges[index].Node)
-	}
 }
 
 // ReferencedByCount is how many rows the surface's list of query's issue holds for who: the rows
@@ -267,11 +239,11 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 		}
 	}
 	// condition binds the reader's access argument only where a counted kind's test reads it, and
-	// block_scope, which a block's test names, reads it after that test bound it.
-	condition := query.counted().condition(bind, seen, viewer)
-	statement := `select count(*) from (` + rows + `) as e where ` + condition
-	if strings.Contains(condition, "block_scope") {
-		statement = `with block_scope (alone, documents) as (` + blockScopeSelect(rows, seen, viewer) + `)
+	// block_scope, which only a block's test names, reads it after that test bound it.
+	counted := query.counted()
+	statement := `select count(*) from (` + rows + `) as e where ` + counted.condition(bind, seen, viewer)
+	if slices.Contains(counted.sourceKinds, BlockNodeKind) {
+		statement = `with block_scope (blocks, documents) as (` + blockScopeSelect(rows, seen, viewer) + `)
 		` + statement
 	}
 	return statement, args, nil

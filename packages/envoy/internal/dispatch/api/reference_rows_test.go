@@ -332,7 +332,8 @@ func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, targe
 // The two routes, read over HTTP as two persons and two sessions the broker proved, with the
 // page's kinds, at offsets 0, 20, 40 and on to the end of each surface's list, join to the
 // surface's rows of the reader's own GET /api/v1/references answer with Dispatch-Trees: 1, less
-// the rows whose source is in the private project PRIV for a reader who may not read it, every
+// the rows whose source is in the private project PRIV for a reader who may not read it and, for
+// every reader but alice, the rows of the comment reserved for her, its block's included, every
 // byte of each row, its excerpt and its trees included; each page names the sources its rows are
 // of, says that a row follows it on every page but the last, and answers the whole read's node;
 // the pages of 40 at /api/v1 read the same; and the count is the rows the pages hold. A session
@@ -340,7 +341,7 @@ func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, targe
 // and a session whose list names no private project the rows bob, who may not read PRIV, reads.
 // An issue of PRIV is 404 NOT_FOUND to a reader who may not read PRIV, as an issue that does not
 // exist is to every reader, and the page answers it so having sent none of its statements over
-// the links into the issue (pageJITOff); each route answers it 200 to a reader of PRIV. A target
+// the links into the issue (pageStatement); each route answers it 200 to a reader of PRIV. A target
 // that is no issue is 400 INVALID_REFERENCE.
 //
 // The seed is one issue cited, oldest first, by a document of 25 blocks, ten comments of another
@@ -349,7 +350,8 @@ func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, targe
 // calls a footnote, a comment of an issue of PRIV among the ten, an issue of PRIV that is a child
 // of it, three children of ACME, an issue it blocks, the issue's own two comments, ask and
 // message, which the new page leaves out, two messages and an ask of the other issue, and a
-// comment reserved for its author, alice, which no other reader sees; its spec is attached to it.
+// comment reserved for its author, alice, whose block the whole read answers every reader; its
+// spec is attached to it.
 // PRIV is made private, owned by alice, once its issue and comment are written.
 func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	t.Parallel()
@@ -399,7 +401,6 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	createSessionIssueMessage(t, handler, other, "Still blocked on "+reference+".")
 	createReferenceAPIAsk(t, handler, other, "Does "+reference+" need a review?")
 	reserved := createReferenceAPIComment(t, handler, other, "Alice keeps "+reference+" to herself.")
-	seedExec(t, rig.database, "leave the reserved comment's blocks unindexed", `delete from comment_block_refs where comment_id = $1::uuid`, reserved.ID)
 	reserveForItsAuthor(t, rig.database, graphstore.KindComment, reserved.ID)
 	seedExec(t, rig.database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 
@@ -411,7 +412,7 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	}
 	ofReserved := func(edge referenceRowsEdge) bool {
 		_, id, _, ok := edge.blockItem()
-		return edge.Node.ID == reserved.ID || ok && id == reserved.ID
+		return ok && id == reserved.ID
 	}
 	alice, bob := referenceRowsPerson(handler, "alice", true), referenceRowsPerson(handler, "bob", false)
 	listsPrivate := referenceRowsSession(t, rig, "a session whose list names PRIV", "PRIV")
@@ -419,8 +420,10 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	joined := map[string][]referenceRowsEdge{}
 	for _, reader := range []referenceRowsReader{alice, bob, listsPrivate, listsNone} {
 		node, whole := referenceRowsWhole(t, reader, reference)
-		if shown := slices.ContainsFunc(whole, ofReserved); shown != (reader.name == "alice") {
-			t.Fatalf("the whole read as %s shows the comment reserved for alice: %v", reader.name, shown)
+		// The whole read answers the reserved comment's block to every reader, and the pages to
+		// alice alone.
+		if !slices.ContainsFunc(whole, ofReserved) {
+			t.Fatalf("the whole read as %s lists no block of the comment reserved for alice", reader.name)
 		}
 		if !slices.ContainsFunc(whole, func(edge referenceRowsEdge) bool {
 			return edge.Kind == "mentions" && edge.Node.Kind == "artifact" && edge.Excerpt != nil && strings.Contains(edge.Excerpt.Text, "[^draft]")
@@ -428,7 +431,7 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 			t.Fatalf("the whole read as %s lists no document's own mention with the excerpt its index stored", reader.name)
 		}
 		withheld := func(edge referenceRowsEdge) bool {
-			return !reader.readsPrivate && (ofPrivateChild(edge) || ofPrivateComment(edge))
+			return !reader.readsPrivate && (ofPrivateChild(edge) || ofPrivateComment(edge)) || reader.name != "alice" && ofReserved(edge)
 		}
 		for _, surface := range []string{"header", "details"} {
 			t.Run(reader.name+"/"+surface, func(t *testing.T) {
@@ -669,7 +672,8 @@ func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *test
 
 // referenceRowsParentFixture is an issue, ACME-1, whose parent PRIV-1 stands in the private project
 // PRIV, which alice reads and bob, an open member, does not, cited by ACME-2, whose parent PRIV-2
-// stands in PRIV too; carol is a restricted member whom ACME's access list names.
+// stands in PRIV too, and by ACME-3, whose parent ACME-4 is reserved for its author, alice; carol is
+// a restricted member whom ACME's access list names.
 func referenceRowsParentFixture(t *testing.T) (http.Handler, string) {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -681,8 +685,14 @@ func referenceRowsParentFixture(t *testing.T) (http.Handler, string) {
 		}
 	}
 	seedExec(t, database, "each ACME issue's parent in PRIV", `update issues set parent_key = 'PRIV-' || number where project_key = 'ACME'`)
-	seedExec(t, database, "ACME-2's mention of ACME-1",
-		`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ('issue', 'ACME-2', 'issue', 'ACME-1', 'mentions', now())`)
+	for index := 3; index <= 4; index++ {
+		createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Issue %d of ACME", index)}, "alice")
+	}
+	seedExec(t, database, "ACME-3's parent ACME-4", `update issues set parent_key = 'ACME-4' where key = 'ACME-3'`)
+	reserveForItsAuthor(t, database, graphstore.KindIssue, "ACME-4")
+	seedExec(t, database, "ACME-2's and ACME-3's mentions of ACME-1",
+		`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values
+			('issue', 'ACME-2', 'issue', 'ACME-1', 'mentions', now()), ('issue', 'ACME-3', 'issue', 'ACME-1', 'mentions', now())`)
 	seedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 	seedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, "carol@example.com")
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -694,18 +704,20 @@ func referenceRowsParentFixture(t *testing.T) (http.Handler, string) {
 	return handler, "dispatch://ACME-1"
 }
 
-// A page names no issue of a project its reader may not read: the listed issue's parent and a
-// citing issue's parent, both in PRIV, are answered to alice, who reads PRIV, and to neither bob,
-// an open member who does not, nor carol, a restricted member on ACME alone; no node of the page
-// names another issue of PRIV, as a parent or as the issue it belongs to.
+// A page names no issue its reader may not read: the listed issue's parent and a citing issue's
+// parent, both in PRIV, are answered to alice, who reads PRIV, and to neither bob, an open member
+// who does not, nor carol, a restricted member on ACME alone; nor is ACME-4, the parent reserved for
+// alice, answered to either; and no node of the page names one of those issues as a parent or as
+// the issue it belongs to.
 func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	handler, reference := referenceRowsParentFixture(t)
+	unread := []string{"PRIV-1", "PRIV-2", "ACME-4"}
 	for _, reader := range []struct {
 		login   string
 		parents map[string]string
 	}{
-		{"alice", map[string]string{"ACME-1": "PRIV-1", "ACME-2": "PRIV-2"}},
+		{"alice", map[string]string{"ACME-1": "PRIV-1", "ACME-2": "PRIV-2", "ACME-3": "ACME-4"}},
 		{"bob", map[string]string{}},
 		{"carol@example.com", map[string]string{}},
 	} {
@@ -748,8 +760,11 @@ func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 			if !maps.Equal(parents, reader.parents) {
 				t.Errorf("%s's %s page names the issues' parents %v, want %v", reader.login, surface, parents, reader.parents)
 			}
-			if private := slices.DeleteFunc(named, func(key string) bool { return !strings.HasPrefix(key, "PRIV-") }); len(private) > 0 {
-				t.Errorf("%s's %s page names %v of PRIV beside the issues' parents", reader.login, surface, private)
+			if reader.login == "alice" {
+				continue
+			}
+			if named := slices.DeleteFunc(named, func(key string) bool { return !slices.Contains(unread, key) }); len(named) > 0 {
+				t.Errorf("%s's %s page names %v, which it may not read", reader.login, surface, named)
 			}
 		}
 	}

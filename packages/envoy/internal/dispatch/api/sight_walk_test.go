@@ -180,6 +180,8 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 		return []string{"version_from=1&version_to=2", "from=1&to=2"}
 	case strings.HasSuffix(pattern, "/reference-reads"):
 		return []string{url.Values{"read": {"/api/v1/comments/" + of.comment, "/api/v1/issues/" + of.issue + "/summary"}}.Encode()}
+	case strings.HasSuffix(pattern, "/reference-rows"), strings.HasSuffix(pattern, "/reference-row-count"):
+		return []string{referenceRowsQuery("dispatch://"+of.issue, "header").Encode()}
 	case strings.HasSuffix(pattern, "/handoffs/bodies"):
 		handoff := uuid.NewString()
 		if of.key == sightHidden {

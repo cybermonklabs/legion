@@ -262,8 +262,8 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 				continue
 			}
 			var got bool
-			if err := database.Pool.QueryRow(ctx, `select `+sourceReadable(`$1::text`, `$2::text`, `$3`), source.kind, source.id,
-				access.VisibilityArgument(viewer)).Scan(&got); err != nil {
+			if err := database.Pool.QueryRow(ctx, `select `+sourceReadable(`$1::text`, `$2::text`, `$4`, `$3`), source.kind, source.id,
+				access.VisibilityArgument(viewer), VisibilityArg(privateAuthor)).Scan(&got); err != nil {
 				t.Fatalf("read the access rule of the %s %s for %s: %v", source.kind, source.id, name, err)
 			}
 			if got != want {

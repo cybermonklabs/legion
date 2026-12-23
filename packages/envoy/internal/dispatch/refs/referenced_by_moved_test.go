@@ -43,10 +43,15 @@ const movedDocumentEpoch = `timestamptz '2026-11-01 00:00:00+00'`
 //     between it and the three: the whole read answers all four, since its list names MOV-2/moved,
 //     as one source; the three's excerpts call a footnote;
 //   - one block of the moved document alone, which the whole read answers by its node id;
-//   - that block beside a block of the other document reserved for alice: the statement holds both
-//     for every reader, so the whole read drops the moved document's block for every reader, and
-//     answers the reserved block to alice alone; every other reader's pages answer the moved
-//     document's block, as the whole read answers it without the reserved block's link;
+//   - that block beside an older block of the other document reserved for alice: the statement
+//     holds both for every reader, so the whole read drops the moved document's block for every
+//     reader, and answers the reserved block to alice alone; every other reader's pages answer the
+//     moved document's block, as the whole read answers it without the reserved block's link; and
+//     the same with the reserved block the newer link, so that it is the first block a page's batch
+//     names;
+//   - that block beside a newer block reserved for alice under the moved document's new ref_key:
+//     the whole read answers the moved document's block to every reader, and the reserved block to
+//     alice alone;
 //   - that block beside a block of a document of the private project PRIV, which alice and the
 //     session whose list names PRIV read: the whole read drops the moved document's block, and the
 //     pages of every other reader answer it, as the whole read answers it without the link they may
@@ -99,9 +104,11 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 			stated:   moved[:1], listed: every(moved[:1]),
 		},
 		{
-			name:     "a block of the moved document beside a block reserved for alice",
-			database: shapeMovedDocument(t, stays[:1], `delete from block_refs where from_node not in ('MOV-1/moved#b1', 'MOV-1/stays#b1')`),
-			stated:   []string{moved[0], stays[0]},
+			name: "a block of the moved document beside a block reserved for alice",
+			database: shapeMovedDocument(t, stays[:1],
+				`delete from block_refs where from_node not in ('MOV-1/moved#b1', 'MOV-1/stays#b1')`,
+				`update block_refs set created_at = `+movedDocumentEpoch+` + case when from_node = 'MOV-1/stays#b1' then interval '1 minute' else interval '2 minutes' end`),
+			stated: []string{moved[0], stays[0]},
 			listed: func(who model.Actor) []string {
 				if who == privateAuthor {
 					return stays[:1]
@@ -113,6 +120,49 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 					return nil
 				}
 				return stays[:1]
+			},
+		},
+		{
+			name: "a block of the moved document beside a newer block reserved for alice",
+			database: shapeMovedDocument(t, stays[:1],
+				`delete from block_refs where from_node not in ('MOV-1/moved#b1', 'MOV-1/stays#b1')`,
+				`update block_refs set created_at = `+movedDocumentEpoch+` + case when from_node = 'MOV-1/stays#b1' then interval '2 minutes' else interval '1 minute' end`),
+			stated: []string{moved[0], stays[0]},
+			listed: func(who model.Actor) []string {
+				if who == privateAuthor {
+					return stays[:1]
+				}
+				return nil
+			},
+			unread: func(reader referencedByReader) []string {
+				if reader.who == privateAuthor {
+					return nil
+				}
+				return stays[:1]
+			},
+		},
+		{
+			name: "a block of the moved document beside a newer block reserved for alice under its new ref_key",
+			database: shapeMovedDocument(t, []string{"MOV-2/moved#b9"},
+				`delete from block_refs where from_node <> 'MOV-1/moved#b1'`,
+				`update block_refs set created_at = `+movedDocumentEpoch+` + interval '1 minute'`,
+				`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+				select id, 'b9', ref_key || '#b9', 'paragraph', 'sha', 'Block 9', 1, now() from artifacts where project_key = 'MOV' and slug = 'moved'`,
+				`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
+				select id, 'b9', ref_key || '#b9', 'issue', 'MOV-1', 'mentions', 1, `+movedDocumentEpoch+` + interval '2 minutes'
+				from artifacts where project_key = 'MOV' and slug = 'moved'`),
+			stated: []string{moved[0], "MOV-2/moved#b9"},
+			listed: func(who model.Actor) []string {
+				if who == privateAuthor {
+					return []string{moved[0], "MOV-2/moved#b9"}
+				}
+				return moved[:1]
+			},
+			unread: func(reader referencedByReader) []string {
+				if reader.who == privateAuthor {
+					return nil
+				}
+				return []string{"MOV-2/moved#b9"}
 			},
 		},
 		{

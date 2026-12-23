@@ -498,8 +498,18 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 	registry := nodeRegistry
 	if query.blocks != nil {
 		scope := *query.blocks
+		viewer := model.Viewer{All: true}
+		if query.viewer != nil {
+			viewer = *query.viewer
+		}
+		// The scope counts no block the reader may not read (readBlockScope), so neither does the
+		// read: one block alone is read as ids[0], and two or more keep the documents their ids name.
 		registry = withLoaders(map[string]nodeLoader{BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-			return loadBlockNodesIn(ctx, q, who, ids, scope, nodes)
+			readable, err := readableBlocks(ctx, q, who, viewer, ids)
+			if err != nil || len(readable) == 0 {
+				return err
+			}
+			return loadBlockNodesIn(ctx, q, who, readable, scope, nodes)
 		}})
 	}
 	nodes, err := resolveNodesWith(ctx, q, who, query.Direction == "out", lookups, registry)
@@ -806,7 +816,7 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	if query.viewer != nil && !query.viewer.All {
 		// other_kind and other_id are the source's kind and its id as the from side spells it
 		// (edgeFrom): the access rule reads the same row the source's own loader reads.
-		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", bind(access.VisibilityArgument(*query.viewer))))
+		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", seen, bind(access.VisibilityArgument(*query.viewer))))
 	}
 	if len(query.onlyEdges) > 0 {
 		// The restriction is the edges' kinds, their sources' kinds and their sources' ids, each

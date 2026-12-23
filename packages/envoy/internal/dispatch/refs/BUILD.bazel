@@ -270,7 +270,8 @@ filegroup(
 )
 
 # The shapes of production's links that web/src/features/refs/referenced-by-source-keys.test.ts and
-# the e2e tests of //packages/dispatch read, through source-shapes.ts and production-shapes.ts.
+# the e2e tests of //packages/dispatch read, through e2e/referenced-by-source-shapes.ts and
+# e2e/preview-links-seed/production-shapes.ts.
 # keep
 filegroup(
     name = "reads_dispatch",
