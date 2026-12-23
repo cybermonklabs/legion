@@ -57,7 +57,6 @@ func TestWorkspaceInitSharedCopyPinsTargetWithoutReset(t *testing.T) {
 	if err := os.WriteFile(file, []byte("work in progress\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The mismatched commit exists in the same clone after the successful fetch; ref ancestry, not object existence, must decide.
 	for _, ref := range []string{reviewRef, "refs/heads/main"} {
 		args := append(v.args("LEGION-42"), "--checkout-ref", ref, "--checkout-commit", commit, "--request-id", request)
 		code, _, stderr := v.run(args)

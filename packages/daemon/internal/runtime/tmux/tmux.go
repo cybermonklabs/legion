@@ -46,308 +46,113 @@ import (
 
 var _ runtime.Runtime = (*Runtime)(nil)
 
-// defaultCommandTimeout bounds one tmux client invocation. A client that has not returned by then
-// — a server not responding — is killed, and whatever it was asked is unanswered, never answered
-// by a guess (the shipped runner's generic budget).
 const defaultCommandTimeout = 30 * time.Second
 
-// pollInterval is how often a stop or a resume re-checks a process it is waiting to see gone.
 const pollInterval = 100 * time.Millisecond
 
-// pipeDrainDelay bounds how long a tmux invocation's output is waited for once the client has
-// exited or been killed. A tmux client hands its stdout and stderr to the server over the socket,
-// so a server that accepted and never answered holds the client's pipes open after the client is
-// gone; without this bound the command timeout would kill the client and still wait forever.
 const pipeDrainDelay = time.Second
 
 // Options is what a Runtime is built from. Every field without a stated default is required.
 type Options struct {
-	// Project names the private server: its socket, its session, and the owner marker on every
-	// window are all `legion-<Project>` (tmux.ts:8-16).
-	Project string
-	// StateDir is the daemon's state directory: the secrets, the claims' gh bundles and the
-	// workspaces live under it.
-	StateDir         string
-	SessionWork      handle.SessionWork
-	ReviewGit        string
-	ProvisionSession func(context.Context, workspace.Request, workspace.Checkout) (workspace.Copy, error)
-	// StreamAddress is the worker stream listener's address, `unix://<path>` or `tcp://host:port`,
-	// passed to every pane's shim as `--connect`.
-	StreamAddress string
-	// DaemonURL, EnvoyURL, and NatsURLs are what every pane is told (LEGION_DAEMON_URL, ENVOY_URL,
-	// ENVOY_NATS_URL); NatsURLs may be empty, and the pane then carries no ENVOY_NATS_URL.
-	DaemonURL string
-	EnvoyURL  string
-	NatsURLs  []string
-	// DispatchURL and DispatchTokenFile are the configured Dispatch service and the daemon-held
-	// 0600 bearer file every pane is told as DISPATCH_URL and DISPATCH_TOKEN_FILE, but for an Oh My
-	// Pi pane under DispatchTokenBroker, which is told the broker in the file's place. Both or neither:
-	// without them, a pane's Dispatch is the one in the envoy.json of the omp profile it runs under
-	// (OMP_PROFILE, set in omp_launch_prefix). A pane in the default profile reads the
-	// envoy.json under the XDG_CONFIG_HOME it inherits from the daemon, which is the operator's
-	// own (PaneEnvironment), so what Dispatch it reaches there is the operator's to provision.
-	DispatchURL       string
-	DispatchTokenFile string
-	// DispatchTokenBroker is `dispatch_token_broker`: each Oh My Pi pane's Dispatch credential is a
-	// token its own `dispatch` trades at the secrets broker as the pane identity kind, for the Oh My
-	// Pi session the daemon registered there under the box's machine identity, proved with a key of
-	// the pane's own, and never the bearer DispatchTokenFile names (paneBroker). It needs DispatchURL.
-	DispatchTokenBroker bool
-	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
-	// is a fresh memo (appauth.Bundles) over the mint appauth.GitHubCredential wraps, whose doc
-	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository on
-	// the claim's issue, whose plan can define the role and then decides its App
-	// (appauth.RoleApps.Of), and writes the bundle under the claim's root (runtime.GHConfigDir), the
-	// pane's LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
-	// refresher started by Observe (refreshGitHubCredentials) takes one per walk and asks it again
-	// for every tracked tree pane's own repository, and rewrites each directory's hosts.yml when its
-	// render changed. The controller's pane is no caller of it at all: its launch and its refresh
-	// both ask ControllerCredential, since it works no repository; it acts as the review App either
-	// way (appauth.AppRoleFor). Nil is a daemon with no GitHub Apps (Stage 2's, which configures no
-	// workflow): its panes are told no gh variable, hold no gh files, and the refresher does nothing.
-	GitHubBundles func() *appauth.Bundles
-	// ControllerCredential is the daemon's function for the controller's own gh bundle
-	// (appauth.ControllerCredential). The refresher asks it for the owner the pane's launch
-	// recorded (trackedProcess.ghDefault); a launch asks for none, taking the first owner, which
-	// is the default it then records. Required with GitHubBundles.
-	ControllerCredential runtime.ControllerCredential
-	// GH is the real gh's absolute path, which the daemon resolves at boot and every pane is told
-	// as LEGION_GH_PATH: the `legion gh` wrapper first on the pane's PATH runs it with the gh
-	// directory of the repository a command names, or of its owner. Required with GitHubBundles.
-	GH string
-	// ClaimRepository is the repository a claim's issue works, from the daemon's own state (its
-	// claims, then the issue's record, or the project's default repository for an issue the
-	// workflow does not record): the repository a pane's gh bundle is built for, whose directory
-	// (ghconfig.RouteDir) is the bundle's default. The refresher asks it for a tree pane the
-	// runtime adopted after a restart, whose launch's repository it never saw, and never reads that
-	// from the pane's gh directory, which the pane's own user can write. Required with GitHubBundles.
-	ClaimRepository func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
-	// ClaimRole reads the stored role for a pane adopted after a daemon restart.
-	// Required with GitHubBundles.
-	ClaimRole func(ctx context.Context, token claim.Token) (claim.Role, error)
-	// Launchers are how a pane runs each harness the daemon resolved at boot (Launcher), by backend:
-	// a spec whose backend (runtime.Of) has none is refused. At least one, and only backends the
-	// tmux runtime launches (runtime.Backends).
-	Launchers map[runtime.Backend]Launcher
-	// StopGrace is how long Suspend and Release wait for a process to end itself after its
-	// shutdown frame, and how long Resume waits for a previous incarnation to be gone
-	// (worker_stop_timeout_seconds).
-	StopGrace time.Duration
-	// ProbeInterval is the sweep's period (probe_interval_seconds).
-	ProbeInterval time.Duration
-	// ProviderEnvDir is the daemon-held directory of provider keys (config.ProviderEnvDir), one
-	// 0600 file per key: every pane's shim is started with `--provider-env-dir` on it and exports
-	// each file into OMP's environment alone. "" is none. New reads the key names once.
-	ProviderEnvDir string
-	// SessionDSNFile is the file holding the postgres:// URL of the database every pane's Oh My Pi
-	// keeps its sessions in (runtime.tmux.session_store postgres, config.Tmux.SessionDSNFile), an
-	// absolute path: every pane is told OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming
-	// it, and a resume of an Oh My Pi session is held to the session table's row rather than to a
-	// file. "" keeps every session a file.
-	SessionDSNFile string
-	// PaneEnv is the operator's `runtime.tmux.pane_env`: plain variables added to every pane's
-	// environment, after the runtime's own and before the spec's. New refuses a name the runtime
-	// sets itself, the git identity a launch sets, a provider key or its pointer, a credential-shaped
-	// name, and every variable runtime.PaneVariableRefusal refuses. Nil is none.
-	PaneEnv map[string]string
-	// PiConfigFiles is the operator's `runtime.tmux.pi_config_files`: absolute paths of Oh My Pi
-	// settings overlays every pane names first in PI_CONFIG_FILES. Nil is none.
-	PiConfigFiles []string
-	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
-	// overlays a pane of that role alone names in PI_CONFIG_FILES, after PiConfigFiles, so each
-	// outranks those, by role, the controller's pane included. Nil is none.
-	RoleConfigFiles map[claim.Role][]string
-	// LeakCheckManifestSHA256 is the manifest digest of the deployment's shared public leak check
-	// (leakguard.Setting.ManifestSHA256, config's leak_check), which every pane is told as
-	// leakguard.CheckerVar (panePairs): it is the sign that the deployment runs a check, under
-	// which a pane's guard refuses a write for want of a check or under a check whose manifest
-	// digest is anything else. A pane's `legion gh` trusts its read rule under the program that
-	// rule was proven against, whose digest it compiles in, and not under this digest. "" is a
-	// deployment that runs no shared leak check, whose panes are told nothing of it and refuse no
-	// write for its absence.
+	Project                 string
+	StateDir                string
+	SessionWork             handle.SessionWork
+	ReviewGit               string
+	ProvisionSession        func(context.Context, workspace.Request, workspace.Checkout) (workspace.Copy, error)
+	StreamAddress           string
+	DaemonURL               string
+	EnvoyURL                string
+	NatsURLs                []string
+	DispatchURL             string
+	DispatchTokenFile       string
+	DispatchTokenBroker     bool
+	GitHubBundles           func() *appauth.Bundles
+	ControllerCredential    runtime.ControllerCredential
+	GH                      string
+	ClaimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
+	ClaimRole               func(ctx context.Context, token claim.Token) (claim.Role, error)
+	Launchers               map[runtime.Backend]Launcher
+	StopGrace               time.Duration
+	ProbeInterval           time.Duration
+	ProviderEnvDir          string
+	SessionDSNFile          string
+	PaneEnv                 map[string]string
+	PiConfigFiles           []string
+	RoleConfigFiles         map[claim.Role][]string
 	LeakCheckManifestSHA256 string
-	// ExperimentVariants is every arm of every experiment the project declares
-	// (config.Project.ExperimentsDeclared), in the order the file declares the experiments and,
-	// within one experiment, the order it declares the arms. A pane names the overlays of the
-	// arms its own unit was drawn into (runtime.SpawnSpec.Variants) last in PI_CONFIG_FILES,
-	// after PiConfigFiles and the role's own, so they outrank both; this list is every arm any
-	// pane could be given, which is what New holds to a path PI_CONFIG_FILES can name. The daemon
-	// hands them over whatever each experiment's mode is, since a unit already drawn into an arm
-	// names its files under any mode. Every project declares the memory experiment, so the list
-	// always holds its two arms, and a project that writes no `memory` block and no experiment of
-	// its own names no file in any arm. Nil is none.
-	ExperimentVariants []runtime.Variant
-	// TakeOver is the operator's `runtime.tmux.take_over`: TakeOverKubernetes to take over the
-	// claims a daemon running the project under runtime kubernetes left in the store (foreign), ""
-	// to refuse them, as every locator of another runtime is refused without it.
-	TakeOver string
-	// CommandTimeout bounds each tmux invocation; 30 s when zero.
-	CommandTimeout time.Duration
-	// Conns is the directory of agent connections (the worker stream listener): a stop's graceful
-	// half goes through it.
-	Conns runtime.Conns
-	// PaneUser is the Unix user this deployment's panes run as, whole, as boot built it
-	// (paneuser.NewDeployment): the account boot looked up, the switch every act the daemon may
-	// no longer make in its own process runs through as that user, and the sudo a pane's own
-	// command switches to that user through (shimShellCommand). Every file and directory a pane
-	// reads is written with that user's group and modes (paneuser.Deployment.Modes), so a pane
-	// reads its own secrets, its gh bundle and the scripts its PATH leads with while no other
-	// user on the host does. Nil is a deployment that names no pane user, whose panes run as the
-	// daemon's own user with no sudo part in their command, and whose every such act stays in
-	// this process. New refuses a non-nil one that is not whole (paneuser.Deployment.Whole).
-	PaneUser *paneuser.Deployment
-	// LaunchGate, when set, runs first of every launch, Spawn's and Resume's alike, once the
-	// spec's own refusals have passed and before anything of the launch is written, minted or
-	// started: an error it answers refuses the launch, whose error carries it whole. The daemon
-	// sets it under a pane user to its boot gate run again as that user (internal/daemon's
-	// prepareTmux), since that user's Oh My Pi profile is a place a pane writes, and a boot there
-	// goes on past a gate that refuses. Nil runs nothing.
-	LaunchGate func(ctx context.Context) error
-	// TmuxPath is the tmux every command of this runtime runs and every pane's marker command
-	// names (shimShellCommand), as boot resolved it: LEGION_TMUX_PATH, else the first tmux on
-	// the daemon's PATH past its launcher directory, under the one rule the daemon's own git, jj
-	// and gh are resolved by (daemon's resolveTmux over resolveTool), which `legion config
-	// check` runs too. It is an absolute path and not a name: the marker runs under the pane's
-	// own PATH, which an operator may lead with anything, and the pane must mark its window with
-	// the very tmux whose server the daemon drives.
-	TmuxPath string
-	// Environ is the daemon's own environment, in os.Environ() form; os.Environ() when nil. A
-	// pane gets it less the names Legion owns and, under a pane user, less the names of the
-	// daemon's own account (PaneUserEnvironment).
-	Environ []string
-	// Executable resolves the `legion` binary a pane runs `worker-shim` from; os.Executable when
-	// nil. It is called once, by New.
-	Executable func() (string, error)
-	// Now stamps observations and ages orphans; time.Now when nil.
-	Now func() time.Time
-	// Clock is what the runtime's own bounds are measured on: the sweep's period (ProbeInterval),
-	// each tmux invocation's CommandTimeout, a launch's wait for its pane to run the pane's
-	// command (CommandTimeout again) and a stop's grace (StopGrace). The pause between two reads of
-	// a pane in those waits and Now's stamps stay the machine's. clock.Real when nil; a test hands it a
-	// clocktest.Fake and moves it.
-	Clock clock.Clock
-	// Log receives what the runtime decides without being asked; slog.Default() when nil.
-	Log *slog.Logger
+	ExperimentVariants      []runtime.Variant
+	TakeOver                string
+	CommandTimeout          time.Duration
+	Conns                   runtime.Conns
+	PaneUser                *paneuser.Deployment
+	LaunchGate              func(ctx context.Context) error
+	TmuxPath                string
+	Environ                 []string
+	Executable              func() (string, error)
+	Now                     func() time.Time
+	Clock                   clock.Clock
+	Log                     *slog.Logger
 }
 
 // Runtime is the tmux runtime. Build one with New.
 type Runtime struct {
-	socket           string
-	stateDir         string
-	sessionWork      handle.SessionWork
-	provisionSession func(context.Context, workspace.Request, workspace.Checkout) (workspace.Copy, error)
-	reviewGit        string
-	streamAddress    string
-	daemonURL        string
-	envoyURL         string
-	natsURLs         []string
-	dispatchURL      string
-	dispatchToken    string
-	newGitHubBundles func() *appauth.Bundles
-	// controllerCredential is the controller pane's bundle by default owner
-	// (Options.ControllerCredential), set with newGitHubBundles and nil without it.
-	controllerCredential runtime.ControllerCredential
-	gh                   string
-	claimRepository      func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
-	claimRole            func(ctx context.Context, token claim.Token) (claim.Role, error)
-	launchers            map[runtime.Backend]Launcher
-	markers              []string
-	agents               string
-	stopGrace            time.Duration
-	probeInterval        time.Duration
-	commandTimeout       time.Duration
-	conns                runtime.Conns
-	// paneEnv is the environment every pane gets (PaneUserEnvironment), which the scrub settles
-	// the private server's tables on, and environ what the daemon's own tmux clients run under:
-	// paneEnv with the daemon's own HOME, USER and LOGNAME (daemonClientEnvironment).
-	paneEnv map[string]string
-	environ []string
-	// pane is the Unix user this deployment's panes run as (Options.PaneUser): its account, the
-	// modes every file and directory a pane reads is written with, the sudo a pane's command
-	// switches to it through and the switch an act the daemon may not make itself runs through.
-	// Nil is a deployment whose panes run as the daemon's own user, and each of the four is then
-	// the daemon's own (paneuser.Deployment).
-	pane *paneuser.Deployment
-	// launchGate is Options.LaunchGate, nil for none.
-	launchGate func(ctx context.Context) error
-	// ownEnviron is the daemon's own environment, as Options.Environ gave it and before
-	// PaneUserEnvironment made a pane's out of it: what a launch resolves the machine's shared public
-	// leak check in (resolveLeakCheck). paneEnv above is the pane environment, which under a pane
-	// user carries that user's HOME and none of the daemon's XDG base directories, so it is no
-	// environment to resolve that check in, and environ is what the daemon's own tmux clients
-	// run under (daemonClientEnvironment).
-	ownEnviron []string
-	tmuxPath   string
-	legion     string
-	now        func() time.Time
-	// clock is Options.Clock, clock.Real when that is nil (New).
-	clock           clock.Clock
-	log             *slog.Logger
-	providerEnvDir  string
-	providerKeys    []string
-	sessionDSNFile  string
-	operatorEnv     map[string]string
-	piConfigFiles   []string
-	roleConfigFiles map[claim.Role][]string
-	// takeOver is the runtime whose locators this runtime takes over (Options.TakeOver):
-	// runtime.RuntimeSandbox under TakeOverKubernetes, "" for none.
-	takeOver string
-	// leakCheckManifestSHA256 is Options.LeakCheckManifestSHA256, the digest every pane is told.
+	socket                  string
+	stateDir                string
+	sessionWork             handle.SessionWork
+	provisionSession        func(context.Context, workspace.Request, workspace.Checkout) (workspace.Copy, error)
+	reviewGit               string
+	streamAddress           string
+	daemonURL               string
+	envoyURL                string
+	natsURLs                []string
+	dispatchURL             string
+	dispatchToken           string
+	newGitHubBundles        func() *appauth.Bundles
+	controllerCredential    runtime.ControllerCredential
+	gh                      string
+	claimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
+	claimRole               func(ctx context.Context, token claim.Token) (claim.Role, error)
+	launchers               map[runtime.Backend]Launcher
+	markers                 []string
+	agents                  string
+	stopGrace               time.Duration
+	probeInterval           time.Duration
+	commandTimeout          time.Duration
+	conns                   runtime.Conns
+	paneEnv                 map[string]string
+	environ                 []string
+	pane                    *paneuser.Deployment
+	launchGate              func(ctx context.Context) error
+	ownEnviron              []string
+	tmuxPath                string
+	legion                  string
+	now                     func() time.Time
+	clock                   clock.Clock
+	log                     *slog.Logger
+	providerEnvDir          string
+	providerKeys            []string
+	sessionDSNFile          string
+	operatorEnv             map[string]string
+	piConfigFiles           []string
+	roleConfigFiles         map[claim.Role][]string
+	takeOver                string
 	leakCheckManifestSHA256 string
-	// paneBroker is the secrets broker every Oh My Pi pane is registered at under
-	// dispatch_token_broker (Options.DispatchTokenBroker), nil without it; paneSessions is each
-	// broker pane's registration the runtime keeps written, by claim (keepPaneSession), guarded by
-	// paneMu.
-	paneBroker   *paneBroker
-	paneMu       sync.Mutex
-	paneSessions map[claim.Token]*paneSession
+	paneBroker              *paneBroker
+	paneMu                  sync.Mutex
+	paneSessions            map[claim.Token]*paneSession
 
-	// run executes one tmux argv. A field so an in-package test can record every argv the
-	// runtime hands tmux; New sets it to runTmux.
-	run func(ctx context.Context, argv []string) (result, error)
-	// readProc reads a /proc file; a field for the same reason.
-	readProc func(path string) ([]byte, error)
-	// writeBundle writes a refreshed bundle with the modes the pane user's group reads it at
-	// (ghconfig.WriteBundle). Tests can hold the write under launchMu.
+	run         func(ctx context.Context, argv []string) (result, error)
+	readProc    func(path string) ([]byte, error)
 	writeBundle func(root string, bundle ghconfig.Bundle, modes paneuser.Modes) ([]string, error)
 
-	// launchMu serializes everything that decides which window a pane lands in and every change
-	// to the private server's set of panes the runtime must not race: session creation, a launch's
-	// refusal of a claim whose process still runs and the files it then writes for the claim, window
-	// choice, the pane's opening and recording, orphan reaping, and the scrub.
-	// The credential refresher checks that it still watches the pane and writes under this lock.
 	launchMu sync.Mutex
 
-	trackedMu sync.Mutex
-	// tracked is every process the runtime watches, keyed by incarnation: the panes it opened,
-	// and those it was told of by ReconcileOrphans. An entry leaves when its process is stopped
-	// or a sweep has reported it gone for good.
-	tracked map[string]*trackedProcess
-	// displaced is every known claim's locator another runtime recorded (foreign), by claim, as the
-	// last ReconcileOrphans read them: the next sweep reports each Gone and Displaced and lets it
-	// go. Keyed by claim, not incarnation: the roles of one issue share its pod, so two of them at
-	// one generation share a sandbox incarnation (`PodUID/Generation`). Guarded by trackedMu.
-	displaced map[claim.Token]runtime.Locator
-	// paneReplaced is every retained pane reconcilePaneUsers stopped because its worker shim ran as
-	// another Unix user than the pane user, by incarnation, until the sweep has reported it Gone and
-	// Displaced once its recorded process ended (paneReplacement). Guarded by trackedMu.
+	trackedMu    sync.Mutex
+	tracked      map[string]*trackedProcess
+	displaced    map[claim.Token]runtime.Locator
 	paneReplaced map[string]paneReplacement
 }
 
-// trackedProcess is one watched process: its locator, the issue it works on when the runtime
-// opened it (empty for one it adopted, whose window is then not offered to later panes),
-// ghRepo, the repository its launch built the gh bundle for, whose directory (ghconfig.RouteDir)
-// is the bundle's default: its spec's, or the zero Repository for a launch on no repository and
-// for the controller, whose bundle is asked for by owner; and ghDefault, the default owner its
-// launch wrote, whose directory is the pane's GH_CONFIG_DIR, which is what a controller's refresh
-// asks its bundle for (Options.ControllerCredential). An adopted tree pane's repository is the
-// daemon's record of its claim (Options.ClaimRepository); an adopted controller's default is the
-// first owner, sorted, as its launch took it, since the launch this runtime never saw recorded
-// nothing here.
-// role is the role the live process was launched as, empty if it was adopted.
-// paneUserConfirmed is whether a reconciliation read the adopted process's worker shim to run as
-// the deployment's pane user (reconcilePaneUsers); a process this runtime launched needs no such
-// read, since it ran through that user's switch.
 type trackedProcess struct {
 	locator           runtime.Locator
 	issue             string
@@ -383,7 +188,6 @@ func New(opts Options) (*Runtime, error) {
 	case opts.DispatchTokenBroker && opts.DispatchURL == "":
 		return nil, errors.New("tmux runtime: dispatch_token_broker gives each Oh My Pi pane a Dispatch identity of its own, and no dispatch_url names the Dispatch it trades for")
 	case opts.DispatchTokenFile != "" && !filepath.IsAbs(opts.DispatchTokenFile):
-		// The path is not quoted: a token pasted where dispatch_token_file's path goes would print.
 		return nil, errors.New("tmux runtime: the Dispatch token file's path is not absolute")
 	case opts.GitHubBundles != nil && !filepath.IsAbs(opts.GH):
 		return nil, fmt.Errorf("tmux runtime: the real gh a pane's `legion gh` runs is %q, not an absolute path", opts.GH)
@@ -424,9 +228,6 @@ func New(opts Options) (*Runtime, error) {
 			return nil, err
 		}
 	}
-	// The names the operator gave, under the one rule the daemon's boot ran before it built this
-	// runtime (daemon's readTmux): a runtime built by anything else — a test, the skill-scenario
-	// rig — is held to it here, over the keys this directory actually holds.
 	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != ""); err != nil {
 		return nil, err
 	}
@@ -449,9 +250,6 @@ func New(opts Options) (*Runtime, error) {
 			return nil, fmt.Errorf("tmux runtime: Oh My Pi overlay %q is not an absolute path PI_CONFIG_FILES can name", path)
 		}
 	}
-	// Where this runtime resolved its own tmux before boot did (daemon's resolveTmux), so a
-	// runtime built by anything else — a test, the skill-scenario rig — is held to the absolute
-	// path a pane's marker command must name.
 	if !filepath.IsAbs(opts.TmuxPath) {
 		return nil, fmt.Errorf("tmux runtime: the tmux this daemon runs is %q, which is no absolute path (boot resolves it, as it resolves the daemon's git, jj and gh)", opts.TmuxPath)
 	}
@@ -525,10 +323,6 @@ func New(opts Options) (*Runtime, error) {
 	r.environ = daemonClientEnvironment(paneEnv, environ)
 	r.run = r.runTmux
 	if r.takeOver != "" {
-		// One line at boot, in the log an operator reads first: while the key is set this runtime
-		// takes over the other runtime's locators, resuming a claim whose process it cannot see
-		// without waiting for that process, and a forgotten key leaves that on with no trace other
-		// than `take_over` in `legion state --json`.
 		r.log.Warn("tmux runtime: runtime.tmux.take_over is set, so this runtime resumes the other runtime's claims without waiting out their processes; remove the key once the move is done (docs/deployment.md, \"Moving a project onto tmux\", step 5)",
 			"takeOver", opts.TakeOver, "takesOver", r.takeOver)
 	}
@@ -584,10 +378,6 @@ func (r *Runtime) ReplacePod(context.Context, runtime.Known, func(context.Contex
 // each workspace is the outbox's to remove (workspace_remove).
 func (r *Runtime) CleanupTree(context.Context, string) error { return nil }
 
-// result is one tmux invocation's outcome. timedOut is the budget the client was killed at, zero
-// when it returned on its own; signal is the words of the signal that ended the client
-// (`signal: killed`), empty when it exited. In either case exitCode is -1, which a message never
-// prints (failed, exited).
 type result struct {
 	stdout, stderr string
 	exitCode       int
@@ -595,16 +385,6 @@ type result struct {
 	signal         string
 }
 
-// runTmux runs one argv against the private server under the daemon's own client environment
-// (daemonClientEnvironment), bounded by the command timeout. A client that ran and did not
-// succeed is a result: one that exited non-zero,
-// one its timeout killed, and one some other signal ended (the kernel's out-of-memory kill), so
-// each caller reads them alike as a failed run, and a message about one names its exit, its
-// timeout or its signal (failed, exited). One that could not run at all, or whose caller's context
-// ended, is an error. The client timed out only when the timeout killed it
-// (procgroup.KilledByContext): once the client has exited on its own, pipeDrainDelay can hold Run
-// open past the timeout for a server still holding the client's pipes, and the client's exit is
-// then its answer.
 func (r *Runtime) runTmux(ctx context.Context, argv []string) (result, error) {
 	bounded, cancel := r.clock.WithTimeout(ctx, r.commandTimeout)
 	defer cancel()
@@ -637,7 +417,6 @@ func (r *Runtime) runTmux(ctx context.Context, argv []string) (result, error) {
 	return res, nil
 }
 
-// verb is the tmux command an argv runs: the word after `-L <socket>`.
 func verb(argv []string) string {
 	for i := 0; i+2 < len(argv); i++ {
 		if argv[i] == "-L" {
@@ -647,9 +426,6 @@ func verb(argv []string) string {
 	return strings.Join(argv, " ")
 }
 
-// failure is the detail every error message about a tmux command carries: its stderr, trimmed —
-// never stdout, which for show-environment is the value dump — and said out loud when empty
-// (tmux.ts:48-56).
 func failure(res result) string {
 	if res.timedOut > 0 {
 		return fmt.Sprintf(": timed out after %s", res.timedOut)
@@ -660,10 +436,6 @@ func failure(res result) string {
 	return ": tmux printed nothing on stderr"
 }
 
-// failed is the end of an error message about a tmux client that did not succeed, after the
-// command it ran: ` failed (exit 3): <stderr>`, ` was ended by signal: killed: <stderr>` for a
-// client a signal ended, or ` timed out after 10s` for a client its timeout killed. Neither of the
-// last two left the client an exit of its own.
 func failed(res result) string {
 	switch {
 	case res.timedOut > 0:
@@ -674,9 +446,6 @@ func failed(res result) string {
 	return fmt.Sprintf(" failed (exit %d)%s", res.exitCode, failure(res))
 }
 
-// exited is failed for a message that says what the client exited with: ` exited 3: <stderr>`, or,
-// for a client with no exit of its own, failed's ` was ended by signal: killed: <stderr>` or
-// ` timed out after 10s`.
 func exited(res result) string {
 	if res.timedOut > 0 || res.signal != "" {
 		return failed(res)
@@ -684,7 +453,6 @@ func exited(res result) string {
 	return fmt.Sprintf(" exited %d%s", res.exitCode, failure(res))
 }
 
-// incarnation is a pane's process identity: its root pid and that process's start ticks.
 type incarnation struct {
 	pid   int
 	ticks uint64
@@ -704,10 +472,6 @@ func parseIncarnation(s string) (incarnation, error) {
 	return incarnation{pid: pid, ticks: ticks}, nil
 }
 
-// paneOf is a locator's pane and incarnation, or the reason nothing can be done with it. A locator
-// another runtime recorded names no pane here: without runtime.tmux.take_over, the refusal names
-// the key that lets this daemon take the claim over, which boot's ReconcileOrphans returns for
-// every such claim of a store a Kubernetes daemon ran.
 func (r *Runtime) paneOf(loc runtime.Locator) (string, incarnation, error) {
 	if err := loc.Validate(); err != nil {
 		return "", incarnation{}, err
@@ -730,20 +494,10 @@ func (r *Runtime) paneOf(loc runtime.Locator) (string, incarnation, error) {
 // under runtime kubernetes left in the store (`runtime.tmux.take_over: kubernetes`).
 const TakeOverKubernetes = "kubernetes"
 
-// foreign is whether loc is a valid locator of the runtime this one takes over
-// (runtime.tmux.take_over): a Sandbox role process left in the store by a daemon that ran the
-// project under runtime kubernetes before this one. This runtime cannot see that process, stop it,
-// or wait it out — the operator stops the other runtime's processes before a tmux daemon boots on
-// its store with the key set (docs/deployment.md, "Moving a project onto tmux") — so its claim is
-// reported Gone and Displaced (Probe, the sweep after ReconcileOrphans), and relaunched here at
-// once on its recorded session, charging nothing; a resume over it whose session file is found
-// nowhere on this host starts a fresh agent (Resume). Without the key nothing is foreign, and every
-// locator of another runtime is refused (paneOf), as before the takeover existed.
 func (r *Runtime) foreign(loc runtime.Locator) bool {
 	return r.takeOver != "" && loc.Runtime == r.takeOver && loc.Validate() == nil
 }
 
-// displacedObservation is a foreign locator's one verdict: Gone, Displaced.
 func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation {
 	return runtime.Observation{
 		Locator: loc, Kind: runtime.Gone, At: r.now(), Displaced: true,
@@ -776,20 +530,6 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	return r.stop(ctx, *k.Locator)
 }
 
-// stop ends the locator's process (runtime-tmux.ts:884-951). When the recorded process still
-// verifies and the claim has a connection, the connection carries a shutdown frame — the shim
-// ends OMP itself — and stop waits up to the stop grace for the process to go. Whatever is left
-// then is killed with kill-pane, and only a pane that verifies as the recorded process is ever
-// killed.
-//
-// The connection is used only while the recorded process verifies: a claim's connection belongs
-// to its live incarnation, and a stale locator must not shut down the claim's newer process. A
-// pane that is gone, or now holds some other process, is already stopped as far as this locator
-// is concerned, and is not killed. A pane that cannot be verified either way — tmux could not be
-// listed — is an error: a process nobody can confirm stopped is never reported stopped. A locator
-// of the runtime this one takes over (foreign) names no pane here: there is nothing of it this
-// runtime can stop, and it is let go; without runtime.tmux.take_over, such a locator is refused
-// (paneOf).
 func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	if r.foreign(loc) {
 		r.log.Info("tmux runtime: nothing to stop for a process another runtime recorded", "claim", loc.Claim, "process", loc.Label())
@@ -811,7 +551,6 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 		if err := conn.Shutdown(ctx); err != nil {
 			r.log.Warn("tmux runtime: shutdown frame not sent; killing the pane", "claim", loc.Claim, "pane", pane, "err", err)
 		} else {
-			// The wait's last verdict is the kill gate: taken after the grace, not before it.
 			if v, err = r.awaitNotRunning(ctx, pane, inc, r.stopGrace); err != nil {
 				return fmt.Errorf("stop %s: %w", loc.Claim, err)
 			}
@@ -831,8 +570,6 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	return nil
 }
 
-// settleUnverified finishes a stop whose recorded process is not in its pane: gone, or replaced,
-// is stopped; unverifiable is an error.
 func (r *Runtime) settleUnverified(loc runtime.Locator, pane string, inc incarnation, v verdict) error {
 	switch v.reason {
 	case reasonListingFailed:
@@ -846,10 +583,6 @@ func (r *Runtime) settleUnverified(loc runtime.Locator, pane string, inc incarna
 	return nil
 }
 
-// awaitNotRunning re-verifies the pane until the recorded process no longer verifies, or grace
-// is spent, and returns the last verdict. A verdict that cannot be reached — tmux not answering
-// — keeps the wait going; it proves nothing either way. The grace runs on the runtime's clock
-// (Options.Clock); the pace between verifications stays the machine's.
 func (r *Runtime) awaitNotRunning(ctx context.Context, pane string, inc incarnation, grace time.Duration) (verdict, error) {
 	deadline := r.clock.NewTimer(grace)
 	defer deadline.Stop()

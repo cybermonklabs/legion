@@ -169,7 +169,6 @@ func TestPanePairs(t *testing.T) {
 		t.Errorf("panePairs =\n%q\nwant\n%q", got, want)
 	}
 
-	// No NATS configured: no ENVOY_NATS_URL pair rather than an empty one.
 	in.NATSURLs = nil
 	for _, pair := range panePairs(spec, in, files) {
 		if strings.HasPrefix(pair, "ENVOY_NATS_URL=") {
@@ -177,8 +176,6 @@ func TestPanePairs(t *testing.T) {
 		}
 	}
 
-	// A pane whose repository the project does not name stamps nothing: no LEGION_ISSUE_TRAILER
-	// pair rather than an empty one.
 	unstamped := spec
 	unstamped.IssueTrailer = ""
 	for _, pair := range panePairs(unstamped, in, files) {
@@ -187,7 +184,6 @@ func TestPanePairs(t *testing.T) {
 		}
 	}
 
-	// A controller pane gets the review App's gh bundle like any pane.
 	controller := runtime.SpawnSpec{
 		Claim: claim.ControllerToken("omp"), Project: "omp", Role: claim.RoleController, Generation: 1, BootToken: "boot-secret",
 		Prompt: runtime.PromptParts{RolePromptPaths: []string{"/roles/controller-root.md"}},
@@ -360,8 +356,6 @@ func TestValidateSpawnSpecRefuses(t *testing.T) {
 		{"the controller's marker", func(s *runtime.SpawnSpec) { s.Env["LEGION_CONTROLLER"] = "1" }, "spawn legion-omp-legion-43-tester: Env sets LEGION_CONTROLLER, which the runtime sets itself"},
 		{"the composed spend attributes", func(s *runtime.SpawnSpec) { s.Env[runtime.SpendAttributesVariable] = "legion.issue=OTHER-1" },
 			"spawn legion-omp-legion-43-tester: Env sets " + runtime.SpendAttributesVariable + ", which the runtime sets itself"},
-		// The launch composes the pane's PATH itself (launchPath), from the launcher directory
-		// and the operator's PATH, so a spec's own PATH would reach no pane.
 		{"the pane's PATH", func(s *runtime.SpawnSpec) { s.Env["PATH"] = "/srv/tools/bin:/usr/bin" },
 			"spawn legion-omp-legion-43-tester: Env sets PATH, which the runtime sets itself"},
 	} {
@@ -539,7 +533,6 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	if !reflect.DeepEqual(told, owned) {
 		t.Errorf("a pane is told %v by the runtime, and runtimeOwned with the composed names is %v", slices.Sorted(maps.Keys(told)), slices.Sorted(maps.Keys(owned)))
 	}
-	// The resolved check is the one name beyond that set, and it joins neither owned set.
 	in.LeakCheck = "/opt/machine/public-leak-check.sh"
 	withCheck := map[string]bool{}
 	pairs = panePairs(spec, in, secretFiles("/state", spec))

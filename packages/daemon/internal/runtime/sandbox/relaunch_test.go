@@ -39,11 +39,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// steps names each write as the relaunch sequence reads: "create sandbox", "suspend", "write
-// template" (the whole pod template a launch writes while its Sandbox is Suspended,
-// writeLaunchTemplate), "write mark" (a write of the gateway-class mark alone), "run", "create
-// secret", "update secret", "delete secret", and "record addresses", the role's address record
-// written before its generation starts (recordAddresses).
 func steps(t *testing.T, writes []action, sandboxName string) []string {
 	t.Helper()
 	var out []string
@@ -308,8 +303,6 @@ func TestAnOrphanRootKeepsTheSandboxItsOldTreeLeft(t *testing.T) {
 	})
 	t.Run("left running by its old tree, none of whose roles runs", func(t *testing.T) {
 		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)})
-		// A claim of the orphan root's own tree runs nothing the relabel would end: only a claim of
-		// another tree holds the Sandbox.
 		g.store.running["LEGION-209"] = runningClaim{tree: "LEGION-209", claim: "legion-legion-legion-209-planner:launching"}
 		g.eventually("the old tree's pod", func() bool { return g.pod(name) != nil })
 		old := g.pod(name).UID
@@ -532,9 +525,6 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	}
 }
 
-// supersededIssue is a rig holding an issue Sandbox of the release before the pod-owned disk,
-// Running, with its live pod uid-pod-old, in which the tester's launch and its five siblings run:
-// what every running issue is at the cutover.
 func supersededIssue(t *testing.T, options ...rigOption) *rig {
 	t.Helper()
 	name := SandboxName(workerToken)
@@ -563,7 +553,6 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
 	labels := claimLabels(claim.RoleTester)
-	// logged is the configuration edits make, with the runtime logging at info and above to log.
 	logged := func(log *logBuffer, edits ...func(*Options)) func(*Options) {
 		return func(o *Options) {
 			for _, edit := range edits {
@@ -572,19 +561,12 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 			o.Log = slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelInfo}))
 		}
 	}
-	// mountsKept fails the test unless the pod of the issue mounts the claim of its kept volume.
 	mountsKept := func(t *testing.T, g *rig) {
 		t.Helper()
 		if source := podDiskSource(t, g.pod(name).Spec).PersistentVolumeClaim; source == nil || source.ClaimName != IssueClaimName(workerToken) {
 			t.Fatalf("the issue's pod mounts its disk from %+v, want the claim %s of its kept volume", source, IssueClaimName(workerToken))
 		}
 	}
-	// remade fails the test unless the launch that answered next deleted the issue's Sandbox, uid
-	// old, and then created one of the shape the launch renders, in place of the pod oldPod: the
-	// kept `issue` template on the microvm block's class where kept, whose claim the new pod mounts,
-	// and otherwise no template and an ephemeral disk of the pod's own. The new Sandbox names oldPod
-	// as displaced, and the one line the replacement logged names the issue, the old Sandbox, its
-	// claim and reason.
 	remade := func(t *testing.T, g *rig, next runtime.Locator, old types.UID, oldPod string, kept bool, log *logBuffer, reason sandboxReplacement) {
 		t.Helper()
 		if made := sandboxRemakes(g, name); !slices.Equal(made, []string{"delete", "create"}) {
@@ -623,11 +605,6 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 			}
 		}
 	}
-	// roundOver ends loc's pod as its update round does once every role in it has answered. The
-	// round's wait for the pod to go runs on a fake clock the test never moves, so it ends once the
-	// controller stand-in has ended the pod, however long a loaded runner takes it to: on the boot
-	// timeout's 2 s of wall clock, a runner busy migrating the package's database template for 27 s
-	// ran the wait out first (`wait out its pod: timed out after 2s`).
 	roundOver := func(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) {
 		t.Helper()
 		was := r.clock
@@ -735,8 +712,6 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
 		loc := g.spawn(workerSpec(t))
 		old := g.sandbox(name).UID
-		// The worker stream moved as well: the pod's launchers dial an address this daemon does not
-		// serve, so the launch replaces the pod where it stands (movedInPod), and its Sandbox with it.
 		r2 := restartedOver(t, g, loc, logged(log, keptVolumes(SandboxMicroVM), moveStream))
 		g.clearActions()
 		remade(t, g, resumeTester(t, g, r2, loc), old, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
@@ -822,8 +797,6 @@ func TestASiblingReadBetweenAMigratingLaunchsDeleteAndCreateIsDisplaced(t *testi
 			if _, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name); !apierrors.IsNotFound(err) {
 				return
 			}
-			// The launch has seen the delete through and has yet to send its create. The probe's own
-			// confirming read comes through this hook too, so it is marked first.
 			probed.Store(true)
 			storeHeldIt = !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 				s, _ := g.r.storedSandbox(name)
@@ -926,9 +899,6 @@ func TestAConfirmingReadTheReplacementsDeleteOvertakesIsUncertain(t *testing.T) 
 		if a.(k8stesting.GetAction).GetName() != name || !armed.CompareAndSwap(true, false) {
 			return false, nil, nil
 		}
-		// The probe has taken the record and sent its read. Before the answer comes back the launch
-		// keeps the replaced pod's name for the gap and its delete completes, as
-		// replaceSupersededSandbox does, so the answer is the absence that delete made.
 		g.r.strand(name, "uid-pod-old")
 		if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name); err != nil {
 			return true, nil, err
@@ -1096,8 +1066,6 @@ func TestResumeAfterAFailedPod(t *testing.T) {
 	}
 }
 
-// nextImage is another release's pinned image: what a daemon restarted onto a new release is
-// configured with over pods the previous release launched.
 const nextImage = "ghcr.io/cybermonklabs/legion-worker@sha256:2e2e2e2e0000000000000000000000000000000000000000000000000000cafe"
 
 // A pod launched from another release's image — every container of it, or an init container alone,
@@ -1128,11 +1096,9 @@ func TestRelaunchKeepsADriftedPodAndReplacesASuspendedSandboxs(t *testing.T) {
 		pinned    string
 		stored    func(*corev1.Pod)
 		plugins   *runtime.PluginInstall
-		suspended bool // the Sandbox is suspended before the start, as a stopped issue's is
+		suspended bool
 		replaced  bool
-		// drifted is whether the pod the role runs in after the start runs an image other than the
-		// configured one: a kept pod keeps the image it was built with, a replacement never does.
-		drifted bool
+		drifted   bool
 	}{
 		"an issue pod on the configured image":                       {workerSpec, resumeSession, testImage, nil, nil, false, false, false},
 		"an issue pod under a release pinning another image":         {workerSpec, resumeSession, nextImage, nil, nil, false, false, true},
@@ -1188,8 +1154,6 @@ func TestRelaunchKeepsADriftedPodAndReplacesASuspendedSandboxs(t *testing.T) {
 	}
 }
 
-// suspendSandbox suspends the Sandbox named name, as a stopped issue's is, and waits for the
-// store the runtime reads to hold it.
 func suspendSandbox(t *testing.T, g *rig, r *Runtime, name string) {
 	t.Helper()
 	s, err := r.storedSandbox(name)
@@ -1252,7 +1216,6 @@ func TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus(t *tes
 	name := SandboxName(workerToken)
 	killed := g.spawn(workerSpec(t))
 
-	// The kill: the launcher's connection ends with its container, and the kubelet records the exit.
 	session := g.r.launchers.lookup(workerToken, killed.Sandbox.PodUID)
 	session.close()
 	g.update(g.pod(name), func(p *corev1.Pod) {
@@ -1270,7 +1233,6 @@ func TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus(t *tes
 		t.Fatalf("the killed generation is %s, want gone: %v", obs.Kind, err)
 	}
 
-	// The restarted container's launcher connects while the pod still carries that terminated state.
 	g.connect(workerToken)
 	spec := workerSpec(t)
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", resumeSession
@@ -1380,8 +1342,6 @@ func TestAPodOfATreeLaunchesWhileAnotherIsStillInitializing(t *testing.T) {
 		_, err := g.r.Spawn(g.ctx, childSpec(t))
 		done <- err
 	}()
-	// A child launch that waited on the root's workspace-init would end at its own boot timeout with
-	// an error, the root's pod never leaving it: its answer is the verdict, whenever it comes.
 	if err := testwait.Receive(t, "the child issue's launch", done); err != nil {
 		t.Fatalf("the child issue's launch: %v; it may have waited on the root's workspace-init", err)
 	}
@@ -1453,7 +1413,6 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 			for launch := range launches {
 				spec := workerSpec(t)
 				if launch > 0 {
-					// A relaunch over a Sandbox already Running: its pod died.
 					g.update(g.pod(name), func(p *corev1.Pod) {
 						p.Status = corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{terminated(workerContainer, 137, "Error")}}
 					})
@@ -1496,9 +1455,6 @@ func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { _, err := g.r.Spawn(g.ctx, workerSpec(t)); result <- err }()
 	name := SandboxName(workerToken)
-	// The launch writes its Running patch only once every earlier wait of the launch has ended, and
-	// arms the wait for its new pod after it, so once the store holds the Running Sandbox the one
-	// deadline at the boot timeout still to come is that wait's.
 	g.eventually("the store to hold the Running Sandbox", func() bool {
 		s, err := g.r.storedSandbox(name)
 		return err == nil && s != nil && s.mode() == modeRunning
@@ -1524,16 +1480,10 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 		Type: conditionReady, Status: metav1.ConditionFalse, Reason: "PodSchedulingBlocked",
 		Message: "0/3 nodes are available: 3 Insufficient cpu.",
 	}
-	// The error reads the controller's condition from the runtime's store when the wait for the
-	// new pod runs out (waitedOut), so the launch's waits run on the rig's fake clock, moved past
-	// that wait's boot timeout only once the store holds the condition.
 	fc := clocktest.New(rigNow)
 	g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = 300 * time.Millisecond }))
 	g.r.clock = fc
 	g.setHold(true)
-	// The controller reports on the generation it observed, and a condition of an earlier one is
-	// not read as this launch's, so the rig writes it as the controller would: after the Running
-	// patch, against the generation that patch produced.
 	apply := applySandboxPatches(g.dyn.Tracker())
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		handled, object, err := apply(a)
@@ -1590,7 +1540,6 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 // boot with two stores nothing was feeding.
 func TestBootRefusesWhenTheAPIServerRefusesTheConnection(t *testing.T) {
 	t.Parallel()
-	// An API server at a port the test holds and nothing listens on: every dial is refused.
 	address := "http://" + testport.Refused(t)
 	boot, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -1607,7 +1556,6 @@ func TestBootRefusesWhenTheAPIServerRefusesTheConnection(t *testing.T) {
 	}
 }
 
-// deadlineTokens records whether each mint's context carries a deadline.
 type deadlineTokens struct{ bounded []bool }
 
 func (d *deadlineTokens) Token(ctx context.Context, repo ghrepo.Repository) (string, error) {
@@ -1638,7 +1586,6 @@ func TestAFailedStepOfAnIssuePodsProvisioningReleasesThePodsTurn(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("the step failed")
 	for name, tc := range map[string]struct {
-		// fail arms the failure for the next launch only; the spec it returns is that launch's.
 		fail func(t *testing.T, failed *atomic.Bool) (rigOption, func(g *rig) runtime.SpawnSpec)
 		want string
 	}{
@@ -1698,18 +1645,11 @@ func TestAFailedStepOfAnIssuePodsProvisioningReleasesThePodsTurn(t *testing.T) {
 	}
 }
 
-// failedLaunch is a launch of spec expected to fail, its panic turned into the test's failure, so a
-// launch that panics fails its own subtest by name rather than the binary. Its bound is
-// testwait.Context's: a loaded machine may take a launch longer than a short fixed span to reach
-// the failure its row plants, and a short bound of its own that ran out first would end the launch
-// with that bound's error instead of the row's.
 func failedLaunch(t *testing.T, g *rig, spec runtime.SpawnSpec) error {
 	t.Helper()
 	return failedLaunchOn(t, g, testwait.Context(t), spec)
 }
 
-// failedLaunchOn is failedLaunch on launching, a context of the row's own, turning a panic into the
-// test's failure the same way.
 func failedLaunchOn(t *testing.T, g *rig, launching context.Context, spec runtime.SpawnSpec) error {
 	t.Helper()
 	defer func() {
@@ -1721,7 +1661,6 @@ func failedLaunchOn(t *testing.T, g *rig, launching context.Context, spec runtim
 	return err
 }
 
-// outageTokens refuses its next installation token, once, as a GitHub outage would.
 type outageTokens struct{ failed *atomic.Bool }
 
 func (o *outageTokens) Token(ctx context.Context, repo ghrepo.Repository) (string, error) {
@@ -1741,8 +1680,6 @@ func (o *outageTokens) Token(ctx context.Context, repo ghrepo.Repository) (strin
 func TestOnlyAPodsUnboundLaunchersReplaceItNotAFailedRead(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		// unbind is what happens to the reviewer's launcher Secret before the reviewer starts, with
-		// fail armed to have the next read of it fail with failure.
 		unbind   func(g *rig, secret string, fail *atomic.Bool)
 		failure  error
 		fails    bool
@@ -1820,7 +1757,6 @@ func TestOnlyAPodsUnboundLaunchersReplaceItNotAFailedRead(t *testing.T) {
 	}
 }
 
-// editSecret rewrites the Secret named name in the tracker.
 func editSecret(g *rig, name string, edit func(*corev1.Secret)) {
 	g.t.Helper()
 	secret := g.secret(name)
@@ -1891,12 +1827,8 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		// answer is the server's answer to an address record after refused refusals, nil to apply it.
-		answer func(refused int32) error
-		// err is what the relaunch fails with, "" for a relaunch that launches uncharged; one that
-		// fails has spent the machine's three launch failures.
-		err string
-		// refused is whether the count of records the server refused is right, and want says what is.
+		answer  func(refused int32) error
+		err     string
 		refused func(int32) bool
 		want    string
 	}{
@@ -1945,11 +1877,6 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 			})
 			start := time.Now()
 			err := machine.Handle(g.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *first, Kind: runtime.StaleAddress, At: rigNow}})
-			// Remove the two-second bound and each throttled try runs to the rig's default boot
-			// timeout (withWaitsToTheirSpan), testwait.DefaultSpan where the test deadline allows:
-			// this row then passes vacuously after about 200 s, the 845 s CI failure's shape. The
-			// guard fails it by name instead. One minute is far above the three tries' ~6 s at the
-			// bound and below one try at the rig's default.
 			if elapsed := time.Since(start); elapsed > time.Minute {
 				t.Fatalf("the relaunch took %s, want its tries bounded by the two-second boot timeout", elapsed)
 			}
@@ -2111,8 +2038,6 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	}
 }
 
-// startSupervisedSandboxRole walks a real Sandbox runtime's role through the Machine to Ready at
-// generation 1, returning the recorded locator a later Resume must stop on error.
 func startSupervisedSandboxRole(
 	t *testing.T, g *rig, machine *supervise.Machine, spec runtime.SpawnSpec, sessionFile string,
 ) *runtime.Locator {
@@ -2169,9 +2094,6 @@ func TestAStartWhoseAnswerIsDelayedPastItsDeadlineIsStoppedBeforeResumeReturns(t
 			if previous {
 				prev = &first
 			}
-			// The launch's wait for its role launcher reads the launcher ready only once the
-			// runtime holds the launcher's first state, which wakes no wait: on the fake clock no
-			// recheck follows a first check that came before it, so Resume starts after it.
 			g.eventually("the runtime to hold the scripted launcher's first state", func() bool {
 				_, ready := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
 				return ready
@@ -2183,8 +2105,6 @@ func TestAStartWhoseAnswerIsDelayedPastItsDeadlineIsStoppedBeforeResumeReturns(t
 			if start := delayed.start(t, 2); start.Generation != 2 {
 				t.Fatalf("Start = generation %d, want generation 2", start.Generation)
 			}
-			// The start deadline is the launcher wait's, the boot timeout from the wait's start at
-			// the fake clock's moment, plus the termination grace.
 			fc.Advance(g.opts.BootTimeout + g.opts.TerminationGrace)
 			if err := testwait.Receive(t, "the Resume", resumed); err == nil || !strings.Contains(err.Error(), "start through its authenticated launcher") {
 				t.Fatalf("Resume = %v, want the delayed Start's deadline", err)
@@ -2195,8 +2115,6 @@ func TestAStartWhoseAnswerIsDelayedPastItsDeadlineIsStoppedBeforeResumeReturns(t
 			if recorded, found := g.r.recorded(spec.Claim); found {
 				t.Errorf("runtime still records %s after the failed Resume", recorded.Incarnation)
 			}
-			// The launcher reports generation 2's exit in the state frame it writes after its Stop
-			// result, which the runtime reads asynchronously; wait for it, then hold it exactly.
 			g.eventually("the launcher to report generation 2 ended", func() bool {
 				state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
 				return connected && state.LastExit != nil && state.LastExit.Generation == 2
@@ -2245,11 +2163,6 @@ func TestAnOKStartAnswerNamingAnotherGenerationIsStoppedNotTakenAsARefusal(t *te
 	}
 }
 
-// scriptedStartLauncher is a launcher that starts its child at each Start it receives and answers it
-// as answer says: nil withholds the Start result and state until the runtime's cleanup sends Stop.
-// The Stop runs after the Start on the same connection, so the child it reports ended is exactly
-// the Start's generation. Its hello says of looking a session up by its id what the rig's own fake
-// launchers' do (withResumesBySession).
 type scriptedStartLauncher struct {
 	session *launcherSession
 	starts  chan shimwire.LauncherStart
@@ -2263,9 +2176,6 @@ func (g *rig) scriptedStartLauncher(
 	return g.scriptedStartLauncherOver(token, running, answer, nil)
 }
 
-// scriptedStartLauncherOver is scriptedStartLauncher with the daemon's end of the connection
-// handed to the runtime through wrap, when wrap is not nil: the connection the runtime writes its
-// requests to and reads the launcher's frames from.
 func (g *rig) scriptedStartLauncherOver(
 	token claim.Token, running uint64, answer func(shimwire.LauncherStart) *shimwire.LauncherStartResult, wrap func(net.Conn) net.Conn,
 ) *scriptedStartLauncher {
@@ -2323,8 +2233,6 @@ func (g *rig) scriptedStartLauncherOver(
 	return scripted
 }
 
-// start is the scripted launcher's first Start of generation, failing the test when none comes
-// before its testwait.Context ends.
 func (d *scriptedStartLauncher) start(t *testing.T, generation uint64) shimwire.LauncherStart {
 	t.Helper()
 	ended := testwait.Context(t)
@@ -2340,8 +2248,6 @@ func (d *scriptedStartLauncher) start(t *testing.T, generation uint64) shimwire.
 	}
 }
 
-// stop is the scripted launcher's first Stop of generation, failing the test when none comes
-// before its testwait.Context ends.
 func (d *scriptedStartLauncher) stop(t *testing.T, generation uint64) shimwire.LauncherStop {
 	t.Helper()
 	ended := testwait.Context(t)
@@ -2357,9 +2263,6 @@ func (d *scriptedStartLauncher) stop(t *testing.T, generation uint64) shimwire.L
 	}
 }
 
-// supervisedSandboxMachine is a Machine over the rig's real Sandbox runtime, rather than the
-// runtime fake most Machine tests use. Its in-memory Store and no-timer Clock are enough for this
-// lifecycle: no task is sent and no deadline fires while the test drives the Machine directly.
 func supervisedSandboxMachine(
 	t *testing.T, g *rig, spec runtime.SpawnSpec,
 ) (*supervise.Machine, *supervisedSandboxStore, *sandboxMachineSpecs) {
@@ -2369,8 +2272,6 @@ func supervisedSandboxMachine(
 	})
 }
 
-// restoredSandboxMachine is supervisedSandboxMachine over c, a claim as a daemon reads it back from
-// its store at boot, on the rig's runtime as it is now; its log is discarded.
 func restoredSandboxMachine(
 	t *testing.T, g *rig, spec runtime.SpawnSpec, c supervise.Claim,
 ) (*supervise.Machine, *supervisedSandboxStore, *sandboxMachineSpecs) {
@@ -2378,8 +2279,6 @@ func restoredSandboxMachine(
 	return loggedSandboxMachine(t, g, spec, c, io.Discard)
 }
 
-// loggedSandboxMachine is restoredSandboxMachine with the machine's log written to w, for a test
-// that reads what the machine says of a launch.
 func loggedSandboxMachine(
 	t *testing.T, g *rig, spec runtime.SpawnSpec, c supervise.Claim, w io.Writer,
 ) (*supervise.Machine, *supervisedSandboxStore, *sandboxMachineSpecs) {
@@ -2455,8 +2354,6 @@ func (*sandboxRelaunchClock) AtKind(supervise.TimerKind, time.Time, func()) supe
 
 type supervisedSandboxStore struct {
 	claim supervise.Claim
-	// Holds holds each session name for the first claim that records it, as the store's
-	// claim_sessions table does (supervise.Store.HoldSessions).
 	supervisetest.Holds
 }
 

@@ -42,147 +42,19 @@ import (
 // and `Release`, and only `CleanupTree` deletes it. A state the runtime cannot verify is an error,
 // never "stopped".
 type Runtime interface {
-	// Spawn starts an agent and returns the locator that identifies the process it started —
-	// including the incarnation, captured at spawn, that later observations are fenced against.
-	// On an error the caller owns stopping any previous process of the claim, and Spawn has
-	// stopped any process it started itself.
 	Spawn(ctx context.Context, spec SpawnSpec) (Locator, error)
-	// Resume starts the same agent again from the session the spec names, by its file
-	// (ResumeSessionFile) or, for a claim that records no file of it, by its id (ResumeSession),
-	// after waiting for the previous incarnation to be Gone. prev is the incarnation the caller
-	// recorded, nil when it recorded none, and a hint: a runtime that finds a claim's process by the
-	// claim's own place, as a sandbox finds a role's launcher in its issue's pod, waits out whatever
-	// runs there even when prev is nil. A claim resumes the agent it recorded or none: a fresh agent
-	// on a claim that had one is the failure the same-agent refusal exists to catch. A session the
-	// runtime looked for and did not find is ErrSessionFileMissing, and a session store that could
-	// not be asked at all is ErrSessionStore; every runtime answers both the same way, having
-	// started nothing, and the caller tells them apart by what it does next (supervise's start). A
-	// Resume by the id alone that the runtime could not send, because the pod's launcher has not
-	// said it can look a session up by its id, is ErrSessionLookupUnavailable, having started
-	// nothing; only the sandbox runtime answers it, and the caller's next Resume has the agent's own
-	// command resolve the id (ResumeByAgent). An Oh My Pi Resume into a kept pod that cannot show
-	// its Oh My Pi takes --resume-in-cwd is ErrResumeDirectoryUnknown, having started nothing; only
-	// the sandbox runtime answers it, and the caller starts a fresh agent instead. On an error the
-	// caller owns stopping prev (Suspend), and Resume has stopped any process it started itself.
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
-	// Suspend stops the process gracefully, within the runtime's stop grace, and keeps everything
-	// a later Resume needs: the agent's session, and whatever the runtime holds for the claim. The
-	// relaunches that replace a live process — prompt retirement, the registration deadline, and
-	// the replacement of a process found on a stale plugin, at a stale address, at a reviewer's
-	// moved head, stalled past its backstop or in a controller turn past its bound — retire it with
-	// Suspend first; a relaunch after a death calls none, since the process is gone and Spawn and
-	// Resume never start a second process on the claim.
 	Suspend(ctx context.Context, loc Locator) error
-	// Release ends the claim, whether or not a process runs for it. The process k.Locator records,
-	// while it is still the claim's, is sent a shutdown frame over the claim's connection and given
-	// the runtime's stop grace to end itself; then it is gone, and the runtime forgets the claim.
-	// What the claim's process shared with its issue or tree stays for CleanupTree. k.Locator is
-	// nil when no process runs.
 	Release(ctx context.Context, k Known) error
-	// Probe is one observation of one locator, now. `Uncertain` is a verdict, not a failure: a
-	// returned error means the runtime itself could not be asked, and an error is never a
-	// statement about the process.
 	Probe(ctx context.Context, loc Locator) (Observation, error)
-	// Observe is the periodic sweep of every locator the runtime knows about. The channel closes
-	// when ctx ends.
 	Observe(ctx context.Context) (<-chan Observation, error)
-	// ReconcileOrphans ends what this runtime owns that belongs to no known claim — what a crash
-	// between spawning a process and persisting its locator leaves behind. known is every claim the
-	// daemon has not retired; the located ones also join the watch. The daemon reads known before
-	// it calls this, while claims may launch, so what the runtime itself launched and has not
-	// released is never an orphan, known or not. What an earlier sweep adopted protects nothing: a
-	// process no sweep's known set names any more is the orphan sweep's. An entry that fails
-	// Validate is an error, and nothing of its claim is ended: tmux, which knows a claim's
-	// processes only by the locators it is given, then ends nothing at all. The sandbox deletes no
-	// issue Sandbox of a tree whose lifecycle is open or releasing: those are CleanupTree's alone; and
-	// no controller Sandbox whose claim the store holds unretired when the delete is decided.
-	// Repository caches are maintained separately by RepositoryCacheSweeper.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
-	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
-	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
-	// provisions and removes none on its own host.
 	ProvisionsWorkspaces() bool
-	// ProvisionBound is how much longer a launch may run before its agent's own process has even
-	// started: zero for a runtime whose process starts the agent at once (tmux), and the Sandbox
-	// runtime's own init-container budget (its two clones' and the issue's checkout's bounds
-	// together) for a launch whose pod runs provisioning first, which that runtime's wait for the
-	// pod's launcher allows past its boot timeout. The supervisor also adds it to the registration
-	// deadline's base Boot×RegistrationIntervals bound while a claim is still StateLaunching.
 	ProvisionBound() time.Duration
-	// LaunchBound is the bound of one launch try — one Spawn or Resume call — of a pod the runtime
-	// builds from the configuration's roles alone, on the runtime's own account, before the runtime
-	// ends it with an error; a runtime may bound a try of a pod with more slots longer, counting
-	// each. A try that never answers ends at its bound, is charged
-	// to the claim's launch budget, and the next try runs. It is no shorter than a provisioning
-	// pod's rightful wait (BootTimeout, ProvisionBound and the Sandbox runtime's own calls), and
-	// zero for a runtime that states no bound: a tmux pane start is a local command with no cluster
-	// wait, as ProvisionBound zero means no init phase. A try the caller's own context ends is not
-	// the bound's: the supervisor reads its
-	// context's error to tell the daemon's stop from a refusal, and charges that try nothing.
 	LaunchBound() time.Duration
-	// PodDrift is why the place k's process runs in no longer matches the configuration the
-	// runtime would build it from now, one reason per facet, each with its kind (DriftKind) and a
-	// short phrase an operator reads, and nil when nothing differs. Only a runtime whose processes
-	// share a place fixed at its creation has any — the Sandbox runtime's issue pod, whose image,
-	// reservation, operator volumes and mounts, disk, leak check, account, role overlays, secrets
-	// broker enrollment, session store and gh directories are all fixed for the pod's life, and
-	// which records the contract of the daemon that made it — and only for a claim that runs in
-	// one: it answers nothing for a claim with no process, which records no place at all, and
-	// nothing for the project controller's own pod, which has no issue workspace and nothing to
-	// push. The daemon opens an update round only where a reason is of a kind that breaks
-	// (DriftReasons.Breaks), or of the kind a start waits on, a role the place was built without
-	// whose start or claim needs it (DriftKind.StartWaits, DriftReasons.OpensRound): the round asks
-	// each role of that place to do the steps of its update message (supervise.UpdateTask) and
-	// answer (api's claims/ready-for-update), and replaces the
-	// place (ReplacePod) once every asked role has answered, no turn runs and no claim's activity
-	// report holds it (internal/daemon's roundEnd.holding), or at the round's bound
-	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a holding
-	// suspension excepted. A place whose drift is only of kinds that drain, and that no start waits
-	// on, keeps working as it is, however long, until a release of it.
-	//
-	// ErrPodGone is the place the locator records not being there, or being ended for something
-	// other than this round's own replacement, which is neither drift nor a failure to ask:
-	// nothing can be read of a place that is going, so nothing says it has drifted from nothing,
-	// and the round open over it ends. Any other error means the runtime itself could not be
-	// asked, and is never a statement that something drifted either.
 	PodDrift(ctx context.Context, k Known) (DriftReasons, error)
-	// PodRepository is the repository the place k's process runs in was built from: the
-	// repository that place's own workspace fetch names, fixed at the place's creation as
-	// everything else about it is. Only a runtime whose processes share such a place has an
-	// answer — the Sandbox runtime's issue pod, which clones one repository into the issue's
-	// workspace — and a runtime whose processes share no such place answers "". So does a claim
-	// with no process, which records no place at all, and a place whose fetch names no
-	// repository.
-	//
-	// It states what the place holds and compares nothing: the record of the repository an issue
-	// works is the daemon's, so the daemon is what reads this answer against that record and
-	// decides that a pod built from the repository the issue has left must be replaced
-	// (internal/daemon's groupDrift), and what records it as the repository a process launched
-	// into the place works (supervise's Claim.WorkingRepository). An error means the runtime
-	// itself could not be asked, and is never a statement that the place was built from another
-	// repository.
 	PodRepository(ctx context.Context, k Known) (string, error)
-	// ReplacePod ends the place k's process runs in, once its update round is over, and returns
-	// when the runtime no longer has it. It creates nothing in its stead: every process it ends is
-	// reported ended by the daemon's own act (Observation.Displaced), and the supervisor's resume
-	// of the first of them builds the place again from the current configuration. It is a no-op
-	// returning nil for a claim with no process, for a place already gone or already stopped, and
-	// for a runtime with no such place to replace.
-	//
-	// due is the caller's own last word on whether the replacement is still due, asked under
-	// whatever the runtime holds the place with and immediately before it ends anything: a
-	// runtime that waits for the place's launch turn waits first and asks after, because what the
-	// caller decided before the wait is exactly what the wait can outlive — a worker of the round
-	// starting a turn, or a claim of the issue the caller had never read. nil from due is a
-	// replacement still due, and the runtime goes on; any error is a replacement no longer due,
-	// which the runtime returns having changed nothing, so the caller tells its own refusal from
-	// a failure by the error it handed over. due is required: a replacement is the one call that
-	// deletes an issue's disk, so every caller states what makes it still due rather than
-	// leaving the question to a nil.
 	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) error
-	// CleanupTree deletes what the runtime holds for tree beyond its claims' processes, once every
-	// claim of the tree has retired and the tree's cleanup is reserved (store.CleanupReservedTree);
-	// nil once nothing of it remains. A runtime that holds nothing per tree returns nil at once.
 	CleanupTree(ctx context.Context, tree string) error
 }
 
@@ -368,11 +240,10 @@ func RoundReasons(reasons []string) string {
 // record of the pod's own act (PodAct) is over with it (the Legion reviewer's Important 1 on #5285
 // at acda4d1e).
 type TakenPod struct {
-	Operation string
-	Claim     claim.Token
-	Issue     string
-	PodUID    string
-	// Repository is the repository the pod cloned, or empty if it was not known.
+	Operation  string
+	Claim      claim.Token
+	Issue      string
+	PodUID     string
 	Repository string
 	Why        string
 	Act        RecordedAct
@@ -859,25 +730,8 @@ type IssueVolumeReader interface {
 // has applied, queuing one row per difference. The Sandbox runtime implements it; tmux, whose
 // processes run in no pod, implements nothing here, and under it a row finishes with no act.
 type GatewayClassWriter interface {
-	// WriteGatewayClass makes one write of target's mark: it reads target's Sandbox from the API
-	// server, then what target wants (the record of its issue, or the boot's id for the
-	// controller), and writes the mark that rule asks for in one patch fenced to the uid and the
-	// counter it read. It takes no pod turn. A target that names no uid makes no patch and
-	// answers GatewayClassUnpinned with the uid it read. A read of the Sandbox that Kubernetes
-	// refused or whose answer was lost answers GatewayClassRefused for the uid target names, and a
-	// write whose own bound ends, in a patch's retry or in a read of the record or a raise of its
-	// counter, answers GatewayClassRefused for the uid it read. The error is a read of the record
-	// or a raise of its counter that failed otherwise, or a read of the Sandbox that ctx ended,
-	// never Kubernetes' answer to the patch, which the answer carries.
 	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
-	// SetGatewayClassBoot sets bootID as the running boot's id, the counter every write of the
-	// controller's mark carries from then on. A bootID not above 0 is an error and sets nothing.
 	SetGatewayClassBoot(bootID int64) error
-	// GatewayClassDifferences lists the project's Sandboxes and pods through the API server: it
-	// answers one target for each Sandbox whose template's mark differs from what its target wants
-	// (for the controller, the boot's id SetGatewayClassBoot set, an error where none is set), each
-	// naming the uid read, and logs each pod whose own label differs from its Sandbox template's.
-	// It writes nothing and raises no record's counter.
 	GatewayClassDifferences(ctx context.Context) ([]GatewayClassTarget, error)
 }
 
@@ -972,27 +826,10 @@ type GatewayClassWrite struct {
 type ProjectPods interface {
 	IssueSuspender
 	PodWorkspaceReader
-	// ProjectSandboxes is every Sandbox of the project the runtime's store holds, in name order,
-	// not counting one already being deleted.
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
-	// ProjectSandboxesFromAPI is ProjectSandboxes as the API server lists them now rather than
-	// as the runtime's store holds them, so a Sandbox the store has not heard of yet is in it.
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
-	// ReadUnpushed has token's shim read the issue's unpushed work in the workspace of read.Issue
-	// (Conn.ReadUnpushed), under UnpushedReadTimeout. A read through the reviewer is refused: a
-	// reviewer an earlier own-clone deployment started may still work in its private clone of the
-	// issue, not the issue workspace.
 	ReadUnpushed(ctx context.Context, read UnpushedRead, token claim.Token) (UnpushedWork, error)
-	// DeleteProjectSandbox deletes the repository cache's or the image probe's Sandbox name, as
-	// the runtime's own deletes of those do: under the pod's launch turn, fenced to the Sandbox
-	// as the API holds it when the delete reads it, behind the session-volume guard, whose refusal
-	// is the error. A Sandbox already gone is deleted. A Sandbox of any other kind is refused, and
-	// so is one written between the read and the delete.
 	DeleteProjectSandbox(ctx context.Context, name string) error
-	// ReleaseProjectController is Runtime.Release of the controller's claim token, which deletes
-	// the controller's Sandbox behind that delete's own volume guard, except that it reads the
-	// Sandbox from the API server under the pod's launch turn and fences the delete to that copy,
-	// and a Sandbox written since the delete was decided is refused rather than kept.
 	ReleaseProjectController(ctx context.Context, token claim.Token) error
 }
 
@@ -1155,33 +992,13 @@ func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoW
 // description is no work. An otherwise-unreferenced side head origin held when it entered the clone
 // is not counted either (workspace.ReadWork).
 type WorkspaceWork struct {
-	// Head is the commit id of the working copy the read was made in.
-	Head string
-	// Changed is that working-copy commit holding a change: it is not empty.
-	Changed bool
-	// Commits are the first work commit ids, newest first, at most
-	// shimwire.MaxWorkspaceWorkCommits of them.
-	Commits []string
-	// Count is how many work commits there are in all, those Commits lists included.
-	Count int
-	// PodUID is the pod whose workspace the read was made in. A read through the pod's launcher
-	// names it (PodWorkspaceReader), with its error too once it has chosen the pod, and so does a
-	// read through a role (WorkspaceWorkReader), the role's recorded pod; "" where the runtime
-	// cannot say. A read is evidence of that pod alone: a pod that took its place since holds
-	// another disk.
-	PodUID string
-	// MergedHeads are the merged heads the read was sent (shimwire.WorkspaceWork.MergedHeads), nil
-	// for a read sent none; a shim or launcher built before the field ignores them. The daemon sets
-	// them on a read that succeeded, from the heads it sent (internal/daemon's readWithMergedHeads),
-	// so a line that names what the read found names the heads it was weighed against too
-	// (declineReason and workspaceRead.attrs); no reader sets them.
+	Head        string
+	Changed     bool
+	Commits     []string
+	Count       int
+	PodUID      string
 	MergedHeads []string
-	// OriginHeld are the commits the read's first answer listed as work that a branch or a tag on
-	// origin names as the runtime read origin after it, in the order it found them: the pod clone's
-	// own view of origin is its last fetch, which misses a ref pushed since, so the runtime read the
-	// workspace again leaving each of them out with its ancestors, beside MergedHeads (the Kubernetes
-	// runtime's leaveOutOriginHeld). nil where it left nothing out.
-	OriginHeld []string
+	OriginHeld  []string
 }
 
 // HoldsWork is whether the read found work: a change in the working copy, or a commit origin does
@@ -1364,9 +1181,7 @@ type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID 
 // and for PauseStopKeepNow why the launch keeps the pod. The zero answer is PauseStopNone.
 type PauseStopAnswer struct {
 	Outcome PauseStopOutcome
-	// Why is why the launch keeps the pod with no read, in words that follow "the daemon keeps the
-	// pod: " (PauseStopKeepNow), and "" for the other outcomes.
-	Why string
+	Why     string
 }
 
 // PauseStopOutcome is which of three things the daemon's answer to PauseStopCovers says of a pod.
@@ -1436,8 +1251,7 @@ type EngineLaunchFinder interface {
 // Known is one claim as a runtime is told of it — each entry of the orphan sweep's known set, and
 // the claim Release ends: the claim, and its process when one runs.
 type Known struct {
-	Claim claim.Token
-	// Locator is the claim's process; nil when none runs — suspended, failed, or never launched.
+	Claim   claim.Token
 	Locator *Locator
 }
 
@@ -1905,108 +1719,27 @@ const (
 // quantities are the runtime's parse of what the cluster wrote, never its text, so the words the
 // daemon builds from them are the daemon's own.
 type DeathCause struct {
-	Kind DeathCauseKind
-	// Limit is the memory limit of DeathMemoryLimit and the disk limit of DeathDiskLimit.
-	Limit int64
-	// Container, Use and Request are DeathMemoryRequest's and DeathDiskRequest's: the container
-	// the kubelet's message named, which is a container of the pod's spec, and what the message
-	// gave as its use and its request of the resource the node was short of.
-	Container    string
-	Use, Request int64
-	// TestDatabaseCounted is DeathDiskLimit's: the pod kept its own test database on a volume the
-	// kubelet's ephemeral-storage limit counts, an emptyDir. It is false for a pod whose test
-	// database is on a disk of its own (runtime.kubernetes.test_postgres_disk), which the limit
-	// does not count, and for a pod that runs none. Where it is true, the role's next task names
-	// the test database among what the limit counts (supervise's endDied). It is read from the
-	// ended pod's own spec and not from the deployment's setting, since a pod made before the
-	// setting changed keeps the volume it was made with.
+	Kind                DeathCauseKind
+	Limit               int64
+	Container           string
+	Use, Request        int64
 	TestDatabaseCounted bool
 }
 
 // Observation is one runtime fact about one process, with the moment it was observed and, for a
 // verdict that needs one, the detail an operator reads.
 type Observation struct {
-	Locator Locator
-	Kind    ObservationKind
-	At      time.Time
-	Detail  string
-	// CheckoutMismatch is a Gone whose role setup refused the requested checkout before the agent started.
+	Locator          Locator
+	Kind             ObservationKind
+	At               time.Time
+	Detail           string
 	CheckoutMismatch bool
-	// Displaced is a Gone or NotRecordedProcess of a process that ended through no fault of its
-	// own. The Sandbox runtime reports it when the daemon itself replaced the process's pod while
-	// the process ran, to launch another role there — a replacement of a live issue or controller
-	// pod on another image or running as another ServiceAccount, one holding a worker stream,
-	// secrets broker enrollment or session database URL key a pod created now is not handed, or one
-	// whose role launcher Secret no longer binds it. The tmux runtime reports it, under
-	// `runtime.tmux.take_over`, for a process another runtime recorded, which this daemon takes over
-	// and cannot see. The process did nothing wrong, so the supervisor resumes its session at once,
-	// charging nothing, rather than count a death. It is a field rather than a shape of Detail,
-	// which is prose for an operator and nothing else.
-	Displaced bool
-	// AfterTurn is a StaleAddress whose every moved address leaves the process working: the role
-	// profile it was launched on alone (RoleProfileVariable), which changes the prompt, the start
-	// message and the inbound filter of the controller's next launch and reaches nothing the
-	// process calls. The supervisor relaunches such a process once no turn of it runs, where it
-	// relaunches one at any other stale address at once, mid-turn (supervise's judge, repoint): an
-	// address the process can no longer reach would only fail the turn it is in. It is false on
-	// every other observation.
-	AfterTurn bool
-	// OutOfMemory is a Gone whose pod's one container — the container every role of the issue runs
-	// in — the kubelet ended for running out of memory. The end was the pod's, not the role's work:
-	// the turn it cut off was stopped by the pod running out of memory, whatever that turn was
-	// doing, and the work that filled the pod may have been another role's. The supervisor sends
-	// the role's task again behind a note saying so. Only the Sandbox runtime reports it, since a
-	// pod is the only thing the kubelet ends this way. It is a field rather than a shape of Detail
-	// for the reason Displaced is: Detail is prose for an operator and nothing else.
-	OutOfMemory bool
-	// EndReading is what the runtime read about the cause of the end of the pod this process ran
-	// in, on a Gone or a NotRecordedProcess of a process that ran in one; "" on every other
-	// observation, and on an end the runtime read neither way. Only the Sandbox runtime reports
-	// it, since a pod is the only thing either reading is of. The words the reading was made from
-	// and the reason the cluster gave for it, where it gave one, are in Detail and in the one line
-	// the runtime logs for the pod's end; this field is what the supervisor decides on, a field
-	// rather than a shape of Detail for the reason Displaced is.
-	EndReading PodEndReading
-	// Cause is what the runtime read of the cause of the end, on a Gone or a NotRecordedProcess,
-	// where that end is one the daemon tells a role in plain words (DeathCause), and the zero
-	// value on every other observation. Only the Sandbox runtime reports it. It is read where the
-	// end is (the container's terminated state, and the pod's end as the informer delivered it),
-	// so it is carried when the pod has left the store before the claim is checked, and it is a
-	// field rather than a shape of Detail for the reason Displaced is.
-	Cause DeathCause
-	// PodEnd is the pod's own reason for the end and the kubelet's message with it, as
-	// `<reason>: <message>`, the reason alone where there is no message, and empty where the pod
-	// carries no reason: `Evicted: The node was low on resource: ephemeral-storage. ...` is the
-	// one that costs an issue its work. It is a field rather than a shape of Detail for the
-	// reason Displaced is: Detail is prose for an operator and nothing else. The Detail the
-	// Sandbox runtime writes beside a pod end holds this same reason and message, and after them
-	// a tail of the role's log and the container's, over many lines and the role's own in words
-	// a role chose: it reads a container's own log to its logTailBytes and the issue pod's one
-	// container's, which every role writes to, to its sharedLogBytes, and quotes at most
-	// logTailLines of the role's lines and as many of the container's own from what it read.
-	//
-	// An eviction ends every role of the pod, and a sibling's launch can replace the ended pod
-	// before a role's next check reads it. Where that launch finds the Sandbox not yet
-	// suspended, the Sandbox runtime records the ended pod's end on its Sandbox, keyed by the
-	// pod's uid, in the write that suspends it, so a role recorded in that pod reads the same
-	// PodEnd once the pod is gone or another has taken its name, a restarted daemon included
-	// (sandbox's endedPodAnnotation), until the end of a later pod is recorded in its place: the
-	// Sandbox holds one. A launch that finds the Sandbox already suspended records nothing, and a
-	// Sandbox a migrating launch deletes and creates again does not carry the record over.
-	//
-	// Detail is kept whole on the claim, behind its verdict (supervise.Claim.LastDeathCause), and
-	// reaches a notice two ways: whole, as the `death` of the failure record a claim that failed
-	// with a cause carries (workflow's noticeFailure), and as its first line alone, quoted, cut
-	// at PodEndRunes and without the header of the log tail, in the tree architect's worker-died
-	// reason, which carries no failure record, for a claim that failed because its process died
-	// and holds no pod end (workflow's deathReason). Where there is one, that reason names this
-	// field in Detail's place: the pod's cause once, on one line, and nothing of the log.
-	//
-	// It is bounded at PodEndRunes, which is a kubelet message with room to spare: the eviction
-	// message above is 120 runes, and the longest the kubelet writes names each resource it
-	// reclaimed. A longer one is cut at that bound with an ellipsis, once the URL rule has read it
-	// whole (PodEnd).
-	PodEnd string
+	Displaced        bool
+	AfterTurn        bool
+	OutOfMemory      bool
+	EndReading       PodEndReading
+	Cause            DeathCause
+	PodEnd           string
 }
 
 // PodEndRunes bounds Observation.PodEnd: a few hundred runes, which is a kubelet's reason and
@@ -2064,7 +1797,6 @@ func (id GitIdentity) Env() map[string]string {
 // runtime-owned name, since ValidateSpawnSpec refuses a spec.Env name a runtime owns.
 const RoleIdentitiesVariable = "LEGION_ROLE_IDENTITIES"
 
-// roleIdentity is one role's identity in the table, as the JSON spells it.
 type roleIdentity struct {
 	Name  string `json:"name"`
 	Email string `json:"email"`
@@ -2078,7 +1810,6 @@ func RoleIdentities(identities map[claim.Role]GitIdentity) string {
 	for role, id := range identities {
 		table[role] = roleIdentity(id)
 	}
-	// A map of string keys to two strings always encodes, its keys in sorted order.
 	encoded, _ := json.Marshal(table)
 	return string(encoded)
 }

@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// operatorVolumePod is an operator's pod of one emptyDir volume, name.
 func operatorVolumePod(name string) Pod {
 	return Pod{Volumes: []corev1.Volume{{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}
 }
@@ -44,8 +43,6 @@ func operatorVolumePod(name string) Pod {
 // agent can take, such as `gh-cache`, stays the operator's, with no warning.
 func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing.T) {
 	t.Parallel()
-	// long is a role the deployment defines, of the grammar's full 32 bytes: its numbered agents
-	// take the role cut to fit.
 	long := strings.Repeat("r", 32)
 	issueRoles := append(slices.Clone(claim.Roles), claim.Role(long))
 	roles := append(slices.Clone(issueRoles), claim.RoleController)
@@ -181,12 +178,8 @@ func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
 	}
 }
 
-// secondImplementer is the agent of a plan's second implementer step on the rig's issue: a name
-// that is no role of the runtime.
 var secondImplementer = claim.Token("legion-legion-legion-208-implementer-2")
 
-// withPlanAgents is a store whose plan in force of the rig's issue names agents, each with the role
-// of its first step (Store.PlanAgents).
 func withPlanAgents(agents map[claim.Agent]claim.Role) rigOption {
 	return func(_ *rig, o *Options) { o.Store.(*fakeStore).plan(testTree, agents) }
 }
@@ -336,13 +329,6 @@ func TestATestersCanonicalSlotKeepsItsAppWhenAnotherRoleNameIsRetained(t *testin
 	}
 }
 
-// keyRetainedPlan stores in st two versions of a plan of testTree, and answers the second version
-// and its steps as NameAgents named them. The first version runs key k at a step of first's role
-// and type, and then a retiring key, which takes the name implementer. The second removes that
-// task, which deletes its steps, and runs k at a testing step of laterRole in task laterTask beside
-// a fresh implementation key in task work. So k keeps the name of first's role, which the first
-// version gave it (Store.KeyNames), and the fresh key takes implementer-2, since the retiring key
-// holds implementer. The callers check those names.
 func keyRetainedPlan(t *testing.T, st *store.Store, first record.PlanStep, laterTask, laterRole string) (record.PlanVersion, []record.PlanStep) {
 	t.Helper()
 	records := record.NewStore()
@@ -386,7 +372,6 @@ func keyRetainedPlan(t *testing.T, st *store.Store, first record.PlanStep, later
 	return version, next
 }
 
-// storedPlanSlots keeps the rig's runtime store except for its real stored-plan selector.
 type storedPlanSlots struct {
 	Store
 	plans *store.Store

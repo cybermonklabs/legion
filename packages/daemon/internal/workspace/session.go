@@ -139,7 +139,6 @@ func isSessionCopyPart(part string) bool {
 
 func CopyLocation(issue Workspace, key string) Workspace {
 	if key != "" {
-		// Keys are case-sensitive and may exceed the filesystem's component length.
 		issue.Dir += fmt.Sprintf(".%s%x", sessionCopyPart, sha256.Sum256([]byte(key)))
 	}
 	return issue
@@ -256,7 +255,6 @@ func provisionTarget(ctx context.Context, run Runner, req Request, issue Workspa
 	if !checkout {
 		return copy, nil
 	}
-	// Jujutsu imports remote-tracking refs, but not refs/legion. An untracked remote bookmark cannot be pushed as a branch.
 	if err := pin("refs/remotes/legion-runtime/target/"+target.RequestID, copy.Head); err != nil {
 		return Copy{}, err
 	}

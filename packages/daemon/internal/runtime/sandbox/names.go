@@ -134,18 +134,8 @@ const (
 	RoleProbeDir = launcher.FixedRoot + "/role-probe"
 )
 
-// roleDir is role's own directory of a pod's one container that runs the launcher's roles-dir
-// form (rolesDirLayout), under RolesDir: its launcher token and gh projections of its role Secret,
-// read-only, and its memory-backed private, state and agent-secrets key directories, the last only
-// in a pod enrolled with the secrets broker, each one volume's mount at that name of launcher's
-// layout.
 func roleDir(role claim.Role) string { return RolesDir + "/" + string(role) }
 
-// homeMountsView is mounts as a container that runs the launcher's roles-dir form carries them (an
-// issue pod's roles container, and the controller's under a writer audience): every mount at or
-// under the image's home (podHome) at the same path relative to HomeMountsDir instead
-// (containerHomePath), so the home itself carries no mount, and every other mount as it is.
-// `legion launcher role-init` binds each back at its own path under the role's home overlay.
 func homeMountsView(mounts []corev1.VolumeMount) []corev1.VolumeMount {
 	out := slices.Clone(mounts)
 	for i := range out {
@@ -154,9 +144,6 @@ func homeMountsView(mounts []corev1.VolumeMount) []corev1.VolumeMount {
 	return out
 }
 
-// containerHomePath is where an issue pod's roles container, outside every role's namespaces,
-// holds what a role sees at path: a path at or under the image's home is under HomeMountsDir,
-// and any other path is the same in both views.
 func containerHomePath(path string) string {
 	if path == podHome {
 		return HomeMountsDir
@@ -182,53 +169,21 @@ const (
 	AgentSecretsExchangeFile = "token"
 )
 
-// The image's own paths (packages/daemon/docker/worker.Dockerfile: ENV and the COPY lines).
 const (
-	// ompProfileDir is the image's Oh My Pi profile, <HOME>/.omp/profiles/<OMP_PROFILE>, whose
-	// plugins/ holds the plugin the image installed; ompAgentDir is the profile's agent directory,
-	// where Oh My Pi keeps its databases, and ompSessionsDir the sessions directory in it.
-	ompProfileDir  = podHome + "/.omp/profiles/legion"
-	ompAgentDir    = ompProfileDir + "/agent"
-	ompSessionsDir = ompAgentDir + "/sessions"
-	// podHome is the image's HOME, which the XDG base directories sit under.
-	podHome = launcher.Home
-	// imagePath is the image's PATH. A container's env PATH replaces the image's, so the pod's
-	// PATH repeats it after its own directories.
-	imagePath = "/opt/legion/bin:/opt/omp/bin:/opt/codegraph/bin:/usr/local/bin:/usr/bin:/bin"
-	// defaultAgent is Oh My Pi, by the path the image installs it at (LEGION_OMP_PATH).
-	defaultAgent = "/opt/omp/bin/omp"
-	// claudeBun is the bun a Claude role's one MCP server runs on; claudePluginDir is the
-	// claude-envoy package root the image carries, whose `legion/` directory holds each role's
-	// generated plugins and whose `dist/envoy-channel.js` is that server (claudelaunch). A Claude
-	// role's launch names both — the first in its MCP document, the second there and in its agent
-	// command — so both are the image's own (imageOwnedPaths). claudeCodePin is the directory
-	// holding the package.json and package-lock.json that pin Claude Code
-	// (packages/daemon/docker/claude-code), which a Claude role's start script installs from
-	// (claudeCodeBlock, plugins.go), under /opt/legion with the rest of Legion's own: the image
-	// carries the pin and never Claude Code itself, whose license grants no redistribution, so the
-	// `claude` a Claude role's agent command names is the one its generation installed
-	// (claudeCodeBinary), not a path of the image's.
+	ompProfileDir   = podHome + "/.omp/profiles/legion"
+	ompAgentDir     = ompProfileDir + "/agent"
+	ompSessionsDir  = ompAgentDir + "/sessions"
+	podHome         = launcher.Home
+	imagePath       = "/opt/legion/bin:/opt/omp/bin:/opt/codegraph/bin:/usr/local/bin:/usr/bin:/bin"
+	defaultAgent    = "/opt/omp/bin/omp"
 	claudeBun       = "/usr/local/bin/bun"
 	claudePluginDir = "/opt/legion/claude-envoy"
 	claudeCodePin   = "/opt/legion/claude-code"
-	// envoyPlugin is the packed pi-envoy the image carries, the Envoy plugin every session loads,
-	// whose package.json names its extension and skills; a pod passes it as an explicit extension
-	// before legionPlugin, which claims its role through the interface pi-envoy publishes.
-	envoyPlugin = "/opt/legion/pi-envoy"
-	// legionPlugin is the packed pi-legion the image carries (launcher.PiLegionRoot).
-	legionPlugin = launcher.PiLegionRoot
-	// initTempDir is workspace-init's TMPDIR, an in-memory volume that keeps its one-shot
-	// credential off every volume another container mounts.
-	initTempDir = "/tmp"
+	envoyPlugin     = "/opt/legion/pi-envoy"
+	legionPlugin    = launcher.PiLegionRoot
+	initTempDir     = "/tmp"
 )
 
-// imageOwnedPaths are the paths in the worker image a pod runs or loads from, which an operator's
-// mount there would hide: Legion's binaries and plugins (/opt/legion, the claude-envoy root and
-// Claude Code's pin among them), Oh My Pi (/opt/omp), the bun a Claude role's MCP server runs on,
-// the profile's installed plugins, and the databases Oh My Pi keeps in the profile's agent
-// directory; CheckPod adds the Tools. An operator's mount may be neither at, under, nor above one.
-// Claude Code itself is not here: the image does not carry it, and the copy a Claude role runs is
-// on the issue's volume (claudeCodeRoot), under the /legion mount Legion already reserves.
 func imageOwnedPaths() []string {
 	return []string{
 		"/opt/legion", "/opt/omp", claudeBun, claudePluginDir,
@@ -236,19 +191,11 @@ func imageOwnedPaths() []string {
 	}
 }
 
-// imageLinks are the worker image's links to directories, link to target, read from the image built
-// at sha-92cb9728a212 (its Debian base's: the merged /usr, /var/run to /run, /var/lock to
-// /run/lock, /run/shm to /dev/shm). It is the one place that names them. A path spelled through one
-// is the path the link targets, so the kubelet mounts an operator's /run/legion/roles where Legion
-// mounts /var/run/legion/roles, and a mount above a link (/var holds /var/run) hides every path
-// spelled through it. CheckPod compares a mount with every spelling of a path it guards
-// (pathSpellings).
 var imageLinks = map[string]string{
 	"/bin": "/usr/bin", "/lib": "/usr/lib", "/lib64": "/usr/lib64", "/sbin": "/usr/sbin",
 	"/run/shm": "/dev/shm", "/var/lock": "/run/lock", "/var/run": "/run", "/var/spool/mail": "/var/mail",
 }
 
-// resolveImageLinks is p with every link of imageLinks it is spelled through replaced by its target.
 func resolveImageLinks(p string) string {
 	for resolved := false; !resolved; {
 		resolved = true
@@ -261,9 +208,6 @@ func resolveImageLinks(p string) string {
 	return p
 }
 
-// pathSpellings are p and every other path the worker image's links (imageLinks) make the same
-// path, in a fixed order: p, the path it resolves to, then the other spellings link by link.
-// /run/lock is also /var/lock and /var/run/lock.
 func pathSpellings(p string) []string {
 	links := slices.Sorted(maps.Keys(imageLinks))
 	spellings := []string{p}
@@ -285,9 +229,6 @@ func pathSpellings(p string) []string {
 	return spellings
 }
 
-// The keys of a claim's Secret that the runtime fills itself: the boot token and the provisioning
-// token for every claim, the Dispatch bearer when Dispatch is configured, and, in an issue pod's
-// provisioning Secret and its repository cache's Secret, the cache's bearer token.
 const (
 	bootTokenKey      = "LEGION_BOOT_TOKEN"
 	provisionTokenKey = "LEGION_PROVISION_TOKEN"
@@ -295,9 +236,6 @@ const (
 	cacheTokenKey     = "LEGION_REPOSITORY_CACHE_TOKEN"
 )
 
-// envoyTokenKey is the launch secret that carries the daemon's Envoy bearer to every launch
-// (internal/daemon's launchSecrets), which a daemon that holds none (Options.ListenerBroker) names
-// in no launch.
 const envoyTokenKey = "ENVOY_TOKEN"
 
 // The keys of a role's Secret that carry its GitHub credential beside the launcher token: each
@@ -325,19 +263,11 @@ const GitHubPairsKey = "github-renames"
 // trusts no repository until its next pod; that is no drift (ghProjectionOf reads no such item).
 const PrepushRepositoriesKey = "prepush-repositories"
 
-// githubHostsPrefix and githubConfigPrefix are the one spelling of the gh keys' prefixes, which
-// GitHubHostsKey and GitHubConfigKey write and GitHubHostsDir reads back.
 const (
 	githubHostsPrefix  = "github-hosts-"
 	githubConfigPrefix = "github-config-"
 )
 
-// ghKeyTail is a bundle directory's name as the tail of a Secret key. A directory names either an
-// owner or one of its repositories, `<owner>/<repo>`, and a Kubernetes Secret key holds no slash,
-// so the slash is written as a dot: a GitHub login holds no dot (ghconfig.IsOwner), so the first
-// dot of a tail is the one this wrote, and a repository name keeps every dot of its own after it
-// (GitHubHostsDir reads it back by that rule). Nothing else of the name changes, so an owner's
-// key is what it has always been and a pod written by an older daemon reads the same.
 func ghKeyTail(dir string) string { return strings.Replace(dir, "/", ".", 1) }
 
 // GitHubHostsKey is the role Secret's key holding the hosts.yml of the bundle directory dir.
@@ -359,11 +289,6 @@ func GitHubHostsDir(key string) (dir string, ok bool) {
 	return strings.Replace(tail, ".", "/", 1), true
 }
 
-// The labels every object of a claim carries: the Sandbox, its pod template (the only place the
-// controller copies pod labels from), the claim's Secret, and the controller Sandbox's volume
-// claim template (copied to the PVC). The informers select on the project label. A kept issue
-// volume's claim template carries the project and issue labels alone, with labelVolume
-// (issuePod.disk).
 const (
 	labelProject = "legion.dev/project"
 	labelTree    = "legion.dev/tree"
@@ -371,48 +296,20 @@ const (
 	labelRole    = "legion.dev/role"
 )
 
-// labelSandbox marks a microVM pod, an issue's or the project controller's, with the value
-// SandboxMicroVM; a gVisor pod carries none. It is the label a NetworkPolicy selects a microVM pod
-// by. It is on the pod template alone (podTemplate), and so on the pod, never on the Sandbox or its
-// Secrets: a Sandbox is kept across the pods it runs, which may run in either sandbox, while the
-// template is rebuilt for every pod from the sandbox the launch that builds it decided.
 const labelSandbox = "legion.dev/sandbox"
 
-// labelGatewayClass marks a pod template whose pod gets the model gateway's high class with the
-// one value gatewayClassHigh: the project controller's pod always, and an issue pod while this
-// daemon's record of its issue resolves to P0 (Issue.StartsNow). Every other pod carries no label
-// of this key. Agent Sandbox copies template labels onto the running pod in place and removes a
-// label that leaves the template, and the gateway's Service selects pods by this label. It is on
-// the pod template alone (podTemplate), never on the Sandbox, its Secrets or any volume claim
-// template, and no drift reader reads it.
 const (
 	labelGatewayClass = "legion.dev/gateway-class"
 	gatewayClassHigh  = "high"
 )
 
-// gatewayClassSeqAnnotation is the decimal fencing counter written beside labelGatewayClass on the
-// pod template of every issue pod and controller pod: the record's gateway_class_seq counter (1 or
-// more) for a recorded issue, 0 for an issue key with no record of this project, and the running
-// daemon's boot id for the controller's pod. Agent Sandbox copies template annotations onto the
-// pod in place, so a counter update replaces no pod. It is internal to the daemon's fencing of
-// gateway-class writes, appears in no API answer, and no drift reader reads it.
 const gatewayClassSeqAnnotation = "legion.dev/gateway-class-seq"
 
-// labelVolume marks the claim template of an issue's kept volume with the one value volumeKept:
-// the `issue` template that issuePod.disk writes for a microVM pod under keep_volume
-// (keptVolume). It is what tells a stored issue Sandbox that keeps its volume (keptTemplate) from
-// one of the release before the pod-owned disk, whose `issue` template carries no such label.
-// Agent Sandbox copies a template's labels onto the claim it makes, so
-// `kubectl -n legion get pvc -l legion.dev/volume=kept` lists every kept claim.
 const (
 	labelVolume = "legion.dev/volume"
 	volumeKept  = "kept"
 )
 
-// labelWorkspace marks the pod of an issue that mounts a virtual workspace with the one value
-// workspaceVirtual; a checkout pod carries none. Like labelSandbox it is on the pod template
-// alone. A launch that keeps a live pod reads it there for the workspace that pod was built with
-// (keptBy), and the admission policy that lets the pod's vws sidecar run privileged selects it.
 const (
 	labelWorkspace   = "legion.dev/workspace"
 	workspaceVirtual = "virtual"
@@ -436,68 +333,18 @@ const (
 	vwsGitCacheCAFile = vwsGitCacheCADir + "/" + gitCacheCAKey
 )
 
-// The git cache's client object in the pod's namespace (INFRA-4651, lattice's gitcache/deploy,
-// readerclient.go): the ConfigMap git-cache-client, whose ca.crt is the CA the git cache's
-// certificate chains to. The runtime copies that CA into the provisioning Secret of each issue pod
-// that mounts a virtual workspace, under gitCacheCASecretKey, at its launch and on each refresh
-// (gitCacheCA).
 const (
 	gitCacheClientConfigMap = "git-cache-client"
 	gitCacheCAKey           = "ca.crt"
 	gitCacheCASecretKey     = "LEGION_GIT_CACHE_CA"
 )
 
-// volumeResetAnnotation is the reset mark on the Sandbox of an issue's kept volume. Its value names
-// the init container that failed on the volume for a cause local to it (localInitFailure), its exit
-// code and the uid of its pod (volumeFault). ReplacePod and the release write it in the patch that
-// suspends the Sandbox, when the pod they take down shows such a failure, because the issue's next
-// launch then reads no pod. A launch that resets the volume for the pod's fault writes it before
-// its delete too, because a launch can stop before that delete: in the patch that suspends a
-// Running Sandbox (suspendRecordingEnd), and in a patch of its own for a Sandbox already Suspended
-// (relaunch). A launch that failed after its Running patch writes it from the pod that patch made
-// (suspendFailedLaunch). Each of them writes it through suspendOver. The next launch resets the
-// volume on the mark (volumeReset): it deletes the Sandbox, with the claim it owns, and creates a
-// new one, which carries no mark.
 const volumeResetAnnotation = "legion.dev/volume-reset"
 
-// secretsReleasedAnnotation is the release's record on the Sandbox of an issue's kept volume that
-// it deleted the Secrets the Sandbox owns: the provisioning Secret and each role's Secret
-// (deleteIssueSecrets). Its value is the Sandbox's uid. The release writes it once every delete
-// has succeeded, so it is never on a Sandbox that still owns one of them. A launch that keeps the
-// Sandbox removes it before it writes the first Secret (relaunch, annotate). A Sandbox
-// that a launch creates carries none. IssueSandbox reads it: a Suspended kept Sandbox that carries
-// it holds nothing that a release can take.
 const secretsReleasedAnnotation = "legion.dev/secrets-released"
 
-// issueVolume is the name a pod's disk is mounted under, an issue's and the controller's alike,
-// and the name of the one volume claim template that the controller's Sandbox owns. The Sandbox of
-// an issue that keeps its volume owns one of this name too (issuePod.disk). Every other issue's
-// Sandbox owns none: its disk is the pod's own ephemeral volume. The Agent Sandbox controller
-// names the claim it makes from a template `<template>-<sandbox>` (v1.0.3,
-// sandbox_controller.go:1641), which is IssueClaimName.
 const issueVolume = "issue"
 
-// A repository cache's identity and parts. labelCache marks every object of a cache — its Sandbox,
-// pod template, pod and Secret — with the one value cacheMarker, for listing and passing over;
-// it names no repository, which a label value cannot hold (`/`) and a DNS-safe form of it cannot
-// be read back from. The repository is the annotation annotationCacheRepo alone, exactly as GitHub
-// names it, on the Sandbox, its pod template and its Secret (cacheRepository). The sweep marks a
-// cache whose repository left the cache set (Options.CacheRepositories) with
-// annotationCacheUnusedAt. cacheVolume is a cache Sandbox's one claim template and cacheContainer
-// its pod's one container.
-//
-// annotationCacheOldUnusedAt is the annotation the sweep of a release before INFRA-4401 marked such
-// a cache with. The sweep reads it because INFRA-4401's A4 requires its first pass to take it off
-// every cache the sweep judges (sweepOldMarkedCache): a cache in the set loses it with the new one,
-// and one outside the set keeps the time of its first mark, the earlier of its marks that parse as
-// a time, retired at that pass when that mark is one retention old or more and otherwise marked
-// with that time under annotationCacheUnusedAt in the patch that removes it, so it retires one
-// retention after its first mark (one none of whose marks parses is marked with the time of that
-// pass instead). A cache the sweep cannot judge keeps it, and the next boot's census refuses that
-// cache by name, so once that first pass has run no cache a daemon boots beside carries it. The
-// literal goes in dispatch://INFRA-3532's pull request, once A4's first pass has run on every
-// daemon, with sweepOldMarkedCache, the one `if` of sweepCache that calls it, and its key in
-// markUnused's patch: that pass, which reads it, is why A8 keeps it until then.
 const (
 	labelCache                 = "legion.dev/cache"
 	cacheMarker                = "true"
@@ -508,8 +355,6 @@ const (
 	cacheContainer             = "cache"
 )
 
-// maxNameLength is a DNS-1123 label's length: a Sandbox name is also its pod's and, were one
-// asked for, its Service's.
 const maxNameLength = 63
 
 // SandboxName is the shared Sandbox and pod name for an issue, or for the project controller.
@@ -547,19 +392,10 @@ func sandboxNameForClaim(t claim.Token, name string) bool {
 	}) < 0
 }
 
-// launcherRoles is every role a launcher of the runtime can run: every role of its issue pods
-// (issueRoles: Legion's six, then each role the deployment defines), then the controller of the
-// project controller's pod. Each has a role Secret of its own in its pod. They are also the roles
-// Options.RoleConfigFiles may name, in the order the image probe is told them (probeManifest) and
-// a pod's drift check reads their overlays (movedRoleOverlays).
 func (r *Runtime) launcherRoles() []claim.Role {
 	return append(slices.Clone(r.issueRoles), claim.RoleController)
 }
 
-// issueSandboxName is SandboxName of issue's role claims, from the issue key. project need not
-// already be a claim.ProjectToken (the caller's own Options.Project, the legion.dev/project
-// label's value, may carry characters one drops); it goes through ProjectToken here before
-// naming a claim.
 func issueSandboxName(project, issue string) (string, error) {
 	normalized, err := claim.ProjectToken(project)
 	if err != nil {
@@ -582,16 +418,10 @@ func CacheSandboxName(project string, repo ghrepo.Repository) string {
 	return dnsName("legion-"+project+"-cache-"+repo.Owner()+"-"+repo.Name(), maxNameLength-1-hashLength) + "-" + hex.EncodeToString(sum[:])[:hashLength]
 }
 
-// cacheSecretName is a cache's Secret, which its Sandbox owns: the implement App's token for the
-// repository's owner, and the cache's bearer token its clients present.
 func cacheSecretName(sandbox string) string { return sandbox + "-token" }
 
-// cacheClaimName is a cache's volume claim, as the controller names the claim it makes from the
-// Sandbox's cacheVolume template.
 func cacheClaimName(sandbox string) string { return cacheVolume + "-" + sandbox }
 
-// issueClaimName is the volume claim the controller makes from the `issue` template of the
-// Sandbox named sandbox (IssueClaimName).
 func issueClaimName(sandbox string) string { return issueVolume + "-" + sandbox }
 
 // IssueClaimName is the volume claim that the Agent Sandbox controller makes from a Sandbox's
@@ -601,16 +431,12 @@ func issueClaimName(sandbox string) string { return issueVolume + "-" + sandbox 
 // that the pod owns. The token is cut to the Sandbox's name as SandboxName cuts it.
 func IssueClaimName(t claim.Token) string { return issueClaimName(SandboxName(t)) }
 
-// secretName is the claim's Secret, which its Sandbox owns.
 func secretName(sandbox string) string { return sandbox + "-boot" }
 
-// roleSecretName is one role's private Secret in its Sandbox: its launcher token and gh files,
-// which only its launcher, and only its role's namespace, read.
 func roleSecretName(sandbox string, role claim.Role) string {
 	return sandbox + "-" + string(role) + "-boot"
 }
 
-// roleVolume is the volume of prefix (claim.SlotVolumePrefixes) of the slot of role's agent.
 func roleVolume(prefix string, role claim.Role) string {
 	return claim.SlotVolume(prefix, claim.Agent(role))
 }
@@ -627,9 +453,6 @@ var (
 	hashLength = 8
 )
 
-// dnsName lowercases value, turns every character outside [a-z0-9-] into a dash, collapses dash
-// runs, and trims dashes at either end; past max it keeps a prefix and appends a dash and 8 hex of
-// sha256(value), so two long values that share the prefix still differ.
 func dnsName(value string, max int) string {
 	slug := strings.Trim(dashes.ReplaceAllString(notDNS.ReplaceAllString(strings.ToLower(value), "-"), "-"), "-")
 	if len(slug) <= max {
@@ -639,8 +462,6 @@ func dnsName(value string, max int) string {
 	return slug[:max-1-hashLength] + "-" + hex.EncodeToString(sum[:])[:hashLength]
 }
 
-// labelValue is an issue key as a label value: itself up to a label value's 63 characters, and
-// dnsName past them (k8s-manifests.ts:75-79).
 func labelValue(key string) string {
 	if len(key) <= maxNameLength {
 		return key
@@ -648,28 +469,12 @@ func labelValue(key string) string {
 	return dnsName(key, maxNameLength)
 }
 
-// generationDir is where a role's launcher writes one generation's credentials: a fresh
-// owner-only directory under its private directory, gone when the generation ends
-// (internal/launcher, shimwire.GenerationDir).
 func generationDir(generation uint64) string {
 	return LauncherPrivateDir + "/" + shimwire.GenerationDir(generation)
 }
 
-// claudeMCPFile is the one file a Claude launch adds to its generation's credentials beyond every
-// launch's (launcherCommand's Files): the MCP document its agent command reads as `--mcp-config`
-// (claudelaunch.MCPConfig), written 0600 into generationDir beside the boot token and removed
-// with it when the generation ends.
 const claudeMCPFile = "claude-mcp.json"
 
-// systemPromptPath is where a generation's agent reads the launch's system prompt:
-// runtime.SystemPromptFile in generationDir, which the launcher writes 0600, with every entry of
-// the start command's Files (launcherCommand), into the 0700 directory it makes for the generation,
-// before the child starts, and removes with the rest of that directory when the generation ends
-// (internal/launcher's writeFiles). The agent's argv names this path as the value of Oh My Pi's
-// `--append-system-prompt` or Claude Code's `--append-system-prompt-file` (agentArgv, claudeArgv;
-// runtime.SystemPromptFile says why it is a file). The directory is on the role's own
-// memory-backed private volume, which in an issue pod only that role's namespace binds back at
-// LauncherPrivateDir (RolesDir, role-init), so no other role's process can read or change the file.
 func systemPromptPath(generation uint64) string {
 	return generationDir(generation) + "/" + runtime.SystemPromptFile
 }

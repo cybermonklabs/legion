@@ -17,32 +17,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
-// roleParts are the role prompt parts, Markdown files under roles/. No line is in two parts: a
-// role's text is the parts its composition joins, in order. The parts under roles/core/ are also
-// fetched by path, from the default branch, by sjawhar/dotfiles' `sdd` skill, which joins them with
-// roles/mechanics/interactive.md for a subagent of an interactive coordinator. So they hold no
-// daemon mechanics, and they keep their paths. The daemon never composes roles/mechanics/, so it
-// embeds none of it.
-//
 //go:embed roles/*.md roles/core/*.md
 var roleParts embed.FS
 
-// partsDir is the directory of roleParts, and the name of the snapshot directory New writes.
 const partsDir = "roles"
 
-// The parts more than one composition joins.
 const (
-	// commonPart is every role's.
-	commonPart = "core/common.md"
-	// podPart stays separate because it describes the legacy phase protocol.
-	podPart      = "pod.md"
-	podA2Part    = "pod-a2.md"
-	workerA2Part = "worker-a2.md"
-	// architectPart is both architects', and the sub-owner's after its task's role.
-	architectPart = "architect.md"
-	// subOwnerPart is the sub-owner's own, last.
-	subOwnerPart = "sub-owner.md"
-	// controllerPart is the controller's own, before the part of how it was launched.
+	commonPart     = "core/common.md"
+	podPart        = "pod.md"
+	podA2Part      = "pod-a2.md"
+	workerA2Part   = "worker-a2.md"
+	architectPart  = "architect.md"
+	subOwnerPart   = "sub-owner.md"
 	controllerPart = "controller.md"
 )
 
@@ -64,7 +50,6 @@ type Composer struct {
 	otherMode *Composer
 }
 
-// eachPart calls visit with every role prompt part, by its path under roles/, in lexical order.
 func eachPart(visit func(name string, body []byte) error) error {
 	return fs.WalkDir(roleParts, partsDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -106,18 +91,13 @@ const (
 	ReviewComment Review = "comment"
 )
 
-// reviews are the Reviews a line of a part can be marked for.
 var reviews = []Review{ReviewApprove, ReviewComment}
 
-// The two ends of a Review's marker, an HTML comment, so that a part reads as Markdown where it is
-// shown whole.
 var (
 	reviewMarkerStart = []byte(" <!-- review_on_github: ")
 	reviewMarkerEnd   = []byte(" -->")
 )
 
-// forReview is body with each line marked for review kept without its marker, and each line
-// marked for another Review left out.
 func forReview(body []byte, review Review) []byte {
 	if !bytes.Contains(body, reviewMarkerStart) {
 		return body
@@ -140,8 +120,6 @@ func forReview(body []byte, review Review) []byte {
 	return out.Bytes()
 }
 
-// markedFor is line without the Review's marker that ends it, and that Review; ok is false where
-// no Review's marker ends it.
 func markedFor(line []byte) (unmarked []byte, review Review, ok bool) {
 	rest, closed := bytes.CutSuffix(line, reviewMarkerEnd)
 	at := bytes.LastIndex(rest, reviewMarkerStart)
@@ -180,10 +158,6 @@ func NewForReview(stateDir string, review Review) (*Composer, error) {
 	return newComposer(filepath.Join(stateDir, "prompts", partsDir), source, review)
 }
 
-// newComposer snapshots source, the role prompt parts by their path under roles/, as review reads
-// them (forReview), into dir, each part's file in lexical order of the paths (syncPrompt), and
-// assembles each composition from them (assemblePrompts). NewForReview gives it the embedded parts;
-// a test gives it stand-ins. A Review no marker can name is refused.
 func newComposer(dir string, source map[string][]byte, review Review) (*Composer, error) {
 	if !slices.Contains(reviews, review) {
 		return nil, fmt.Errorf("compose role prompts: review %q is none of %s and %s", review, ReviewApprove, ReviewComment)
@@ -242,8 +216,6 @@ func (c *Composer) ControllerWorkingWithLegion(headless bool) ([]string, error) 
 	return []string{c.legion[rolePromptKey{claim.RoleController, controllerVariant(headless)}]}, nil
 }
 
-// controllerVariant is the controller's composition for its launch: the daemon's headless one, or
-// the operator's in a terminal.
 func controllerVariant(headless bool) roleVariant {
 	if headless {
 		return headlessController
@@ -256,10 +228,6 @@ func (c *Composer) Part(name string) string {
 	return filepath.Join(c.dir, name)
 }
 
-// compositions are the parts Compose joins for each role it takes, before the part of every role
-// in an issue and every role's part (issueParts), so each prompt opens with its role's job. isRoot
-// changes the architect's alone. It is the one list of those roles: ComposedRoles lists its roles,
-// so a role added here is composed and listed with no second edit.
 var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleArchitect: func(isRoot bool) []string {
 		if isRoot {
@@ -274,15 +242,10 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleMerger:      ownPart(claim.RoleMerger),
 }
 
-// issueParts adds pod guidance and shared guidance to an issue role's sections.
 var issueParts = []string{podPart, commonPart}
 
-// coreRoles are the roles whose own part has a craft part, `core/<role>.md`, that an interactive
-// coordinator's subagent also composes, before the part that holds their work with Legion.
 var coreRoles = []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 
-// ownPart is the composition of a phase worker: `core/<role>.md` for a role of coreRoles, then its
-// own part, `<role>.md`.
 func ownPart(role claim.Role) func(bool) []string {
 	own := string(role) + ".md"
 	if slices.Contains(coreRoles, role) {
@@ -357,9 +320,6 @@ func (c *Composer) composedVariant(role claim.Role, isRoot bool) roleVariant {
 	return workerRole
 }
 
-// subOwnerRoles are the roles the `owner` of a task can name for its sub-owner, each a role of
-// compositions: the one list of them, which ComposeSubOwner composes and its refusal names. A role
-// added to compositions is no sub-owner's role until it is added here too.
 var subOwnerRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 
 // ComposeSubOwner returns the assembled prompt for a sub-owner of the named task role.

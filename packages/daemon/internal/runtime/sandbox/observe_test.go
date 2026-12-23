@@ -81,8 +81,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		}
 		return status
 	}
-	// launchedUnder is a pod whose containers are the ones a runtime with testOptions edited by edit
-	// creates, as a daemon under that configuration left it running.
 	launchedUnder := func(edit func(*Options)) func(*corev1.Pod) {
 		opts := testOptions()
 		edit(&opts)
@@ -94,8 +92,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		return func(p *corev1.Pod) { p.Spec.Containers = containers }
 	}
 	unmoved := func(*Options) {}
-	// withoutConnect drops the tester launcher's --connect and its address, as no pod this runtime
-	// builds is.
 	withoutConnect := func(p *corev1.Pod) {
 		for i := range p.Spec.Containers {
 			if c := &p.Spec.Containers[i]; c.Name == workerContainer {
@@ -104,15 +100,11 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			}
 		}
 	}
-	// withRecord annotates the Sandbox of objects with value as the tester's address record.
 	withRecord := func(objects []k8sruntime.Object, value string) []k8sruntime.Object {
 		s := objects[0].(*unstructured.Unstructured)
 		s.SetAnnotations(map[string]string{addressesAnnotation(claim.RoleTester): value})
 		return objects
 	}
-	// recordUnder is the tester's record of generation, as a runtime with testOptions edited by edit
-	// writes it when it starts that generation, from the launch's own enrollment decision
-	// (Runtime.enrollsIn): a launch that builds its pod carries the configuration as it reads.
 	recordUnder := func(edit func(*Options), generation uint64) string {
 		opts := testOptions()
 		edit(&opts)
@@ -127,8 +119,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		return record
 	}
 	movedDaemon := func(o *Options) { o.DaemonURL = movedDaemonURL }
-	// displacing names uid, on the Sandbox of objects, as the live pod a relaunch replaced
-	// (displacedAnnotation), beside whatever else the Sandbox is annotated with.
 	displacing := func(objects []k8sruntime.Object, uid string) []k8sruntime.Object {
 		s := objects[0].(*unstructured.Unstructured)
 		annotations := s.GetAnnotations()
@@ -139,8 +129,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		s.SetAnnotations(annotations)
 		return objects
 	}
-	// ending records, on the Sandbox of objects, end as the end of the pod uid a launch replaced
-	// after it had ended (endedPodAnnotation), beside whatever else the Sandbox is annotated with.
 	ending := func(objects []k8sruntime.Object, uid, end string) []k8sruntime.Object {
 		s := objects[0].(*unstructured.Unstructured)
 		annotations := s.GetAnnotations()
@@ -156,11 +144,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		now := metav1.NewTime(rigNow)
 		p.DeletionTimestamp, p.Finalizers = &now, []string{"test/hold"}
 	}
-	// killedInit is a pod still inside its init containers whose running workspace-init the kubelet
-	// terminated non-zero past its restart grace (initRestartGrace), so the end is no restart the
-	// grace covers (startingAgain): what the daemon's own delete of a pod it is replacing leaves
-	// behind, and what workspace-init failing on its own leaves too. The pod's DeletionTimestamp is
-	// the only thing that tells them apart (verdict).
 	killedInit := corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{{
 		Name: initContainer, RestartCount: initRestartGrace + 1,
 		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}},
@@ -357,8 +340,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			absent: []string{"restarted", "waiting"},
 		},
 		{
-			// The one container runs every role's launcher, so its crash loop reads as each role's
-			// launcher disconnected; the detail says why, from the kubelet's own status.
 			row: "8 the pod's one container crash-loops with no launcher connected",
 			objects: withPod(modeRunning, nil, recorded, sandboxUID, corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
 				Name: workerContainer, RestartCount: 5,
@@ -552,9 +533,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 	}
 }
 
-// breakablePods serves the pod informer's list and watch from the tracker until a test breaks
-// them: then every list and watch request fails, as they do while the API server is unreachable,
-// and the watch in flight ends.
 type breakablePods struct {
 	g      *rig
 	broken atomic.Bool
@@ -608,7 +586,6 @@ func withBreakablePods(b *breakablePods) rigOption {
 	}
 }
 
-// fail makes every pod list and watch request fail and ends the watch in flight.
 func (b *breakablePods) fail() {
 	b.broken.Store(true)
 	b.mu.Lock()

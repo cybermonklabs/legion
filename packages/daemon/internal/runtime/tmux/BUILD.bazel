@@ -119,16 +119,11 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":tmux"],
-    # The real-tmux tests run the stand-ins Bazel builds (standins); only a go test run outside
-    # Bazel builds them, with the host go in the checkout (testcheckout).
     env = {
         "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
     env_inherit = ["LEGION_TEST_OMP"],  # keep
-    # Its two session-database rows (sessionstore_test.go) open a database (testdb.DSNFile) on a
-    # Postgres server of the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail
-    # without it: under Bazel (testdb.RequireUnderBazel) and on GitHub Actions (testdb.ServerDSN).
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     deps = [
@@ -174,7 +169,6 @@ go_test(
     ],
 )
 
-# The stand-in OMP of the real-tmux tests (standins), as `omp`.
 # keep
 go_binary(
     name = "omp_standin",

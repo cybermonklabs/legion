@@ -12,10 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// partSections are the sections of a role's text, in the order the assembler writes them.
 var partSections = []string{"Principles", "Workflow", "Working with Legion"}
 
-// composeRow is the parts Compose joins for a role, in the order its text joins them.
 type composeRow struct {
 	name   string
 	role   claim.Role
@@ -23,10 +21,6 @@ type composeRow struct {
 	parts  []string
 }
 
-// composeRows are the texts Compose makes: each role's own parts, then the parts of a role in an
-// issue, the pod part and the common part. An architect, an owner, opens with the architect's part,
-// then the part for its place in the tree. An implementer, a tester and a reviewer open with their
-// craft part, `core/<role>.md`.
 var composeRows = []composeRow{
 	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "pod.md", "core/common.md"}},
 	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "pod.md", "core/common.md"}},
@@ -37,15 +31,11 @@ var composeRows = []composeRow{
 	{"merger", claim.RoleMerger, false, []string{"merger.md", "pod.md", "core/common.md"}},
 }
 
-// subOwnerRow is the parts ComposeSubOwner joins for the sub-owner of a task of role, in order.
 type subOwnerRow struct {
 	role  claim.Role
 	parts []string
 }
 
-// subOwnerRows are the texts ComposeSubOwner makes: the task role's own parts, then the architect's
-// part, which every owner joins, then the sub-owner's own part, then the pod part and the common
-// part. No sub-owner joins the architect's part for a place in the tree.
 var subOwnerRows = []subOwnerRow{
 	{claim.RoleArchitect, []string{"architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
 	{claim.RolePlanner, []string{"planner.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
@@ -54,9 +44,6 @@ var subOwnerRows = []subOwnerRow{
 	{claim.RoleReviewer, []string{"core/reviewer.md", "reviewer.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
 }
 
-// controllerRows are the texts ControllerPromptPaths gives for each launch: the controller's role
-// part, then the common part, then the part for how it was launched. The controller works in no
-// issue, so it joins no pod part.
 var controllerRows = []struct {
 	name     string
 	headless bool
@@ -66,11 +53,6 @@ var controllerRows = []struct {
 	{"launched by the daemon", true, []string{"controller.md", "core/common.md", "controller-headless.md"}},
 }
 
-// syntheticParts stands in for each embedded role prompt part, under its name: the part's title,
-// then each of partSections under a heading, holding one line that names the part and the section.
-// The pod part and the common part head their sections one level down, as the embedded ones do. The
-// stand-ins hold none of Legion's words, so a test of a composition reads which parts it joins, in
-// which section and in what order, and nothing of what a part says.
 func syntheticParts(t *testing.T) map[string][]byte {
 	t.Helper()
 	source := make(map[string][]byte)
@@ -92,8 +74,6 @@ func syntheticParts(t *testing.T) map[string][]byte {
 	return source
 }
 
-// syntheticComposer snapshots the stand-ins and assembles them as New assembles the embedded parts
-// (newComposer).
 func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	t.Helper()
 	source := syntheticParts(t)
@@ -104,10 +84,6 @@ func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	return composer, source
 }
 
-// checkJoins fails t unless paths names one text, made from source (syntheticParts), that opens with
-// the title of the part titled, then holds in each section the line of each of parts there, in the
-// order of parts, and no other line, its chunks meeting at one blank line and the text ending with
-// one newline.
 func checkJoins(t *testing.T, source map[string][]byte, paths []string, err error, titled string, parts []string) {
 	t.Helper()
 	if err != nil || len(paths) != 1 {
@@ -216,7 +192,6 @@ func TestWorkerA2Composed(t *testing.T) {
 func checkIssueModes(t *testing.T, rows []composeRow) {
 	t.Helper()
 	base, source := syntheticComposer(t)
-	// Keep this check executable on a checkout that predates ForMode.
 	modes, ok := any(base).(interface{ ForMode(string) *Composer })
 	if !ok {
 		t.Fatal("Composer cannot select an issue mode")
@@ -386,7 +361,6 @@ func TestEveryPartStartsWithAHeadingAndEndsWithOneNewline(t *testing.T) {
 	check(interactive, body)
 }
 
-// reviewMarker is the marker that ends a line of a part that is in review's texts alone (Review).
 func reviewMarker(review Review) string {
 	return string(reviewMarkerStart) + string(review) + string(reviewMarkerEnd)
 }

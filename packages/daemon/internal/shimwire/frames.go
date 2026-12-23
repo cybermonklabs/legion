@@ -120,7 +120,6 @@ var (
 // Frame is one decoded line. The concrete types below model every frame the shim and the daemon
 // exchange; anything else decodes to Raw and crosses unchanged.
 type Frame interface {
-	// FrameType is the frame's `type` member on the wire.
 	FrameType() string
 }
 
@@ -217,15 +216,8 @@ type LauncherHello struct {
 	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
 	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
-	// CredentialWait says this launcher starts a child only once its role's gh files hold the
-	// credential its start names (LauncherStart.GitHubCredential). A launcher of an image before
-	// that wait sends no member.
-	CredentialWait bool `json:"credentialWait,omitempty"`
-	// ActsAfterGiveUp says this launcher's guard, in an issue pod, acts again at each further rise
-	// of 1% of the limit after it gave a rise up. A launcher of an image before those steps sends
-	// no member, and the daemon sends it an issue pod's act share for a guard that reads nothing
-	// after a give-up (MemoryGuardIssueEarlierActDefault) where the deployment sets none.
-	ActsAfterGiveUp bool `json:"actsAfterGiveUp,omitempty"`
+	CredentialWait     bool   `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
 }
 
 // LauncherHelloAck admits a launcher to receive child process commands, and hands it the
@@ -233,44 +225,10 @@ type LauncherHello struct {
 // whether this daemon knows a kill report the pod's own kernel made, and whether it knows the
 // guard's report of a role's own agent.
 type LauncherHelloAck struct {
-	// MemoryGuard is absent rather than zero when no settings are sent, and that absence is what
-	// turns the guard off: a daemon built before the guard and a deployment that turned it off
-	// both send no member at all, where a present member whose numbers are zero is settings the
-	// launcher would refuse. The pointer is what tells the two apart, as it does for
-	// Hello2.AgentSecrets and LauncherState.Child.
 	MemoryGuard *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
-	// VolumeTrim is absent rather than zero when no settings are sent: a daemon built before
-	// this work and a deployment that turned the trimmer off both send no member at all, and the
-	// launcher's trimmer then reads and deletes nothing and discards a report it was holding,
-	// since that daemon has no case for one. A present member whose numbers are zero is settings,
-	// which the launcher refuses, logging each value; its trimmer deletes nothing on them either,
-	// but it tries a report it was holding. The pointer is what tells an absent member from a
-	// zero one, as it does for Hello2.AgentSecrets, StateData.IsStreaming and LauncherState.Child.
-	VolumeTrim *LauncherVolumeTrim `json:"volumeTrim,omitempty"`
-	// KernelKills says the daemon reads a launcher_memory_kill whose cause is
-	// MemoryKillCauseKernel or MemoryKillCauseKernelProtected as the kernel's kill and tells its
-	// role so, or the project's controller where the report is of the controller's pod. The
-	// daemon sets it on every launcher's acknowledgement, an issue pod's and the controller's pod's
-	// alike, whether or not it sends MemoryGuard, since the controller's pod runs in a microVM where
-	// the project's sandbox is one (INFRA-4567); a daemon of an earlier release sets it on the issue
-	// pods' alone. A microVM pod's launcher sends its kill reports only on a connection whose
-	// acknowledgement carries it, whatever MemoryGuard says, so a daemon built before it, which
-	// sends no member, never reads a kernel's kill with the guard's words; a gVisor pod's launcher
-	// ignores it and sends its guard's reports where MemoryGuard came. It is left out when false,
-	// so an acknowledgement without it is the bytes an older daemon writes.
-	KernelKills bool `json:"kernelKills,omitempty"`
-	// AgentKills says the daemon reads a launcher_memory_kill whose cause is
-	// MemoryKillCauseGuardAgent, the memory guard's end of a role's own agent, and tells that role
-	// why its agent stopped. The daemon sets it on every issue pod launcher's acknowledgement and
-	// on no controller pod's, whose guard ends no agent; a microVM pod's launcher runs no guard and
-	// ignores it. A gVisor issue pod's guard ends a role's agent only where that role's own newest
-	// acknowledgement carried it, and its launcher sends such a report only on a connection whose
-	// own acknowledgement carried it, so a daemon built before it, which sends no member and whose
-	// LauncherMemoryKill.Validate refuses the cause, is sent none and its roles lose no agent. It is
-	// left out when false, so an acknowledgement without it is the bytes an older daemon writes,
-	// and a launcher built before it ignores the member, since Decode refuses no member it does not
-	// know.
-	AgentKills bool `json:"agentKills,omitempty"`
+	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
+	KernelKills bool                 `json:"kernelKills,omitempty"`
+	AgentKills  bool                 `json:"agentKills,omitempty"`
 }
 
 // LauncherMemoryGuard is what a launcher's memory guard runs by: it reads the pod's anonymous
@@ -704,25 +662,14 @@ type LauncherState struct {
 // a launcher that said resumesBySession (LauncherHello), so an older launcher is never sent one; an
 // older daemon sends no resumeSession.
 type LauncherStart struct {
-	ID            string            `json:"id"`
-	Generation    uint64            `json:"generation"`
-	Argv          []string          `json:"argv"`
-	Env           []string          `json:"env"`
-	Files         map[string]string `json:"files,omitempty"`
-	ResumeFile    string            `json:"resumeFile,omitempty"`
-	ResumeSession string            `json:"resumeSession,omitempty"`
-	// AgentExecutable is the absolute path of the agent's command, such as the image's
-	// /opt/omp/bin/omp. The launcher resolves it to the executable the process runs. Argv cannot
-	// say it, because a deployment's setup wraps the agent in `/bin/sh -c <script> legion-start`.
-	// The daemon fills it for an Oh My Pi launch, and a launcher with a session writer token
-	// knows the agent's process by it (internal/launcher's sessionPeer). It is empty for a
-	// Claude Code launch, whose agent writes no session itself.
-	AgentExecutable string `json:"agentExecutable,omitempty"`
-	// GitHubCredential is what the slot's gh files must hold before the child starts.
-	// For a kept pod, the daemon writes the slot's credential and sets this field only
-	// if the launcher's hello advertised CredentialWait. The kubelet then projects the
-	// slot's Secret anew within its sync period. A new pod's Secret was written before
-	// the pod started, so its start omits this field and the child starts without a wait.
+	ID               string                    `json:"id"`
+	Generation       uint64                    `json:"generation"`
+	Argv             []string                  `json:"argv"`
+	Env              []string                  `json:"env"`
+	Files            map[string]string         `json:"files,omitempty"`
+	ResumeFile       string                    `json:"resumeFile,omitempty"`
+	ResumeSession    string                    `json:"resumeSession,omitempty"`
+	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 }
 
@@ -1021,21 +968,10 @@ type Shutdown struct{}
 // answers WorkspaceWorkResult on its own connection with the same count (internal/launcher's
 // readWorkspace, workspace.ReadWork).
 type WorkspaceWork struct {
-	ID        string `json:"id"`
-	Issue     string `json:"issue"`
-	TimeoutMs int    `json:"timeoutMs"`
-	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork,
-	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
-	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
-	AllHeads bool `json:"allHeads,omitempty"`
-	// MergedHeads are the final heads of the issue's merged pull requests, which the read, the
-	// ordinary one and the all-head one alike, leaves out with their ancestors (workspace.ReadWork,
-	// workspace.ReadAllWork): a squash merge leaves a pull request's final head on no branch of
-	// origin once GitHub deletes the branch, while the pod's clone keeps it visible, and a working
-	// copy left on it would otherwise read as work origin does not hold and keep the pod for ever.
-	// Each is a commit id, at most MaxWorkspaceWorkMergedHeads of them. A frame with none leaves
-	// the field off the wire, and a shim or launcher built before the field ignores it, as JSON
-	// decoding ignores a member it does not know.
+	ID          string   `json:"id"`
+	Issue       string   `json:"issue"`
+	TimeoutMs   int      `json:"timeoutMs"`
+	AllHeads    bool     `json:"allHeads,omitempty"`
 	MergedHeads []string `json:"mergedHeads,omitempty"`
 }
 
@@ -1515,12 +1451,8 @@ func (f WorkspaceWorkResult) Validate() error {
 	return nil
 }
 
-// commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal
-// digits.
 var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// cutForError is at most the first 64 bytes of a value a refusal names, so a refusal of a long
-// value stays one short line.
 func cutForError(value string) string {
 	if len(value) <= 64 {
 		return value
@@ -1528,7 +1460,6 @@ func cutForError(value string) string {
 	return value[:64] + "…"
 }
 
-// digestShape is a hex-encoded SHA-256: 64 lowercase hex characters.
 var digestShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // LauncherSlicePayloadBytes is how much of a sequence's body one launcher_leak_check frame
@@ -1556,8 +1487,6 @@ var leakCheckTagShape = regexp.MustCompile(LeakCheckTagPattern)
 // ValidLeakCheckTag is whether tag is of the published shape LeakCheckTagPattern.
 func ValidLeakCheckTag(tag string) bool { return leakCheckTagShape.MatchString(tag) }
 
-// maxLauncherSlices is the most slices a sequence of LauncherSlicePayloadBytes each may count
-// without the body they rebuild passing MaxLauncherSequenceBytes.
 const maxLauncherSlices = MaxLauncherSequenceBytes / LauncherSlicePayloadBytes
 
 // Validate refuses a leak check slice the launcher could not place in its sequence, or one whose
@@ -1645,7 +1574,6 @@ func GitHubTokenDigest(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// thumbprintShape is a base64url-encoded SHA-256: 43 characters, no padding (RFC 7638).
 var thumbprintShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
 // Validate refuses a hello2 the listener refuses: no boot token, or an identity that is not a
@@ -1866,7 +1794,6 @@ func (f AgentSecretsToken) Validate() error {
 func Decode(line []byte) (Frame, error) {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		// The line is the far side's: the URL rule reads it whole before it is cut (redact.Runes).
 		return nil, fmt.Errorf("%w: %q", ErrNotAFrame, redact.Runes(string(line), 80))
 	}
 	var head struct {
@@ -1959,8 +1886,6 @@ func Decode(line []byte) (Frame, error) {
 	}
 }
 
-// decodeInto unmarshals a modelled frame. The `plain` alias is what keeps this from re-entering
-// the frame's own MarshalJSON side: only the fields are read here.
 func decodeInto[T Frame](line []byte) (Frame, error) {
 	var frame T
 	if err := json.Unmarshal(line, &frame); err != nil {
@@ -1969,9 +1894,6 @@ func decodeInto[T Frame](line []byte) (Frame, error) {
 	return frame, nil
 }
 
-// marshalFrame renders a frame's own fields plus its type member. No frame struct carries a type
-// field: the type is the frame's identity, not data a caller could set to something else. Every
-// name it is given is a constant of this package, none of which needs JSON escaping.
 func marshalFrame(frameType string, fields any) ([]byte, error) {
 	rest, err := json.Marshal(fields)
 	if err != nil {

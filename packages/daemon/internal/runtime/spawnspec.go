@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 )
 
-// envName is a name a shell accepts as a variable, which is also a valid Kubernetes Secret key.
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // IsEnvName reports whether name is one a shell accepts as an environment variable's.
@@ -69,7 +68,6 @@ func AgentSecretsDir(stateDir string, token claim.Token) string {
 	return SecretFilePath(stateDir, ClaimFile(token, agentSecretsDirName))
 }
 
-// agentSecretsDirName follows a claim's token and a "-" in the name of its AgentSecretsDir.
 const agentSecretsDirName = "agent_secrets"
 
 // IsClaimDir reports whether name, a directory of SecretsDir, is named as a claim's directory is:
@@ -89,13 +87,6 @@ func ClaimFile(token claim.Token, name string) string {
 	return string(token) + "-" + name
 }
 
-// claimFiles are the names a launch writes for its claim in SecretsDir after the claim's token and
-// a "-": the file of each launch secret, named for it lowercased (LaunchSecrets, the tmux runtime's
-// secretFiles), the claim's system prompt and its live-trial sidecar, and the daemon's copy of
-// its role's prompt (RolePromptFile). The list also covers the boot token file and the gh
-// directory (GHConfigDir). Boot pruning uses this list to keep the files of live claims.
-// Each suffix holds a "." or a "_", which no claim token holds, so no token followed by "-"
-// and one of these suffixes is another claim's token.
 var claimFiles = func() []string {
 	names := []string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile}
 	for _, secret := range LaunchSecrets {
@@ -205,8 +196,6 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 	return nil
 }
 
-// validateClaimShape is a workflow claim's launch: on an issue of a tree, with a role, under the
-// token of one agent of that issue.
 func validateClaimShape(spec SpawnSpec, refuse func(string, ...any) error) error {
 	for _, field := range []struct{ name, value string }{
 		{"project", spec.Project}, {"tree", spec.Tree}, {"issue", spec.Issue},
@@ -216,8 +205,6 @@ func validateClaimShape(spec SpawnSpec, refuse func(string, ...any) error) error
 			return refuse("no %s", field.name)
 		}
 	}
-	// Each runtime builds the workspace's path from the issue, so the issue is the one shape a
-	// Dispatch key has, never a path.
 	for _, key := range []struct{ name, value string }{{"tree", spec.Tree}, {"issue", spec.Issue}} {
 		if !claim.IsIssueKey(key.value) {
 			return refuse("%s %q is not an issue key", key.name, key.value)
@@ -226,11 +213,6 @@ func validateClaimShape(spec SpawnSpec, refuse func(string, ...any) error) error
 	if !claim.IsRole(spec.Role) {
 		return refuse("%q is not a role", spec.Role)
 	}
-	// The token is what every runtime names the claim's workspace, Secret and pod after: the token
-	// of one agent of the spec's issue (claim.AgentToken), whose name need not be the spec's role,
-	// since an agent runs the steps of each role its key names. A spec whose token is another
-	// issue's would run this issue's work under that claim's name, on its workspace and beside its
-	// credentials. A token that names no agent of an issue (claim.Token.Cut) is refused.
 	_, name, ok := spec.Claim.Cut()
 	if !ok {
 		return refuse("the claim token names no agent of an issue")
@@ -242,19 +224,12 @@ func validateClaimShape(spec SpawnSpec, refuse func(string, ...any) error) error
 	if token != spec.Claim {
 		return refuse("the claim token of %s/%s/%s is %s", spec.Project, spec.Issue, name, token)
 	}
-	// Each runtime provisions the issue's workspace at the repository's default branch, by name.
 	if !spec.Repository.IsZero() && spec.DefaultBranch == "" {
 		return refuse("no default branch for repository %s", spec.Repository)
 	}
 	return nil
 }
 
-// validateControllerShape is the project controller's launch (`controller: daemon`): no issue, no
-// tree, no repository and no workspace — the controller works Dispatch, never a checkout — under
-// the project's controller token, which every runtime names its Secret and pod after. It is in no
-// experiment and is told no variant instructions either: an experiment's unit is a tree or an
-// issue of one, and the controller runs in neither. It stamps no issue key into a commit either:
-// it works no repository and no issue.
 func validateControllerShape(spec SpawnSpec, refuse func(string, ...any) error) error {
 	for _, field := range []struct{ name, value string }{{"project", spec.Project}, {"boot token", spec.BootToken}} {
 		if field.value == "" {

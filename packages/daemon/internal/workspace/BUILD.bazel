@@ -139,8 +139,6 @@ go_test(
     embed = [":workspace"],
     env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},  # keep
     tags = ["x86_64"],
-    # git: the workspace's reads run the pinned git, as a pod's does; a runner's older host git
-    # refuses their --no-lazy-fetch (exit 129).
     tools = ["git"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
@@ -170,7 +168,6 @@ go_test(
     ],
 )
 
-# The note src/git-lock.test.ts of //packages/pi-shared holds git-lock.ts's copy to.
 # keep
 filegroup(
     name = "reads_pi_shared",
