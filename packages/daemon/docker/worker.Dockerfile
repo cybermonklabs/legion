@@ -849,9 +849,10 @@ COPY tools/go.mod tools/go.sum tools/
 # go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
 # (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
 # command refuses a work file whose module it cannot read. tools stays in it, so the download
-# below fetches the modules legion-carry links with the daemon's and Envoy's. The four still
-# build with the versions the five-module workspace resolves: //bazel/go:check_go_work_sum
-# fails when go work sync would change any module's go.mod.
+# below fetches the modules legion-carry links with the daemon's and Envoy's, and the go-tools
+# stage builds buildozer and buildifier from that download alone. The four still build with the
+# versions the five-module workspace resolves: //bazel/go:check_go_work_sum fails when go work
+# sync would change any module's go.mod.
 RUN go work edit -dropuse=./packages/envoy/infra
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in

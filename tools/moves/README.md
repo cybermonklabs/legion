@@ -20,8 +20,11 @@ A map may also set `bazel_format: true` to run native Gazelle after its kind and
 
 The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the `tools/` module at the commit of its build.
 It also installs the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel` on `PATH`; it follows the carried checkout's `.bazelversion`.
+The image's `~/.bazeliskrc` sets `BAZELISK_HOME=/opt/bazelisk`, a root-owned directory that holds only the Bazel the image's own `.bazelversion` pins.
+A Bazel at another version, which a carried checkout's `.bazelversion` can name, is not there and cannot be downloaded there: set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 Workers use these binaries from their pinned image when that image's source commit includes the required operation.
 The presence of `legion-carry` alone does not prove that.
+`legion version` prints `legion (devel) commit <sha>`, where `<sha>` is the image's source commit, the one it was built from.
 Build the tools yourself when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
 Build them too when that binary refuses a map that `main` holds as `malformed-split`, with a reason that says the starts name the entries in a list that holds one path twice in a row: a build that reads one start for each entry, not one for each run of an entry, refuses a joiner whose entries hold several runs.
 Also build them when a map needs `bazel_format` and the image lacks matching buildozer or buildifier.
@@ -189,7 +192,8 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 - `destinations` names where the entries go, which hold the entries alone: a tree whose destinations already hold a file the split does not write is refused.
   A destination is a directory, which selects every file under it, or a glob beside the shared file, `<the shared file's directory>/<pattern>`, which selects each file of that one directory whose name the pattern matches as git's `:(glob)` pathspec reads `*`, `?` and `[...]`, the shared file excepted.
   A glob destination puts the entries among the directory's other files: `pkg/model/*_model.go` for `pkg/model/model.go`.
-  A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that selects the shared file itself as git's glob pathspec reads it or that `path.Match` cannot read, and a glob character in `sources` are refused (`bad-move-map`).
+  A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that selects the shared file itself as git's glob pathspec reads it, and a glob character in `sources` are refused (`bad-move-map`).
+  Git reads a pattern whose `[` no `]` closes, such as `docs/entry-[`, as the literal path of that name.
 
 - `splitter` is the command that splits the file.
   It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.
@@ -551,6 +555,7 @@ The checkout must include its complete native Bazel inputs: `MODULE.bazel`, the 
 Bazel may fetch pinned repositories and toolchains on a cache miss.
 No standalone Gazelle binary or substitute repository configuration is used.
 Each carry runs Gazelle in a new scratch checkout and removes that checkout's output base afterwards.
+Each of its Bazel commands names that output base, beside the scratch checkout, with `--output_base` on its command line, which wins over a `startup --output_base` of any rc file, so the carry never removes another workspace's output base.
 A `common --disk_cache=<dir>` line in your own `~/.bazelrc`, not the checkout's, lets later carries reuse Gazelle's build instead of compiling it again.
 Buildozer and buildifier must also be on `PATH`, built by the build step above at the buildtools version that the carry source's `tools/go.mod` selects, or its root `go.mod` once a `module_merge` has folded `tools` into the root module.
 A missing program is a `no-bazel-tool` refusal that names it.
@@ -657,6 +662,35 @@ A shared Bazel disk cache in the runner's own `.bazelrc` avoids recompiling Gaze
 Run at most two build steps concurrently, through that runner's standard Bazel resource settings.
 Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
 A verification run must supply all of them and have no FAIL or SKIP.
+
+### Native clock build
+
+`TestNativeClockBuild` is the clock control of `bazel_format`'s replay proof, on the whole tree of the same commit, with that tree's own Bazel.
+It applies the composed root-module map, then the move of `packages/envoy/internal/clock` with `testwait` and `logtest`, each with the built `legion-carry`, and requires native Gazelle's diff of the whole tree to be clean before the first map and after each.
+It requires each moved package to keep its target names and take the root's internal visibility, and untouched `packages/envoy/internal/dispatch/model` to keep its own.
+It derives two target sets from the transformed tree with that Bazel's own query: the moved packages with `model`, and every importer, the packages of the moved packages' one-deep reverse dependencies and of the changed Go files, less the moved packages.
+It builds every `go_library`, `go_test` and `go_binary` rule of them, and requires the build's own events to report each one completed.
+Last, a fresh Gazelle run must give each moved package the names it kept.
+
+The five tests `//tools/moves/cmd/legion-carry:native_clock_<shard>_test` run it, one for each shard of the importers: `cipher` and `infra`, the importers under `packages/envoy/internal/cipher` and `packages/envoy/infra`; `dispatch-a-f` and `dispatch-g-z`, the importers under `packages/envoy/internal/dispatch` whose path below it starts with a letter up to `f`, or from `g` on; and `other`, every other importer.
+Each builds the moved packages, `model` and its shard's importers, so together they build every target the scenario derives.
+Each logs the size of both derived sets beside the counts the frozen clock proof recorded on the same tree, 10 and 300, which are no gate.
+
+The tests are sealed: their nested Bazel reads no network, and each declares in its data every input that Bazel reads.
+`native_clock.bzl`, beside them, makes those inputs from pins: the commit, held to its tree; a repository cache of each registry file, module archive, patch and overlay that the commit's `MODULE.bazel.lock` names by digest, with the Go SDKs of its facts, the coverage tools archive that Bazel 8.9.0 itself names, and the Bun binary that the commit's `.github/ci-tools.yaml` pins; and the commit's sums files and its Gazelle's `go.sum`, whose module versions a `go_module_proxy` in sums mode downloads.
+Bazel 8.9.0, the commit's `.bazelversion`, comes from its release for each machine, held to its SHA-256.
+The test gives its nested Bazel these through a `~/.bazelrc` of its own, which also turns its downloads off and keeps the commit's `bun install` from npm's registry, since no target of the scenario reads an npm package.
+The carry's `go` commands run the commit's own Go SDK with the same module tree.
+It first runs itself once for each input with that input left out, and requires each run to fail naming it.
+At its end, the repository cache must hold the files it was given and no other.
+Bazel's cache answers each test while none of its inputs changes, and a change to `legion-carry`, buildozer, buildifier or `native_clock.bzl` runs it again.
+Each is `large` and reserves the CPUs and memory that `BUILD.bazel` states beside it, from its runs measured on a CI runner.
+
+Run one on a machine whose kernel gives linux-sandbox its namespaces, outside an issue pod:
+
+```bash
+bazel test --config=ci //tools/moves/cmd/legion-carry:native_clock_other_test
+```
 
 ## Make a move
 

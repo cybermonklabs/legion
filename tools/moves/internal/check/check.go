@@ -20,10 +20,8 @@ type RegenerationMismatch struct{ message string }
 
 func (m *RegenerationMismatch) Error() string { return m.message }
 
-// CheckRegenerates applies m to B, the merge base of head and main (after the move takes main
-// forward, main's commit, not head's first parent), and requires head's tree to be exactly that
-// tree, the map's own registry directory aside, and every path the map changes from B to be in
-// its writes.
+// CheckRegenerates finds B, the merge base of head and main (after the move takes main forward,
+// main's commit, not head's first parent), and checks head against it with CheckRegeneratesTrees.
 func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m manifest.Loaded) error {
 	base, err := r.SingleMergeBase(ctx, head, main)
 	if err != nil {
@@ -32,8 +30,10 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 	return CheckRegeneratesTrees(ctx, r, head, base, m)
 }
 
-// CheckRegeneratesTrees checks a move against the resolved base and head trees. Both may be
-// named by tree IDs instead of commits, as when the registry test has no Git checkout.
+// CheckRegeneratesTrees applies m to base and requires head's tree to be exactly that tree, the
+// map's own registry directory aside, and every path the map changes from base to be in its
+// writes. head and base may be tree IDs instead of commits, as when the registry test has no Git
+// checkout.
 func CheckRegeneratesTrees(ctx context.Context, r *gitx.Repo, head, base string, m manifest.Loaded) error {
 	want, err := transform.Apply(ctx, r, base+"^{tree}", m.Manifest)
 	if err != nil {

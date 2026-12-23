@@ -293,14 +293,12 @@ func checkSplitMap(ctx context.Context, r *gitx.Repo, m manifest.Manifest) error
 
 // globDestinationProblems names each destination of a split of shared that holds a glob character
 // and is not a pattern of shared's own directory: one with no ** and no glob character outside its
-// last segment, which path.Match takes and which does not select shared as git's glob pathspec
-// reads it. Git's reading decides, since git's pathspec is what selects a destination's files:
-// it reads [!...] as a negated class and [[:lower:]] as a POSIX class, and path.Match reads neither.
+// last segment, which does not select shared as git's glob pathspec reads it. Git's reading
+// decides, since git's pathspec is what selects a destination's files.
 func globDestinationProblems(ctx context.Context, r *gitx.Repo, shared string, destinations []string) ([]string, error) {
 	var problems []string
 	for _, d := range destinations {
-		dir, pattern := path.Split(d)
-		dir = path.Clean(dir)
+		dir := path.Dir(d)
 		switch {
 		case !manifest.IsGlob(d):
 		case strings.Contains(d, "**"):
@@ -310,10 +308,6 @@ func globDestinationProblems(ctx context.Context, r *gitx.Repo, shared string, d
 		case dir != path.Dir(shared):
 			problems = append(problems, fmt.Sprintf("destination %s is a glob outside %s, the shared file's directory: a glob destination selects files beside the shared file", d, path.Dir(shared)))
 		default:
-			if _, err := path.Match(pattern, path.Base(shared)); err != nil {
-				problems = append(problems, fmt.Sprintf("destination %s is no valid glob: %v", d, err))
-				continue
-			}
 			selected, err := manifest.Select(ctx, r, []string{d}, []string{shared})
 			if err != nil {
 				return nil, err
