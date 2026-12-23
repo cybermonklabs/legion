@@ -285,6 +285,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		workflow.refreshClock = o.refreshClock
+		workflow.mergeStateClock = o.mergeStateClock
 		if workflow.rateEvents != nil {
 			workflow.rateEvents.firstTick = o.rateEventsFirstTick
 		}

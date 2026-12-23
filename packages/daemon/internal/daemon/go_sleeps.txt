@@ -65,7 +65,7 @@ owner_steps_live_test.go 1 pending
 parent_waits_live_test.go 2 pending
 plan_roles_live_test.go 1 pending
 pod_wait_rig_test.go 2 pending
-production_check_look_id_live_test.go 6 pending
+production_check_look_id_live_test.go 5 pending
 project_release_gate_test.go 1 convertible INFRA-7828: the relaunch's held orphan sweep: the test sleeps 100 ms, twenty 5 ms orphan sweeps, to see the relaunch call no ReconcileOrphans while the release holds; check that the runtime's ReconcileOrphans calls stay empty over the same span with testwait.Holds.
 project_release_test.go 1 convertible INFRA-7828: a third finish write: after the second write the test sleeps ten release retries, past the doubled wait a further try would come at, to see no third; check that finishWrites() stays at 2 over the same span with testwait.Holds.
 project_scope_test.go 1 convertible INFRA-7828: TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit (until): It polls a fact the test can read on the daemon's state route, under its own 60 s wall bound.

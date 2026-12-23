@@ -40,6 +40,9 @@ import (
 type overrides struct {
 	runtime                 runtimeFactory
 	clock                   supervise.Clock
+	refreshClock            legionclock.Clock
+	outboxClock             supervise.Clock
+	mergeStateClock         legionclock.Clock
 	podStartClock           supervise.Clock
 	noWakeJitter            bool
 	wakePaceClock           supervise.Clock
@@ -193,6 +196,7 @@ type plan struct {
 	claimsCheck             func(ctx context.Context, st *store.Store) error
 	modelFallback           func(ctx context.Context) string
 	clock                   supervise.Clock
+	outboxClock             supervise.Clock
 	podStartClock           supervise.Clock
 	orphanSweep             time.Duration
 	bootCall                time.Duration
@@ -318,6 +322,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		release:    &projectRelease{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
+		outboxClock:             o.outboxClock,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,

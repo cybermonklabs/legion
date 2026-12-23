@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -50,6 +51,7 @@ type mergeWaitReadableLive struct {
 	liveProof
 	rt                                      *fake.Runtime
 	github                                  *mergeWaitGitHub
+	ladder                                  *clocktest.Fake
 	stuck, moving, closed                   string
 	stuckNumber, movingNumber, closedNumber int
 	openedAt, pushedAt                      time.Time
@@ -89,6 +91,7 @@ func newMergeWaitReadableLive(t *testing.T) *mergeWaitReadableLive {
 		stuckNumber: int(number) + 1, movingNumber: int(number) + 2, closedNumber: int(number) + 3,
 		openedAt: opened, pushedAt: opened.Add(30 * time.Minute),
 		built: &built{}, reviewers: map[string]*mergeWaitReviewer{},
+		ladder: clocktest.New(time.Now()),
 	}
 	r.github = newMergeWaitGitHub(t)
 	r.github.open(r.stuckNumber, claim.IssueBranch(r.stuck), mergeWaitFirstHead, true, "draft", r.openedAt)
@@ -98,6 +101,7 @@ func newMergeWaitReadableLive(t *testing.T) *mergeWaitReadableLive {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
+	o.mergeStateClock = r.ladder
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	return r
 }
@@ -342,6 +346,10 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 	r.github.withhold(r.stuckNumber, false)
 	r.github.answers(r.stuckNumber, true, "behind")
 	r.publishBasePush()
+	r.advanceMergeRead("the first answering read of the new head", func() bool {
+		wait := r.mergeWaitOf(r.stuck)
+		return wait != nil && wait.WaitsOn == mergeWaitSecondHead && wait.StateReadAt != nil
+	})
 	answered := r.waitForWait(r.stuck, "the first answering read of "+mergeWaitSecondHead,
 		func(got *api.MergeWaitView) bool { return got != nil && got.StateReadAt != nil })
 	if answered.WaitsOn != mergeWaitSecondHead || answered.MergeState != "behind" {
@@ -379,6 +387,9 @@ func (r *mergeWaitReadableLive) theWaitEnds() {
 	r.publishBasePush()
 	r.note("drove one more push onto %s, GitHub now answering %s %q, a state record.MergeState.Mergeable holds true of",
 		mergeWaitBase, mergeWaitShort(before.WaitsOn), "clean")
+	r.advanceMergeRead("the review's merge wait to end", func() bool {
+		return r.issue(r.stuck).Phase != phase.Reviewing
+	})
 
 	advanced := r.waitForIssue(r.stuck, "the issue "+r.stuck+" out of reviewing",
 		func(got api.Issue) bool { return got.Phase != phase.Reviewing })
@@ -393,6 +404,20 @@ func (r *mergeWaitReadableLive) theWaitEnds() {
 	}
 	r.note("read back: %s is in %s, its pull request #%d reads mergeState %q, and its view carries no mergeWait key — the round that waited on GitHub is over",
 		r.stuck, advanced.Phase, advanced.PullRequest.Number, advanced.PullRequest.MergeState)
+}
+
+func (r *mergeWaitReadableLive) advanceMergeRead(what string, answered func() bool) {
+	r.t.Helper()
+	due := r.ladder.Now().Add(mergeStateLadderWait)
+	armed := testwait.Until(r.t, what+" or the merge-state retry timer to arm", func() (bool, bool) {
+		if answered() {
+			return false, true
+		}
+		return true, slices.ContainsFunc(r.ladder.Armed(), due.Equal)
+	})
+	if armed {
+		r.ladder.Set(due)
+	}
 }
 
 func (r *mergeWaitReadableLive) stuckNotices(key string) []string {
