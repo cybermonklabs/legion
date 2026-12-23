@@ -865,6 +865,8 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			t.Fatalf("after sweep pass %d the listener was sent %v, want the comment's first send and the closed issue's two attempts %v (%s)",
 				pass+1, keys, want, reading)
 		}
+		// A recorded send does not mean the relay's settlement has committed.
+		awaitIntentsSettled(t, database, closedMessage, closedMention)
 		if got := settledCounts(); !maps.Equal(got, wantSettled) {
 			t.Fatalf("after sweep pass %d: %v, want %v", pass+1, got, wantSettled)
 		}

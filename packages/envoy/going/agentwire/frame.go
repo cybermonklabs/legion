@@ -9,13 +9,6 @@ import (
 	"net"
 )
 
-// A frame is a payload's length as 4 big-endian bytes, then the payload: one JSON document. The
-// length comes first so a reader knows a frame's size before it reads any of it, and refuses one
-// past its limit at the header, holding none of it in memory; a newline-delimited stream would
-// have to read up to the limit before it could tell. JSON never needs a delimiter of its own
-// inside a frame, so any payload travels as it is.
-
-// frameHeader is the size of a frame's length prefix.
 const frameHeader = 4
 
 // FrameTooLargeError is a frame whose header names more bytes than its reader's or writer's limit.
@@ -40,7 +33,6 @@ func WriteFrame(w io.Writer, payload []byte, limit int) error {
 	}
 	var header [frameHeader]byte
 	binary.BigEndian.PutUint32(header[:], uint32(len(payload)))
-	// A native socket can send the prefix and payload together without a payload copy.
 	frame := net.Buffers{header[:], payload}
 	n, err := frame.WriteTo(w)
 	if err == nil && n != frameHeader+int64(len(payload)) {

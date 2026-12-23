@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -1030,13 +1031,9 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 // later for n repositories.
 func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	ctx = githubrate.WithCaller(ctx, callerRepositoryRefresh)
-	after := w.recheckAfter
-	if after == nil {
-		after = time.After
-	}
-	// The refresh timer and the branch cache must agree on when a held branch expires.
-	clockNow := time.Now
-	if w.defaultBranches != nil {
+	clock := w.refresherClock()
+	clockNow := clock.Now
+	if w.refreshClock == nil && w.defaultBranches != nil {
 		clockNow = w.defaultBranches.now
 	}
 	w.prepareAtStart(ctx)
@@ -1067,8 +1064,14 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			}
 		}
 		var timer <-chan time.Time
-		if !next.IsZero() {
-			timer = after(max(0, next.Sub(now)))
+		var armed legionclock.Timer
+		switch {
+		case next.IsZero():
+		case w.recheckAfter != nil:
+			timer = w.recheckAfter(max(0, next.Sub(now)))
+		default:
+			armed = clock.NewTimer(max(0, next.Sub(now)))
+			timer = armed.C()
 		}
 		select {
 		case <-ctx.Done():
@@ -1131,7 +1134,17 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 				issueReconcile.ran(retry)
 			}
 		}
+		if armed != nil {
+			armed.Stop()
+		}
 	}
+}
+
+func (w *workflowRuntime) refresherClock() legionclock.Clock {
+	if w.refreshClock == nil {
+		return legionclock.Real()
+	}
+	return w.refreshClock
 }
 
 // republishHeard is the refresher's fourth job: it publishes the whole heard set again after
@@ -1290,7 +1303,7 @@ func (w *workflowRuntime) recoveryHoldLeft() (time.Duration, bool) {
 	if !waits {
 		return 0, false
 	}
-	return max(0, w.reads().holdBound-time.Since(w.recoveryHeldSince)), true
+	return max(0, w.reads().holdBound-w.refresherClock().Now().Sub(w.recoveryHeldSince)), true
 }
 
 // recoveringReasons is every repository still to recover, as the refresher logs what it waits on.
@@ -1370,7 +1383,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	w.recoveringMu.Lock()
 	// A run that begins with the hold's bound passed is the run the bound was due for: the next
 	// one waits the backoff, whatever this one meets (recoveryHoldLeft).
-	if !w.recoveryHeldSince.IsZero() && time.Since(w.recoveryHeldSince) >= w.reads().holdBound {
+	if !w.recoveryHeldSince.IsZero() && w.refresherClock().Now().Sub(w.recoveryHeldSince) >= w.reads().holdBound {
 		w.recoveryBoundChecked = true
 	}
 	repos := make(map[string]bool, len(w.recovering)+len(w.unread))
@@ -1607,9 +1620,9 @@ func (w *workflowRuntime) heldPastBound() bool {
 	w.recoveringMu.Lock()
 	defer w.recoveringMu.Unlock()
 	if w.recoveryHeldSince.IsZero() {
-		w.recoveryHeldSince = time.Now()
+		w.recoveryHeldSince = w.refresherClock().Now()
 	}
-	return time.Since(w.recoveryHeldSince) >= w.reads().holdBound
+	return w.refresherClock().Now().Sub(w.recoveryHeldSince) >= w.reads().holdBound
 }
 
 // settleRecovery is, of names, the repositories a pass whose listing has applied recovered, with

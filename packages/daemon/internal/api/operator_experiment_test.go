@@ -32,9 +32,6 @@ func TestTheOperatorsSpawnDrawsATreeOnlyWhenTheDaemonHoldsItsRootsRecord(t *test
 	t.Parallel()
 	drawnAt := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
 	refused := errors.New("the random source is closed")
-	// The two experiments the project declares: the `memory` block's own, at random, and an
-	// issue-unit experiment the spawn must leave alone, since a tree's open draws the tree's
-	// experiments and nothing else.
 	declared := append(config.Project{Memory: config.Memory{Mode: config.ExperimentRandom}}.ExperimentsDeclared("projects."+testProject),
 		config.Experiment{Name: "plan-length", Mode: config.ExperimentOn, Unit: config.ExperimentIssue, OnVariant: "short",
 			Variants: []config.Variant{{Name: "short", Weight: 1}, {Name: "long", Weight: 1}}})
@@ -61,8 +58,6 @@ func TestTheOperatorsSpawnDrawsATreeOnlyWhenTheDaemonHoldsItsRootsRecord(t *test
 				Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
 				Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 				Experiments: declared,
-				// The first arm of the two the `memory` block declares, each of weight 1, or the
-				// source's refusal.
 				ExperimentSource: func(uint64) (uint64, error) {
 					reads++
 					if tc.fails {
@@ -103,9 +98,6 @@ func TestTheOperatorsSpawnDrawsATreeOnlyWhenTheDaemonHoldsItsRootsRecord(t *test
 	}
 }
 
-// readAssignments is every experiment answer the store holds for key, in experiment order, one
-// line each: the experiment and the unit it covers, then the arm, the mode it was drawn under and
-// the instant.
 func readAssignments(t *testing.T, h *harness, key string) []string {
 	t.Helper()
 	var held []record.Assignment
@@ -128,7 +120,6 @@ func readAssignments(t *testing.T, h *harness, key string) []string {
 	return read
 }
 
-// readIssue is the record of key as the store holds it now, nil when the daemon has none.
 func readIssue(t *testing.T, h *harness, key string) *record.Issue {
 	t.Helper()
 	var stored *record.Issue

@@ -6,12 +6,6 @@ import (
 	"testing"
 )
 
-// derivedIntakeHandlerLimitLine is the sentence `legion config check` prints for a file
-// whose `worker_rpc_timeout_seconds` is 300, written out here rather than built from
-// daemon.IntakeHandlerLimitLine: a row that composed the expected line from the code that writes
-// it would pass whatever that code said, and what an operator reads is the whole point of the
-// line. The numbers in it are the derivation's — three windows of 300 s — so a change to the
-// derivation or to the wording fails this row and is read by a person before it ships.
 const derivedIntakeHandlerLimitLine = "intake: one fact's handling is cut after 900s: " +
 	"worker_rpc_timeout_seconds (300) bounds each read a review makes — whether its pull request is recorded " +
 	"and its author's repository permission — and one window more is left for the part nothing bounds, " +

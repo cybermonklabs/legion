@@ -13,24 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// retroAct is the act that ends a step's wait on LEGION-100's request where Dispatch shows
-// LEGION-100 in retro, at the seed's read (judgeBasisRead) or at an event no session made
-// (endPendingOnLeave).
 const retroAct = "Dispatch shows LEGION-100 retro, so LEGION-100 is accepted."
 
-// Who makes an event of LEGION-100's issue in these tests (ancestorEvent): a person, a session that
-// holds no claim in LEGION-100's tree, which runs, so the daemon sets its status back
-// (sessionStatusWrite), or the daemon.
 const (
 	byPerson  = "alice"
 	bySession = "session-outside"
 	byDaemon  = "daemon"
 )
 
-// ancestorEvent is the event of LEGION-100's issue at seq showing status, as the decoder makes it
-// of the event Dispatch writes: changed says the event's changed list holds status
-// (intake.DispatchIssue.StatusChanged), which makes a done an issue.closed, and by says who made it
-// (byPerson, bySession, byDaemon).
 func ancestorEvent(seq int64, status string, changed bool, by string) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: basisAncestor, Type: "issue.updated", Seq: seq, Status: status, Title: "ancestor", Rank: "T",
 		HandedOver: true, ResolvedRepo: "sjawhar/legion", StatusChanged: changed}
@@ -48,9 +38,6 @@ func ancestorEvent(seq int64, status string, changed bool, by string) intake.Dis
 	return fact
 }
 
-// ancestorRecorded writes the status LEGION-100's record last took from Dispatch, at seq, as
-// admission's observation (admit's recordObservation) or a boot listing records it: applyMirrored
-// applies an event with no admission behind the engine.
 func ancestorRecorded(t *testing.T, pool *pgxpool.Pool, status string, seq int64) {
 	t.Helper()
 	ancestor := issueRecord(t, pool, basisAncestor)
@@ -58,8 +45,6 @@ func ancestorRecorded(t *testing.T, pool *pgxpool.Pool, status string, seq int64
 	seedIssue(t, pool, *ancestor)
 }
 
-// setBacksOn is every set-back of LEGION-100 still in the outbox (record.ReassertStatusRow),
-// oldest first.
 func setBacksOn(t *testing.T, pool *pgxpool.Pool) []record.StatusWrite {
 	t.Helper()
 	var writes []record.StatusWrite
@@ -75,8 +60,6 @@ func setBacksOn(t *testing.T, pool *pgxpool.Pool) []record.StatusWrite {
 	return writes
 }
 
-// stillWaits fails t unless LEGION-208's spec step still waits on ask-100 after what, with no
-// basis-ended notice written.
 func stillWaits(t *testing.T, pool *pgxpool.Pool, what string) {
 	t.Helper()
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() || record.GateOpen(gate) {
@@ -87,9 +70,6 @@ func stillWaits(t *testing.T, pool *pgxpool.Pool, what string) {
 	}
 }
 
-// sessionRetroSetBack applies a session's retro of LEGION-100 at seq 12, with its changed list, over
-// the record's in_progress at seq 11: the daemon sets it back (sessionStatusWrite), queuing a
-// set-back over retro observed at seq 12, and the step's wait stands.
 func sessionRetroSetBack(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	ancestorRecorded(t, pool, "in_progress", 11)
@@ -100,7 +80,6 @@ func sessionRetroSetBack(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	stillWaits(t, pool, "the session's retro")
 }
 
-// spent says whether the fact under id is marked applied, as applyFacts marks it (source api).
 func spent(t *testing.T, pool *pgxpool.Pool, id string) bool {
 	t.Helper()
 	var marked bool
@@ -218,8 +197,6 @@ func TestAnEditTheDaemonsChangeOrTheSetBacksOwnEventRetireNothing(t *testing.T) 
 		t.Parallel()
 		pool, engine, _ := registeredPending(t)
 		ancestorRecorded(t, pool, "in_progress", 12)
-		// The sign_off route's set-back, queued before its write over the sequence the request was
-		// fenced on (api's queueSetBack).
 		routes := record.ReassertStatusWrite("in_progress", "retro", 12)
 		seedOutboxRow(t, pool, basisAncestor, routes)
 		seeds := len(pendingSeeds(t, pool, gatedRoot))
@@ -360,9 +337,7 @@ func TestADoneOrAnEditUnderACopysLaterRetroEndsNoWaitAtItsEvent(t *testing.T) {
 	edit := ancestorEvent(13, record.DoneStatus, false, byPerson)
 	edit.Title = "ancestor renamed"
 	for _, tc := range []struct {
-		name string
-		// recorded is the status LEGION-100's record last took from Dispatch, at seq 12, "" where the
-		// daemon records no issue of LEGION-100.
+		name     string
 		recorded string
 		event    intake.DispatchIssue
 	}{
@@ -379,7 +354,6 @@ func TestADoneOrAnEditUnderACopysLaterRetroEndsNoWaitAtItsEvent(t *testing.T) {
 				pool, engine, _ = registeredPending(t)
 				ancestorRecorded(t, pool, tc.recorded, 12)
 			} else {
-				// registeredPending's registration on an ancestor the daemon does not record.
 				pool, engine = migratedPool(t), testEngine(config.DesignGateRootIssues, nil)
 				seedGatedTree(t, pool)
 				applyFacts(t, pool, engine)("register-pending", onBasis(pendingBasis(), 6))

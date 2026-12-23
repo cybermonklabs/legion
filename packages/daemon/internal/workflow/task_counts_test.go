@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// defaultTaskWorkedBack is a database where the default task of an issue whose owner gave no plan
-// (seedWorkBackIssue's plan of the one task default) went back once, at its tester's fail, under a
-// work-back hook that fires at every move back and prompts the implementer and the tester.
 func defaultTaskWorkedBack(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := migratedPool(t)
@@ -71,11 +68,6 @@ func TestTheHookPromptNamesTheTask(t *testing.T) {
 	})
 }
 
-// twoTasksAtReview is the plan of tasks a and b, each `implementer reviewer` with agents of its own,
-// named on its plan steps (seedTasks; a: implementer-2 and reviewer-2, b: implementer-3 and
-// reviewer-3), both running at their review, and c, needing both, waiting. Each step of a and b is
-// of its agent's own role, so it starts on the claim of its own agent's name (record.StepRunClaim),
-// and neither task's start waits for the other's agent.
 func twoTasksAtReview() []planTask {
 	return []planTask{
 		{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
@@ -110,7 +102,6 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 		t.Fatalf("task b counts %d passes, want 1: its own one return", b.Pass)
 	}
 
-	// A role-wide lookup would select b's reviewer, whose start raised the highest entry.
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
