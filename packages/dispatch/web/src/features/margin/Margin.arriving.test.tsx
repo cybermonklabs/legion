@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   BODY,
   heldIn,
@@ -91,8 +92,8 @@ function drawPage(
     reads.set(key, made);
     return made;
   };
-  const listComments = spyOn(api, "listComments").mockImplementation(
-    (key: string) => read(key).promise
+  const listComments = spyOn(api, "listCommentThreads").mockImplementation(async (key) =>
+    commentThreadPage(await read(key).promise)
   );
   const answers = [...issueAnswers];
   const getIssue = spyOn(api, "getIssue").mockImplementation(async (key: string) => {

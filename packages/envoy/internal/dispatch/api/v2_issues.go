@@ -105,6 +105,7 @@ func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
 		{Condition: apicode.ResultCountsContradict, Code: apicode.ResultContradicts},
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
+		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
 		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
@@ -134,6 +135,10 @@ var issuePinnedAuthority = authorityRule{
 	Where: authorityWhere{In: partQuery, Name: "pinned"}, Value: "true", Scopes: routeScopeSet{model.ScopePerson},
 }
 
+var issueUnreadAuthority = authorityRule{
+	Where: authorityWhere{In: partQuery, Name: "unread"}, Value: "true", Scopes: routeScopeSet{model.ScopePerson},
+}
+
 const (
 	reasonNoPullRequest = "no_pull_request"
 	reasonNoRepository  = "no_repository"
@@ -155,7 +160,12 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, "+
 	"holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or "+
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
-	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
+	"the person scope; q is a case-insensitive literal substring of the issue key or title (up to 200 characters); "+
+	"roots=true keeps issues with no parent; open_asks=true keeps open issues with an open ask; unread=true compares "+
+	"the issue's last sequence with the caller's read mark and needs the person scope; claim=takeable keeps "+
+	"issues whose claims are empty or can be taken from their current session, with the same listener refusals; "+
+	"claim=unclaimed keeps only issues with no claim and needs no listener. "+
+	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
 	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
@@ -180,6 +190,7 @@ var (
 
 type issueFiltersV2 struct {
 	pageQuery
+	issuelist.BoardFilters
 	Sort        querySort  `query:"sort" enum:"status,rank" default:"status"`
 	Status      []string   `query:"status"`
 	Parent      string     `query:"parent"`
@@ -475,13 +486,22 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2) {
+	q, fits := filters.Text()
+	if !fits {
+		writeError(w, r, apicode.InvalidQuery, "q must be at most 200 characters")
+		return
+	}
 	login := ""
-	if filters.Pinned {
+	if filters.Pinned || filters.Unread {
 		actor, ok := s.actingPerson(w, r)
 		if !ok {
 			return
 		}
 		login = actor.ID
+	}
+	var unreadLogin *string
+	if filters.Unread {
+		unreadLogin = &login
 	}
 	warnOfALoneCR(r, "label", filters.Label...)
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
@@ -512,16 +532,30 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	routeStatus := filters.RouteStatus
+	takeable := filters.Claim == "takeable"
+	unclaimed := filters.Claim == "unclaimed"
 	open := filters.Open || routeStatus != ""
+	var claimRoster *routeRoster
+	var blockingClaimHolders []string
+	if takeable {
+		roster, ok := s.boardClaimRoster(w, r)
+		if !ok {
+			return
+		}
+		claimRoster = &roster
+		blockingClaimHolders = roster.blockingClaimHolders(time.Now())
+	}
 	arguments := []any{projects, parseStatusFilter(filters.Status), strings.TrimSpace(filters.Parent),
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
-		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys}
+		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys,
+		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed}
 	if filters.Pinned {
 		arguments = append(arguments, login)
 	}
 	inSQL := routeStatus == ""
-	if inSQL && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
+	boardFilters := q != "" || filters.OpenAsks || filters.Unread || filters.Roots || takeable || unclaimed
+	if inSQL && !boardFilters && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
 		decoded, _ := decodedV2(r)
 		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
 			if source, served := s.priorityPageSource(r.Context()); served {
@@ -545,7 +579,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 			arguments[0] = projects[0]
 		}
 		var ok bool
-		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV2[filters.Sort.Descending][scope], filters.Pinned, true, source, routeStatus); !ok {
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV2[filters.Sort.Descending][scope], filters.Pinned, true, source, routeStatus, claimRoster); !ok {
 			return
 		}
 		if listed != nil {
@@ -559,6 +593,9 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	if argument != nil {
 		arguments = append(arguments, argument)
+	}
+	if listed == nil {
+		listed = claimRoster
 	}
 	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {

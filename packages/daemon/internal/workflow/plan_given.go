@@ -20,7 +20,6 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	if given.taken {
-		e.warnUnattested(ctx, fact, given.warned)
 		return intake.Result{}, e.addGiver(ctx, tx, fact, given.stored.Version)
 	}
 	if earlier := given.passedOver; earlier != nil {
@@ -31,12 +30,8 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 			"generation", earlier.Generation, "version", earlier.Version, "document", earlier.ArtifactID, "giver", giversOf(*earlier))
 	}
 	written, err := e.writeVersion(ctx, tx, fact, given)
-	if err != nil {
+	if err != nil || !given.recorded {
 		return intake.Result{}, err
-	}
-	e.warnUnattested(ctx, fact, given.warned)
-	if !given.recorded {
-		return intake.Result{}, nil
 	}
 	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
 		return intake.Result{}, err
@@ -69,8 +64,6 @@ type givenVersion struct {
 	version    record.PlanVersion
 	tasks      []record.PlanTask
 	steps      []record.PlanStep
-	unattested []plan.Refusal
-	warned     []plan.Refusal
 }
 
 func (g givenVersion) retextsAlone() bool {
@@ -122,7 +115,6 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 	}
 	if refusal != nil {
-		e.refusedUnattested(ctx, fact, given.unattested)
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
@@ -294,22 +286,6 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return e.coreEvents.HandBack(ctx, tx, issue.Key)
 }
 
-// SentTask is held, a start's task that a claim holds, as its send gives it on stored, the plan in
-// force of its run: with the text of the block of its own task as stored gives it now, in place of
-// the text it was composed with (WithTaskText), the one rewrite of a start's task for a later text
-// (the daemon's send-time read of a held task, supervise's Deps.TaskText). Its own task is task,
-// the plan task its start named (record.SuperviseRequest.PlanTask, supervise.Delivery.PlanTask),
-// the task of the step it was made for, whatever the plan's count of tasks, so no word of held is
-// read for it: its continue line holds the issue's title, which a person wrote. A version that
-// changes the text of another task, or that replaces its task with a task of another id, gives it
-// no text of that other task. A held task that names no plan task, which a release before this
-// one queued, when every plan held one task, is read at this send as of the task that works on
-// the issue's own branch (record.StoredPlan.TaskOfBranch of claim.IssueBranch, for the issue the
-// plan is of, with no repository to weigh, since no pull request is read): the task of a plan of
-// one task, which takes that branch at its start and keeps it when a later version adds tasks.
-// A task whose own task stored no longer holds keeps the text its step was composed with, and so
-// does a task that holds no owner's part (HoldsTaskText): the task of an issue with no plan rows,
-// of the merge, an operator's own.
 func SentTask(held, task string, stored *record.StoredPlan) string {
 	if task == "" {
 		key := stored.Version.Issue
