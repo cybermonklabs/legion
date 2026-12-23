@@ -1,4 +1,7 @@
 import Engine.Contracts
+import Engine.Proofs.R9ADelivery.ParentClock
+import Engine.Proofs.R9ADelivery.RefusalClock
+import Engine.Proofs.R9A.DutyClockFrame
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -144,5 +147,54 @@ theorem dutySourceHasFirstDispatchEdge (r : Runner Original) (boot : Boots r) (n
       | some debt => exact ⟨n, Nat.lt_succ_self n, actor, before, debt, row⟩
 
 #print axioms dutySourceHasFirstDispatchEdge
+
+/-- Replaying the source identifier reads the original run and clock,
+even before the duty is executable. A later nudge is a separate field. -/
+theorem dutySourceKeepsKeyAndClock (r : Runner Original) (boot : Boots r) (n m : Nat) (duty : DutyId)
+    (debt : NativeDutyDrain.Debt) (stored : NativeDutyDrain.source (timed (r.state n)) duty.native = some debt)
+    (later : n ≤ m) :
+    ∃ preserved, NativeDutyDrain.source (timed (r.state m)) duty.native = some preserved ∧
+      preserved.key = debt.key ∧ preserved.since = debt.since ∧ preserved.deadline = debt.deadline := by
+  cases duty with
+  | work id =>
+    change ((world (r.state n)).dispatch.obligations id).map _ = some debt at stored
+    cases before : (world (r.state n)).dispatch.obligations id with
+    | none => rw [before] at stored; cases stored
+    | some row =>
+      rw [before] at stored
+      have original := Option.some.inj stored
+      subst debt
+      have stable (offset : Nat) : (world (r.state (n + offset))).dispatch.obligations id = some row := by
+        induction offset with
+        | zero => exact before
+        | succ offset previous => exact R9A.workDeadlineStable r (n + offset) id row previous
+      obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le later
+      refine ⟨⟨row.key, row.since, row.deadline, (world (r.state (n + offset))).daemon.nudged id⟩,
+        ?_, rfl, rfl, rfl⟩
+      change ((world (r.state (n + offset))).dispatch.obligations id).map _ = _
+      rw [stable offset]
+      rfl
+  | parent id =>
+    change ((fleet (r.state n)).engine.owed id).map _ = some debt at stored
+    cases before : (fleet (r.state n)).engine.owed id with
+    | none => rw [before] at stored; cases stored
+    | some row =>
+      have stable := parentDutySourcePersists r n m id row before later
+      refine ⟨debt, ?_, rfl, rfl, rfl⟩
+      change ((fleet (r.state m)).engine.owed id).map _ = some debt
+      rw [stable]
+      rwa [before] at stored
+  | refusal id =>
+    change ((timed (r.state n)).refusalDuties id).map _ = some debt at stored
+    cases before : (timed (r.state n)).refusalDuties id with
+    | none => rw [before] at stored; cases stored
+    | some row =>
+      have stable := refusalDutySourcePersists r boot n m id row before later
+      refine ⟨debt, ?_, rfl, rfl, rfl⟩
+      change ((timed (r.state m)).refusalDuties id).map _ = some debt
+      rw [stable]
+      rwa [before] at stored
+
+#print axioms dutySourceKeepsKeyAndClock
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

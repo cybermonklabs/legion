@@ -90,20 +90,26 @@ private theorem parentRowAtNext (r : Runner Original) (n : Nat) (id : ParentDuty
     exact composedOwed (by simpa only [Runner.policy, ite_self] using valid.1) id d prior
   | some action => rw [((r.senderMoveAt n action).mp found).2.1]; exact prior
 
-/-- The parent duty source survives settlement, replay, and replacement.
-The original clock is read from that exact row, not the current time. -/
+/-- The exact parent duty source survives settlement, replay, and
+replacement. -/
+theorem parentDutySourcePersists (r : Runner Original) (n m : Nat) (id : ParentDutyKey) (record : ParentDuty)
+    (present : (fleet (r.state n)).engine.owed id = some record) (later : n ≤ m) :
+    (fleet (r.state m)).engine.owed id = some record := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+    induction k with
+    | zero => exact present
+    | succ k prior => exact parentRowAtNext r (n + k) id record prior
+  exact stable k
+
+/-- The original clock is read from the exact row, not the current time. -/
 theorem parentDutyClockPersists (r : Runner Original) (n m : Nat) (key : EscalationKey) (id : ParentDutyKey)
     (opened : DutyOpen (r.state n) key (.parent id)) (later : n ≤ m) :
     DutyClock (r.state m) (.parent id) = DutyClock (r.state n) (.parent id) := by
   obtain ⟨_, _, ⟨record, present⟩, _, _⟩ := opened
-  have stable (k : Nat) : (fleet (r.state (n + k))).engine.owed id = some record := by
-    induction k with
-    | zero => exact present
-    | succ k prior => exact parentRowAtNext r (n + k) id record prior
-  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
-  change ((fleet (r.state (n + k))).engine.owed id).map _ = ((fleet (r.state n)).engine.owed id).map _
-  rw [stable k, present]
+  change ((fleet (r.state m)).engine.owed id).map _ = ((fleet (r.state n)).engine.owed id).map _
+  rw [parentDutySourcePersists r n m id record present later, present]
 
+#print axioms parentDutySourcePersists
 #print axioms parentDutyClockPersists
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

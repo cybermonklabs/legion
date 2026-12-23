@@ -1,5 +1,6 @@
 import Engine.Proofs.R9ADelivery.InstalledGeneration
 import Engine.Proofs.R9.CutoverAttachedFrame
+import Engine.Proofs.R9ADelivery.SwitchExit
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -75,7 +76,9 @@ theorem runningArchitectHasLegacyDecider (r : Runner Original) (b : Boundary) (b
     (configured : (r.state 0).native.limits = some limits) (n : Nat) (key : EscalationKey) (id : SessionId)
     (running : (world (r.state n)).currentArchitect key id) (current : (timed (r.state n)).current key)
     (legacyMode : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase = .active .a1) :
-    LegacyDeciderOwns r n key ∧ ∃ m < n, ∀ source, m < source → source ≤ n → LegacyDeciderOwns r n key (some source) := by
+    LegacyDeciderOwns r n key ∧ ∃ m < n, ∃ epoch old target abort,
+      CutoverConclusion r m key.issue epoch old target abort ∧ (if abort then old else target) = .a1 ∧
+      ∀ source, m < source → source ≤ n → LegacyDeciderOwns r n key (some source) := by
   obtain ⟨m, earlier, installed, res, actual, era⟩ :=
     runningLegacyArchitectHasInstallingSwitch r b boot configured n key id running current legacyMode
   obtain ⟨stamp, old, target, abort, cutover, exactEpoch, exactOwner⟩ :=
@@ -89,7 +92,8 @@ theorem runningArchitectHasLegacyDecider (r : Runner Original) (b : Boundary) (b
     · rfl
     · simp [NativeDrain.issueMode, h] at mode
   refine ⟨⟨row, res, seen, sameRun, stepless, held, belongs, legacyMode, aligned.trans epoch.symm,
-    m, earlier, stamp, old, target, abort, cutover, exactOwner, exactEpoch.trans epoch.symm⟩, m, earlier, ?_⟩
+    m, earlier, stamp, old, target, abort, cutover, exactOwner, exactEpoch.trans epoch.symm⟩,
+      m, earlier, stamp, old, target, abort, cutover, exactOwner, ?_⟩
   intro source after before
   refine ⟨row, res, seen, sameRun, stepless, held, belongs, legacyMode, aligned.trans epoch.symm,
     m, earlier, stamp, old, target, abort, ⟨cutover, exactOwner, exactEpoch.trans epoch.symm⟩, after, before, ?_⟩
@@ -99,5 +103,43 @@ theorem runningArchitectHasLegacyDecider (r : Runner Original) (b : Boundary) (b
 
 #print axioms certifiedInstalledControlHasCutover
 #print axioms runningArchitectHasLegacyDecider
+
+/-- A source born after the installing legacy switch is excluded only
+with its durable writer, run and original clock. A source already present
+at the switch instead keeps the actual handoff to classify. -/
+theorem legacyDutyHasExactSourceOrEarlierHandoff (r : Runner Original) (b : Boundary) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    (n : Nat) (key : EscalationKey) (id : SessionId) (duty : DutyId)
+    (running : (world (r.state n)).currentArchitect key id) (current : (timed (r.state n)).current key)
+    (opened : DutyOpen (r.state n) key duty)
+    (legacyMode : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase = .active .a1) :
+    LegacyDutySource r n key duty ∨
+      ∃ m < n, ∃ epoch old target abort source debt, source < n ∧ source ≤ m ∧
+        CutoverConclusion r m key.issue epoch old target abort ∧ (if abort then old else target) = .a1 ∧
+        LegacyDeciderOwns r n key ∧ r.owner source = .dispatch ∧ debt.key = key ∧
+        NativeDutyDrain.source (timed (r.state source)) duty.native = none ∧
+        NativeDutyDrain.source (timed (r.state (source + 1))) duty.native = some debt ∧
+        DutyClock (r.state n) duty = some (debt.since, debt.deadline) := by
+  obtain ⟨legacy, m, earlier, epoch, old, target, abort, cutover, mode, latest⟩ :=
+    runningArchitectHasLegacyDecider r b boot configured n key id running current legacyMode
+  obtain ⟨atN, actualKey, actualClock, recorded⟩ := dutyOpenHasSource opened
+  have present : (NativeDutyDrain.source (timed (r.state n)) duty.native).isSome := by rw [recorded]; rfl
+  obtain ⟨birth, before, writer, empty, born, issued⟩ :=
+    dutySourceHasFirstDispatchEdge r boot n duty.native present
+  obtain ⟨still, stable, sameKey, sameSince, sameDeadline⟩ :=
+    dutySourceKeepsKeyAndClock r boot (birth + 1) n duty born issued before
+  have same := Option.some.inj (stable.symm.trans recorded)
+  subst still
+  have bornKey := sameKey.symm.trans actualKey
+  have bornClock : DutyClock (r.state n) duty = some (born.since, born.deadline) := by
+    rw [← sameSince, ← sameDeadline]
+    exact actualClock
+  by_cases after : m < birth
+  · exact Or.inl ⟨birth, before, born, writer, bornKey, empty, issued, opened, bornClock,
+      latest birth after (Nat.le_of_lt before)⟩
+  · exact Or.inr ⟨m, earlier, epoch, old, target, abort, birth, born, before, Nat.le_of_not_gt after,
+      cutover, mode, legacy, writer, bornKey, empty, issued, bornClock⟩
+
+#print axioms legacyDutyHasExactSourceOrEarlierHandoff
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
