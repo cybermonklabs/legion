@@ -892,6 +892,14 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
+  /** The broker sends again attempt 1's oldest frame no ACK reached it for, under its event id. */
+  brokerRedeliver(): Promise<void> {
+    const frame = this.#frames.find((sent) => sent.attempt === 1 && sent.outcome !== "acknowledged")
+    if (frame === undefined) throw new Error("No frame of attempt 1 waits for an ACK")
+    enqueueRelayFrame(this.#frames, this.#live, this.#body, 1, frame.eventId)
+    return Promise.resolve()
+  }
+
   /** The person's retry, an Aside of the message's next attempt, under a frame of its own. */
   retry(): Promise<void> {
     this.#enqueue(this.dispatch.attempts.at(-1))

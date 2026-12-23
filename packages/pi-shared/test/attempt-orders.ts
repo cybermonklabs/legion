@@ -1343,6 +1343,9 @@ export interface HostDriver {
   /** Fail the host's write request of the plain Send it was handed as one that never reached the
    *  host. A named event. */
   requestNotSent?(): Promise<void>;
+  /** The broker's redelivery of attempt 1's oldest unacknowledged frame, under that frame's own
+   *  event id, in the live process. A named event. */
+  brokerRedeliver?(): Promise<void>;
   /**
    * Call the host's public recovery entry (its heartbeat pass) once, even while another pass
    * runs: the host's own guard decides whether this pass coalesces into the earlier one.
@@ -1522,6 +1525,11 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
           if (driver.requestNotSent === undefined)
             throw new Error("The host has no write request that is not sent");
           await driver.requestNotSent();
+          break;
+        case "broker-redeliver":
+          if (driver.brokerRedeliver === undefined)
+            throw new Error("The host has no live redelivery by the broker");
+          await driver.brokerRedeliver();
           break;
         case "stop":
           dispatch.pressStop();

@@ -227,6 +227,8 @@ export const ATTEMPT_EVENTS = {
     "The bridge's line of the plain Send is out of a Stop's reach: still on its way to the bridge, or being taken by Claude Code as the cancel comes, so the next Stop's cancel withdraws nothing of it.",
   "request-not-sent":
     "The mod's write request of the plain Send it was handed never leaves the plugin's link, as where the mod is unbound past the request's timeout: the mod never saw it, so it wrote nothing.",
+  "broker-redeliver":
+    "The broker sends again the oldest frame of attempt 1 no ACK reached it for, under that frame's own Envoy event id, in the live process.",
 } as const;
 
 export type AttemptState = keyof typeof ATTEMPT_STATES;
@@ -1731,6 +1733,7 @@ export const ORDER_EVENTS = [
   "restart-read-fails",
   "line-unreached",
   "request-not-sent",
+  "broker-redeliver",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
 /**
@@ -1794,6 +1797,7 @@ export const ORDER_DRIVERS = {
       "restart-read-fails",
       "line-unreached",
       "request-not-sent",
+      "broker-redeliver",
     ],
     stops: 1,
     redeliveriesPerGeneration: [1, 1],
@@ -2008,6 +2012,9 @@ export interface AttemptModel {
    *  nothing (`coverHanded`): its write's answer decides it, and a restart before that answer
    *  leaves it unknown (`marked`). */
   stopCovered: boolean;
+  /** The Send is handed over again after an earlier offer whose write may have run unseen, so an
+   *  answer that says only this offer wrote nothing does not say nothing was written. */
+  earlierOfferUnknown: boolean;
 }
 /** The person's one retry: attempt 2 of the message, an Aside to the same session. */
 export interface RetryModel extends AttemptModel {
@@ -2067,6 +2074,8 @@ export interface OrderModelState extends AttemptModel {
   restoreReadPending: boolean;
   /** Claude Code's bridge: the line of attempt 1 is out of a Stop's reach (`line-unreached`). */
   lineUnreached: boolean;
+  /** The broker's redeliveries of attempt 1's frame in the live process (`broker-redeliver`). */
+  brokerRedeliveries: number;
   commandRuns: 0 | 1;
   replyPosts: number;
   requests: ModelRequest[];
@@ -2105,6 +2114,7 @@ function initialAttempt(): AttemptModel {
     restoredHanding: "none",
     waitingDeliveries: 0,
     stopCovered: false,
+    earlierOfferUnknown: false,
   };
 }
 export function initialOrderState(): OrderModelState {
@@ -2124,6 +2134,7 @@ export function initialOrderState(): OrderModelState {
     savesRefused: false,
     restoreReadPending: false,
     lineUnreached: false,
+    brokerRedeliveries: 0,
     commandRuns: 0,
     replyPosts: 0,
     requests: [],
@@ -2497,6 +2508,7 @@ function acceptAnswer(
     const handing = attempt.restoredHanding;
     if (handing === "due" || handing === "untold") return;
     attempt.restoredHanding = "none";
+    if (handing === "covered" || handing === "restored") attempt.earlierOfferUnknown = true;
   }
   // Once a frame or a pass posts the cannot-tell reply of a Send no frame may hand over again, its
   // record holds that answer, so a later frame of it waits for no answer and asks nothing.
@@ -2901,6 +2913,16 @@ export function nextOrderSteps(
     if (variant.mode === "mod-prompt" && state.restoredHanding === "none")
       candidates.push({ event: "request-not-sent", generation, occurrence: 1 });
   }
+  // A Stop's cover of a Send handed over again after an earlier offer that may have written: its
+  // request may still go unsent.
+  if (
+    variant.mode === "mod-prompt" &&
+    variant.kind === "plain" &&
+    state.stopCovered &&
+    state.earlierOfferUnknown &&
+    state.restoredHanding === "none"
+  )
+    candidates.push({ event: "request-not-sent", generation, occurrence: 1 });
   if (
     state.redeliveries[generation] < driver.redeliveriesPerGeneration[generation] &&
     !state.relayAckCommitted
@@ -2913,6 +2935,8 @@ export function nextOrderSteps(
     candidates.push({ event: "stop-save-fails", generation, occurrence: state.stops.length + 1 });
   }
   if (state.savesRefused) candidates.push({ event: "saves-land", generation, occurrence: 1 });
+  if (state.framed && !state.relayAckCommitted && state.brokerRedeliveries === 0)
+    candidates.push({ event: "broker-redeliver", generation, occurrence: 1 });
   if (
     variant.host === "claude" &&
     inPane(variant) &&
@@ -3285,9 +3309,19 @@ export function advanceOrderState(
     case "request-not-sent":
       // A refusal that wrote nothing: the plugin clears the Send's handoff record and takes its
       // hand-over back, and the frame that handed it over fails, so the next frame hands it over
-      // again.
+      // again. After an earlier offer whose write may have run unseen nothing says nothing was
+      // written, so the record stays handed with its write unknown, and its handoff record stays.
       state.ready = false;
       state.frameHolds = false;
+      if (state.earlierOfferUnknown) {
+        state.restoredHanding = unknownHanding(state, variant, !state.boundPassed);
+        if (state.restoredHanding !== "covered") state.cannotTell = true;
+        state.stopCovered = false;
+      }
+      break;
+    case "broker-redeliver":
+      state.brokerRedeliveries++;
+      state.queue.push("frame");
       break;
     case "clock":
       passBound(state, variant);
@@ -3939,7 +3973,9 @@ const effects: Record<OrderEvent, string> = {
   "line-unreached":
     "Withdraw nothing of a line the Stop's cancel cannot reach, and cover its Send: the line's answer decides it, and a restart before that answer leaves it unknown.",
   "request-not-sent":
-    "Take the hand-over back from a write request that never reached the mod, which wrote nothing, and clear the Send's handoff record before that is saved; the next frame records it again and hands it over.",
+    "Take the hand-over back from a write request that never reached the mod, which wrote nothing, and clear the Send's handoff record before that is saved, and the next frame records it again and hands it over; after an earlier offer that may have written, keep the record handed with its write unknown, and its handoff record.",
+  "broker-redeliver":
+    "Route the broker's redelivery under the event id of the frame it sends again: beside the mod, one that handed a Send over may hand it over again, which the mod writes once.",
 };
 /** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {
