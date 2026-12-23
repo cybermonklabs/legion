@@ -149,12 +149,12 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 	return transport, daemonDispatch, nil
 }
 
-func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string, log *slog.Logger) *dispatch.HTTPClient {
+func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string, log *slog.Logger, extra ...dispatch.Option) *dispatch.HTTPClient {
 	options := []dispatch.Option{dispatch.Release(release), dispatch.Logs(log)}
 	if cfg.DispatchTokenBroker {
 		options = append(options, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
 	}
-	return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport, options...)
+	return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport, append(options, extra...)...)
 }
 
 const listenerCredentialLine = "legion daemon's Envoy listener credential"

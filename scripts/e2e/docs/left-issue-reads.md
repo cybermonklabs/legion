@@ -21,7 +21,9 @@ The four checks of the run are [`lib/live-daemon-proof.sh`](./lib/live-daemon-pr
 The driver runs the real `envoy-dispatch` as a process of its own, on a database of its own, with its events on the run's broker and a GitHub App of the run's own, a client id and a key made for the run, whose every call goes to the check states proof's stand-in of GitHub's REST API.
 It boots the whole daemon through `run` over the fake runtime, which takes Dispatch's events off the broker and launches no agent, with `production_check` at the tester.
 The daemon's `dispatch_url` names a front before that Dispatch (`dispatchFront`), a reverse proxy that never forwards and never answers a `GET` of the two issues' `/api/v1/issues/<key>/results`, so each such request ends only when the daemon's Dispatch client gives it up at its 10 s timeout, as a read of a route that times out ends.
-The front keeps when each held request arrived and when it ended, on the driver's own clock, which is the daemon's process's too, and forwards every other request to Dispatch unchanged.
+The first two reads of each issue use the real client clock, and the front measures when each arrived and was canceled.
+Later reads use the test clock at the same 10 s timeout, advanced only after the request reaches the front.
+The front forwards every other request to Dispatch unchanged.
 The project, its default repository `acme/widgets` and the two issues are made through Dispatch's routes as a person makes them, each issue moved to `testing` with the `legion` label.
 The daemon's record of each issue is seeded through its store: in `verifying` at generation 1 since its merge an hour ago, its merge snapshot complete, its stored wait entered then, its tree's lifecycle open, and one `close_read` row due now.
 K1 has no production check, so after its leave nothing reads its checks.
@@ -31,13 +33,15 @@ The driver names each line of the daemon it reads as a string and reads the outb
 
 | row | driven by | read back as |
 | :--- | :--- | :--- |
-| `reads-time-out` | the boot | within 60 s of the boot the front held two reads of each issue's results that ended, and every read it held so far ended 9 to 12 s after it arrived (`held-to-timeout`); each issue's `close_read` row then has at least one failed attempt (`row-retries`) |
+| `reads-time-out` | the boot | within 60 s of the boot the front held at least two reads of each issue's results that ended; the first two per issue ended 9 to 12 s after they arrived on the wall clock (`held-to-timeout`); each issue's `close_read` row then has at least one failed attempt (`row-retries`) |
 | `backlog` | `PATCH /api/v1/issues/<key>` `{"status":"backlog"}` as the person, for K1, then K2 | the daemon logs `workflow: issue left the workflow` with the issue and `status=backlog` within a minute; that line's moment is the issue's leave, t_left (`left`) |
 | `no-reader-no-row` | K1's leave | by t_left+15 s K1 has no `close_read` row (`row-gone`); the daemon logged for K1 the leave's `workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it`, the executor's `outbox close read finishes after its failed read: nothing reads its issue's checks now` for the read it held at the leave, or the executor's `outbox close read ended` with `outcome=unused` for a read it ran with no call (`dropped-line`); from t_left+15 s to t_left+165 s no read of K1's results reaches the front (`no-read-after-leave`) |
 | `open-check-keeps-its-read` | K2's leave | K2's `close_read` row stands (`row-kept`), and so does its `check_bound` row (`timer-kept`); within 8 minutes of the boot that `close_read` row has failed 8 times, and its `next_at` is then at least 120 s after the end, at the front, of the read of its last failed attempt (`backoff-past-a-minute`) |
 
 Each bound is read so that a misread cannot pass.
-A held read's 9 to 12 s is its end less its arrival, both read at the front.
+A real held read's 9 to 12 s is its end less its arrival, both read at the front.
+For later reads the driver moves the outbox clock one armed timer at a time, waiting for work to reach the front or finish before moving to a later timer.
+It observes the entire 150-second interval on that clock with no K1 read and requires a K2 timeout during the same interval.
 The read of a row's last failed attempt is the first read of K2's results to reach the front after the daemon's `outbox close read starts` line of that row and attempt.
 The boot's ask of each issue's read can queue a second `close_read` row beside the seeded one, but an issue's lane runs one such row at a time, so no other row's read can stand in for it; with one row it is the eighth read the front held.
 The climb to an hour waits 128 s after the eighth failure, where `fault.Backoff` stops at 64 s.
