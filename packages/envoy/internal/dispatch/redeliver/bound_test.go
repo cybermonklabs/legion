@@ -471,6 +471,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			texts := textsOf("site")
 			for _, s := range tc.run(t, h, texts) {
@@ -503,6 +504,7 @@ func TestASweepLeavesOutADeliveryWhoseGUIDTheBucketCannotKey(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			tc.check(t, h, tc.guid)
 			ordinary := h.fail("guid-ordinary", http.StatusServiceUnavailable, 2*time.Minute)

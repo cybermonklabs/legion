@@ -33,10 +33,9 @@ import (
 
 // specVectorsHeldSwitch is the environment variable that runs
 // TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion as its negative control: set to
-// 1, the test's later leaves read a clone of sizeTemplate, every row whole, on which the second
-// holds the pass (textversionstest.HoldSpecVectors), as a process of an earlier build holds it, so
-// its sweep (SweepToEnd) answers ErrSpecVectorsHeld and writes nothing, the rule is off, every
-// issue row stays whole, and the third fails naming the table and the issue kind. Unset, as CI
+// 1, the second leaf holds the pass (textversionstest.HoldSpecVectors), as a process of an
+// earlier build holds it, so its sweep (SweepToEnd) answers ErrSpecVectorsHeld and writes nothing.
+// Every issue row stays whole, and the third leaf fails the issue kind's bound. Unset, as CI
 // runs it, the rule is on.
 const specVectorsHeldSwitch = "DISPATCH_SPEC_VECTORS_HELD"
 
@@ -60,17 +59,16 @@ const sizeScale = 24
 // before it, with the rule on or off.
 const issueSweptShare = 0.656
 
-// TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion reads two clones of a fixture of
-// production's shape (textversionstest.WriteProductionShape at sizeScale) filled with every row
-// whole (fillTemplateEvents): the template sizeTemplate, before the sweep, and sweptSizeTemplate,
-// the same rows after one whole sweep of the pass (SweepToEnd), which its Fill ran. It has three
-// leaves, each run only where the one before it passed.
+// TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion builds a fixture of production's
+// shape (textversionstest.WriteProductionShape at sizeScale) filled with every row whole
+// (fillTemplateEvents) and reads the same database before and after one whole sweep (SweepToEnd).
+// It has three leaves, each run only where the one before it passed.
 //
-// The first, on a clone of sizeTemplate, holds the fixture to the production figures it stands for
+// The first holds the fixture to the production figures it stands for
 // (textversionstest.Production) and reads the live bytes a row and an item of each kind, with those
 // of the issues' latest versions apart from their replaced ones, and the table's sizes on disk.
-// Then the parent clones sweptSizeTemplate, and the later leaves read that clone. The second fails
-// where the sweep narrowed no issue row or the clone holds no mark. The third reads the live bytes
+// The second runs the sweep and fails where it narrowed no issue row or the table holds no mark.
+// The third reads the live bytes
 // again and fails, naming search_text_versions and the kind, where the issue kind's bytes a row
 // after the sweep pass issueSweptShare of those it held whole, and where a post kind's live bytes
 // after the sweep differ from those before it. It then reads the sizes on disk after the sweep and
@@ -79,12 +77,12 @@ const issueSweptShare = 0.656
 // rows stand in production's shape, and a fixture of short specs, as the pass test's is, says
 // nothing of that peak.
 //
-// With specVectorsHeldSwitch set, the parent clones sizeTemplate instead of sweptSizeTemplate, and
-// the second leaf holds the pass on that clone (textversionstest.HoldSpecVectors) and sweeps it
-// (SweepToEnd): it fails unless the sweep answers ErrSpecVectorsHeld having done nothing and the
-// clone holds no mark. The third then fails the issue kind's bound.
+// With specVectorsHeldSwitch set, the second leaf holds the pass (textversionstest.HoldSpecVectors)
+// and sweeps it (SweepToEnd): it fails unless the sweep answers ErrSpecVectorsHeld having done
+// nothing and the table holds no mark. The third then fails the issue kind's bound.
 func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	// What the first leaf leaves for the ones after it: the live bytes and the sizes on disk before
 	// the sweep.
 	var (
@@ -93,43 +91,39 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 	)
 
 	if !t.Run("the fixture stands in production's figures", func(t *testing.T) {
-		fixture := storetest.OpenFilled(t, sizeTemplate)
-		before = keywordBytes(t, fixture)
-		requireProductionShape(t, fixture, before)
-		sizesBefore = keywordTableSizes(t, fixture)
+		textversionstest.SeedProject(t, database)
+		shape := textversionstest.WriteProductionShape(t, database, events.NewBroker(), sizeScale)
+		if err := fillTemplateEvents(t.Context(), database); err != nil {
+			t.Fatalf("fill the fixture's %d events: %v", shape.Events, err)
+		}
+		before = keywordBytes(t, database)
+		requireProductionShape(t, database, before)
+		sizesBefore = keywordTableSizes(t, database)
 	}) {
 		return
 	}
 
-	// With specVectorsHeldSwitch set, the later leaves read a clone of the rows before the sweep,
-	// which the second sweeps under a hold; otherwise a clone of the rows after it, and what that
-	// sweep did.
+	// The negative control runs the same sweep with an earlier build's hold in place.
 	held := os.Getenv(specVectorsHeldSwitch) == "1"
-	var (
-		database *store.Store
-		swept    SpecVectorSweep
-	)
-	if held {
-		database = storetest.OpenFilled(t, sizeTemplate)
-	} else {
-		database = storetest.OpenFilled(t, sweptSizeTemplate)
-		swept = sizeSwept
-	}
+	var swept SpecVectorSweep
 
 	if !t.Run("the sweep narrows the replaced versions", func(t *testing.T) {
-		var err error
 		if held {
 			textversionstest.HoldSpecVectors(t, database)
-			swept, err = SweepToEnd(t.Context(), database)
+		}
+		var err error
+		swept, err = SweepToEnd(t.Context(), database)
+		if !held && err != nil {
+			t.Fatalf("sweep the production shape: %v", err)
 		}
 		marks := countMarks(t, database)
 		switch {
 		case held && (!errors.Is(err, ErrSpecVectorsHeld) || swept != (SpecVectorSweep{}) || marks != 0):
-			t.Fatalf("the sweep held by a process of an earlier build answered %+v, %v, and its clone holds %d marks; want ErrSpecVectorsHeld, no sweep and no mark", swept, err, marks)
+			t.Fatalf("the sweep held by a process of an earlier build answered %+v, %v, and its table holds %d marks; want ErrSpecVectorsHeld, no sweep and no mark", swept, err, marks)
 		case held:
-			t.Logf("the sweep held by a process of an earlier build answered %v, and its clone holds no mark", err)
+			t.Logf("the sweep held by a process of an earlier build answered %v, and its table holds no mark", err)
 		case swept.Narrowed == 0 || marks == 0:
-			t.Fatalf("the sweep did %+v and its clone holds %d marks; want issue rows narrowed and marked", swept, marks)
+			t.Fatalf("the sweep did %+v and its table holds %d marks; want issue rows narrowed and marked", swept, marks)
 		}
 	}) {
 		return

@@ -81,7 +81,7 @@ func (unreadableRoleClaims) ReleaseExpiredRoleClaim(context.Context, string, str
 	return envoystore.ExpiredRoleClaimMissing, nil
 }
 
-// roleRig is a real NATS server whose stream captures agent subjects, the outbox's client on it,
+// roleRig has a NATS account whose stream captures agent subjects, the outbox's client on it,
 // the role and session registries a session plugin registers through, and a migrated database.
 type roleRig struct {
 	url      string
@@ -102,7 +102,7 @@ func newRoleRig(t *testing.T) *roleRig {
 // so stream changes a row makes stay in place. A row can drive the acknowledgement clock.
 func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *roleRig {
 	t.Helper()
-	_, url := testnats.Start(t)
+	url := testnats.URL(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	var clientOptions []bus.ConnectOption
 	if acknowledgement != nil {
@@ -142,6 +142,7 @@ func roleRigNow() time.Time { return fixtureTime }
 // (bustest.Fixture), so the registries create their buckets.
 func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Conn) *roleRig {
 	t.Helper()
+	t.Cleanup(conn.Close)
 	bustest.Fixture(conn)
 	registry := listenertest.OpenRoleRegistry(t, conn)
 	sessions := listenertest.OpenSessionRegistry(t, conn, session.WithSessionClock(roleRigNow))

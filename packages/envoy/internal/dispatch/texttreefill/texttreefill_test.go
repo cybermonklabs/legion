@@ -24,7 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.Main(m))
+}
 
 func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	t.Helper()
@@ -234,6 +237,7 @@ func seedNodeModelTexts(t *testing.T, database *store.Store) []nodeModelText {
 }
 
 func TestTheFillStoresTheTreeOfEveryNodeModelText(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, fill := openFill(t)
 	texts := seedNodeModelTexts(t, database)
@@ -351,6 +355,7 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 }
 
 func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, fill := openFill(t)
 	bodies := seedBroadcasts(t, database, 6)
@@ -374,6 +379,7 @@ func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
 }
 
 func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	for _, source := range treeSources {
@@ -420,6 +426,7 @@ func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 }
 
 func TestFindingBatchDefaultPlanProbesBlocksById(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, _ := openFill(t)
 	for _, query := range []string{
@@ -463,6 +470,7 @@ func TestFindingBatchDefaultPlanProbesBlocksById(t *testing.T) {
 }
 
 func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, fill := openFill(t)
 	seedBroadcasts(t, database, 3)
@@ -591,6 +599,7 @@ func seedTrees(t *testing.T, database *store.Store, version, count int) {
 }
 
 func TestTheRetentionBoundReadsEachPartitionThroughItsVersionIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, fill := openFill(t)
 	now := pmdoc.DisplayTreeVersionNow()
@@ -634,6 +643,7 @@ func requireBoundReadsPartitionsByIndex(tb testing.TB, plan json.RawMessage) {
 }
 
 func TestTheRetentionDropsThePartitionsBelowItsBoundAndKeepsTheBuildVersions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	now := pmdoc.DisplayTreeVersionNow()
