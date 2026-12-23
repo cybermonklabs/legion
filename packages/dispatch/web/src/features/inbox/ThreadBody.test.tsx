@@ -780,6 +780,7 @@ for (const paused of [false, true]) {
       view.rerender(draw(true));
       viewport.show(card);
     });
+    // The batch flush is scheduled as a task, not an animation frame.
     await waitFor(() => expect(batched.mock.calls.length).toBeGreaterThan(0));
     const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
     const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
