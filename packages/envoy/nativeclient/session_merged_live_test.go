@@ -650,7 +650,7 @@ func TestLibsVMergedViewTheWatermarkTakesTheServicesTimeAndMovesAtMostOnceAnHour
 	r.settled()
 	beat := armedWithin(t, r.clock, "the first heartbeat", before.Add(watermarkBeat), r.clock.Now().Add(watermarkBeat))
 	checks := len(sentOn(tap.carried.all(), tail))
-	r.clock.Set(beat)
+	r.advanceTo(beat)
 	quiet := r.tailResult(tap, tail, prefix, checks)
 	if quiet.TailSeq != read.TailSeq || quiet.TailAt.Before(read.TailAt) || !quiet.TailAt.Before(read.TailAt.Add(time.Hour)) {
 		t.Fatalf("the first heartbeat's tail check was answered %+v, want the tail %d within the hour after %s", quiet, read.TailSeq, read.TailAt.Format(time.RFC3339Nano))

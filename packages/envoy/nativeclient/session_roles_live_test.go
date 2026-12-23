@@ -665,7 +665,7 @@ func (r *roleLive) fireWithin(what string, from, to time.Time) time.Time {
 	if now := r.clock.Now(); now.After(at) {
 		at = now
 	}
-	r.clock.Set(at)
+	r.advanceTo(at)
 	return at
 }
 

@@ -683,7 +683,7 @@ func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalT
 			histories.Set(liveSession, catchuptest.CreatedNative())
 		}
 		before = due[len(due)-1]
-		r.clock.Set(before)
+		r.advanceTo(before)
 		again := awaitRecorded(t, fmt.Sprintf("registration %d", pending+1), tap.carried, func(all []carried) ([]wireMessage, bool) {
 			sent := sentOn(all, register)
 			return sent, len(sent) > pending

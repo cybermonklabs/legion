@@ -700,7 +700,7 @@ func TestLibsVClocksTheHeartbeatGoesOutOnlyWhenTheHeldClockReachesIt(t *testing.
 	if n := publishedOf(proxy.TakeSubjects(t), tail); n != 1 {
 		t.Fatalf("the session sent %d tail requests before its heartbeat, want the connect's", n)
 	}
-	r.clock.Set(beatAt)
+	r.advanceTo(beatAt)
 	r.hostShown(0, copyLine(seq, 1))
 	if n := publishedOf(proxy.TakeSubjects(t), tail); n != 1 {
 		t.Fatalf("the heartbeat sent %d tail requests, want one", n)
@@ -1622,7 +1622,7 @@ func TestLibsVIdsTenThousandDrawnIDsHoldNoRepeat(t *testing.T) {
 	for range drawnIDs - 1 {
 		armed := r.clock.AwaitArmedWhere(t, "the session's tail check lost unanswered", func(armed []time.Time) bool { return lostAfter(armed) >= 0 })
 		last = armed[lostAfter(armed)]
-		r.clock.Set(last)
+		r.advanceTo(last)
 	}
 	requests := awaitRecorded(t, fmt.Sprintf("%d tail checks on the session's wire", drawnIDs), tap.carried, func(all []carried) ([]string, bool) {
 		var ids []string
@@ -1651,4 +1651,14 @@ func TestLibsVIdsTenThousandDrawnIDsHoldNoRepeat(t *testing.T) {
 			seen[drawn] = true
 		}
 	}
+}
+
+// advanceTo moves the session's clock forward to at, firing every timer due by then, and never
+// back. A Set ends by putting the held clock back at its target after the real time the move took,
+// and a session that reads the clock for a deadline before that step back and arms the timer after
+// it gets a deadline short of the target plus its period, which a test that waits for one at or
+// after that sum never finds. A clock the wall has already carried past at fires what is due by its
+// present and stays there.
+func (r *liveRig) advanceTo(at time.Time) {
+	r.clock.Advance(max(0, at.Sub(r.clock.Now())))
 }
