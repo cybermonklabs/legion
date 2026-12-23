@@ -190,8 +190,24 @@ type durableBind struct {
 	waited   time.Duration
 }
 
+func bindStartupListenerDurable(ctx context.Context, clk clock.Clock, d *listenerDeps, handler nats.MsgHandler, logger *logging.Logger) (durableBind, error) {
+	var mayStartDeadline func() bool
+	if d.ciStore != nil {
+		// A cold cache keeps the old listener in service and in possession of the durable.
+		// A failed watch cannot make progress by waiting, so retain the retry bound then.
+		mayStartDeadline = func() bool { return d.ciStore.CacheServable() || d.ciStore.WatchErr() != nil }
+	}
+	return bindListenerDurableWithBudgetGate(ctx, clk, d.client, d.consumer, handler, logger, listenerDurableBindInterval, durableBindDeadline, mayStartDeadline)
+}
+
 func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration) (durableBind, error) {
+	return bindListenerDurableWithBudgetGate(ctx, clk, client, consumer, handler, logger, interval, deadline, nil)
+}
+
+func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, mayStartDeadline func() bool) (durableBind, error) {
 	start := clk.Now()
+	deadlineStarted := mayStartDeadline == nil || mayStartDeadline()
+	deadlineAt := start.Add(deadline)
 	var bind durableBind
 	var sentinel string
 	sentinelChanged := func(err error) {
@@ -226,7 +242,8 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 		}
 		bind.attempts++
 		err := startListenerSubscriptionWithin(ctx, client, consumer, handler)
-		bind.waited = clk.Now().Sub(start)
+		now := clk.Now()
+		bind.waited = now.Sub(start)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return bind, ctxErr
 		}
@@ -237,17 +254,26 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 		if durableRefused(err) {
 			return bind, err
 		}
-		if bind.waited >= deadline {
-			return bind, fmt.Errorf("%w after %d attempts in %s: %w", errListenerDurableBindExhausted, bind.attempts, bind.waited.Round(time.Millisecond), err)
+		if !deadlineStarted && mayStartDeadline() {
+			deadlineStarted = true
+			deadlineAt = now.Add(deadline)
 		}
-		wait := min(interval, deadline-bind.waited)
-		if logged.IsZero() || clk.Now().Sub(logged) >= durableBindLogEvery {
-			logged = clk.Now()
+		wait := interval
+		if deadlineStarted {
+			left := deadlineAt.Sub(now)
+			if left <= 0 {
+				return bind, fmt.Errorf("%w after %d attempts in %s: %w", errListenerDurableBindExhausted, bind.attempts, bind.waited.Round(time.Millisecond), err)
+			}
+			wait = min(wait, left)
+		}
+		if logged.IsZero() || now.Sub(logged) >= durableBindLogEvery {
+			logged = now
 			logger.Warn("subscribe failed, retrying",
 				slog.String("error", err.Error()),
 				slog.Int("attempt", bind.attempts),
 				slog.String("retry_in", wait.String()),
 				slog.String("deadline", deadline.String()),
+				slog.Bool("deadline_started", deadlineStarted),
 			)
 		}
 		if err := clk.Sleep(ctx, wait); err != nil {

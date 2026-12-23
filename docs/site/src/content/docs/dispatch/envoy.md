@@ -1587,9 +1587,10 @@ Page on that error line rather than using liveness to restart a listener that ca
 `/v1` opens before `/healthz` leaves `starting`: as soon as NATS is connected, every key-value
 bucket the listener copies exists, and the session and subscription caches are loaded. Until then
 `/v1` answers `503` `service starting`, and while the start waits for a missing bucket `/healthz`
-answers `503` `waiting`. During a rolling deploy the new listener therefore serves `/v1` while the
-old one still holds the durable consumer, and takes the consumer within two seconds of the old one
-exiting.
+answers `503` `waiting`.
+During a rolling deploy, the new listener can serve `/v1` while the old one still holds the durable consumer.
+The new listener tries to bind every two seconds.
+If a GitHub webhook's CI cache is still filling, the 135-second bind deadline starts when that cache can serve or its watch fails.
 
 The two list reads, `GET /v1/sessions` and `GET /v1/interests/`, answer `503` with
 `Retry-After: 5` and the code `refilling` whenever the listener cannot stand behind its session or
