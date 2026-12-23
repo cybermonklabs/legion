@@ -4,10 +4,6 @@ import { join, relative } from "node:path";
 
 import { designViolations, type SourceFile, themeTokens } from "../checks";
 
-// The consumer page is held to the package's design rules as any app that imports the package
-// is: its source files, its tests left out, compiled against its own stylesheet and the package
-// theme. No pending entry covers it. The page's HTML holds no class or style attribute.
-
 const ROOT = import.meta.dir;
 const STYLESHEET = join(ROOT, "consumer.css");
 const HTML = join(ROOT, "index.html");
@@ -19,7 +15,6 @@ const theme = themeTokens(
   readFileSync(STYLESHEET, "utf8")
 );
 
-/** The consumer's source files under `directory`, by their path from the consumer's root. */
 function sources(directory = ROOT): SourceFile[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = join(directory, entry.name);
@@ -34,7 +29,6 @@ const findings = async (files: readonly SourceFile[]) =>
     ({ file, line, rule, text }) => `${file}:${line}: ${rule}: ${text}`
   );
 
-/** Each class or style attribute of the page's HTML, by its line. */
 const attributes = (text: string) =>
   [...text.matchAll(/\s((?:class|style)\s*=)/gi)].map(
     (match) => `index.html:${text.slice(0, match.index).split("\n").length}: ${match[1]}`

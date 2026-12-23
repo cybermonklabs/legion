@@ -20,9 +20,6 @@ const STYLE_COLOUR_KEYS = new Set([
   "filter",
 ]);
 
-/** Whether a style key, by its camelised name in any case, sets what a rule governs: a key no
- *  browser reads as written (`BACKGROUNDCOLOR`, `minheight`) included, and a custom property,
- *  which can override a theme token. */
 function governedKey(key: string): boolean {
   if (key.startsWith("--")) return true;
   const camel = key.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());

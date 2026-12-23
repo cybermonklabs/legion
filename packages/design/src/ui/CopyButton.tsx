@@ -9,7 +9,6 @@ export interface CopyButtonProps {
 
 type CopyStatus = "idle" | "pending" | "copied" | "failed";
 
-/** Keep the browser's current focus if the selection API temporarily moves it to the copy field. */
 function copyFromSelection(text: string): boolean {
   const focused = document.activeElement;
   const field = document.createElement("textarea");
@@ -32,7 +31,6 @@ function copyFromSelection(text: string): boolean {
   }
 }
 
-/** The button keeps its name and focus; its feedback has a place even before a copy. */
 export function CopyButton({ label, text }: CopyButtonProps) {
   const [status, setStatus] = useState<CopyStatus>("idle");
 

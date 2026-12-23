@@ -3,24 +3,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 
-// The consumer page is an app of its own: it reads the package, React and its own files, and
-// nothing of Dispatch, so what it shows the package does without Dispatch. The test reads every
-// file under this directory, and the package's stylesheets under `src/`, which `consumer.css`
-// loads. It reads these names of another file: in a script, an import, a re-export, `import()`,
-// `require()`, an import type, `import.meta.glob` and `new URL(…, import.meta.url)`; in a
-// stylesheet, the argument of `@import`, `@source`, `@plugin`, `@reference` and `@config`, every
-// `url()` and a quoted `source()`; in the page's HTML, `src`, `href`, `srcset` and `poster`, quoted
-// or not. It cannot read a name a file computes at run time, the page's inline `<script>` and
-// `<style>`, or a file of another kind, so it refuses each of them.
-
 const ROOT = import.meta.dir;
-/** The design package, which a path may reach and not leave. */
 const PACKAGE = resolve(ROOT, "..");
 
-/** What a file is, which decides the packages it may name: a page source names React and the
- *  package alone; a row, what the rows share (`rows.ts`) or a build file names its tools too, but
- *  no other workspace package; a stylesheet names Tailwind and the package; the page's HTML names
- *  only files. */
 type Kind = "page" | "tool" | "css" | "html";
 
 const BARE: Readonly<Record<Exclude<Kind, "html">, RegExp>> = {
@@ -29,9 +14,7 @@ const BARE: Readonly<Record<Exclude<Kind, "html">, RegExp>> = {
   css: /^(tailwindcss|@legion\/design(\/.*)?)$/,
 };
 
-/** A name a script computes at run time, which no reading can resolve. */
 const COMPUTED = "computed at run time: ";
-/** Code the page holds inline, whose names this test does not read. */
 const UNREAD = "code this test does not read: ";
 
 function kindOf(path: string): Kind | undefined {
@@ -51,7 +34,6 @@ function files(directory: string): string[] {
   });
 }
 
-/** The files and packages a script names, each name it computes marked COMPUTED. */
 function scriptNames(path: string, text: string): string[] {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const found: string[] = [];
@@ -109,12 +91,8 @@ function scriptNames(path: string, text: string): string[] {
   return found;
 }
 
-/** A value with a scheme or a host, or only a fragment, which names no file. */
 const ADDRESS = /^([a-z][a-z0-9+.-]*:|\/\/|#|$)/i;
 
-/** The files and packages a stylesheet names, its comments left out: the argument of an at-rule,
- *  every `url()`, and a quoted `source()`. A `url()` or `source()` value is a path relative to
- *  the sheet, so a bare one is read as `./value`. */
 function stylesheetNames(text: string): string[] {
   const body = text.replace(/\/\*[\s\S]*?\*\//g, "");
   const atRules = [
@@ -130,9 +108,6 @@ function stylesheetNames(text: string): string[] {
   return [...atRules, ...paths];
 }
 
-/** The files a page names by `src`, `href`, `srcset` (each candidate's address) or `poster`,
- *  quoted or not, an address that names no file left out; and, marked UNREAD, each inline
- *  `<script>` with a body and each `<style>`. */
 function htmlNames(text: string): string[] {
   const values = [
     ...text.matchAll(/\b(src|href|srcset|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi),
@@ -150,11 +125,6 @@ function htmlNames(text: string): string[] {
   return names;
 }
 
-/** What `path`, a file the consumer reads, names and may not: a path that leaves the package, a
- *  package its kind may not name, a name it computes, or inline code this test does not read. A
- *  path is relative to the file, or, from `/`, to the page's root (Vite's root, this directory);
- *  in the page's HTML every name is a path. A file of a kind this test cannot read is refused
- *  whole. */
 function refusedIn(path: string, text?: string): string[] {
   const file = resolve(ROOT, path);
   const kind = kindOf(file);

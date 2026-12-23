@@ -2,10 +2,6 @@ import { expect, type Page, test } from "@playwright/test";
 
 import { expectedRoles, openPage, SCHEMES, type Scheme, seriousAxeFindings } from "./rows";
 
-// The consumer draws Dispatch's existing roles in both schemes. The switch, focus outline and
-// accessibility checks exercise the built page, independently of Dispatch's application code.
-
-/** Each swatch's role and the background colour it draws. */
 function drawnRoles(page: Page): Promise<Record<string, string>> {
   return page
     .locator("[data-role]")
