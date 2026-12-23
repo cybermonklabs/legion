@@ -14,8 +14,15 @@ body: |-
   its architects, it decides by the reason alone: `lost` queues that notice again as a
   `delivery_failed` forward does; `expired` and `recipient_refused` end it with no copy and one
   warning, `outbox notice ended undelivered: Envoy reported it <reason>`; any other reason is logged
-  once and changes nothing, and the stored notice is acknowledged. An optional `read_state` changes
-  no outcome and is named beside the reason on the outcome's line. A stored notice with no
+  once and changes nothing, and the stored notice is acknowledged. The daemon keeps the key it
+  published an architect's notice under for 7 days, not 72 hours, since a `lost` notice can come
+  after Envoy's 72-hour stream has dropped the message. A `lost`, `expired` or `recipient_refused`
+  notice about any other send of the daemon's own, a key beginning `legion-outbox:`,
+  `legion-answer:` or `legion-update-ask:` (an outbox notice to the controller or another lane, an
+  answer, an update ask, or an architect's notice whose key is past those 7 days), applies nothing
+  and writes one warning naming its key, reason and lane, the issue and kind where its summary names
+  them, and its read state; a notice of any other key writes nothing. An optional `read_state`
+  changes no outcome and is named beside the reason on the outcome's line. A stored notice with no
   `Nats-Msg-Id`, or whose body does not decode as a role-lane exception (null, no JSON object, or a
   field of another JSON type), is given up as undecodable. A role-lane
   exception whose reason the daemon does not know is now logged once with its reason and dedupe key

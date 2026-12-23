@@ -418,11 +418,11 @@ func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *tes
 	}
 }
 
-// A notice row can retry for most of the stream's 72 hours before a publish of it is forwarded, and
-// the listener can report that forward up to 72 hours after it. Each attempt keeps the row's key
-// afresh (store.KeepPublishedNoticeKey), so the report finds it kept: here the retry comes 71 hours
-// after the first attempt and the report two hours after the retry, 73 hours after the first
-// attempt, and the notice is queued again.
+// A notice row can retry for a long time before a publish of it is forwarded, and a report of that
+// forward can come up to store.PublishedNoticeKeyRetention after it. Each attempt keeps the row's
+// key afresh (store.KeepPublishedNoticeKey), so the report finds it kept: here the retry comes 167
+// hours after the first attempt and the report two hours after the retry, 169 hours after the
+// first attempt and past that seven-day retention, and the notice is queued again.
 func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -438,10 +438,10 @@ func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("publish the notice: %v", err)
 	}
-	moved, err := pool.Exec(context.Background(), `update processed_events set processed_at = processed_at - interval '71 hours'
+	moved, err := pool.Exec(context.Background(), `update processed_events set processed_at = processed_at - interval '167 hours'
 		where source = 'outbox-notice-published' and event_id = $1`, key)
 	if err != nil || moved.RowsAffected() != 1 {
-		t.Fatalf("UNKNOWN: moved %d kept keys 71 hours back (%v), want the row's one key, so the retry tests nothing", moved.RowsAffected(), err)
+		t.Fatalf("UNKNOWN: moved %d kept keys 167 hours back (%v), want the row's one key, so the retry tests nothing", moved.RowsAffected(), err)
 	}
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("publish the notice again: %v", err)

@@ -883,6 +883,9 @@ const (
 //   - any other reason, a later writer's: one line names it (unfamiliarReason), and nothing else
 //     is done; the fact commits, so the message is acknowledged and the next notice proceeds.
 //
+// A notice of a reason it knows about any other send of this daemon's own writes one warning line
+// and applies nothing (unsettledOwnSend).
+//
 // The read state the notice carries never selects an outcome: absent, `unknown`, a value this
 // daemon does not know and the empty string all take the reason's, a notice an import or a
 // recovery left uncertain the same as any other, and a present value is named beside the reason
@@ -896,6 +899,7 @@ func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotic
 		return fmt.Errorf("read whether this daemon published the notice of stored notice %s: %w", stored.ID, err)
 	}
 	if !ok {
+		r.unsettledOwnSend(ctx, stored)
 		return nil
 	}
 	switch reason := stored.Exception.Reason; reason {
@@ -907,6 +911,40 @@ func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotic
 	}
 	r.unfamiliarReason(ctx, stored.Exception, "notice", stored.ID)
 	return nil
+}
+
+// daemonKeyPrefixes open the dedupe keys this daemon sends role messages under: an outbox row's
+// (record.OutboxPublishKey, and record.OutboxKey of a release before it), the answer loop's
+// (answerloop's answerDedupePrefix) and an update ask's (record.UpdateAskKey). A stored notice's
+// body keeps the key of the message as the daemon sent it, so the key begins with one.
+var daemonKeyPrefixes = []string{"legion-outbox:", "legion-answer:", "legion-update-ask:"}
+
+// unsettledOwnSend logs, once (onceCommitted), a stored notice of a reason the daemon knows that
+// exceptionNotice does not settle and whose dedupe key is of this daemon's own send
+// (daemonKeyPrefixes): an outbox notice to the controller or another lane, an answer, an update ask,
+// or an architect's notice whose key is past store.PublishedNoticeKeyRetention. Only an architect's
+// notice within that retention is queued again, so this one applies nothing. The line names the
+// dedupe key, the reason and the lane, the issue and kind where the summary names them as the
+// outbox's notices do, the read state where its writer gave one, and the notice's complete id. A
+// notice of any other key, or of a reason the daemon does not know, writes nothing.
+func (r *outbox) unsettledOwnSend(ctx context.Context, stored intake.KeptNotice) {
+	exception := stored.Exception
+	switch exception.Reason {
+	case storedLost, storedExpired, storedRecipientRefused:
+	default:
+		return
+	}
+	if !slices.ContainsFunc(daemonKeyPrefixes, func(prefix string) bool { return strings.HasPrefix(exception.DedupeKey, prefix) }) {
+		return
+	}
+	attributes := []any{"key", exception.DedupeKey, "reason", exception.Reason, "lane", exception.OriginalTopic}
+	if kind, issue, found := parseNoticeSummary(exception.PayloadSummary); found {
+		attributes = append(attributes, "issue", issue, "kind", kind)
+	}
+	attributes = append(append(attributes, readStateAttributes(exception.ReadState)...), "notice", stored.ID)
+	onceCommitted(ctx, func() {
+		r.log.Warn("stored notice of this daemon's own send that it does not settle: nothing is queued again and nothing ends", attributes...)
+	})
 }
 
 // storedNotices is the workflow's handler of the notices Envoy stores for this daemon, which the
