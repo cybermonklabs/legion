@@ -119,8 +119,7 @@ func TestAWithdrawalOfAWaitingParentEndsUndelivered(t *testing.T) {
 	if got := toldWho(mergeForwardMessages(t, pool)); !slices.Contains(got, "implementer withdrawn") {
 		t.Fatalf("the merge-forward messages are %v, want the implementer's withdrawal on the move into accepting", got)
 	}
-	deployment := readsAfter(0).cfg.Deployment
-	if left := queuedWithdrawalLeft(t, pool, deployment, "LEGION-208", claim.RoleImplementer); left != "" {
+	if left := queuedWithdrawalLeft(t, pool, "LEGION-208", claim.RoleImplementer); left != "" {
 		t.Fatalf("the implementer's withdrawal in accepting ends undelivered (%s), want it delivered", left)
 	}
 
@@ -128,7 +127,7 @@ func TestAWithdrawalOfAWaitingParentEndsUndelivered(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.AwaitingChildren {
 		t.Fatalf("after entering the wait the issue is in %s, want awaiting_children", got)
 	}
-	if left := queuedWithdrawalLeft(t, pool, deployment, "LEGION-208", claim.RoleImplementer); left == "" {
+	if left := queuedWithdrawalLeft(t, pool, "LEGION-208", claim.RoleImplementer); left == "" {
 		t.Errorf("the implementer's withdrawal is delivered to the waiting parent, want it ended undelivered")
 	}
 }

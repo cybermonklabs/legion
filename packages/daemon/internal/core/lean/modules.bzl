@@ -661,6 +661,7 @@ MODULES = {
         "Cores.Workflow.Faults.ReadDigestStale",
         "Cores.Workflow.Faults.RefusalReceipt",
         "Cores.Workflow.Faults.ReleaseKeepsOwed",
+        "Cores.Workflow.Faults.ReportReadAtStanding",
         "Cores.Workflow.Faults.RerunWithdrawsOwe",
         "Cores.Workflow.Faults.ResetAllocator",
         "Cores.Workflow.Faults.ReturnOweFailure",
@@ -1239,6 +1240,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ReleaseKeepsOwed": [
         "Cores.Workflow.C5Settle",
+    ],
+    "Cores.Workflow.Faults.ReportReadAtStanding": [
+        "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.Faults.RerunWithdrawsOwe": [
         "Cores.Workflow.SettleRerun",

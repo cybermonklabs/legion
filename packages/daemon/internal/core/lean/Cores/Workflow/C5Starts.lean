@@ -1193,7 +1193,8 @@ theorem keptBy_restartOut (s : State) (t : Core.Time) (j : Restart) : KeptBy s (
       (KeepsStarts.emit (KeepsStarts.keepLost (KeepsStarts.refl _))) rfl
   | awaitChildren ti reason =>
     rw [S6Judge.restartOut_awaitChildren_eq]
-    exact keptBy_of (a := { s, effects := [], «at» := t }) (KeepsStarts.awaitChildren (KeepsStarts.refl _)) rfl
+    exact keptBy_of (a := { s, effects := [], «at» := t })
+      (KeepsStarts.awaitChildren (KeepsStarts.forgetRunningAgent (KeepsStarts.refl _))) rfl
 
 /-- Every step of the copy keeps its input's held starts, or ends them. -/
 theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by

@@ -202,7 +202,8 @@ theorem mout_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.tasks
     exact mout_keeps (KeepsMerged.emit (KeepsMerged.keepLost hk))
   | awaitChildren ti reason =>
     rw [S6Judge.restartOut_awaitChildren_eq]
-    exact mout_keeps (KeepsMerged.awaitChildren hk (TaskOK.refl _ ti)
+    exact mout_keeps (KeepsMerged.awaitChildren
+      (KeepsMerged.forgetRunningAgent (task := (s.tasks.getD ti default).id) hk) (TaskOK.refl _ ti)
       (TaskOK.low_of (TaskOK.refl _ ti) (stepsPassed_running (hac ti reason rfl))))
 
 theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step s e) := by

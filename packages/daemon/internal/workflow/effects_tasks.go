@@ -144,7 +144,7 @@ const (
 // other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
 // check report is no phase completion and starts nobody), so the line names the tester: the
 // reviewer it starts on a pass reads it as the tester's report, never as a field of its own
-// completion. A role the deployment defines reports a verdict and writes no handoff record, so its
+// completion. A role the issue's plan defines reports a verdict and writes no handoff record, so its
 // report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
 // summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
 //
@@ -219,7 +219,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	}
 	switch {
 	case handoff.Verdict == "":
-	case claim.IsDeploymentRole(handoff.Role):
+	case claim.IsPlanRoleName(handoff.Role):
 		if !deploymentReportInStanding(to, handoff) {
 			text += deploymentStepReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 		}
@@ -265,7 +265,7 @@ func sentence(s string) string {
 	return s + "."
 }
 
-// deploymentStepReport is the report of a step of a role the deployment defines, which writes no
+// deploymentStepReport is the report of a step of a role the issue's plan defines, which writes no
 // handoff record: ` Step <place> (<step>) reported: <verdict>.`, then its summary as a sentence where
 // it has one. The standing (reportsBefore) and a start's report (startReport) both write it.
 func deploymentStepReport(place int, step, verdict, summary string) string {

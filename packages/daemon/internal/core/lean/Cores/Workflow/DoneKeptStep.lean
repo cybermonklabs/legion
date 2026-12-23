@@ -312,7 +312,8 @@ theorem pastOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.ta
     exact pastOut_keeps (KeepsPast.emit (KeepsPast.keepLost hk))
   | awaitChildren ti reason =>
     rw [S6Judge.restartOut_awaitChildren_eq]
-    exact pastOut_keeps (KeepsPast.awaitChildren hk (hk.task ti))
+    exact pastOut_keeps (KeepsPast.awaitChildren
+      (KeepsPast.forgetRunningAgent (task := (s.tasks.getD ti default).id) hk) (hk.task ti))
 
 /-- The owner's sign-off (INFRA-6532 S4): a refusal writes no task, and otherwise the acceptance's row is written and
 the settle of the attestations runs, each of whose rounds runs the sign-off pass. -/
