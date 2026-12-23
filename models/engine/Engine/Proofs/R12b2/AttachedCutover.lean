@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b2.Violations
+import Engine.Proofs.FairContinuation.Prefix
 
 noncomputable section
 
@@ -335,6 +336,97 @@ theorem bootedNativeRecoveryDrain (merge : OpaqueMerge.State) :
     .dispositions nativeAddress = none
   rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ (noneHeld rfl)]
   rfl
+
+private def followingTick (s : RuleRunner.State) : RuleRunner.State :=
+  let f := { s.fleet with now := s.fleet.now + 1 }
+  { s with fleet := f, native := s.native.captureFleet s.fleet .tick f }
+
+private theorem attachedTick {v : Variant} (s : RuleRunner.State) (kept : s.keepsMode s.fleet)
+    (cfg : s.native.limits = some {}) (buffer : s.native.pendingInput = none) (gap : s.gap = none) :
+    RuleRunner.Step { mode := v } s .daemon (.fleet .tick) (followingTick s) := by
+  let rules : Rules := { mode := v }
+  have drain : rules.permitsDrainFleet s .tick (followingTick s).fleet := by
+    unfold RuleRunner.Rules.permitsDrainFleet
+    rw [cfg]
+    refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ no; cases kind <;> cases no
+    · rintro _ ⟨kind, _⟩ no; cases kind <;> cases no
+  have timing : rules.permitsNativeFleet s .tick (followingTick s).fleet := by
+    simp [RuleRunner.Rules.permitsNativeFleet, cfg, RuleRunner.Rules.allowsNormal, buffer]
+  have frame : s.keepsMode (followingTick s).fleet := kept
+  exact .fleet _ (.native (.tick _)) (RuleRunner.State.keepsModeAtOfKeepsMode frame) gap trivial
+    (Or.inl rfl) timing drain
+
+private def opaqueStaleState (fault : Bool) (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => bootState merge
+  | 1 => created merge
+  | 2 => queued merge
+  | 3 => fenced merge
+  | 4 => cancel (fenced merge)
+  | 5 => finish (cancel (fenced merge))
+  | _ =>
+    let s := finish (cancel (fenced merge))
+    if fault then commit s else followingTick s
+
+private def opaqueStaleEvent (fault : Bool) : Nat → RuleRunner.Event
+  | 0 => .fleet create
+  | 1 => .mode (.queue oldStart)
+  | 2 => .mode (.fence .a1)
+  | 3 => .mode (.dispose 8 .cancelled)
+  | 4 => .mode (.finishSwitch 1 .a1)
+  | _ => if fault then .mode (.commit oldStart) else .fleet .tick
+
+private def opaqueStaleOwner : Nat → Part
+  | 0 | 2 | 3 | 4 => .dispatch
+  | _ => .daemon
+
+private theorem opaqueStaleEdges (merge : OpaqueMerge.State) (n : Nat) (inside : n < 6) :
+    ComposedStep Original (opaqueStaleState false merge n) {} (opaqueStaleOwner n) (opaqueStaleEvent false n) none
+      (opaqueStaleState false merge (n + 1)) {} ∧
+    ComposedStep { mode := .uncheckedEpoch } (opaqueStaleState true merge n) {}
+      (opaqueStaleOwner n) (opaqueStaleEvent true n) none (opaqueStaleState true merge (n + 1)) {} := by
+  rcases n with _ | _ | _ | _ | _ | _ | n
+  · exact ⟨⟨createStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨createStep .uncheckedEpoch merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨queueStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨queueStep .uncheckedEpoch merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨fenceStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨fenceStep .uncheckedEpoch merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨cancelStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨cancelStep .uncheckedEpoch merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨finishStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨finishStep .uncheckedEpoch merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · have keep : (finish (cancel (fenced merge))).keepsMode (finish (cancel (fenced merge))).fleet := by
+      intro i atIssue
+      have same := Option.some.inj atIssue
+      subst i
+      exact ⟨_, rfl, rfl, rfl⟩
+    exact ⟨⟨attachedTick _ keep rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨staleCommit merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · omega
+
+theorem indexedOpaqueStaleStart (merge : OpaqueMerge.State) :
+    ∃ (good : Contracts.FairContinuation.Prefix Original 6)
+      (bad : Contracts.FairContinuation.Prefix { mode := .uncheckedEpoch } 6),
+      (∀ n ≤ 5, good.state n = bad.state n ∧ good.sender n = bad.sender n) ∧
+      (∀ n < 5, good.owner n = bad.owner n ∧ good.event n = bad.event n ∧ good.senderEvent n = bad.senderEvent n) ∧
+      good.state 0 = bootState merge ∧ good.event 5 = .fleet .tick ∧
+      bad.event 5 = .mode (.commit oldStart) ∧
+      (bad.state 5).modeIssue = some 0 ∧ (bad.state 5).mode.effects 8 = some oldStart ∧
+      oldStart.epoch < (bad.state 5).mode.epoch ∧ (bad.state 6).mode.receipts 8 = some (bad.state 5).mode.epoch := by
+  let good : Contracts.FairContinuation.Prefix Original 6 :=
+    ⟨opaqueStaleState false merge, fun _ => {}, opaqueStaleOwner, opaqueStaleEvent false, fun _ => none,
+      fun n inside => (opaqueStaleEdges merge n inside).1⟩
+  let bad : Contracts.FairContinuation.Prefix { mode := .uncheckedEpoch } 6 :=
+    ⟨opaqueStaleState true merge, fun _ => {}, opaqueStaleOwner, opaqueStaleEvent true, fun _ => none,
+      fun n inside => (opaqueStaleEdges merge n inside).2⟩
+  refine ⟨good, bad, ?_, ?_, rfl, rfl, rfl, rfl, rfl, Nat.lt_succ_self 0, rfl⟩
+  · intro n before
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> first | exact ⟨rfl, rfl⟩ | omega
+  · intro n before
+    rcases n with _ | _ | _ | _ | _ | n <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
+
+#print axioms indexedOpaqueStaleStart
 
 #print axioms bootedNativeRecoveryDrain
 

@@ -11,13 +11,16 @@ private def worker : Attempt := ⟨key, .worker, .pending⟩
 private def ticket : StartClock := ⟨key, .worker, 1⟩
 private def startStamp : OpaqueModeDrain.Effect := ⟨7, .start, .a2, 0⟩
 private def readyStamp : OpaqueModeDrain.Effect := ⟨7, .executionGrant, .a2, 0⟩
+private def turn : WorkerTurn := ⟨key, workKey, workRequest, 7, 0⟩
 
 private def capture (s : RuleRunner.State) (event : TimedFleet.Event) (f : TimedFleet.State) : RuleRunner.State :=
   { s with fleet := f, native := s.native.captureFleet s.fleet event f }
 
 private def pending (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := committedState merge
-  let f := NativeTiming.mapDaemon s.fleet fun d => { d with attempts := put d.attempts 7 (some worker) }
+  let f := NativeTiming.mapDaemon s.fleet fun d => { d with
+    attempts := put d.attempts 7 (some worker)
+    workerTickets := put d.workerTickets 7 (some turn) }
   capture s (.worker key 7) { f with starts := put f.starts 7 (some ticket) }
 
 private def sent (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -31,7 +34,9 @@ private def buffered (merge : OpaqueMerge.State) : RuleRunner.State :=
 
 private def receives (s : RuleRunner.State) : World :=
   let w := world s
-  { w with daemon := { w.daemon with attempts := put w.daemon.attempts 7 (some { worker with phase := .running }) } }
+  { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 7 (some { worker with phase := .running })
+    workerOutbox := turn :: w.daemon.workerOutbox } }
 
 def runningState (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := buffered merge
@@ -64,7 +69,9 @@ private theorem workerIntent (merge : OpaqueMerge.State) :
       · simp [Ne.symm atId] at authored
     · rintro _ ⟨kind, _⟩ consumed; cases kind <;> cases consumed
   exact .fleet _ (.native actual) (by intro i h; cases h) rfl trivial (Or.inl rfl)
-    ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero Original _ _ rfl⟩ drain
+    ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero Original _ _ rfl,
+      Or.inl ⟨row, rfl, rfl, rfl, rfl, rfl⟩,
+      Or.inl ⟨workKey, workRequest, rfl, rfl, rfl, row, 9, _, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ drain
 
 private theorem sendWorker (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (pending merge) .daemon (.fleet (.send 7)) (sent merge) := by
@@ -160,6 +167,17 @@ theorem runningWorkerFromBoot (merge : OpaqueMerge.State) :
   obtain ⟨prefix, _, _⟩ := committedWorkFromBoot merge
   exact ⟨.next (.next (.next (.next prefix (workerIntent merge)) (sendWorker merge)) (.ingress _ _ rfl))
     (accepts merge), rfl, rfl, rfl, rfl⟩
+
+theorem firstWorkerDispatchFromBoot (merge : OpaqueMerge.State) :
+    ∃ before, RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) before ∧
+      RuleRunner.Step Original before .daemon (.acceptReady 7) (runningState merge) ∧
+      (world before).daemon.workerTickets 7 = some turn ∧
+      (world before).workerDispatchAt (world (runningState merge)) 0 workKey := by
+  obtain ⟨prefix, _, _⟩ := committedWorkFromBoot merge
+  exact ⟨buffered merge, .next (.next (.next prefix (workerIntent merge)) (sendWorker merge)) (.ingress _ _ rfl),
+    accepts merge, rfl, turn, rfl, rfl, rfl⟩
+
+#print axioms firstWorkerDispatchFromBoot
 
 #print axioms runningWorkerFromBoot
 
