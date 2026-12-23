@@ -341,6 +341,67 @@ test("beside the mod, a Stop whose save fails covers a prompt in flight, answers
   })
 })
 
+// In a pane, a restart whose read of the transcript fails leaves each restored Send's write unread.
+// A frame of a restored reservation then hands nothing over and asks nothing, since the Send's own
+// row could decide it, until a recovery pass reads the transcript again, finds no row, and its
+// frame then hands the Send over. Control: a frame that does not wait for that read.
+test("in a pane, a frame of a restored Send before the restore's failed read is made again hands nothing over and asks nothing", async () => {
+  const variant = { kind: "plain", mode: "bridge" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "restart-read-fails@0.1",
+    "redeliver@1.1",
+    "pass@1.1",
+    "recover(1/recover/1)",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({
+    written: 1,
+    replyPosts: 0,
+    dispatch: { writeReceipt: "written" },
+  })
+})
+
+// The same failed read, and a Stop before any frame. A reservation never handed over, whose record
+// shows no write that may have run, is withdrawn by its record and named at once: no host holds a
+// Send never written, so no read can find its row. Its frame then refuses, and nothing is written.
+// A Send handed over before the restart is left unknown: its host may hold it, so the Stop withdraws
+// nothing, a redelivery hands nothing over, and the cannot-tell reply posts once the bound has
+// passed. Controls: a Stop that withdraws nothing by record while the read is pending, and one
+// that leaves a handed Send alone while it is.
+for (const [name, handed, labels, observed] of [
+  [
+    "withdraws a reservation never handed over by its record, and names it at once",
+    [],
+    ["stop-answer@1.1", "write@1.1"],
+    { written: 0, replyPosts: 0, dispatch: { stored: "withdrawn" } },
+  ],
+  [
+    "leaves a Send handed over before it unknown, and it gets the cannot-tell reply at its bound",
+    ["answer(0/accept/1)"],
+    ["stop-answer@1.1", "clock@1.1"],
+    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none" } },
+  ],
+] as const) {
+  test(`in a pane, a Stop while the restore's read of the transcript is pending ${name}`, async () => {
+    const variant = { kind: "plain", mode: "bridge" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      ...handed,
+      "restart-read-fails@0.1",
+      "stop@1.1",
+      "pass@1.1",
+      "recover(1/recover/1)",
+      "redeliver@1.1",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject(observed)
+  })
+}
+
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
     const order = labelledOrder({ host: "claude", ...variant }, [
