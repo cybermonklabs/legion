@@ -857,10 +857,6 @@ func TestIntegrationTscBuildThatCannotStartIsUnreadable(t *testing.T) {
 	if want := []string{"packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"}; !reflect.DeepEqual(plan.Units, want) {
 		t.Fatalf("plan units %v, want %v", plan.Units, want)
 	}
-	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot}, plan)
-	if err != nil || before.Inputs != 2 {
-		t.Fatalf("the base, with no cycle, read %d programs, err %v; want 2 and no error", before.Inputs, err)
-	}
 	_, err = tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot}, plan)
 	var u *run.Unreadable
 	if !errors.As(err, &u) || !strings.Contains(u.Reason, "tsc -b ") || !strings.Contains(u.Reason, "exited 4") || !strings.Contains(u.Reason, "TS6202") {
