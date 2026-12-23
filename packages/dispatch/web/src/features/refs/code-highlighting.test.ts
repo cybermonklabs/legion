@@ -9,7 +9,6 @@ import {
 import type { HighlightReply, HighlightRequest } from "./code-highlighting.worker";
 import { drawnSources } from "./drawn-sources";
 
-/** A worker whose ready handshake and replies the case delivers explicitly. */
 class FakeWorker {
   static created: FakeWorker[] = [];
   sent: HighlightRequest[] = [];
@@ -104,7 +103,6 @@ test("failed reader blocks can retry while a success draws before a slow block f
 
     cancel();
     cancel = drawCodeHighlights(root);
-    // The running slow request is shared again, and the failed source queues for a retry.
     succeed(worker, 2);
     succeed(worker, 3);
     expect(colours(root)).toEqual(["failed", "good", "slow"]);
@@ -126,7 +124,6 @@ test("abandoned streaming bodies release every queued block and keep only the la
       cancel();
       root = body(`frame-${frame}-a`, `frame-${frame}-b`);
       cancel = drawCodeHighlights(root);
-      // The queue drops abandoned pending snapshots at its cancellation microtask.
       await Promise.resolve();
     }
     expect(worker.sent.map((request) => request.text)).toEqual(["held"]);
@@ -225,8 +222,6 @@ test("unknown languages never create a worker and valid plain output is cached",
 });
 
 test("outside an Inbox scope, a coloured code block keeps its caller's elementtiming on its block alone", () => {
-  // A body outside an Inbox scope marks its first text block, here the code block, with its
-  // caller's `elementTiming`.
   const root = body("const x = 1");
   root.firstElementChild?.setAttribute("elementtiming", "agent-live-content");
   const cancel = drawCodeHighlights(root);
@@ -340,9 +335,6 @@ test("a selection from a paragraph into a code block keeps both its ends as the 
   }
 });
 
-// A key's scroll can still be animating as the colours arrive. The box keeps that scroll only if
-// it stays the same element: a copy would start again at the scroll read at the swap, and the
-// animation would go on in the detached box.
 test("a scrolled code block stays the box the reader scrolls, with its sideways scroll, once its colours arrive", () => {
   const root = body("const wide = 1");
   const source = root.firstElementChild as HTMLElement;

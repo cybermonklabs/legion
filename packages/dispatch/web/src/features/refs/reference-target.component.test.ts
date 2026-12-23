@@ -44,8 +44,6 @@ test("a component's card is described by its prose, and one whose prose is blank
     title,
     total: 0,
   });
-  // The engine gives each block an id of its own at each reading, so the described row's own
-  // tree is the one its card must carry.
   const relay = component("relay", "The relay", "Carries **events** between sessions.");
   const tree = architectureTree({
     components: [
@@ -54,8 +52,6 @@ test("a component's card is described by its prose, and one whose prose is blank
       component("broker", "Secrets broker", "  \n"),
     ],
   });
-  // The architecture read holds no `staleTime`, so a mount asks it again: the spy answers the
-  // tree the cache holds, and no read reaches the network.
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(tree);
   restore = () => getArchitecture.mockRestore();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -86,8 +82,6 @@ test("a component's card is described by its prose, and one whose prose is blank
 test("an artifact's metadata is pending until its existing summary read settles", async () => {
   const answer = Promise.withResolvers<IssueReferenceSummary>();
   const read = spyOn(api, "getIssueSummary").mockReturnValue(answer.promise);
-  // The summary leaves the document out, so the link asks the names read whether a delete marked
-  // it; nothing answers to the address, so it is gone.
   const names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
     targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
   }));

@@ -42,8 +42,6 @@ import {
   servedAskOfBlock,
 } from "./typed-block-drawing";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -66,8 +64,6 @@ const schema = new Schema({
         invalid: { default: undefined },
         multiple: { default: false },
         selected: { default: undefined },
-        // A server attribute has no default in the editor's schema: a block the server wrote no
-        // state into holds none.
         state: { default: undefined },
         urgency: { default: "med" },
       },
@@ -127,9 +123,6 @@ const ask: Ask = {
   urgency: "high",
 };
 
-/** `ask` with `overrides`, asked three minutes before this moment. A row that reads the card's
- *  `3 minutes ago` builds its ask here as it runs: the card reads the clock as it draws, and
- *  `ask` is dated as the file loaded, which random order can put a minute before the row. */
 function askedThreeMinutesAgo(overrides: Partial<Ask> = {}): Ask {
   return { ...ask, created_at: new Date(Date.now() - 3 * 60_000).toISOString(), ...overrides };
 }
@@ -180,24 +173,15 @@ function threadRead(of: Ask, replies: Comment[] = []): AskRead {
   };
 }
 
-// The block reaches the API only through the shared card; each test says what the server answers.
-// Its writes are routes set before each test (`answerAskAnswers`, `answerIssueComments`,
-// `answerArtifactComments`), which the preload lets go after each one. Its read is a spy on
-// `api.getAsk`, and every test file shares one process and one `api`, so that spy is put back once
-// the file is done: one left on `api.getAsk` answers every later file's card, and a later `spyOn`
-// of the same method hands back this spy with those calls already counted.
 let answerAsk: Mock<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>;
 const getAsk = spyOn(api, "getAsk");
-/** Ask back's comment, of the ask's issue or of its document, by what the route is called with. */
 type PostComment = (on: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>;
 let createComment: Mock<PostComment>;
 let createArtifactComment: Mock<PostComment>;
-/** The bounds every write the card makes carries: its press's key, which a retry reuses. */
 const keyedAttempt = expect.objectContaining({ key: expect.any(String) });
 
 beforeEach(() => {
   answerAsk = answerAskAnswers();
-  // Ask back is a comment of the ask's issue, or of its document, which each test answers.
   createComment = answerIssueComments();
   createArtifactComment = answerArtifactComments();
 });
@@ -224,21 +208,15 @@ function renderCard({
   withPageReads = false,
 }: {
   ask?: Ask;
-  /** A footer drawn elsewhere and moved into the block, as the Inbox moves its decision's. */
   footer?: AskBlockFooterHost;
-  /** Render as the server would before it has indexed the block: no ask row at all. */
   indexed?: boolean;
   node: ProseMirrorNode;
   onAnswered?: (id: string) => void;
   owner?: DocumentOwner;
   readOnly?: boolean;
-  /** Render as a closed issue's current document does. */
   rowResolution?: boolean;
-  /** The server's read of the ask the block shows (`servedAskOf`). */
   served?: ServedAsk;
-  /** What `GET /asks/{id}` answers for the block's ask. */
   thread?: AskRead;
-  /** Draw this block under the document view's reference loader. */
   withPageReads?: boolean;
 }) {
   getAsk.mockResolvedValue(thread);
@@ -279,15 +257,11 @@ function renderCard({
     queryClient,
     section,
     user,
-    /** The compact card's answer box, which stands in place, by the name it has in either mode:
-     *  the answer's, or the question back's while the action asks one. */
     async answerField() {
       return (await scoped.findByLabelText(
         /^(Your answer|Ask a question back)$/
       )) as HTMLTextAreaElement;
     },
-    /** The option rows of the record under the block, which a reply in the same footer - a
-     *  list item of its own - is no part of. */
     recordRows() {
       return within(scoped.getByRole("list", { name: "Options" }))
         .getAllByRole("listitem")
@@ -300,10 +274,6 @@ function renderCard({
   };
 }
 
-// The block's thread is the same ask-thread query as the margin's, not a title-only ask query.
-// Keep the batch outstanding to prove the block asks no single read beside it and draws its
-// options meanwhile - an open ask's options are the form's choices - then answer with two replies
-// and check both the query it fills and the thread the block draws.
 test("an in-document ask block reads its complete thread through the document's batch", async () => {
   const thread = threadRead(ask, [reply("First complete reply."), reply("Second complete reply.")]);
   const held = Promise.withResolvers<void>();
@@ -354,12 +324,9 @@ test.each([
       expect(pill?.textContent).toBe(label);
       expect(pill?.getAttribute("data-dispatch-ask-pill")).toBe(urgency);
       expect(card.header.getByText("Decision")).toBeDefined();
-      // The card, not the header, says who asked and when — once, not twice.
       expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
       const hosted = card.footer.getByRole("article", { name: `Urgency: ${label}` });
       expect(hosted.dataset.testid).toBe("ask-ask-1");
-      // The asker's button holds its name, its attribution follows, and its live link sits beside
-      // the button rather than inside it (`AskHeader` in the hosted card).
       const asker = await within(hosted).findByRole("button", { name: "Architect for CORE-1" });
       const agent = asker.closest<HTMLElement>("[data-agent-name]");
       expect(agent?.textContent).toContain("Architect for CORE-1 (for sjawhar)");
@@ -370,9 +337,7 @@ test.each([
       await waitFor(() =>
         expect(within(hosted).getByText("3 minutes ago", { exact: false })).toBeDefined()
       );
-      // The editor's content is the question; the card does not repeat it.
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
-      // The reference copy control lives in the hosted card's header, once.
       expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
       expect(within(hosted).getByRole("button", { name: /^Copy reference/ })).toBeDefined();
     } finally {
@@ -402,7 +367,6 @@ test.each([
       expect(card.header.getByText(/Copied from/).textContent).toBe(
         `Copied from CORE-1 plan, ${there}`
       );
-      // No ask of its own: no composer, the block's attributes record what its source shows.
       expect(card.footer.queryByLabelText("Your answer")).not.toBeInTheDocument();
       expect(getAsk).not.toHaveBeenCalled();
     } finally {
@@ -458,9 +422,6 @@ test("a project document's copied block links to its source under the project", 
   }
 });
 
-// The source document's reference is the server's, so a document whose name is past the bound
-// text is held to (2683 characters, which a new upload's reference key still holds) is linked
-// all the same, at the block, for an issue's document and a project's.
 test.each([
   ["CORE-1", "CORE-1 ", "/issues/CORE-1/artifacts/"],
   ["CORE", "CORE/", "/projects/CORE/documents/"],
@@ -503,7 +464,6 @@ test("three copied blocks render their sources without reading one ask", () => {
 });
 
 test("a copy whose source was answered after it settled shows the answer settlement wrote into it", () => {
-  // Answering the source settles its copies again, which writes the answer into each copied block.
   const card = renderCard({
     indexed: false,
     node: askNode({
@@ -545,26 +505,20 @@ test("a block with an ask of its own names no source, whatever its attributes ho
   }
 });
 
-/** The ask a copy of block `b-1` on another document is a copy of: the issue plan's, answered. */
 const copySource: Ask = {
   ...answeredAsk,
   block_artifact: { id: "artifact-plan", primary: false, slug: "plan" },
   id: "ask-source",
 };
 
-/** Another document's ask under the copy's block id, which the issue's asks list beside the
- *  copy's source: a block id such as `b-1` or `decision` is no document's own. */
 const sameIdElsewhere: Ask = {
   ...answeredAsk,
   block_artifact: { id: "artifact-notes", primary: false, slug: "notes-md" },
   id: "ask-elsewhere",
 };
 
-/** What a copy's block asks, below its opening line. */
 const COPY_BODY = "Should we ship?\n\n- Ship: Release it\n- Hold\n:::\n";
 
-/** The live text of the copy's document as this release serves it: no state in the markdown, and
- *  the block's entry of `asks` as `entry` gives it. */
 function copyText(entry: Omit<TextAsk, "block_id">) {
   return {
     asks: [{ block_id: "b-1", ...entry }],
@@ -573,9 +527,6 @@ function copyText(entry: Omit<TextAsk, "block_id">) {
 }
 
 test("a copy reads its source's state and answer from the ask its live text names, not from its own attributes", () => {
-  // The copy's block holds none of the answer: it is on the source ask alone, which the issue's
-  // asks list carries, and the copy's document's live text names that ask as its source by id.
-  // Another document's ask under the same block id, listed first, is no source of it.
   const text = copyText({
     copied_from: "ask-source",
     copied_from_document: "dispatch://CORE-1/artifact/plan",
@@ -597,7 +548,6 @@ test("a copy reads its source's state and answer from the ask its live text name
   }
 });
 
-/** The read of a block no ask stands behind yet, and that names no source: open, with no answer. */
 const openRead: ServedAsk = {
   rendered: {
     answerText: "",
@@ -612,8 +562,6 @@ const openRead: ServedAsk = {
 test("a block whose live text names no source takes no other document's ask under its block id", () => {
   const open = copyText({ state: "open" });
   expect(servedAskOfBlock([sameIdElsewhere], open, "artifact-copy", "b-1")).toEqual(openRead);
-  // A source the asks do not list - a project document's, whose asks list no other document's -
-  // is read from the live text's entry, which names it, never from the ask of the same block id.
   const unlisted = copyText({
     answer: "Ship it.",
     answered_at: "2026-11-16T09:00:00Z",
@@ -633,16 +581,11 @@ test("a block whose live text names no source takes no other document's ask unde
       state: "answered",
     },
   });
-  // Until the live text is read, nothing names a source.
   expect(servedAskOfBlock([sameIdElsewhere], undefined, "artifact-copy", "b-1")).toBeUndefined();
-  // The block's own ask is read whatever the text says.
   const own = servedAskOfBlock([sameIdElsewhere], open, "artifact-notes", "b-1");
   expect(own).toEqual({ ask: sameIdElsewhere });
 });
 
-// A Dispatch of the release before sends no `asks` and names a copy's source on its opening line
-// (`copied_from`), which the page reads where the member is absent: by that id, as it reads a
-// text of this release's, and by no ask of another document that shares the block id.
 test("a copy on a text of the release before reads the source its opening line names", () => {
   const asks = [sameIdElsewhere, copySource];
   const named = {
@@ -664,7 +607,6 @@ test("a read-only block reads who answered, when and what from the server, whate
   });
   try {
     expect(card.header.getByText("Answered by bob")).toBeInTheDocument();
-    // The server's selection ticks Ship and leaves Hold, which the block's attributes never held.
     expect(card.recordRows().map(([selected]) => selected)).toEqual(["true", "false"]);
     expect(card.section.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(
       "Ship it after the fix lands."
@@ -675,9 +617,6 @@ test("a read-only block reads who answered, when and what from the server, whate
 });
 
 test("the frame stamps the state the server reads, so an answered block's source list stays folded under the caret", () => {
-  // The block records no answer and no state, which the shell stamps as open; the document's
-  // styles show the source list in an open block the caret is in, so the card stamps the
-  // server's read over it.
   const card = renderCard({
     ask: answeredAsk,
     node: askNode({}),
@@ -700,9 +639,6 @@ test("without the server's read the frame stamps the state the block records", (
 });
 
 test("a block that records no state reads as open where no server read is given", () => {
-  // Settlement takes the state off a live block once the answer is held on the ask's node alone,
-  // and the editor gives the attribute no default: a block with no ask row and no read of one
-  // shows the open ask it was written as.
   const card = renderCard({ indexed: false, node: askNode({}), readOnly: true });
   try {
     expect(card.section.getAttribute("data-dispatch-ask-state")).toBe("open");
@@ -731,14 +667,11 @@ test("the hosted card offers the options as the shared choice rows, plus Other, 
     onAnswered: (id) => answered.push(id),
   });
   try {
-    // Option labels render through MarkdownBody, asynchronously.
     const ship = (await card.footer.findByRole("radio", {
       name: "Ship Release it",
     })) as HTMLInputElement;
     expect(card.footer.getByRole("radio", { name: "Hold" })).toBeDefined();
     expect(card.footer.getByRole("radio", { name: "Other" })).toBeDefined();
-    // Nothing chosen: the box holds a question back, and the action under it is Ask back, which
-    // refuses the empty box with its reason, focusable rather than disabled.
     const refused = card.footer.getByRole("button", { name: "Ask back" }) as HTMLButtonElement;
     expect(refused.disabled).toBe(false);
     expect(refused.getAttribute("aria-disabled")).toBe("true");
@@ -757,7 +690,6 @@ test("the hosted card offers the options as the shared choice rows, plus Other, 
       keyedAttempt,
     ]);
     await waitFor(() => expect(answered).toEqual(["ask-1"]));
-    // The recorded choice shows at once, before the document round-trips the answer.
     await waitFor(() => expect(card.section.querySelector("form")).toBeNull());
     await waitFor(() =>
       expect(card.recordRows()).toEqual([
@@ -778,8 +710,6 @@ test("Other opens the composer; the words are the answer and no option is record
     await card.user.click(await card.footer.findByRole("radio", { name: "Other" }));
     const field = card.footer.getByLabelText("Your answer");
     const submit = card.footer.getByRole("button", { name: "Answer" });
-    // A refused Answer keeps its place in the tab order and says why (`RefusableButton`), so it
-    // carries `aria-disabled` rather than `disabled`.
     expect(submit).toHaveAttribute("aria-disabled", "true");
     await card.user.click(field);
     await card.user.paste("Neither, actually.");
@@ -810,7 +740,6 @@ test("with multiple choice, Other sits beside the options and both are sent", as
     await card.user.click(card.footer.getByRole("checkbox", { name: "Other" }));
     expect(ship.checked).toBe(true);
     const submit = card.footer.getByRole("button", { name: "Answer" });
-    // Other still needs words, even with an option ticked beside it.
     expect(submit).toHaveAttribute("aria-disabled", "true");
     await card.user.click(card.footer.getByLabelText("Your answer"));
     await card.user.paste("And a canary first.");
@@ -869,18 +798,14 @@ test("until the server has indexed the block into an ask, the block shows its op
   }
 });
 
-// A decision offers options, so while none is picked the action asks back: one press sends the
-// box as a question back.
 test("Ask back on an issue document's decision posts a clarification on the issue, shows it under the block, and leaves the decision open", async () => {
   const posted = reply("Ship to which environment?");
   createComment.mockResolvedValue(posted);
   const card = renderCard({ node: askNode({ urgency: "high" }) });
   try {
-    // No exchange yet: nothing to disclose.
     expect(card.footer.queryByRole("button", { name: /repl/ })).not.toBeInTheDocument();
     const field = await card.answerField();
     const askBack = card.footer.getByRole("button", { name: "Ask back" });
-    // Nothing to send yet.
     expect(askBack).toHaveAttribute("aria-disabled", "true");
     await card.user.click(field);
     await card.user.paste("Ship to which environment?");
@@ -894,10 +819,8 @@ test("Ask back on an issue document's decision posts a clarification on the issu
       keyedAttempt,
     ]);
     expect(answerAsk).not.toHaveBeenCalled();
-    // The composer clears for the next turn and the exchange stays visible under the block.
     await waitFor(() => expect(field.value).toBe(""));
     await waitFor(() => expect(card.footer.getByText("Ship to which environment?")).toBeDefined());
-    // A clarification is not an answer: the composer is still here, still asking back.
     expect(card.footer.getByRole("button", { name: "Ask back" })).toBeDefined();
     expect(card.section.querySelector("form")).not.toBeNull();
   } finally {
@@ -976,8 +899,6 @@ test("an existing exchange shows its newest replies under an open decision", asy
 });
 
 test("an answered decision hosts the shared record: who answered and when, the chosen option, the note, and its exchange", async () => {
-  // The record's rows are read before its exchange arrives, which holds only where the engine
-  // draws the rows in the commit that mounts the card (`MarkdownBody`).
   await warmMarkdownRenderer();
   const card = renderCard({
     ask: answeredAsk,
@@ -999,8 +920,6 @@ test("an answered decision hosts the shared record: who answered and when, the c
       expect(within(record).getByText("Ship it after the fix lands.")).toBeDefined()
     );
     expect(await card.footer.findByText("Ship where?")).toBeDefined();
-    // The record draws the ask's own header, reference copy control and all, so the block's
-    // header leaves it there rather than offering a second one.
     expect(within(record).getByRole("button", { name: /^Copy reference/ })).toBeDefined();
     expect(card.header.queryByRole("button", { name: /^Copy reference/ })).toBeNull();
   } finally {
@@ -1044,9 +963,6 @@ test("a reply written in Markdown keeps its paragraphs and list inside the block
   }
 });
 
-// A live document's resolved decision keeps its thread's reply behind Write a reply, as every
-// collapsed thread under a settled ask does; there is no answer form, and the reply's own form
-// waits for the control.
 test("a resolved decision hosts the shared resolution record, with Write a reply and no form", () => {
   const resolved: Ask = {
     ...ask,
@@ -1067,9 +983,6 @@ test("a resolved decision hosts the shared resolution record, with Write a reply
     card.unmount();
   }
 });
-
-// Read-only surfaces (a version view, a closed issue) render the block's own attributes: no
-// card, so nothing to answer or ask back, and the header carries what the card would have said.
 
 test("a read-only surface shows an open decision's options with nothing to answer or ask back, and names who asked", () => {
   const card = renderCard({
@@ -1160,9 +1073,6 @@ test("a read-only resolved decision shows its state and no form", () => {
   }
 });
 
-// A closed issue's current document: a block whose own state and ask row are both resolved shows
-// the row's record, as the close that withdrew it wrote it. A version view never does.
-
 const withdrawnAsk: Ask = {
   ...ask,
   resolution: {
@@ -1185,10 +1095,8 @@ test("a closed issue's resolved block shows its withdrawn row's record and no co
     expect(card.section.querySelector("form")).toBeNull();
     expect(card.footer.queryByRole("radio")).not.toBeInTheDocument();
     expect(card.footer.getByTestId("ask-resolution-badge").textContent).toBe("Withdrawn");
-    // The daemon is an `AgentName`, its whole id in a link inside the sentence.
     expect(card.section).toHaveTextContent("Withdrawn when legion-daemon:CORE closed the issue");
     expect(card.section.textContent).not.toContain("Withdrawn by the close");
-    // The record names who asked and how it ended, so the header does not repeat either.
     expect(card.header.queryByText("Resolved")).not.toBeInTheDocument();
     expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
     expect(getAsk).not.toHaveBeenCalled();

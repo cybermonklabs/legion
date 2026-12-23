@@ -3,8 +3,6 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { watchFocusLeaving } from "../features/shell/roving";
 import { READER_ACTS } from "../lib/reader-acts";
 
-/** The reader's first act aborts this controller, then calls `then`; any other abort calls nothing.
- *  See the module doc of `components/focus-place.ts`. */
 export function abortOnReaderAct(then?: () => void): AbortController {
   const acts = new AbortController();
   for (const type of READER_ACTS) {
@@ -20,26 +18,17 @@ export function abortOnReaderAct(then?: () => void): AbortController {
   return acts;
 }
 
-/** True when the reader has not acted since `abortOnReaderAct` made `acted`. It stops the watch
- *  either way. */
 export function claimUnacted(acted: AbortController): boolean {
   const unacted = !acted.signal.aborted;
   acted.abort();
   return unacted;
 }
 
-/** One focus landing a reader's own act grants, taken at most once.
- *  See the module doc of `components/focus-place.ts`. */
 export interface FocusGrant {
-  /** Opens the landing, ending the one before; its signal ends at expiry or consumption so an
-   *  opening gesture can share that lifetime. `destination` accepts its own opening stops. */
   readonly grant: (destination?: (into: Node) => boolean) => AbortSignal;
-  /** True once while the landing is open, which spends it; false after that. */
   readonly take: () => boolean;
 }
 
-/** Grants one landing to what the reader's act draws, watching its source and opening stops.
- *  See the module doc of `components/focus-place.ts`. */
 export function useFocusGrant(): FocusGrant {
   const granted = useRef<AbortController | undefined>(undefined);
   const watch = useDelayedFocus();
@@ -61,8 +50,6 @@ export function useFocusGrant(): FocusGrant {
   );
 }
 
-/** Starts a landing at its act and ends the previous one, or the last at unmount; its following's
- *  signal also ends it. `destination` names its stops; see `components/focus-place.ts`'s module doc. */
 export function useDelayedFocus(): (
   destination: (into: Node) => boolean,
   following?: AbortSignal
@@ -94,8 +81,6 @@ export function useDelayedFocus(): (
 let focusingFollowing: AbortSignal | undefined;
 let followingTarget: HTMLElement | undefined;
 
-/** Marks a view's synchronous placement for its following's watch, without renewing permission;
- * see the module doc of `components/focus-place.ts`. */
 export function focusForFollowing(
   following: AbortSignal | undefined,
   element: HTMLElement,

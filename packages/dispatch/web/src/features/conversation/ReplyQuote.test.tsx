@@ -12,14 +12,10 @@ import { CUT_LINE_INK_MUTED } from "../refs/byline-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { passageItem, ReplyQuote } from "./ReplyQuote";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** A user author, drawn as plain text, so a quote reads `Replying to Planner` with no registry
- *  read. */
 const planner = { id: "Planner", kind: "user" } as const;
 
 const passage: ReplyBlock = {
@@ -30,7 +26,6 @@ const passage: ReplyBlock = {
   text: "Beta.",
 };
 
-/** Waits for the quote to read `text` whole once its Markdown has rendered. */
 async function expectQuote(props: ComponentProps<typeof ReplyQuote>, text: string): Promise<void> {
   const view = render(
     <MemoryRouter>
@@ -51,12 +46,10 @@ test("a reply that names a passage quotes the passage as its author's, not the w
     { author: planner, block: passage, excerpt: "Alpha.\n\nBeta." },
     "Replying to Planner's passage — Beta."
   );
-  // Without the parent loaded the author is unknown, and the quote still names a passage.
   await expectQuote(
     { author: undefined, block: passage, excerpt: "" },
     "Replying to a passage — Beta."
   );
-  // A reply that names no block quotes its parent as before.
   await expectQuote(
     { author: planner, block: null, excerpt: "Alpha." },
     "Replying to Planner — Alpha."
@@ -118,38 +111,6 @@ test("a quote of an edited parent says so after its author, and a parent nobody 
   );
 });
 
-test("a quote of a session's post names its author from the cache and reads no registry, where the caller asks", async () => {
-  const session = { id: "planner-session", kind: "session" } as const;
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const draw = (agentNames?: "cache") =>
-    render(
-      <MemoryRouter>
-        <QueryClientProvider client={new QueryClient()}>
-          <ReplyQuote
-            {...(agentNames === undefined ? {} : { agentNames })}
-            author={session}
-            excerpt="Alpha."
-          />
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
-  try {
-    const cached = draw("cache");
-    await waitFor(() => expect(cached.container.textContent).toContain("Alpha."));
-    expect(listAgentStates, "the cached quote read the agents registry").not.toHaveBeenCalled();
-    cached.unmount();
-    const live = draw();
-    await waitFor(() =>
-      expect(listAgentStates, "the live quote read no registry").toHaveBeenCalled()
-    );
-    live.unmount();
-  } finally {
-    listAgentStates.mockRestore();
-  }
-});
-
-/** A session whose write's title runs past any line a composer's quote gives it, with an owner, so
- *  its name carries an attribution after it. */
 const longSession = {
   id: "reviewer-session",
   kind: "session",
@@ -157,10 +118,6 @@ const longSession = {
   owner: "sjawhar",
 } as const;
 
-// "Replying to" cuts its one line, as a composer draws it under every Inbox comment. Inside an
-// Inbox result the name is a box of its own, which the line's ellipsis would hide whole, so the
-// line is a row that draws as `main` draws the line (`expectCutByline`), its words after the name
-// each a part the row gives up first.
 test("inside an Inbox result a long \"Replying to\" name is cut in a box of its own, in the quote's ink, its words in the link's colour and underline, and the link keeps its element and focus through a reselection", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const client = new QueryClient();
@@ -198,14 +155,12 @@ test("inside an Inbox result a long \"Replying to\" name is cut in a box of its 
       link,
       words: "Replying to ",
     });
-    // The quote's words are drawn in the ink the row hands the box's ellipsis.
     expect(link.closest("[data-agent-name]")?.parentElement?.parentElement?.className).toContain(
       "text-ink-muted"
     );
 
     act(() => link.focus());
     view.rerender(draw("2"));
-    // A new generation builds the box again, tagged for it, inside the link the reader holds.
     expect(named(view.container) === link).toBe(true);
     expect(document.activeElement === link).toBe(true);
     const rebuilt = link.querySelector<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`);

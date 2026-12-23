@@ -1295,6 +1295,27 @@ func TestSetRole_TransferRole(t *testing.T) {
 	}
 }
 
+func TestListReturnsInterestsInSessionOrder(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg := openRegistry(t, conn)
+	for _, id := range []string{"ses_charlie", "ses_alpha", "ses_bravo"} {
+		if _, err := reg.Upsert(Interest{SessionID: id, MachineID: "test-machine", Dir: "/test"},
+			[]string{"notifications.test.>"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := testwait.Until(t, "three interests in the registry", func() ([]Interest, bool) {
+		items, err := reg.List()
+		return items, err == nil && len(items) == 3
+	})
+	got := []string{items[0].SessionID, items[1].SessionID, items[2].SessionID}
+	if want := []string{"ses_alpha", "ses_bravo", "ses_charlie"}; !slices.Equal(got, want) {
+		t.Fatalf("listed sessions = %v, want %v", got, want)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestSetRole_Idempotent(t *testing.T) {
 	t.Parallel()

@@ -38,7 +38,6 @@ test("reconcile removes stale authored attributes and keeps a kept node's own ti
   expect(paragraph).not.toHaveAttribute("data-stale");
   expect(paragraph).toHaveAttribute("elementtiming", "measured");
 
-  // A kept node never claims a newer marker without a paint of its own.
   fresh.setAttribute("elementtiming", "new-measurement");
   paint(live, draft, noOutlets);
   expect(live.firstChild).toBe(paragraph);
@@ -90,7 +89,6 @@ test("equal Mermaid keeps its whole figure while an open fence restores the auth
   const pre = open.firstElementChild as HTMLPreElement;
   const slices = reconcileMarkdown(live, open, noOutlets, noOutlets, pre, Infinity, false);
   for (const _slice of slices) {
-    // Finish the reconciliation, including its incremental writes.
   }
   expect(live.firstElementChild).toBe(pre);
   expect(live.textContent).toBe(source.textContent);

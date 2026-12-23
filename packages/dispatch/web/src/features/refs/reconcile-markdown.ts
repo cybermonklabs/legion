@@ -3,11 +3,8 @@ import { TYPED_BLOCK_TYPE_ATTRIBUTE } from "../doc/typed-block-drawing";
 import { drawnSources } from "./drawn-sources";
 import { writeReferenceText } from "./reference-punctuation";
 
-/** `"page"` ends the task so the browser can lay out the batch just written. `undefined`
- *  lets the scheduler decide when to yield based on the time spent in the task. */
 export type SliceYield = "page" | undefined;
 
-/** The small part of a paint the DOM cannot describe after a portal takes over. */
 export interface PaintOutlet {
   opaque?: boolean;
   reference?: { readonly address: string; readonly words: string };
@@ -15,15 +12,10 @@ export interface PaintOutlet {
 
 export type PaintOutlets = ReadonlyMap<HTMLElement, PaintOutlet>;
 
-// Each text holder carries the identifier the paint that built it tagged it with: no authored
-// attribute, so a kept node keeps its own and never takes a newer one without a new paint.
 const PAINT_TIMING = "elementtiming";
 
-// Scoring every old shell that holds a common child against every new shell is quadratic.
-// Search those index lists instead once the number of candidates exceeds this cap.
 const MAX_SCORED_SHELLS = 8;
 
-/** Keep only authored values, never live attribute edits by portals. */
 const authoredAttributes = new WeakMap<Element, ReadonlyMap<string, string>>();
 
 function rememberAttributes(node: Element): void {
@@ -36,8 +28,6 @@ function rememberAttributes(node: Element): void {
   if (attributes !== undefined) authoredAttributes.set(node, attributes);
 }
 
-/** Remembers the authored attributes of `node` and of every node under it, as they reach the page
- *  untouched by portals and add-ons, for the reconciler's next paint. */
 export function rememberSubtree(node: Node): void {
   if (node instanceof Element) rememberAttributes(node);
   for (let child = node.firstChild; child !== null; child = child.nextSibling) {
@@ -45,8 +35,6 @@ export function rememberSubtree(node: Node): void {
   }
 }
 
-/** Gives `shell`, an element left on the page to hold `built`'s children in its place, the
- *  attributes remembered for `built`, and answers what gives it back its own. */
 export function rememberAs(shell: Element, built: Element): () => void {
   const own = authoredAttributes.get(shell);
   const remember = (attributes: ReadonlyMap<string, string> | undefined): void => {
@@ -61,8 +49,6 @@ function outletOf(node: Node, outlets: PaintOutlets | undefined): PaintOutlet | 
   return node instanceof HTMLElement ? outlets?.get(node) : undefined;
 }
 
-/** Assigns equal detached and live subtrees the same ID, without reading HTML back from either.
- * A drawn diagram compares as its source; a portal compares without React's children. */
 function* identify(
   node: Node,
   outlets: PaintOutlets,
@@ -88,7 +74,6 @@ function* identify(
     rememberDraft?.(source);
     const authored = authoredAttributes.get(source);
     if (authored !== undefined) {
-      // Parsing plain Markdown mints fresh IDs. Stored and typed block IDs can be link targets.
       const ignoreId = ignoreGeneratedBlockIds && !authored.has(TYPED_BLOCK_TYPE_ATTRIBUTE);
       for (const attribute of authored) {
         if (ignoreId && attribute[0] === BLOCK_ID_ATTRIBUTE) continue;
@@ -117,7 +102,6 @@ function* identify(
   return id;
 }
 
-/** Count just enough to decide whether a subtree can be attached as one piece. */
 export function nodeCount(node: Node, limit: number): number {
   let count = 1;
   for (let child = node.firstChild; child !== null && count < limit; child = child.nextSibling) {
@@ -126,7 +110,6 @@ export function nodeCount(node: Node, limit: number): number {
   return count;
 }
 
-/** The elements a painted body draws as blocks: each holds words of its own or other blocks. */
 const BLOCK_ELEMENTS = new Set([
   "BLOCKQUOTE",
   "CAPTION",
@@ -162,13 +145,6 @@ const BLOCK_ELEMENTS = new Set([
   "UL",
 ]);
 
-/**
- * Whether an attach in batches may put `node` in as its shell first and then its children one at a
- * time: only a block container whose children are all blocks - a list, a quote, the document, a
- * list item holding a nested list, a table, its sections and its rows. A text holder's own inline
- * content, and a table cell, go in whole however many nodes they hold, so the first paint of each
- * holder shows all its words.
- */
 export function opensForAttach(node: Node): boolean {
   if (!(node instanceof Element) || node.nodeName === "TD" || node.nodeName === "TH") return false;
   for (let child = node.firstChild; child !== null; child = child.nextSibling) {
@@ -181,13 +157,6 @@ export function opensForAttach(node: Node): boolean {
   return true;
 }
 
-/**
- * Whether an attach in batches puts `node` in with a text holder of more than `limit` nodes at
- * its front: `node` itself, or the first child of each container before it that opens (`opens`,
- * `opensForAttach` unless the attach keeps more whole). That holder goes in whole, in a task of
- * its own, and the containers before it go in with it, so no task ends on a container with
- * nothing in it.
- */
 export function leadsWithWholeHolder(
   node: Node,
   limit: number,
@@ -207,7 +176,6 @@ function kind(node: Node, outlets: PaintOutlets | undefined): string {
   return `${source.nodeName}:${outlet.opaque === true}:${outlet.reference?.address ?? ""}`;
 }
 
-/** Claim exact matches first, then choose compatible shells by their authored descendants. */
 function* pairSiblings(
   old: readonly ChildNode[],
   incoming: readonly ChildNode[],
@@ -215,7 +183,6 @@ function* pairSiblings(
   previous: PaintOutlets | undefined,
   next: PaintOutlets
 ): Generator<SliceYield, { pairs: Int32Array; used: Uint8Array }> {
-  // Each new position points back to its old position, or -1 if it needs a new node.
   const pairs = new Int32Array(incoming.length).fill(-1);
   const used = new Uint8Array(old.length);
   let matched = 0;
@@ -229,7 +196,6 @@ function* pairSiblings(
     keyOf: (node: Node, paint: PaintOutlets | undefined) => Key
   ): Generator<SliceYield> {
     const available = new Map<Key, number[]>();
-    // Index backwards so duplicate keys can be popped in their original order.
     for (let at = old.length - 1; at >= 0; at -= 1) {
       if (!used[at]) {
         const key = keyOf(old[at], previous);
@@ -277,8 +243,6 @@ function* pairSiblings(
     }
   }
 
-  /** Find the first available index after a left anchor. Compress skips over claimed entries
-   * so another shell querying the same range does not have to walk them again. */
   function* firstAvailable(
     matches: readonly number[],
     skip: Uint32Array,
@@ -303,7 +267,7 @@ function* pairSiblings(
   }
 
   function* pairByEvidence(): Generator<SliceYield> {
-    type Evidence = number | string; // Direct child ID, or compatible path and descendant ID.
+    type Evidence = number | string;
     type Candidate = {
       fresh: number;
       live: number;
@@ -320,8 +284,6 @@ function* pairSiblings(
       for (let child = shell.firstChild; child !== null; child = child.nextSibling) {
         const outlet = outletOf(child, paint);
         const id = ids.get(child);
-        // Empty header, footer and picture hosts all look alike. Reference outlets carry words
-        // and an address in their identity, but no opaque outlet's live children are authored.
         if (id === undefined || (outlet?.opaque === true && outlet.reference === undefined)) {
           yield undefined;
           continue;
@@ -330,7 +292,6 @@ function* pairSiblings(
         if (outlet?.opaque === true || child.firstChild === null || !ids.has(child.firstChild)) {
           continue;
         }
-        // Intern one step at a time so a path key stays small even in a deep tree.
         const key = `${path ?? ""}:${kind(child, paint)}`;
         let childPath = paths.get(key);
         if (childPath === undefined) {
@@ -385,8 +346,6 @@ function* pairSiblings(
             for (const live of matches) {
               let score = scores.get(live);
               if (score === undefined) {
-                // Exact siblings give a relative position, not a fence: an edited shell can
-                // cross them. Crossing exact matches do not define a gap.
                 score = {
                   fresh: at,
                   live,
@@ -438,7 +397,6 @@ function* pairSiblings(
               claim(at, inGap);
               return;
             }
-            // A gap with no left anchor already searched from the first old position.
             if (preceding === -1) fallback ??= inGap;
           }
           if (fallback === undefined && preceding !== -1) {
@@ -454,7 +412,6 @@ function* pairSiblings(
 
   yield* pairKeys((node) => ids.get(node));
   const pairLimit = Math.min(old.length, incoming.length);
-  // If only one shell remains on each side, compatibility decides.
   if (matched < pairLimit && (old.length - matched > 1 || incoming.length - matched > 1)) {
     yield* pairByEvidence();
   }
@@ -462,8 +419,6 @@ function* pairSiblings(
   return { pairs, used };
 }
 
-/** Keep an increasing sequence of old positions with as many unchanged nodes as possible,
- * then as many nodes overall. Already ordered matches need no sequence index. */
 function* stationarySiblings(
   pairs: Int32Array,
   old: readonly ChildNode[],
@@ -485,7 +440,6 @@ function* stationarySiblings(
   }
   if (!reordered) return undefined;
 
-  // A one-based Fenwick tree finds the best sequence ending before a given old position.
   const prefixBest = new Int32Array(old.length + 1).fill(-1);
   const predecessor = new Int32Array(pairs.length);
   const lengths = new Uint32Array(pairs.length);
@@ -541,9 +495,6 @@ function* siblingRange(
   return siblings;
 }
 
-/** Put the detached paint into the page, reusing matching nodes. When siblings reorder, keep
- * an ordered sequence of already matched siblings in place. Prefer the sequence with the
- * most exact unchanged matches, then the longest among ties. */
 export function* reconcileMarkdown(
   root: HTMLElement,
   draft: HTMLElement,
@@ -556,8 +507,6 @@ export function* reconcileMarkdown(
   const outlets = new Map<HTMLElement, HTMLElement>();
   const ids = new Map<Node, number>();
   let left = batchLimit;
-  // Whether this task has put anything on the page but a removal. A task that has only taken
-  // nodes out puts a whole holder in with them, so no frame shows their removal alone.
   let placed = false;
 
   function* endTask(): Generator<SliceYield> {
@@ -572,15 +521,12 @@ export function* reconcileMarkdown(
     if (left <= 0) yield* endTask();
   }
 
-  // A first paint needs no identity pass. Remember attributes only as nodes reach the page.
   function* attach(
     parent: Node,
     node: ChildNode,
     before: Node | null,
     intoEmptyShell = false
   ): Generator<SliceYield> {
-    // A holder of more nodes than a batch goes in whole, in a task of its own, with the shells it
-    // leads.
     if (!intoEmptyShell && placed && left < batchLimit && leadsWithWholeHolder(node, batchLimit)) {
       yield* endTask();
     }
@@ -591,7 +537,6 @@ export function* reconcileMarkdown(
       yield* spent(size);
       return;
     }
-    // Attach only the shell; putting the whole subtree in at once defeats the layout batch.
     const waiting = document.createDocumentFragment();
     while (node.firstChild !== null) waiting.appendChild(node.firstChild);
     if (previous === undefined && node instanceof Element) rememberAttributes(node);
@@ -606,7 +551,6 @@ export function* reconcileMarkdown(
 
   function* remove(node: ChildNode): Generator<SliceYield> {
     let size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit + 1);
-    // Never take apart a portal or a generated drawing, even when removing the whole thing.
     if (size > batchLimit && outletOf(node, previous)?.opaque !== true && !drawnSources.has(node)) {
       while (node.firstChild !== null) yield* remove(node.firstChild);
       size = 1;
@@ -617,7 +561,6 @@ export function* reconcileMarkdown(
 
   function* move(parent: Node, node: ChildNode, before: Node | null): Generator<SliceYield> {
     const size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit);
-    // A live subtree moves intact, so give a large move its own layout batch.
     if (size > left) yield* endTask();
     parent.insertBefore(node, before);
     yield* spent(size);
@@ -633,7 +576,6 @@ export function* reconcileMarkdown(
   function* patch(parent: Node, live: ChildNode, fresh: ChildNode): Generator<SliceYield> {
     const source = drawnSources.get(live);
     const equal = ids.get(live) === ids.get(fresh);
-    // Mermaid replaces the whole shell. Coloured code keeps the source's element kind.
     const diagram = source !== undefined && source.nodeName !== live.nodeName;
     if (diagram && equal && fresh !== openMermaid) return;
     if (source !== undefined && (!equal || fresh === openMermaid)) {
@@ -717,7 +659,6 @@ export function* reconcileMarkdown(
     }
 
     if (live === oldAfter) {
-      // No change, or only insertions. Do not build a sibling index.
       while (incoming !== null && incoming !== newAfter) {
         const node = incoming;
         incoming = node.nextSibling;
@@ -739,8 +680,6 @@ export function* reconcileMarkdown(
         else yield;
       }
 
-      // Work forward so new content appears in reading order, inserting before the next
-      // stationary node. A kept node that is not stationary moves at most once.
       let anchor = 0;
       for (let at = 0; at < nodes.length; at += 1) {
         if (anchor < at) anchor = at;
@@ -772,7 +711,6 @@ export function* reconcileMarkdown(
   }
 
   if (previous === undefined) {
-    // Pending/fallback text must not stand beside the first formatted batch.
     while (root.firstChild !== null) yield* remove(root.firstChild);
     while (draft.firstChild !== null) yield* attach(root, draft.firstChild, null);
   } else {

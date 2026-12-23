@@ -46,14 +46,10 @@ import {
   useRefusalSurface,
 } from "./form-refusals";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** An approval as a case writes it for `artifact`, which gives it `carries_version` null: the
- *  latest review of no document these cases draw is a carry. */
 type UncarriedApproval = Omit<ArtifactApproval, "carries_version">;
 
 function artifact(approval: UncarriedApproval | undefined): Artifact {
@@ -121,7 +117,6 @@ test("renders each approval state's label", () => {
     [{ latest_version: 3, state: "approved", version: 3 }, "Approved v3"],
     [{ latest_version: 3, state: "changes_requested", version: 2 }, "Changes requested"],
     [
-      // One request covering a spec and its issue's Verification document names both.
       {
         documents: [
           { artifact_id: "artifact-1", name: "spec.md", requested_version: 3, version: 3 },
@@ -132,7 +127,6 @@ test("renders each approval state's label", () => {
       },
       "Awaiting approval of spec.md v3 and verification.md v2",
     ],
-    // A plan is approved by its plan review, never by a person.
     [
       { kind: "plan_review", latest_version: 3, state: "approved", version: 3 },
       "Approved by plan review v3",
@@ -163,10 +157,6 @@ test("a stale approval's label and title carry both the approved and latest vers
   }
 });
 
-// The longest label the chip draws is wider than a phone, and the pill answers that by wrapping
-// rather than by hiding any of it: the button carries the whole label as its own text, and no
-// `title` stands in for words a reader would otherwise not see (a tooltip is no reading on a
-// phone, as the step reason line below the list says too).
 test("the longest awaiting label is the chip's whole text, with no title standing in for it", () => {
   const view = renderChip(
     artifact({
@@ -253,12 +243,6 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
   }
 });
 
-// While a review the reader sent is out, the controls that would send another are held
-// (`held-press.ts`), never `disabled`, on every surface: a `disabled` control drops the focus the
-// reader's press left on it to the page's body, and the Inbox's reading column then loses the
-// place it hands that focus on from. Approve keeps the focus and sends nothing more, and Request
-// changes is held beside it. In the Request changes dialog, the reason box, Cancel and the
-// dialog's own Request changes are held while the change request is out.
 test("while its review is out, Approve, Request changes and the change request dialog's controls are held, never disabled", async () => {
   const user = userEvent.setup();
   const written = Promise.withResolvers<ArtifactReview>();
@@ -296,12 +280,6 @@ test("while its review is out, Approve, Request changes and the change request d
   }
 });
 
-// The reviewer's case, and why a press made anew never reaches a stopped press: Approve goes late
-// and the reader stops it, a change request lands, and the reader approves again. The second
-// Approve is a second action, not the first one made again - a press sent under the stopped
-// press's key would be answered by Dispatch with what that press did, and the approval the person
-// meant now would be recorded nowhere, with the chip saying it was made. So it goes out under a
-// key of its own, though it carries what the stopped press carried.
 test("approving again after a stopped approval and a change request goes under its own key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -327,8 +305,6 @@ test("approving again after a stopped approval and a change request goes under i
     const stoppedKey = createArtifactReview.mock.calls[0]?.[2]?.key;
     const stopped = createArtifactReview.mock.calls.length;
 
-    // The change request lands. Its answer is held, as the next Approve's is, and given inside
-    // `act` after its press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch unit test") says.
     const review: ArtifactReview = {
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
@@ -356,7 +332,6 @@ test("approving again after a stopped approval and a change request goes under i
     await tick(1_000);
     expect(createArtifactReview).toHaveBeenCalledTimes(stopped + 1);
 
-    // Approve again: the same values the stopped press carried, and a press of its own.
     const approvalAnswer = Promise.withResolvers<ArtifactReview>();
     createArtifactReview.mockReturnValue(approvalAnswer.promise);
     await user.click(screen.getByRole("button", { name: "Approve" }));
@@ -376,8 +351,6 @@ test("approving again after a stopped approval and a change request goes under i
   }
 });
 
-// A change request the reader stopped may have been made: the dialog says so, and that Request
-// changes is a press of its own, rather than a failure it cannot know of.
 test("a change request the reader stopped says it may have been made, not that it failed", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -456,8 +429,6 @@ test("Request changes requires a reason before it can submit, then posts it", as
   }
 });
 
-// An empty reason refuses the submit rather than greying it out: it stays in the tab order,
-// sends nothing, and the line under it - which is also its description - says what is missing.
 test("Request changes refused by an empty reason keeps focus, sends nothing and says why", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews().mockResolvedValue({
@@ -492,8 +463,6 @@ test("Request changes refused by an empty reason keeps focus, sends nothing and 
   }
 });
 
-// A reason Dispatch refuses for its length is refused the same way every time, and the server's
-// words name the block and the bound: the dialog shows them in place of wording of its own.
 test("a refused reason shows the server's message", async () => {
   const user = userEvent.setup();
   const refusal =
@@ -516,9 +485,6 @@ test("a refused reason shows the server's message", async () => {
   }
 });
 
-// Dispatch made the review and lost its answer (`409 KEY_COMMITTED`): a landing, not a refusal.
-// The dialog closes with no refusal, the reviews are read again, and a second press is a fresh
-// open of the dialog rather than a second review of the reason already sent.
 test("a change request made with its answer lost closes the dialog, refuses nothing and reads again", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews().mockRejectedValue(
@@ -575,8 +541,6 @@ test("an approval refused for the form of The Spec shows the refusal under the a
   }
 });
 
-// The refused approval is no failed request for changes: the dialog opens with the reason
-// Dispatch wrote for the author, and with no alert of its own before the person submits.
 test("Request changes after a form refusal opens with Dispatch's reason and no alert", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews().mockRejectedValue(specFormRefusal());
@@ -598,10 +562,6 @@ test("Request changes after a form refusal opens with Dispatch's reason and no a
   }
 });
 
-// The refusal belongs to the approval, not to the header that shows it: a host that draws the
-// header again shows it again, with the focus on Approve and the reason in Request changes. The
-// control: a header drawn for a later version of the document shows no refusal, because the
-// findings are of the version that Dispatch read.
 test("a form refusal of Approve survives a redraw of the header, for the version it judged", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews().mockRejectedValue(specFormRefusal());
@@ -642,8 +602,6 @@ test("a form refusal of Approve survives a redraw of the header, for the version
   }
 });
 
-// A press whose header the host draws again before Dispatch answers: the header drawn again takes
-// the focus the press owes, on Approve, the press of the refusal.
 test("a header drawn again while its Approve is out takes the focus when Dispatch refuses it", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<ArtifactReview>();
@@ -675,10 +633,6 @@ test("a header drawn again while its Approve is out takes the focus when Dispatc
   }
 });
 
-// In the Inbox's reading column the focus a refusal owes Approve, and the chip's take of a focus its
-// landed approval left on the body, go through the page's own record of its scrolls (`landWhole`):
-// each brings its control into view where it stands out of it and scrolls nothing where it stands
-// in view. The engine's own focus scroll would read there as a scroll nobody on the page wrote.
 test.each(
   (["a refusal of a header drawn again", "an approval that took Approve away"] as const).flatMap(
     (way) => COLUMN_PLACES.map(([place, at]) => [way, place, at] as const)
@@ -751,9 +705,6 @@ test.each(
   }
 );
 
-// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so each of
-// those focuses its control by the engine's own focus: asked with no options, and with no scroll
-// the page writes. happy-dom's focus scrolls nothing, so the control stays below the view.
 test.each(["a refusal of a header drawn again", "an approval that took Approve away"] as const)(
   "outside the reading column the chip's focus after %s is the engine's own, writing no scroll",
   async (way) => {
@@ -825,10 +776,6 @@ test.each(["a refusal of a header drawn again", "an approval that took Approve a
   }
 );
 
-// In the Inbox's reading column a press on the chip or on Request changes focuses the control the
-// reader pressed where it stands, with no scroll (`focusNoScroll`): the press is no move of the
-// focus to somewhere new, and the engine's press has already focused it there, so a chip the
-// column's edge cuts stays cut.
 test.each(
   (["a press on the chip", "a press on Request changes"] as const).flatMap((way) =>
     (
@@ -881,10 +828,6 @@ test.each(
   }
 );
 
-// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so a pointer
-// press on the chip or on Request changes focuses the control by the engine's own focus, asked
-// with no options, and the page writes no scroll. The press is Safari's, whose `mousedown` focuses
-// no button, so the control's own focus is the only one it takes.
 test.each(["a press on the chip", "a press on Request changes"] as const)(
   "outside the reading column %s focuses the control by the engine's own focus, writing no scroll",
   async (way) => {
@@ -928,9 +871,6 @@ test.each(["a press on the chip", "a press on Request changes"] as const)(
   }
 );
 
-// A press whose refusal comes after the reader moved the focus out of the header, to a control a
-// live update then takes away: the focus fell to the body for no act of the press's, and the
-// refusal leaves it there rather than move it to Approve.
 test("a form refusal that comes after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<ArtifactReview>();
@@ -965,11 +905,6 @@ test("a form refusal that comes after a live update took away the control the re
   }
 });
 
-// Inside `NoTooltips` the chip takes a focus that fell to the body once the approval's read takes
-// Approve away, only while the reader has not moved the focus out of the chip since the press.
-// Here they move to another control while the approval is out, and a live update takes it away:
-// the focus on the body is no doing of the approval's, and the chip leaves it there. The approval
-// is drawn while the write is out, as the read the write waits on draws it before it ends.
 test("inside NoTooltips an approval that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const written = Promise.withResolvers<ArtifactReview>();
@@ -1016,7 +951,6 @@ test("inside NoTooltips an approval that lands after a live update took away the
         version: 3,
       })
     );
-    // The write stops pending once its reads are done, and Request changes takes a press again.
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Request changes" })).not.toHaveAttribute(
         "aria-disabled"
@@ -1029,10 +963,6 @@ test("inside NoTooltips an approval that lands after a live update took away the
   }
 });
 
-// The page's own give-back of the focus to the body keeps the approval's watch, and the reader's
-// press there does not: a pointer press on the body itself is the reader moving on, as a press on
-// a control outside the chip is. So the approval that lands with Approve gone leaves the focus on
-// the body rather than give it to the chip.
 test("inside NoTooltips an approval that lands after the reader pressed the page's body leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const written = Promise.withResolvers<ArtifactReview>();
@@ -1075,7 +1005,6 @@ test("inside NoTooltips an approval that lands after the reader pressed the page
         version: 3,
       })
     );
-    // The write stops pending once its reads are done, and Request changes takes a press again.
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Request changes" })).not.toHaveAttribute(
         "aria-disabled"
@@ -1088,9 +1017,6 @@ test("inside NoTooltips an approval that lands after the reader pressed the page
   }
 });
 
-// The control: after a form refusal the dialog still says so when its own request for changes is
-// refused. It sends a reason of its own, so it passes with the reason field empty or filled. A
-// 403, since a 5xx is tried again under its key and never reaches the dialog.
 test("a request for changes refused after a form refusal shows the dialog's own alert", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews()
@@ -1167,8 +1093,6 @@ test("a request for changes the server records takes the form refusal away", asy
   }
 });
 
-// Each press of Approve is answered on its own: a second press that Dispatch refuses for another
-// reason leaves no refusal of the first press under the actions.
 test("a second approval takes the earlier form refusal away", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews()
@@ -1190,8 +1114,6 @@ test("a second approval takes the earlier form refusal away", async () => {
   }
 });
 
-/** The header's chip beside the shell's pending-writes corner, over one app's write queue, as a
- *  page draws them. */
 function renderChipInShell(target: Artifact) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1204,10 +1126,6 @@ function renderChipInShell(target: Artifact) {
   );
 }
 
-// The header shows a form refusal of Approve under the actions, and Dispatch refuses the same
-// document again until its text changes: the shell's corner lists no second copy of it with a
-// Retry that can only be refused. The control: Approve refused for another reason is the
-// corner's, with Retry, as before.
 test("a form refusal of Approve is the header's alone, and any other refusal stays in the corner", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews()
@@ -1276,7 +1194,6 @@ test("clicking the chip opens a popover listing every review", async () => {
   );
   try {
     await user.click(screen.getByRole("button", { name: "Changes requested" }));
-    // The dialog is drawn at once, saying `Loading reviews…`, so its rows are waited for.
     const dialog = await screen.findByRole("dialog", { name: "Reviews" });
     expect(await within(dialog).findByText(/alice approved v2/)).not.toBeNull();
     expect(within(dialog).getByText(/bob requested changes on v3/)).not.toBeNull();
@@ -1289,8 +1206,6 @@ test("clicking the chip opens a popover listing every review", async () => {
   }
 });
 
-// A host that selected this approval request - the Inbox's reading pane - learns from the chip
-// that the reader reviewed it here, so it can move on to the next item.
 test("a review the server records tells the host, once, that the document was reviewed", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews().mockResolvedValue({
@@ -1324,12 +1239,10 @@ test("a review the server records tells the host, once, that the document was re
   }
 });
 
-/** The address of `target`'s own page on its issue. */
 function pathOf(target: Artifact): string {
   return buildIssuePath({ key: "CORE-1", kind: "artifact", slug: target.slug });
 }
 
-/** The reader going back: the browser's Back button, or anything that calls `navigate(-1)`. */
 function GoBack(): ReactNode {
   const navigate = useNavigate();
   return (
@@ -1339,8 +1252,6 @@ function GoBack(): ReactNode {
   );
 }
 
-/** The header of whichever of `documents` the route names: as on an issue's page, one header is
- *  drawn for one document after another as the route moves. */
 function HeaderOfRoute({ documents }: { readonly documents: readonly Artifact[] }): ReactNode {
   const route = parseIssuePath(useLocation().pathname);
   const shown =
@@ -1357,11 +1268,6 @@ function HeaderOfRoute({ documents }: { readonly documents: readonly Artifact[] 
   );
 }
 
-// A change request belongs to the document it was made on: the dialog holds the reason typed for
-// that document and what became of its request. Here Dispatch refused the request, the dialog
-// said to try again, and the reader went back to another document of the issue with it open. The
-// header there has no dialog open, and a change request there carries the reason typed for that
-// document: the dialog left open would post the first document's reason on this one.
 test("a change request refused on one document posts none of its reason on the document the reader goes back to", async () => {
   const user = userEvent.setup();
   const designNotes = artifact({ latest_version: 3, state: "awaiting" });
@@ -1460,8 +1366,6 @@ const approvedReview: ArtifactReview = {
   version: 3,
 };
 
-// Past SEND_DEADLINE_MS, the chip shows S2 with Stop trying and no Retry, leaving that state once
-// the review lands. The Request changes dialog's own S2 is the next row's.
 test("unknown outcome: past SEND_DEADLINE_MS the review chip shows Still sending with Stop trying and no Retry, and leaves it when the review lands", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1490,19 +1394,16 @@ test("unknown outcome: past SEND_DEADLINE_MS the review chip shows Still sending
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
 
-    // Before SEND_DEADLINE_MS the chip shows neither S2 nor Stop trying nor Retry.
     await tick(SEND_DEADLINE_MS - 1_000);
     expect(screen.queryByText(S2_REVIEW)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
-    // Past SEND_DEADLINE_MS: S2 in a status region with Stop trying and no Retry.
     await tick(1_000);
     expect(screen.getByRole("status").textContent).toBe(S2_REVIEW);
     expect(screen.getByRole("button", { name: "Stop trying" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
-    // Once the review lands, the chip leaves S2 and notifies its host.
     landing = Promise.withResolvers<ArtifactReview>();
     await tick(30_000);
     await act(async () => {
@@ -1518,9 +1419,6 @@ test("unknown outcome: past SEND_DEADLINE_MS the review chip shows Still sending
   }
 });
 
-// While the Request changes dialog is open past SEND_DEADLINE_MS, S2 and Stop trying show inside
-// the dialog (reachable inside its focus trap), and stopping shows S3 with "Request changes sends
-// a new review." and no Retry.
 test("unknown outcome: Request changes dialog shows Still sending with Stop trying inside the dialog and stops to S3 without Retry", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1547,7 +1445,6 @@ test("unknown outcome: Request changes dialog shows Still sending with Stop tryi
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
 
     await tick(SEND_DEADLINE_MS);
-    // Shown once, inside the dialog, with Stop trying and no Retry.
     expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(within(dialog).getByRole("status").textContent).toBe(S2_REVIEW);
     const stop = within(dialog).getByRole("button", { name: "Stop trying" });
@@ -1569,8 +1466,6 @@ test("unknown outcome: Request changes dialog shows Still sending with Stop tryi
   }
 });
 
-// After Stop trying on Approve, the chip shows S3, and Retry sends under the original
-// Idempotency-Key and lands the review.
 test("unknown outcome: after Stop trying on Approve the chip shows S3 and Retry keeps the original Idempotency-Key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1629,8 +1524,6 @@ test("unknown outcome: after Stop trying on Approve the chip shows S3 and Retry 
   }
 });
 
-// Request changes pressed after an Approve stopped is a new review under a new Idempotency-Key,
-// never a Retry of the older Approve's key.
 test("unknown outcome: Request changes pressed after an Approve stopped goes out under a new Idempotency-Key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1697,10 +1590,6 @@ test("unknown outcome: Request changes pressed after an Approve stopped goes out
   }
 });
 
-// After a reload that interrupted a sent review pressed more than KEPT_SEND_RESUME_MS before,
-// the chip shows S3 as plain text, and Pending changes shows the same write as one row with no
-// alert of its own, whether the chip is drawn or not. The chip's Retry sends under the original
-// key, and once the review lands both the note and the row go.
 test("unknown outcome: after a reload interrupted a sent review, the chip shows S3 beside one Pending changes row with no alert, and Retry keeps the original key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1708,7 +1597,6 @@ test("unknown outcome: after a reload interrupted a sent review, the chip shows 
   const createArtifactReview = answerArtifactReviews().mockImplementation(() => pending.promise);
   const doc = artifact({ latest_version: 3, state: "awaiting" });
 
-  // Page 1: press Approve so the real request goes out and is kept in sessionStorage.
   const beforeClient = signedInClient();
   const before = render(
     <QueryClientProvider client={beforeClient}>
@@ -1731,7 +1619,6 @@ test("unknown outcome: after a reload interrupted a sent review, the chip shows 
     before.unmount();
   }
 
-  // Page 2 (after reload): restore the kept entry into sessionStorage and resume.
   const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   let reviewed = 0;
 
@@ -1752,8 +1639,6 @@ test("unknown outcome: after a reload interrupted a sent review, the chip shows 
 
   const page = render(renderPage(true));
   try {
-    // The chip shows S3 as plain text (no alert or status role at load); Pending changes shows the
-    // same write as one row with no alert.
     const note = await screen.findByText(S3_REVIEW);
     expect(note).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1764,16 +1649,12 @@ test("unknown outcome: after a reload interrupted a sent review, the chip shows 
       within(corner).getByText(/^Not confirmed: Approval on Design notes/)
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
-    // Discard on the chip's line and on the row: each drops the one write.
     expect(screen.getAllByRole("button", { name: "Discard" })).toHaveLength(2);
 
-    // With the chip gone, Pending changes still names it, and nothing on the page is an alert.
     page.rerender(renderPage(false));
     expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
 
-    // Drawn again, the chip takes it up again as plain text, and Retry sends one request under the
-    // original key.
     page.rerender(renderPage(true));
     const again = await screen.findByText(S3_REVIEW);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1801,17 +1682,12 @@ test("unknown outcome: after a reload interrupted a sent review, the chip shows 
   }
 });
 
-// After a reload interrupted a review before any request went out (carried === null), the chip
-// says S4 ("Not sent: this page was closed before your review went out.") with the same-key
-// sentence, and Retry sends it.
 test("nothing went out: a kept review interrupted before any request went out says Not sent and its Retry sends it", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const createArtifactReview = answerArtifactReviews().mockResolvedValue(approvedReview);
   const doc = artifact({ latest_version: 3, state: "awaiting" });
 
-  // Page 1: another tab's sign-out holds alice's writes so pressing Approve keeps the request with
-  // nothing sent (`carried: null`).
   const beforeClient = signedInClient();
   const beforeWrites = writesOf(beforeClient);
   beforeWrites.holdFor("alice");
@@ -1837,7 +1713,6 @@ test("nothing went out: a kept review interrupted before any request went out sa
     before.unmount();
   }
 
-  // Page 2 (after reload): resume the unsent kept write and draw the document's chip.
   const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   let reviewed = 0;
   const after = render(
@@ -1877,12 +1752,6 @@ test("nothing went out: a kept review interrupted before any request went out sa
   }
 });
 
-// After Stop trying on the chip's Approve, the write stays in the store and in sessionStorage
-// across navigation and reload. In this page, where the stop ended the chip's own press, the chip
-// shows S3 as the one alert, and Pending changes shows the same write as one row with no alert of
-// its own, since no row of Pending changes is an alert. The chip's Retry sends one request under
-// the original key in that row's place, and once it is stopped again the row's Discard drops the
-// one write, which takes the chip's note with it.
 test("unknown outcome: a stopped Approve shows S3 on the chip beside one Pending changes row with no alert, its Retry keeps the key, and Discard there takes both away", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1918,7 +1787,6 @@ test("unknown outcome: a stopped Approve shows S3 on the chip beside one Pending
     });
     await tick(0);
 
-    // The chip shows S3 with Retry, the one alert; Pending changes shows the same write as one row.
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S3_REVIEW);
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
@@ -1929,7 +1797,6 @@ test("unknown outcome: a stopped Approve shows S3 on the chip beside one Pending
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
 
-    // The kept entry stays in sessionStorage after the stop so a reload keeps it too.
     const keptRaw = window.sessionStorage.getItem(`dispatch.write:${originalKey}`);
     expect(keptRaw).not.toBeNull();
     expect(JSON.parse(keptRaw ?? "{}")).toMatchObject({
@@ -1938,7 +1805,6 @@ test("unknown outcome: a stopped Approve shows S3 on the chip beside one Pending
       subject: `review:${doc.id}`,
     });
 
-    // The chip's Retry goes out once, under the original key, in the stopped row's place.
     const retried = Promise.withResolvers<ArtifactReview>();
     createArtifactReview.mockImplementation(() => retried.promise);
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
@@ -1947,7 +1813,6 @@ test("unknown outcome: a stopped Approve shows S3 on the chip beside one Pending
     expect(writesOf(queryClient).rows()).toHaveLength(1);
     expect(within(screen.getByTestId("pending-writes")).queryAllByRole("listitem")).toEqual([]);
 
-    // Stopped again, the chip and the row say so again; the row's Discard takes both away.
     await tick(SEND_DEADLINE_MS);
     await user.click(within(chip).getByRole("button", { name: "Stop trying" }));
     await act(async () => {
@@ -1972,9 +1837,6 @@ test("unknown outcome: a stopped Approve shows S3 on the chip beside one Pending
   }
 });
 
-// A kept Approve the chip made again is the chip's own press in all but name while it is out:
-// Approve is refused and sends no second review under a new key. Dispatch's refusal of it is
-// said once, by the chip: Pending changes, drawn beside it, holds no row of the refused write.
 test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refusal of it is said once, by the chip", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews().mockImplementation(
@@ -1982,7 +1844,6 @@ test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refus
   );
   const doc = artifact({ latest_version: 3, state: "awaiting" });
 
-  // Page 1: Approve goes out, and Dispatch never answers it.
   const beforeClient = signedInClient();
   const before = render(
     <QueryClientProvider client={beforeClient}>
@@ -2001,7 +1862,6 @@ test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refus
     before.unmount();
   }
 
-  // Page 2, after the reload: the chip beside Pending changes.
   const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   const page = render(
     <QueryClientProvider client={afterClient}>
@@ -2040,9 +1900,6 @@ test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refus
   }
 });
 
-// A Retry pressed on the chip's own kept Approve is a press in the page: Dispatch's refusal of it
-// is the chip's one alert, in Dispatch's words, inside the chip and not in Pending changes, which
-// holds no row of the refused write (b-c-refused-retry).
 test("a kept Approve's refused own Retry is the chip's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews().mockImplementation(
@@ -2050,7 +1907,6 @@ test("a kept Approve's refused own Retry is the chip's one alert, in Dispatch's 
   );
   const doc = artifact({ latest_version: 3, state: "awaiting" });
 
-  // Page 1: Approve goes out, and Dispatch never answers it.
   const beforeClient = signedInClient();
   const before = render(
     <QueryClientProvider client={beforeClient}>
@@ -2069,7 +1925,6 @@ test("a kept Approve's refused own Retry is the chip's one alert, in Dispatch's 
     before.unmount();
   }
 
-  // Page 2, after the reload: the chip beside Pending changes.
   const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   const page = render(
     <QueryClientProvider client={afterClient}>
@@ -2104,9 +1959,6 @@ test("a kept Approve's refused own Retry is the chip's one alert, in Dispatch's 
   }
 });
 
-// Stopping Approve in this page shows one alert on the chip (Pending changes has no alert). After
-// unmounting and remounting the chip without a reload, pressing Retry in Pending changes holds the
-// remounted chip's Approve busy (`aria-disabled`), and clicking Approve sends no second request.
 test("unknown outcome: a remounted chip holds Approve busy while Pending changes retries a stopped Approve", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -2148,18 +2000,15 @@ test("unknown outcome: a remounted chip holds Approve busy while Pending changes
     });
     await tick(0);
 
-    // Stop in this page: one alert on the chip, no alert in Pending changes.
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S3_REVIEW);
     expect(within(screen.getByTestId("pending-writes")).queryByRole("alert")).toBeNull();
 
-    // Unmount and remount the chip with no reload: kept note is plain text with no alert.
     page.rerender(renderPage(false));
     page.rerender(renderPage(true));
     expect(await screen.findByText(S3_REVIEW)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
 
-    // Press Retry in Pending changes: Approve is held busy and clicking it sends nothing.
     const retried = Promise.withResolvers<ArtifactReview>();
     createArtifactReview.mockImplementation(() => retried.promise);
     const corner = screen.getByTestId("pending-writes");
@@ -2265,7 +2114,6 @@ for (const state of ["live", "moved", "superseded", "uncaptured", "sibling"] as 
         const elsewhere = view.getByRole("button", { name: "Elsewhere" });
         pressOn(replacement.result.current, undefined, (node) => elsewhere.contains(node));
       }
-      // The Retry itself then goes, or a live update removes the control the reader moved to.
       act(() => (document.activeElement as HTMLElement).blur());
       expect(document.activeElement).toBe(document.body);
       const at = pressOfKeptRetry(client, 1, replacement.result.current, "artifact-1@3");
