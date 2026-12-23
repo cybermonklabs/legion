@@ -205,6 +205,10 @@ begin
   if new.ask_id is not null then
     perform public.dispatch_share_item_owner(a.issue_key, a.artifact_id)
     from public.asks a where a.id = new.ask_id;
+    -- Match the other ask children: lock the ask after its owner. The foreign key's
+    -- KEY SHARE does not conflict with a handoff. If we wait, the separate key read
+    -- below sees the committed handoff; if the handoff waits, its rekey sees this row.
+    perform 1 from public.asks a where a.id = new.ask_id for share;
   else
     perform public.dispatch_share_item_owner(null, new.artifact_id);
   end if;
