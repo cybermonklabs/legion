@@ -183,12 +183,8 @@ var xidTraceWarmMessage = strings.Repeat("x", 1<<10)
 // traceWriter.refill). A trace starts with an empty pool, since stopping the last one freed every
 // buffer. Without warm, a window whose thread fills its buffer has the runtime map a new one
 // inside a gap. The first write to each page of it is then a page fault inside that gap, and the
-// fault takes the page table's lock, which another thread of the process may hold. On a loaded
-// machine a fault waited 11.3 ms for it, on the thread's CPU, behind 0.25 ms of the code's work
-// (traced at a load of about 260 on a 288-CPU machine, 2026-11-20), and the gap read 12.6 ms made.
-// With a pool of 8 and no buffer for each thread, a thread writing three buffers of events found
-// the pool empty in 28 of 200 runs with the collector running, and 1 of 300 with it held off
-// (TestTheTracersEventsInAWindowTouchNoFreshPage); with a buffer for each thread, in 0 of 300.
+// fault can wait for a page table lock held by another thread. Warming the pool before the
+// operation reduces page faults during measurement.
 //
 // It logs messages that go whole into the trace's string buffers, enough to fill three more of
 // them than the pool is to hold, and waits until the trace's reader has handed the sink more bytes
