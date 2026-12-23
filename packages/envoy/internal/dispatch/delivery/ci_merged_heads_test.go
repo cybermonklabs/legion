@@ -571,10 +571,11 @@ func TestAnOlderCopyOfAKeptVerificationRunDoesNotReplaceIt(t *testing.T) {
 		{[2]cistore.Check{tied, newer}, newer},
 	} {
 		head := sha(strconv.Itoa(i + 1))
-		storeMarksHead(t, ctx, pool, repo, 7, head, "merged", "")
-		storeMarksHead(t, ctx, pool, repo, 8, head, "merged", "")
+		first := 7 + 2*i
+		storeMarksHead(t, ctx, pool, repo, first, head, "merged", "")
+		storeMarksHead(t, ctx, pool, repo, first+1, head, "merged", "")
 		for j, check := range tc.order {
-			number := j + 7
+			number := first + j
 			record := cistore.State{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(number), SHA: head,
 				Checks: map[string]cistore.Check{name: check}}
 			if err := RecordMergedHeadCI(ctx, pool, repo, number, head, &windowTestCI{state: record, present: true}, mergedHeadSourceSettlement); err != nil {
