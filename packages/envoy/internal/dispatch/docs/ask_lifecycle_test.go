@@ -22,9 +22,8 @@ import (
 )
 
 const (
-	regionBlock    = ":::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
-	transportBlock = ":::ask{#transport urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Matches the platform.\n- gRPC: Streams.\n:::\n"
-	// otherTransportBlock is a question of its own under transportBlock's id: other options.
+	regionBlock         = ":::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
+	transportBlock      = ":::ask{#transport urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Matches the platform.\n- gRPC: Streams.\n:::\n"
 	otherTransportBlock = ":::ask{#transport urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- NATS: Already deployed.\n- Kafka: Durable.\n:::\n"
 	freshBlock          = ":::ask{#fresh urgency=\"med\" multiple=\"false\"}\nShould the copy ask this?\n:::\n"
 )
@@ -54,9 +53,6 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	if count := asksOn(t, service, copied); count != 1 {
 		t.Fatalf("the copy opened %d asks, want one, its own transport question", count)
 	}
-	// As an agent reads the copy, its asks member answers each block's state and a copy's source
-	// (requireCopiedStates). While another build serves, settlement keeps the same in each block's
-	// opening line of the live document (rollWindowAskAttributes), which the writes below change.
 	requireCopiedStates(t, service, copied,
 		`#region state="open" `+copiedFrom(t, service, region.ID, original)+"\n",
 		`#ship state="answered" answered_by="alice" answered_at="2026-10-08T12:00:00Z" selected=["Yes"] `+copiedFrom(t, service, ship.ID, original)+"\n",
@@ -99,8 +95,6 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	if want := []BlockRef{{ArtifactID: copied, BlockID: "fresh"}}; !reflect.DeepEqual(marked, want) {
 		t.Fatalf("the sweep marked %+v, want %+v", marked, want)
 	}
-	// An agent's ask block holds no state of its own (a server attribute has no written default),
-	// so the block no settlement has indexed reads with none until the sweep writes it resolved.
 	freshOpen := `:::ask{#fresh urgency="med" multiple="false"}`
 	if !strings.Contains(copiedWant, freshOpen) {
 		t.Fatalf("the copy lacks the unindexed block:\n%s", copiedWant)
@@ -175,8 +169,6 @@ func TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace(t *testing.
 	}
 }
 
-// appendLiveBlock appends the blocks markdown parses to, ids and all, to the live document, as a
-// browser's paste does, past the id repair every server write runs.
 func appendLiveBlock(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
 	pasted, err := pmdoc.Parse(markdown)
@@ -279,9 +271,7 @@ func TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone(t *testing.T) {
 func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// holdAppend leaves the record holding an append that has not landed, from before the
-		// reopen until after the next load.
+		name       string
 		holdAppend bool
 	}{
 		{name: "the next load takes the row's source"},
@@ -314,8 +304,6 @@ func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *
 				state.mu.Lock()
 				state.durableAppends.Add(1)
 				state.mu.Unlock()
-				// The count is taken by hand, so it is released by hand: the room's worker ends
-				// an append with the class it took (finishUpdateClass), and this holds none.
 				defer func() {
 					state.mu.Lock()
 					state.durableAppends.Add(-1)
@@ -387,7 +375,6 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 				t.Fatalf("the settled block's ask is %s by %+v, want open by %+v", ask.State, ask.Author, session)
 			}
 			if row.version == withSnapshotVersion {
-				// The reopen wrote the blocks back as the version holds them, so no version is owed.
 				return
 			}
 			if versions := len(documentVersions(t, service, artifactID)); versions != versionsBefore+1 {
@@ -409,8 +396,6 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 	}
 }
 
-// requireLatestEditSource fails unless want is artifactID's latest edit source: on its
-// pending-settlement row, in its room, and as the actor settlement names (settlementAuthors).
 func requireLatestEditSource(t *testing.T, service *Service, artifactID string, want model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -617,7 +602,6 @@ func TestWritingIssueAskStatesNeedsAJoinedTransaction(t *testing.T) {
 	}
 }
 
-// withdrawnAsk is ask as the close of DOC-1 by closer leaves it.
 func withdrawnAsk(ask model.Ask, closer model.Actor) model.Ask {
 	ask.State = "resolved"
 	ask.Answer = nil
@@ -625,14 +609,11 @@ func withdrawnAsk(ask model.Ask, closer model.Actor) model.Ask {
 	return ask
 }
 
-// writeIssueAskStates runs WriteIssueAskStates for DOC-1 in a transaction of its own, as the issue
-// route does, and commits it.
 func writeIssueAskStates(t *testing.T, service *Service, asks []model.Ask, actor model.Actor, markUnindexed bool) []BlockRef {
 	t.Helper()
 	var marked []BlockRef
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
 		tx, _ := txFromContext(ctx)
-		// The issue route holds the issue's owner lock before it writes any document.
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
@@ -645,11 +626,6 @@ func writeIssueAskStates(t *testing.T, service *Service, asks []model.Ask, actor
 	return marked
 }
 
-// documentText is the document's own markdown (Text), which the writes of an ask's state while
-// another build serves change (WriteIssueAskStates) and which holds no ask's state once the fleet
-// is one build: every caller compares it with stored bytes, a latest version or a document the
-// same write changed, never with the text an agent reads, which holds no ask's state at all and
-// answers each in its asks member (TextWithAsks).
 func documentText(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	text, err := service.Text(context.Background(), artifactID)
@@ -659,7 +635,6 @@ func documentText(t *testing.T, service *Service, artifactID string) string {
 	return text
 }
 
-// documentVersions is every stored version of documents, as document, number and markdown.
 func documentVersions(t *testing.T, service *Service, documents ...string) []string {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(), `
@@ -696,8 +671,6 @@ func latestVersionMarkdown(t *testing.T, service *Service, artifactID string) st
 	return markdown
 }
 
-// requireSettledAtLatestVersion fails unless the document owes no settlement and renders as its
-// latest version.
 func requireSettledAtLatestVersion(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
@@ -709,19 +682,6 @@ func requireSettledAtLatestVersion(t *testing.T, service *Service, artifactID st
 	}
 }
 
-// serveTwoBuilds registers in server_processes, the registry the document service reads the fleet
-// from (processes.Live), a live process of each of two builds for the rest of the test, as a roll
-// serves them: one of a release that still reads answers off block attributes, with the schema
-// numbers a process of it registers (pmdoctest.MarkdownAnswersSchemaVersion,
-// pmdoctest.MarkdownAnswersSchemaCreatable), and one of this build, with its own; each at the
-// owner lock protocol both builds register (store.OwnerLockProtocol). The fleet guard reads a
-// process below the version at which answers left the markdown (answersLeftTheMarkdown) as a build
-// whose pages read an ask's state from its block (anotherBuildServes), so the document service
-// then keeps the server-owned attributes of each ask block in step with its asks row
-// (rollWindowAskAttributes) and writes an issue's close and reopen into its asks' blocks
-// (WriteIssueAskStates). A test's editor presents no schema_creatable, so its creatable version
-// is 1, at most the lowest version the fleet reads, and its document socket stays writable beside
-// the release before (schemaFleet.admits).
 func serveTwoBuilds(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `

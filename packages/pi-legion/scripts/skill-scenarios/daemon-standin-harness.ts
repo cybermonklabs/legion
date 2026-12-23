@@ -167,8 +167,9 @@ export async function grant(
  *  stub of the entry at the path the rig calls it by. With `planted-feature-answers.json` beside it,
  *  the stub logs each request to `feature-requests.jsonl` and answers the feature reader
  *  (label-features.test.ts): a `plan-check` with the planted answer of the identical request, and
- *  a `launch` with the planted prompt, refusing a request field `roles` as an unknown field unless
- *  the file's `roles` is true; a `launch` of a sub-owner's claim it refuses as an unknown field
+ *  a `launch` with the planted prompt, to which it adds the planted role's sentence where the
+ *  request's workspace holds `.legion/roles/zqprobedrole.md` and the file's `roles` is true; a
+ *  `launch` of a sub-owner's claim it refuses as an unknown field
  *  `task` unless the file's `subOwners` maps roles to prompts, and then answers the prompt of the
  *  role its task's block names as its owner, the agent `sub-owner-<task>`, and the start text
  *  `Write the parts of task <task>.`, and fails naming the role where the map holds no prompt of
@@ -226,11 +227,10 @@ export function plantLabel(
       '      jq -n --arg prompt "$here/prompt.txt" --slurpfile request "$2" \'{systemPromptFile: $prompt, env: {}, published: [], agent: "sub-owner-\\($request[0].claim.task)", task: "Write the parts of task \\($request[0].claim.task)."}\' >"$3"',
       "      exit 0",
       "    fi",
-      '    if jq -e \'has("roles")\' "$2" >/dev/null && ! jq -e .roles "$features" >/dev/null; then',
-      "      echo 'rig_launch_test.go:58: json: unknown field \"roles\"' >&2",
-      "      exit 1",
-      "    fi",
       '    jq -r .prompt "$features" >"$here/prompt.txt"',
+      '    if [ -f "$(jq -r .workspace "$2")/.legion/roles/zqprobedrole.md" ] && jq -e .roles "$features" >/dev/null; then',
+      "      echo 'The issue'\"'\"'s repository defines: zqprobedrole (testing).' >>\"$here/prompt.txt\"",
+      "    fi",
       '    jq -n --arg prompt "$here/prompt.txt" \'{systemPromptFile: $prompt, env: {}, published: []}\' >"$3"',
       "  else exit 2; fi",
       "  exit 0",

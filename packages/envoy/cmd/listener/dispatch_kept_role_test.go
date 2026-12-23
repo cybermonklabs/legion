@@ -242,7 +242,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	// The second copy the outbox kept, with the role claimed again on the buckets alone.
 	keepAsTheOutbox(t, harness.client, role, second)
 	waitForKeptRoleMessage(t, harness.client, role, second.EventID)
-	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for %s on the buckets: %v", role, holder, err)
 	}
 	awaitKeptHandoversIdle(t, lane.deps.delivery, role)

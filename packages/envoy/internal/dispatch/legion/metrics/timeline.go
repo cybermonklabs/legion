@@ -37,7 +37,7 @@ const (
 )
 
 // childWorkingPhases are the phases "from planning to awaiting merge": a root with a child in one
-// of them is waiting on its children (segment 4), `step` among them, where a role the deployment
+// of them is waiting on its children (segment 4), `step` among them, where a role the child's plan
 // defines works a step of the child's task. `awaiting_children`, which dispatch://INFRA-3320 added,
 // is one of them too: a child enters it from one of planning through accepting, and waits there on
 // children of its own, which are still at work, so its root waits on it. `done` is none of them: a
@@ -94,7 +94,7 @@ var phaseOrder = []string{
 // stepPhase is the phase the role of each step a plan names runs as (the daemon's
 // plan.BuiltinRoles): the planner's planning, the implementer's implementing, the tester's
 // testing, the reviewer's reviewing, and the owner's acceptance, accepting. Every other role a
-// step names is one the deployment defines, whose step runs as `step` (ownRole, phaseLine).
+// step names is one the issue's plan defines, whose step runs as `step` (ownRole, phaseLine).
 var stepPhase = map[string]string{
 	"planner":     legion.PhasePlanning,
 	"implementer": legion.PhaseImplementing,
@@ -105,13 +105,13 @@ var stepPhase = map[string]string{
 
 // phaseLine is the order of the phases a fallback timeline names at the moment at: design, then
 // the phase of each step of the task the issue's plan names, in the task's order, `step` for a
-// step of a role the deployment defines, then retro and merging. The plan is the newest version
+// step of a role the issue's plan defines, then retro and merging. The plan is the newest version
 // written at or before at, of any run of the issue, or the oldest where at falls before every
 // version, since a run's design comes before its plan is written. An issue with no plan, or a plan
 // whose steps this reading cannot place, reads the default steps' order (phaseOrder). Three rules
 // read it: which phase a handoff starts (handoffStart), the rank that keeps a role's first event
 // from starting a phase the issue has passed (phaseSteps), and the phase `needs_review` names
-// (statusPhase). Where a step of a role the deployment defines stands is where its run (Issue.Runs)
+// (statusPhase). Where a step of a role the issue's plan defines stands is where its run (Issue.Runs)
 // starts it, which names its role.
 func (i *Issue) phaseLine(at time.Time) []string {
 	if len(i.Plans) == 0 {
@@ -162,7 +162,7 @@ var rolePhase = map[string]string{
 
 // ownRole says whether role is one of Legion's own: a role whose first event starts a phase of its
 // own (rolePhase), or the owner's `acceptance`, which runs as accepting. Every other role a step
-// names is one the deployment defines, which runs as `step` (StepRun, PhaseSpan.Role).
+// names is one the issue's plan defines, which runs as `step` (StepRun, PhaseSpan.Role).
 func ownRole(role string) bool {
 	_, own := rolePhase[role]
 	return own || role == "acceptance"
@@ -172,7 +172,7 @@ func ownRole(role string) bool {
 // planner's `plan` ends planning, the implementer's `implement` implementing, the tester's `test`
 // testing and the reviewer's `review` reviewing. Retro and merging write none, since each reports
 // the commit it stands on, accepting ends at the architect's sign-off, which is no handoff (the
-// daemon's phase.Handoff), and a step of a role the deployment defines writes none either. A word
+// daemon's phase.Handoff), and a step of a role the issue's plan defines writes none either. A word
 // Legion never writes ends no phase.
 var handoffPhase = map[string]string{
 	"plan":      legion.PhasePlanning,
@@ -187,7 +187,7 @@ var handoffPhase = map[string]string{
 // accepting ("Accepting starts at the `review` handoff"), and the handoff of a task's last step
 // starts its retro. The spec's "a handoff starts the next phase" is this rule: a handoff ends the
 // phase it names and leaves no hour between the two. A phase the line does not hold starts
-// nothing, and neither does a handoff whose next step is a step of a role the deployment
+// nothing, and neither does a handoff whose next step is a step of a role the issue's plan
 // defines: that step starts at its run, which names its role (fallbackMarks), where `step` alone
 // would name none.
 func handoffStart(line []string, word string) (string, bool) {
@@ -200,7 +200,7 @@ func handoffStart(line []string, word string) (string, bool) {
 }
 
 // PhaseSpan is one stretch of one phase. Role is the role of the step a `step` span is of, a role
-// the deployment defines, whose bar holds its hours (barsOf); "" for every other phase, whose
+// the issue's plan defines, whose bar holds its hours (barsOf); "" for every other phase, whose
 // role the phase itself names.
 type PhaseSpan struct {
 	Phase string
@@ -485,7 +485,7 @@ func (p *Population) slotSpans(issue *Issue, end time.Time) []Span {
 // phaseMark is one moment the event log says the issue's phase changed, and what says so.
 // sendBack is statusPhase's own decision that a status change sends the issue back to
 // implementing, or a failed run's return (fallbackMarks); a role's first event and a handoff
-// never do. role is the role of a `step` mark, the role the deployment defines whose run it is.
+// never do. role is the role of a `step` mark, the role the issue's plan defines whose run it is.
 // rank is the phase's place on the issue's line at that moment (Issue.phaseLine), -1 for a phase
 // the line does not hold.
 type phaseMark struct {
@@ -500,7 +500,7 @@ type phaseMark struct {
 // markSource is which of the sources wrote a mark. It is also the order two marks of one moment
 // are read in, and the last of them is the phase: a role's first event is the earliest word on a
 // change, the handoff that starts the phase is the next, the status the workflow wrote with it the
-// next, and the run of a step of a role the deployment defines, which Dispatch records itself
+// next, and the run of a step of a role the issue's plan defines, which Dispatch records itself
 // (Issue.Runs), the last: its end before its start, so a run that starts where another ended is
 // the phase from then.
 type markSource int
@@ -540,7 +540,7 @@ func appendStepSpans(timeline []PhaseSpan, steps []phaseMark, until time.Time) [
 
 // fallbackMarks is every mark the event log holds of an issue's phase, in time order: each role's
 // first event on the issue, each handoff, each change of its Dispatch status, and each run of a
-// step of a role the deployment defines.
+// step of a role the issue's plan defines.
 func (p *Population) fallbackMarks(issue *Issue) []phaseMark {
 	architect, hasArchitect := issue.FirstRoleEvent["architect"]
 	var marks []phaseMark
@@ -580,7 +580,7 @@ func (p *Population) fallbackMarks(issue *Issue) []phaseMark {
 		}
 		previous = mark.Value
 	}
-	// A run of a step of a role the deployment defines starts that role's time at `step`, and a
+	// A run of a step of a role the issue's plan defines starts that role's time at `step`, and a
 	// run that failed and returned its task sends the issue back to implementing as it ends. No
 	// handoff says either, and no status does: the workflow writes `in_progress` for `step` as for
 	// implementing (stepStatus), so the run is the one word of where the issue stands.
@@ -688,7 +688,7 @@ func statusPhase(previous, status string, line []string) (phase string, sendBack
 		// queue or out of parked, for every send-back to implementing, whatever phase the issue
 		// comes back from (workflow/table.go's TriggerTesterFailed, TriggerReviewRejected and
 		// TriggerBackward all write it, and before cybermonklabs/legion#4464 a conflict's move did
-		// too), and for every start of a step of a role of the deployment (`step`). Only a move out
+		// too), and for every start of a step of a role of the issue's plan (`step`). Only a move out
 		// of `testing`, `needs_review` or `retro` names a phase here, and it is read as a send-back;
 		// the start of such a step is told from it by the step's run (stepStatus), which its
 		// readers ask first.
@@ -701,7 +701,7 @@ func statusPhase(previous, status string, line []string) (phase string, sendBack
 }
 
 // stepStatus is whether mark is the `in_progress` the workflow writes as a step of a role the
-// deployment defines starts (the daemon's status of `step`): one written while a run of such a
+// issue's plan defines starts (the daemon's status of `step`): one written while a run of such a
 // step is open, from its start to its end (Issue.Runs). It names no phase of its own and is no
 // send-back, whatever status came before it, since the run itself says whose time it is
 // (fallbackMarks). Both readers of a status before observations ask it: the phase marks and the

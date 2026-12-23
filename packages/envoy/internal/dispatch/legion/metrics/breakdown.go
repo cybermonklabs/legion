@@ -147,7 +147,7 @@ type IssueFacts struct {
 	MergedAt    *time.Time
 
 	// Bars is the issue's part of each of its bars of metric 2, keyed by role: the seven, every
-	// one present, and one for each role the deployment defines whose step its timeline holds
+	// one present, and one for each role an issue's plan defines whose step its timeline holds
 	// (barPartsOf).
 	Bars map[string]BarPart
 

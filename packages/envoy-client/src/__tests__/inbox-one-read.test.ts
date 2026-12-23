@@ -4,15 +4,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// `dispatch inbox` reads the person's Inbox in one request, GET /api/v2/me/inbox?state=unread
-// with no limit, and prints each entry where the Inbox page bands it. The stub answers that route
-// alone beside whoami and the credential list, so a second Inbox read fails the command.
-
 const makeDirectory = temporaryDirectories("inbox-one-read");
 const TOKEN = fixtureSecret("dsp");
 const VIEWER = "alice@example.com";
 
-/** An ask entry of `type`, waiting on whose turn `waitingOn` names. */
 function askEntry(id: string, key: string, type: string, waitingOn: string, question: string) {
   return {
     kind: "ask",
@@ -42,8 +37,6 @@ function askEntry(id: string, key: string, type: string, waitingOn: string, ques
   };
 }
 
-/** A thread entry: a comment thread the person was mentioned in, newest reply a minute and a
- *  half old. */
 function mentionEntry(now: number) {
   const at = new Date(now - 90_000).toISOString();
   return {

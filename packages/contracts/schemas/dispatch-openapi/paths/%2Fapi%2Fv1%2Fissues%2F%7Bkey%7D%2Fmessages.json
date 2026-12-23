@@ -152,7 +152,7 @@
             "schema": {
               "allOf": [
                 {
-                  "$ref": "#/components/schemas/MessageWithTrees"
+                  "$ref": "#/components/schemas/IssueMessageResponse"
                 },
                 {
                   "properties": {
