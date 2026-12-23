@@ -432,7 +432,10 @@ _SHARED_ATTRS = ["env", "visibility"]
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
 # The build tag of each .bazelrc configuration of one (`build:<tag> --@rules_go//go/config:tags=<tag>`),
-# each matched by the config_setting //bazel/go:tags_<tag>.
+# each matched by the config_setting //bazel/go:tags_<tag>. //.github/scripts:go_build_tags_test fails
+# when the two lists differ, since a tag configured in .bazelrc alone would fall to the select()'s
+# default and leave envoy tests without it. A tags flag naming two tags in one value
+# (--@rules_go//go/config:tags=e2e,memory) matches two branches and fails analysis.
 CONFIGURED_TAGS = ["basebuild", "e2e", "memory", "multiprocess", "natslive", "pulumilive", "serverchange", "smoke", "twobuild"]
 
 def _module_gotags(gotags):
@@ -443,7 +446,7 @@ def _module_gotags(gotags):
     binary passes no tag. rules_go builds a target that sets gotags with those tags in place of the
     configured ones, so a test with no tags of its own takes testhooks beside the tag of the
     configuration it is built in (--config=e2e and the others of .bazelrc), through a select() on
-    //bazel/go:tags_<tag>; a target that sets its own tags keeps only those, as before."""
+    //bazel/go:tags_<tag>; a target that sets its own tags keeps only those."""
     package = native.package_name()
     envoy = package == "packages/envoy" or package.startswith("packages/envoy/")
     infra = package == "packages/envoy/infra" or package.startswith("packages/envoy/infra/")

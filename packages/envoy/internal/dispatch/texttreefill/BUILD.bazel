@@ -25,10 +25,10 @@ go_test(
     name = "texttreefill_test",
     srcs = [
         "pacing_test.go",
-        "retention_builds_hooks_test.go",
         "retention_builds_test.go",
-        "texttreefill_hooks_test.go",
+        "retention_builds_testhooks_test.go",
         "texttreefill_test.go",
+        "texttreefill_testhooks_test.go",
     ],
     embed = [":texttreefill"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).

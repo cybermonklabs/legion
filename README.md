@@ -162,7 +162,7 @@ bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # on
 bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
 bun run --cwd packages/contracts gen:api && bunx tsc --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
 go -C packages/daemon test ./...                             # the Legion daemon
-go -C packages/envoy test ./...                              # Envoy, Dispatch's server and the Secrets Broker
+go -C packages/envoy test -tags testhooks ./...              # Envoy, Dispatch's server and the Secrets Broker; without the tag none of the module's tagged tests compiles (packages/envoy/README.md)
 go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy

@@ -543,7 +543,8 @@ go_vet_darwin(
 # SDK and module proxy, run by checkout.sh in the tree of its declared files (source_tree): the
 # module's every file (:tree) and the workspace and module files (//:go_work). A file it does not
 # declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result. The tag
-# vets above and the code-rule vet below run the same command over the same tree.
+# vets above and the code-rule vet below run the same command over the same tree, and
+# :production_unit runs scripts/production-unit.sh in it.
 # keep
 sh_binary(
     name = "go_vet_command",
@@ -579,6 +580,29 @@ with_tools_test(
     test = ":go_vet_command",
     tools = [
         "go",
+        "source_tree",
+    ],
+)
+
+# Job test-arm64: the production unit, scripts/production-unit.sh in the module's tree: every test
+# of the test files only the untagged build compiles (the !testhooks files, which no go_test of the
+# module compiles, since each builds with testhooks), as scripts/testfuncs reads them with
+# go/parser, run untagged with the declared Go SDK, each held to its own top-level pass.
+# keep
+with_tools_test(
+    name = "production_unit",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+        "bash",
+        "scripts/production-unit.sh",
+    ],
+    deadline = 900,
+    test = ":go_vet_command",
+    tools = [
+        "go",
+        "jq",
         "source_tree",
     ],
 )

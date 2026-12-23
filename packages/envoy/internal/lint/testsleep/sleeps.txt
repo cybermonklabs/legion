@@ -78,8 +78,8 @@ internal/dispatch/docs/room_behind_head_test.go 5
 internal/dispatch/docs/room_recovery_test.go 1
 internal/dispatch/docs/room_release_test.go 2
 internal/dispatch/docs/room_residency_test.go 3
-internal/dispatch/docs/schema_admission_hooks_test.go 1
 internal/dispatch/docs/schema_admission_test.go 6
+internal/dispatch/docs/schema_admission_testhooks_test.go 1
 internal/dispatch/docs/service_leak_test.go 1
 internal/dispatch/docs/service_test.go 6
 internal/dispatch/docs/settlement_credit_test.go 2
@@ -90,9 +90,9 @@ internal/dispatch/docs/storedorder_test.go 2
 internal/dispatch/docs/task_progress_test.go 1
 internal/dispatch/docs/token_step_test.go 1
 internal/dispatch/docs/upload_memory_test.go 1
-internal/dispatch/docs/xid_window_hooks_test.go 2
-internal/dispatch/docs/xid_window_load_linux_hooks_test.go 1
 internal/dispatch/docs/xid_window_load_linux_test.go 1
+internal/dispatch/docs/xid_window_load_linux_testhooks_test.go 1
+internal/dispatch/docs/xid_window_testhooks_test.go 2
 internal/dispatch/duty/woken_test.go 1
 internal/dispatch/embedqueue/pace_claim_test.go 1
 internal/dispatch/envoy/identity_unchecked_test.go 1
@@ -110,4 +110,4 @@ internal/dispatch/store/search_indexes_test.go 1
 internal/dispatch/store/storetest/storetest.go 1
 internal/dispatch/store/storetest/traced.go 2
 internal/dispatch/xidwindowtest/xidwindow_measure.go 1
-internal/dispatch/xidwindowtest/xidwindow_tracepages_linux_hooks_test.go 1
+internal/dispatch/xidwindowtest/xidwindow_tracepages_linux_testhooks_test.go 1

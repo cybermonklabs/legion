@@ -108,6 +108,14 @@ with it, as Bazel builds every test of this module. Without the tag, `go test` b
 production code and skips each test that uses a hook, and still prints `ok`; the untagged
 `go vet ./...` checks that the production build compiles.
 
+A test split out of `<name>_test.go` because it uses a hook goes in `<name>_testhooks_test.go`,
+under `//go:build testhooks` or the origin file's constraint `&& testhooks`; a file whose every
+test uses a hook keeps its name under the tag. A test of the production path a hook replaces goes
+in a file under `//go:build !testhooks` (`<name>_nohooks_test.go`), which no tagged run compiles:
+`bash scripts/production-unit.sh`, Bazel's `//packages/envoy:production_unit`, runs every test of
+the test files only the untagged build compiles (`scripts/testfuncs` reads them with go/parser,
+as `go test` does), untagged, and fails unless each reports its own pass and `go test` exits 0.
+
 The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
 `go vet ./...` runs none of them, so the last line builds the tool and vets the module with
 it. That vet starts from an empty `GOCACHE`, because a vet result's cache key holds only the

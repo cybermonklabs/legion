@@ -127,7 +127,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
 		// alice, every step's person, is the tour's administrator, so the member routes and every
-		// project's access record answer her (routes_v2_tour_access_hooks_test.go).
+		// project's access record answer her (routes_v2_tour_access_testhooks_test.go).
 		admins:   []string{"alice"},
 		tracer:   statements,
 		ciStamps: stampedCIStamps{},

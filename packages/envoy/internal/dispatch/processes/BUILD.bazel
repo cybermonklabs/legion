@@ -24,8 +24,8 @@ go_test(
     name = "processes_test",
     srcs = [
         "dashboard_build_test.go",
-        "excerpt_registration_hooks_test.go",
         "excerpt_registration_test.go",
+        "excerpt_registration_testhooks_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",
         "processes_refusal_test.go",

@@ -193,7 +193,7 @@ go_test(
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
         "pullspy_test.go",
-        "replay_anchor_hooks_test.go",
+        "replay_anchor_testhooks_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",

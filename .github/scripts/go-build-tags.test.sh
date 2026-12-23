@@ -338,4 +338,44 @@ for target in go_vet_darwin code_rules_vet; do
   check "$target vets the package both sets build alike once" "$(is "$(vets "$root/deep/module/plain")" 1)"
 done
 
+# configured_tags_drift <rc file> <defs.bzl>: each tag a `build:`, `test:` or `common:` line of the
+# rc file sets through --@rules_go//go/config:tags, after any other flag, that defs.bzl's
+# CONFIGURED_TAGS leaves out, and each CONFIGURED_TAGS entry no such line sets, one per line;
+# UNKNOWN where either side lists none, so a read of nothing is no pass.
+configured_tags_drift() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$1" "$2" <<'PY'
+import ast
+import re
+import sys
+
+rc = set()
+for value in re.findall(r"^(?:build|test|common):\S+\s.*--@rules_go//go/config:tags=([^\s#]+)", open(sys.argv[1]).read(), re.M):
+    rc.update(value.split(","))
+tree = ast.parse(open(sys.argv[2]).read())
+listed = set(next((ast.literal_eval(node.value) for node in tree.body
+                   if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "CONFIGURED_TAGS"), []))
+if not rc or not listed:
+    print(f"UNKNOWN: read {len(rc)} configured tags and {len(listed)} CONFIGURED_TAGS entries")
+    sys.exit()
+for tag in sorted(rc - listed):
+    print(f"missing from CONFIGURED_TAGS: {tag}")
+for tag in sorted(listed - rc):
+    print(f"no .bazelrc configuration: {tag}")
+PY
+}
+
+echo "case: CONFIGURED_TAGS names each tag a .bazelrc configuration sets, and no other"
+defs="$repo_root/bazel/go/defs.bzl"
+check "the repository's CONFIGURED_TAGS and .bazelrc agree" "$(is "$(configured_tags_drift "$repo_root/.bazelrc" "$defs")" "")"
+drift=$(fixture configured-tags)
+cp "$repo_root/.bazelrc" "$drift/added.bazelrc"
+printf 'build:newtag --@rules_go//go/config:tags=newtag\n' >> "$drift/added.bazelrc"
+check "control: a tag configured in .bazelrc alone is named" "$(is "$(configured_tags_drift "$drift/added.bazelrc" "$defs")" "missing from CONFIGURED_TAGS: newtag")"
+cp "$repo_root/.bazelrc" "$drift/test-line.bazelrc"
+printf 'test:newtag --test_env=X --@rules_go//go/config:tags=newtag\n' >> "$drift/test-line.bazelrc"
+check "control: a tag a test: line sets after another flag is named" "$(is "$(configured_tags_drift "$drift/test-line.bazelrc" "$defs")" "missing from CONFIGURED_TAGS: newtag")"
+grep -v '^build:smoke ' "$repo_root/.bazelrc" > "$drift/stale.bazelrc"
+check "control: a CONFIGURED_TAGS entry no configuration sets is named" "$(is "$(configured_tags_drift "$drift/stale.bazelrc" "$defs")" "no .bazelrc configuration: smoke")"
+check "control: an rc file with no tag configuration reads UNKNOWN, not clean" "$(contains "$(configured_tags_drift /dev/null "$defs")" '^UNKNOWN')"
+
 summary "go_build_tags.py"

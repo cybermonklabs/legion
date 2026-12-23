@@ -173,8 +173,9 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
-    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
+    # Job test-arm64: go_build_tags.py's cross-platform tag sets, the vet commands that
+    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set, and defs.bzl's
+    # CONFIGURED_TAGS held to .bazelrc's configurations of one Go build tag.
     harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",
@@ -183,6 +184,7 @@ def ci_run_targets():
             "go_build_tags.py",
             "test-lib.sh",
             "//bazel/go:defs.bzl",
+            "//:.bazelrc",
         ],
     )
 
@@ -192,7 +194,7 @@ def ci_run_targets():
     # shapes for rule 5), a wrapper whose args name its inner in no $(rootpath), a test name only a
     # block comment and a raw string write, a test after a string's escaped backslash and a rune's
     # escaped quote, and a failed query. go_build_tags.py lists the fixture's test files with the
-    # go on PATH.
+    # go on PATH. bazel_patterns.built_gotags reads defs.bzl's _module_gotags select() as its default.
     harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
@@ -201,6 +203,7 @@ def ci_run_targets():
             "go_name_lists.py",
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
+            "//bazel/go:defs.bzl",
         ],
     )
 

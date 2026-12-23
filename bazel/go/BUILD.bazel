@@ -11,6 +11,7 @@ load(":sdk_command.bzl", "go_sdk_command")
     config_setting(
         name = "tags_" + tag,
         flag_values = {"@rules_go//go/config:tags": tag},
+        visibility = ["//packages/envoy:__subpackages__"],
     )
     for tag in CONFIGURED_TAGS
 ]

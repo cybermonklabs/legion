@@ -124,8 +124,8 @@ def dispatch_build_test(
       base: the label of a base release the target holds (dispatch_release_build), whose server
         the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
         baseRelease reads it.
-      tag: run the tests of the package's files constrained by `//go:build <tag>` alone, the names
-        //tools/bazelci/cmd/tagged-tests prints at test time.
+      tag: run the tests of the package's files constrained by `//go:build <tag>` alone or by
+        `//go:build <tag> && testhooks`, the names //tools/bazelci/cmd/tagged-tests prints at test time.
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
       deadline: seconds the whole test, preparation included, may take (deadline_test); the
