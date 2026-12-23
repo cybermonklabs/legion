@@ -151,7 +151,7 @@ func testEngineEvidence(t *testing.T) {
 			ExpectedRevision: revision, AuthorityEpoch: new(int64(1)), TaskID: row.task, AcceptedCommit: row.head, WorkRound: 1}, architect)
 	}
 	action, err := json.Marshal(engineevent.EngineSessionRequestAction{ActionID: uuid.NewString(), Kind: "session_request", TaskID: "first", Role: "reviewer",
-		Brief: "Review this pull request", Checkout: engineevent.EngineCheckout{Repo: repo, Commit: &first}, Inputs: []string{}})
+		Brief: "Review this pull request", Checkout: engineevent.EngineCheckout{Repo: repo, Ref: "work", Commit: &first}, Inputs: []string{}})
 	if err != nil {
 		t.Fatal(err)
 	}

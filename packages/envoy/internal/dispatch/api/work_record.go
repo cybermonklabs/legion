@@ -114,10 +114,6 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 			return record, err
 		}
 		for _, row := range acceptances {
-			row.Standing.Standing = row.Stored
-			if row.Standing.Standing == "" {
-				row.Standing.Standing = "unread"
-			}
 			record.Acceptances = append(record.Acceptances, row.Standing)
 		}
 		reviews, err := readReviewRounds(ctx, tx, key)

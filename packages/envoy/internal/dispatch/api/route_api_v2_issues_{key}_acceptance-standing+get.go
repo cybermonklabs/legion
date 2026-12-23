@@ -58,10 +58,6 @@ func (s *server) getAcceptanceStanding(w http.ResponseWriter, r *http.Request) {
 	}
 	standing := make([]engineevent.EngineAcceptanceStanding, 0, len(rows))
 	for _, row := range rows {
-		row.Standing.Standing = row.Stored
-		if row.Standing.Standing == "" {
-			row.Standing.Standing = "unread"
-		}
 		standing = append(standing, row.Standing)
 	}
 	w.Header().Set("Cache-Control", "private, no-store")

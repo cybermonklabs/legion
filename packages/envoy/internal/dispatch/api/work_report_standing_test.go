@@ -46,7 +46,7 @@ func TestAFreshAttesterRevokesOnlyTheChecksItsReportFails(t *testing.T) {
 		for _, n := range numbers {
 			prs = append(prs, map[string]any{"repo": repo, "number": n, "head": head})
 		}
-		return map[string]any{"pull_requests": prs}
+		return map[string]any{"start_commit": nil, "end_commit": nil, "link": nil, "pull_requests": prs}
 	}
 	prime("tester")
 	duplicate := r.report()

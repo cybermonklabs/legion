@@ -12,21 +12,30 @@ import (
 func init() { engineCheckStateHooks = append(engineCheckStateHooks, prepareAcceptanceStanding) }
 
 func prepareAcceptanceStanding(ctx context.Context, c *checkStatesSettler, issue string, computed *checkStatesComputed) (engineCheckStateCommit, error) {
-	rows, err := readWorkAcceptances(ctx, c.pool, issue)
+	rows, err := readWorkAcceptanceRows(ctx, c.pool, issue, "", 0, workAcceptanceRows)
 	if err != nil {
 		return nil, err
+	}
+	for rest := rows; len(rest) > 0; {
+		first := rest[0]
+		end := 1
+		for end < len(rest) && rest[end].Repo == first.Repo && rest[end].Number == first.Number {
+			end++
+		}
+		c.standing.classifyWorkAcceptances(ctx, issue, first.Repo, first.Head, first.BaseRef, rest[:end])
+		rest = rest[end:]
 	}
 	changed := rows[:0]
 	for _, row := range rows {
 		if row.Standing.EvidenceID == nil {
 			continue
 		}
-		state := c.standing.acceptanceStandingOf(ctx, issue, row.Repo, row.Head, row.BaseRef, row.Standing.AcceptedCommit)
+		state := row.Standing.Standing
 		if state == "unread" && c.standing.worker != nil {
 			computed.retry = true
 		}
-		if state != row.Stored {
-			row.Standing.Standing = state
+		targetChanged := state != "unread" && row.Head != nil && (row.SettledHead == nil || *row.SettledHead != *row.Head)
+		if state != row.Stored || targetChanged {
 			changed = append(changed, row)
 		}
 	}
@@ -37,19 +46,19 @@ func prepareAcceptanceStanding(ctx context.Context, c *checkStatesSettler, issue
 		var result []model.Event
 		for _, r := range changed {
 			item := r.Standing
-			write, err := tx.Exec(ctx, `update work_acceptance_receipts a set standing=$2
+			write, err := tx.Exec(ctx, `update work_acceptance_receipts a
+				set standing=$2,standing_head=case when $2<>'unread' then $6::text end
 				where a.evidence_id=$1 and a.standing=$3 and a.run_epoch=$4 and a.mode_epoch=$5
-				and a.evidence_id=(select preferred.evidence_id
-					from work_pr_bindings b join issues i on i.key=b.issue_key
+				and a.standing_head is not distinct from $8::text and exists (
+					select 1 from work_pr_bindings b
 					left join lateral (`+workAcceptanceHead+`) h on true
-					join lateral (`+preferredWorkAcceptance+`) preferred on true
 					where b.issue_key=a.issue_key and b.task_id=a.task_id and b.repo=a.repo and b.number=a.number
 					and h.head_sha is not distinct from $6::text and h.base_ref is not distinct from $7::text)`,
-				*item.EvidenceID, item.Standing, r.Stored, issue.RunEpoch, issue.ModeEpoch, r.Head, r.BaseRef)
+				*item.EvidenceID, item.Standing, r.Stored, issue.RunEpoch, issue.ModeEpoch, r.Head, r.BaseRef, r.SettledHead)
 			if err != nil {
 				return nil, err
 			}
-			if write.RowsAffected() == 0 {
+			if write.RowsAffected() == 0 || item.Standing == r.Stored {
 				continue
 			}
 			architect, engine := evidenceStandingEnvelopes(issue, "acceptance", *item.EvidenceID, item.Standing, item.TaskID, item.WorkRound, r.Repo, *item.AcceptedCommit, *item.ReceiptRevision, nil)

@@ -11,6 +11,7 @@ CREATE TABLE work_acceptance_receipts (
     mode_epoch bigint NOT NULL,
     author jsonb NOT NULL,
     standing text NOT NULL DEFAULT 'holds',
+    standing_head text,
     CHECK ((evidence_id IS NOT NULL AND repo IS NOT NULL AND number IS NOT NULL) OR
            (evidence_id IS NULL AND repo IS NULL AND number IS NULL AND standing = 'unread'))
 );

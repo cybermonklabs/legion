@@ -168,30 +168,44 @@ func (g *GateReader) acceptanceCarries(ctx context.Context, issueKey, repo, base
 	if len(pairs) == 0 {
 		return true, nil
 	}
-	if g.worker == nil || !commitid.Valid(base) {
-		return false, fmt.Errorf("read acceptance carry of %s: worker or base head is not known", issueKey)
-	}
-	owner, name, ok := strings.Cut(repo, "/")
-	if !ok {
-		return false, fmt.Errorf("read acceptance carry of %s: repository is not known", issueKey)
-	}
-	token, err := g.contentsToken(ctx, owner, name, repo)
-	if err != nil {
-		return false, err
-	}
-	response, err := g.worker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: base, Pairs: pairs})
+	response, err := g.readAcceptanceCarries(ctx, issueKey, repo, base, pairs)
 	if err != nil {
 		return false, err
 	}
 	for i, answer := range response.Answers {
-		if answer.Pair != pairs[i] || answer.Error != "" || answer.ConflictMerges == nil {
+		switch acceptanceCarryStanding(pairs[i], answer) {
+		case "unread":
 			return false, fmt.Errorf("read acceptance carry of %s: the worker left a pair unread", issueKey)
-		}
-		if !answer.BaseMergesOnly && !answer.ForwardMergeOnly {
+		case "stale":
 			return false, nil
 		}
 	}
 	return true, nil
+}
+
+func acceptanceCarryStanding(pair conflicts.ForwardMergePair, answer conflicts.ForwardMergeAnswer) string {
+	if answer.Pair != pair || answer.Error != "" || answer.ConflictMerges == nil {
+		return "unread"
+	}
+	if answer.BaseMergesOnly || answer.ForwardMergeOnly {
+		return "holds"
+	}
+	return "stale"
+}
+
+func (g *GateReader) readAcceptanceCarries(ctx context.Context, issueKey, repo, base string, pairs []conflicts.ForwardMergePair) (conflicts.ForwardMergeResponse, error) {
+	if g.worker == nil || !commitid.Valid(base) {
+		return conflicts.ForwardMergeResponse{}, fmt.Errorf("read acceptance carry of %s: worker or base head is not known", issueKey)
+	}
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return conflicts.ForwardMergeResponse{}, fmt.Errorf("read acceptance carry of %s: repository is not known", issueKey)
+	}
+	token, err := g.contentsToken(ctx, owner, name, repo)
+	if err != nil {
+		return conflicts.ForwardMergeResponse{}, err
+	}
+	return g.worker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: base, Pairs: pairs})
 }
 
 func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string) (string, error) {

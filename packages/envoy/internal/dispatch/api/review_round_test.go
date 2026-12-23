@@ -50,7 +50,7 @@ func proveReviewRound(t *testing.T, implementer string, independent bool, scenar
 	body := workLedgerBody(revision)
 	body["expected_record_revision"] = 1
 	body["actions"] = []engineevent.EngineSessionRequestAction{{ActionID: uuid.NewString(), Kind: "session_request", TaskID: "build", Role: "reviewer", Brief: "Review this head",
-		Checkout: engineevent.EngineCheckout{Repo: repo, Commit: &head}, Inputs: []string{}}}
+		Checkout: engineevent.EngineCheckout{Repo: repo, Ref: "work", Commit: &head}, Inputs: []string{}}}
 	started := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "architect", body))
 	requireWorkEngineStatus(t, started, http.StatusOK)
 	answer := decodeBody[engineevent.EngineHTTPAnswer](t, started)

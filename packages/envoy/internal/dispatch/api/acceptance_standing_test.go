@@ -52,11 +52,17 @@ func TestEngineAcceptancesFollowTheBoundPullRequestHead(t *testing.T) {
 	if answer := decodeBody[engineevent.EngineHTTPAnswer](t, unauthorized); answer.Reason == nil || *answer.Reason != "not_custodian" {
 		t.Fatalf("fresh architect-form request bypassed custody: %s", unauthorized.Body)
 	}
-	var stored int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from engine_requests where request_id=$1`, request.RequestID).
-		Scan(&stored); err != nil || stored != 0 {
-		t.Fatalf("wrong custodian wrote %d request answers: %v", stored, err)
+	var refusedCount, receiptCount, eventCount int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select
+		(select count(*) from engine_requests where request_id=$1 and reason='not_custodian'),
+		(select count(*) from work_acceptance_receipts where issue_key=$2),
+		(select count(*) from events where issue_key=$2 and type='evidence.standing_changed')`, request.RequestID, key).
+		Scan(&refusedCount, &receiptCount, &eventCount); err != nil || refusedCount != 1 || receiptCount != 0 || eventCount != 0 {
+		t.Fatalf("wrong custodian: want one durable refusal and no acceptance effects, got %d refusals, %d receipts, %d events (%v)",
+			refusedCount, receiptCount, eventCount, err)
 	}
+	requireSameWorkAnswer(t, unauthorized, post("worker"))
+	request.RequestID = uuid.NewString()
 	accepted := post("architect")
 	requireWorkEngineStatus(t, accepted, http.StatusOK)
 	requireSameWorkAnswer(t, accepted, post("architect"))
@@ -68,6 +74,7 @@ func TestEngineAcceptancesFollowTheBoundPullRequestHead(t *testing.T) {
 		values ($1,$2,'backend','acceptance',$3,'worker')`, sessionRequest, key, currentAttempt); err != nil {
 		t.Fatal(err)
 	}
+	request.AuthorityEpoch = nil
 	for _, row := range []struct {
 		name, task, commit, attempt string
 		status                      int
@@ -103,11 +110,30 @@ func TestEngineAcceptancesFollowTheBoundPullRequestHead(t *testing.T) {
 	if ok, err := gate.acceptanceAt(t.Context(), key, first, repo, "main", 11, "work"); err != nil || !ok {
 		t.Fatalf("the merge gate ignored the exact current acceptance: %t (%v)", ok, err)
 	}
+	receiptRows, err := rig.database.Pool.Query(t.Context(), `select evidence_id::text from work_acceptance_receipts
+		where issue_key=$1 and task_id='backend' order by receipt_revision`, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptIDs := make(map[string]bool)
+	for receiptRows.Next() {
+		var id string
+		if err := receiptRows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		receiptIDs[id] = true
+	}
+	if err := receiptRows.Err(); err != nil || len(receiptIDs) != 2 {
+		t.Fatalf("want the architect and the assigned acceptor's receipts, got %v (%v)", receiptIDs, err)
+	}
 	third := strings.Repeat("c", 40)
 	pushHead(t, rig.database, repo, 11, first, third, key, now.Add(time.Second))
-	get("holds", "holds")
+	get("unread", "holds")
 	if ok, err := gate.acceptanceAt(t.Context(), key, third, repo, "main", 11, "work"); err == nil || ok {
 		t.Fatalf("the merge gate passed a moved head without a carry read: %t (%v)", ok, err)
+	}
+	if ok, err := gate.acceptanceAt(t.Context(), key, first, repo, "main", 11, "work"); err == nil || ok {
+		t.Fatalf("the merge gate passed the former head: %t (%v)", ok, err)
 	}
 	if ok, err := gate.acceptanceAt(t.Context(), key, second, repo, "main", 12, "work"); err != nil || !ok {
 		t.Fatalf("the unchanged pull request lost its acceptance: %t (%v)", ok, err)
@@ -118,8 +144,15 @@ func TestEngineAcceptancesFollowTheBoundPullRequestHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	published, err := settler.publish(t.Context(), key, nil, 0, computed)
-	if err != nil || len(published) != 1 || published[0].Type != "evidence.standing_changed" {
-		t.Fatalf("the moved head should publish one standing change: %+v (%v)", published, err)
+	if err != nil || len(published) != len(receiptIDs) {
+		t.Fatalf("the moved head should publish a standing change for each receipt: %+v (%v)", published, err)
+	}
+	for _, event := range published {
+		change, ok := event.Engine.(engineevent.EvidenceStandingChangedEngine)
+		if !ok || event.Type != "evidence.standing_changed" || change.Payload.Standing != "unread" || !receiptIDs[change.Payload.EvidenceID] {
+			t.Fatalf("unexpected receipt standing change: %+v", event)
+		}
+		delete(receiptIDs, change.Payload.EvidenceID)
 	}
 	get("unread", "holds")
 	request.RequestID, request.AcceptedCommit = uuid.NewString(), first
@@ -271,6 +304,7 @@ func testFormerHeadAcceptance(t *testing.T, order string) {
 	deps.ConflictWorker = conflicts.NewClient(worker.URL, nil)
 	settler := newCheckStatesSettler(&server{deps: deps}, nil, checkStatesSchedule{}, checkStatesHooks{})
 	settler.standing.contents = map[string]gateContentsToken{repo: {value: "test-only-fixture", expires: now.Add(time.Hour)}}
+	checkGate(settler.standing, third)
 	settled := settle(settler)
 	for id, want := range map[string]string{currentID: "holds", lateID: "stale"} {
 		var stored string
@@ -301,6 +335,7 @@ func testFormerHeadAcceptance(t *testing.T, order string) {
 	settle(settler)
 	standing("holds")
 	checkGate(settler.standing, third)
+	checkGate(withoutWorker.standing, third)
 }
 
 func TestAcceptanceCarryDistinguishesBaseMergesOwnChangesAndUnread(t *testing.T) {
