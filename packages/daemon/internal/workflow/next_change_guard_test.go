@@ -10,9 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The guard of a next change is the engine's startChangeIfDue (next_change.go), and no rule of it is
-// the workflow core's (ChangeGuard is not in the Lean copy). Three conditions hold the change, each
-// read here on its own, through each path that still asks the guard while a reason waits:
+// The engine's startChangeIfDue (next_change.go) checks three conditions that hold a next change.
+// Each case isolates one condition on a path that checks the guard while a reason waits:
 //
 //   - an open run of the issue, of any generation (next_change.go:701-709);
 //   - an issue out of the workflow (record.InWorkflow, next_change.go:677);
@@ -100,7 +99,6 @@ func TestTheNextChangesGuardReadsEachConditionOnEveryPath(t *testing.T) {
 	}
 }
 
-// heldOrStarted names what the guard did, for a failure's words.
 func heldOrStarted(held bool) string {
 	if held {
 		return "held"
@@ -108,8 +106,6 @@ func heldOrStarted(held bool) string {
 	return "started"
 }
 
-// parkWaitRoot parks the rig's root in backlog, a status a person or the controller takes an issue
-// out of the workflow with (record.OutOfWorkflow), while it still stands in verifying.
 func parkWaitRoot(t *testing.T, rig *waitRig) {
 	t.Helper()
 	root := rig.issue(waitRoot)

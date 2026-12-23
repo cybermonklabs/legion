@@ -2,9 +2,6 @@ import { expect, test } from "bun:test";
 import { foldAnchor, OUTLINE_HIDDEN_ATTR, rangeBoxOutsideFolds } from "../src/fold-anchor";
 import { withDomWindow } from "./dom-window";
 
-/** A document as the outliner draws it with three folds closed: a list item's fold hides the
- *  items after the first, one of which holds a list hidden by its own item's fold, and a heading's
- *  fold hides its section. Each block and mark span carries an ID unique in the document. */
 const DRAWN = `
   <p data-block-id="open"><span data-id="mark">Open</span></p>
   <ul data-block-id="list">
@@ -21,7 +18,6 @@ const DRAWN = `
   <p data-block-id="after">After</p>
 `;
 
-/** The ID of the anchor of each of `ids`, read in `DRAWN` drawn in a page of its own. */
 function anchorsOf(ids: readonly string[]): Promise<(string | null)[]> {
   return withDomWindow((window) => {
     const document = window.document as unknown as Document;
@@ -53,9 +49,6 @@ test("a hidden block that no other hidden block encloses is its own anchor", asy
   expect(await anchorsOf(["outer", "section"])).toEqual(["outer", "section"]);
 });
 
-/** A heading's fold closed over two paragraphs, between two visible paragraphs. Each block's box
- *  as a browser draws it: a hidden block is a box of no height where its fold closes, while the
- *  words it holds are laid out below the page when a range read reaches them. */
 const FOLDED = `<p data-block-id="open">Open</p><h2 data-block-id="heading">Heading</h2><p data-block-id="section" ${OUTLINE_HIDDEN_ATTR} hidden="until-found">Section</p><p data-block-id="more" ${OUTLINE_HIDDEN_ATTR} hidden="until-found">More</p><p data-block-id="after">After</p>`;
 const BLOCKS: Record<
   string,
@@ -68,8 +61,6 @@ const BLOCKS: Record<
   after: { top: 40, bottom: 60 },
 };
 
-/** The box `rangeBoxOutsideFolds` gives for the range from `start` to `end`, each a block and an
- *  offset in its words, and every range read it made that reached a hidden block's words. */
 function foldedBox(
   start: readonly [string, number],
   end: readonly [string, number]

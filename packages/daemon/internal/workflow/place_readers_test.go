@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// assertStandsAtStep fails unless the step key's task runs where it stands as the store holds it
-// (stepAt of where it stands) is step n of role and typ, and the task's standing says so
-// (standingText).
 func assertStandsAtStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, at phase.Phase, n int, role stepRole, typ string) {
 	t.Helper()
 	issue, w := issueAndWalkOf(t, pool, engine, key)
@@ -38,7 +35,7 @@ func TestTheReadersOfWhereATaskStandsReadItsPlace(t *testing.T) {
 
 	t.Run("moved on to step 3", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedStepsAt(t, pool, root.Key, root.Generation, 2, types, "implementer", "checker", "linter")
 		move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
@@ -98,7 +95,7 @@ func TestTheRecordOfAReturnNamesThePlaceItReturnsTo(t *testing.T) {
 
 	t.Run("the critic at step 4 moves back to step 3", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedStepsAt(t, pool, root.Key, root.Generation, 3, map[string]string{"checker": "testing", "linter": "review", "critic": "review"},
 			"implementer", "checker", "linter", "critic")

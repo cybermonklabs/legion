@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// retiredGraphStands reports whether embeddings_cosine is an index of embeddings in database.
 func retiredGraphStands(t *testing.T, database *store.Store) bool {
 	t.Helper()
 	var stands bool
@@ -29,8 +28,6 @@ func retiredGraphStands(t *testing.T, database *store.Store) bool {
 	return stands
 }
 
-// rebuildRetiredIndexes builds each retired index again on database, whose template's retirement
-// dropped it, as a rollback's rebuild does, so a test has one to retire.
 func rebuildRetiredIndexes(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
@@ -43,8 +40,6 @@ func rebuildRetiredIndexes(t *testing.T, database *store.Store) {
 	}
 }
 
-// recordedMessages is the message of each record of recorder at level that is one of the lines the
-// retirement writes, in order: the test server's other tasks log through the same default logger.
 func recordedMessages(recorder *logtest.Recorder, level slog.Level) []string {
 	own := []string{indexesRetiredLine, indexRetirementHeldLine, indexRetirementDeferredLine, indexRetirementFailedLine}
 	var messages []string

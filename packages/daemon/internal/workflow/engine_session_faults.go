@@ -15,31 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// sessionLost tells the issue and its architect that a worker forgot its recorded session, so the
-// agent working the issue now has read none of its own earlier work: it runs from a fresh session,
-// and only what it pushed and committed survives. Nothing of the issue moves — the worker is
-// running — and nothing is held: the report is the whole point, since a worker that lost its
-// memory is otherwise indistinguishable from one that is merely slow. The controller gets no copy:
-// the architect is the one who acts on it, and a person reads the issue (#4065). An issue the
-// record does not hold tells nobody.
-//
-// A missing session, a Claude Code session without a transcript, or a changed Claude Code role
-// profile uses session-lost. If neither the older launcher nor Oh My Pi resumes by ID, or the
-// pod cannot guarantee the required Oh My Pi resume directory, the notice uses session-forgotten.
-// A backend or Claude Code role change also uses session-forgotten: the old transcript may still exist.
-// The notice headline names the kind, so the architect can distinguish these cases before reading
-// the detail.
-//
-// The detail of a lost session can be the runtime's own account of the failed resume, which
-// carries a session file name and a transport error from outside the daemon, and this sentence is
-// read into an agent's prompt, so it is quoted as a Go string (strconv.Quote): the quotes bound it,
-// and a quote or a newline inside it is escaped rather than closing the one around it.
-// The session name comes from the agent's registration and needs the same quoting.
-//
-// A lost session of a keyed claim names the agent, as the current plan identifies it: a token
-// named for its role can belong to a keyed or an unkeyed step. The fact's claim selects its stored
-// run (record.Store.RunOfClaim), never another claim's run of that role. The notice names the
-// run's immutable role only while that run is open at its task's own standing.
 func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.SessionLost) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -100,8 +75,6 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 		line = "workflow: a worker forgot its recorded session, which its pod's launcher could not look up and Oh My Pi did not resume by its id"
 		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	case supervise.SessionLossResumeDirectoryUnknown:
-		// Told as forgotten, in the existing kind: the session was not lost, and the store still
-		// holds it. The words say why it was not resumed.
 		kind = "session-forgotten"
 		told = fmt.Sprintf("The %s of %s did not resume the session it recorded, %s: its pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, "+
 			"and without that option the session could run in the directory it was saved in rather than the workspace. "+
@@ -125,11 +98,6 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 		Kind: kind, Role: fact.Role, Phase: issue.Phase, Reason: told})
 }
 
-// sessionStoreFault tells the issue and the controller that no worker of the issue can start
-// because the session store cannot be asked. It is not the claim's failure and holds no phase: the
-// daemon keeps the session and starts again every minute, and this is how the people who can fix
-// the store learn that they must. The supervisor decides how often it is told — at the first such
-// start, then hourly — so every fact that reaches here is reported.
 func (e *Engine) sessionStoreFault(ctx context.Context, tx pgx.Tx, fact intake.SessionStoreFault) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -145,21 +113,6 @@ func (e *Engine) sessionStoreFault(ctx context.Context, tx pgx.Tx, fact intake.S
 		Kind: "session-store-fault", Role: fact.Role, Phase: issue.Phase, Reason: told}))
 }
 
-// claimWriteRefused tells who must know that the store refused a claim write for good
-// (intake.ClaimWriteRefused): the architect the notice's walk reaches, unless the claim is the
-// tree root's own architect, and the controller, in a row of its own (noticeWithController, or
-// that row alone where no architect is told). The roles told are those a run of provider errors
-// tells (the daemon's providerErrorRunReached):
-//
-//   - a phase worker's claim tells the architect that owns the issue and the controller;
-//   - the tree root's architect's own claim tells the controller alone, since its notice would
-//     reach the claim it is about;
-//   - a child's own architect's claim tells the architect above that child, where the walk of
-//     the notice's kind starts (record.NoticeStartsAtParent), and the controller.
-//
-// The fact's event id keeps the telling to once for each claim, generation, SQLSTATE and
-// constraint (the daemon's workflowRuntime.claimWriteRefused), so nothing here counts. An issue
-// the record does not hold tells nobody.
 func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.ClaimWriteRefused) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -174,17 +127,6 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
 }
 
-// claimWriteRefusedReason is the reason of a claim-write-refused notice, built from the fact's
-// fields alone: what the store refused and what the daemon did, then what each reader does. The
-// architect's part is left out where no architect is told (tellsArchitect). The operator's part
-// names supervise's two log lines whole (supervise.RefusedWriteLine, supervise.RereadLine): the
-// refused write, with its store call, states, SQLSTATE and constraint, and the read of the claim's
-// row after it. The constraint is the server's name for it or the store's rule word, so it is
-// quoted as a Go string (strconv.Quote), as the session faults quote their detail: a quote or a
-// newline in it stays inside the sentence. A refusal with no SQLSTATE is the store's own, and the
-// reason says what the store found: another delivery in the claim's row than the one a retirement
-// deletes (supervise.RuleOtherDelivery), which the store found by its statements, or else a row it
-// refused before it sent a statement.
 func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsArchitect bool) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "The daemon did not keep the new state of the %s claim of %s at generation %d, because the store refused the claim write. ",

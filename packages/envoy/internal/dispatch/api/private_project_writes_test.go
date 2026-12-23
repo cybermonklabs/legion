@@ -108,8 +108,6 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "PROJECT_NOT_FOUND", privateTestProject, missingProject,
 			ask(scopedToken, privateTestProject), ask(scopedToken, missingProject))
 		requireTaken(t, "the question of the token that names the private project", ask(namingToken, privateTestProject)(), http.StatusCreated)
-		// A credential that names no project is answered as before: its question of a project
-		// that does not exist is recorded.
 		requireTaken(t, "a person's question of a project that does not exist", rig.asPerson(t, http.MethodPost, "/api/v1/going/requests", map[string]any{
 			"words": "What is going on there?", "project": missingProject,
 		}), http.StatusCreated)
@@ -140,7 +138,6 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
 	private := rig.issue(t, privateTestProject, "A private project's issue", map[string]any{"spec": "# Spec"})
-	// closer files an issue of the token's own project whose spec's decision block a close settles.
 	closer := func(title string) string {
 		return rig.issue(t, brokerTestProject, title, map[string]any{"spec": closeDecision})
 	}
@@ -154,7 +151,6 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 		rig.issue(t, brokerTestProject, "Put under a parent by the naming token", nil),
 	}
 	rig.makePrivate(t)
-	// value is what a write sends in field to name key.
 	value := func(field, key string) any {
 		if field == "blocked_by" {
 			return []string{key}
@@ -184,10 +180,6 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 		})
 	}
 
-	// readCreateParent, the create's read of its parent under the locks, is reached only where
-	// foreignDependencyTargets passes the key. This HTTP case holds the answer and that nothing is
-	// written, and TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey holds
-	// readCreateParent's own branch.
 	t.Run("the create's read of its parent: a create under the private issue", func(t *testing.T) {
 		create := func(token, parent, title string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {
@@ -205,10 +197,6 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 		}
 	})
 
-	// validateIssueParent is reached only where foreignDependencyTargets passes the key. This
-	// HTTP case holds the answer and that nothing is written, and
-	// TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey holds validateIssueParent's own
-	// branch.
 	t.Run("validateIssueParent: a PATCH that puts an issue under the private issue", func(t *testing.T) {
 		reparent := func(token, issue, parent string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {
@@ -224,9 +212,6 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 		}
 	})
 
-	// writeBlockedBy is reached only where foreignDependencyTargets passes the key. This HTTP case
-	// holds the answer and that nothing is written, and
-	// TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey holds writeBlockedBy's own branch.
 	t.Run("writeBlockedBy: a create blocked by the private issue", func(t *testing.T) {
 		create := func(token, target, title string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {
@@ -253,6 +238,7 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 // read, so this test calls each one directly, in a transaction of the test database that it rolls
 // back, and so holds the branch of each. With a caller that names the private project, each takes
 // the key.
+// If this test fails because it is brittle, delete it.
 func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -262,9 +248,7 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	ctx := context.Background()
 	for _, site := range []struct {
 		name, code string
-		// read runs the site for a caller that names the project caller, with key as the parent
-		// or the blocked_by target of the issue own, or as the parent of the issue a create files.
-		read func(tx pgx.Tx, caller, key string) error
+		read       func(tx pgx.Tx, caller, key string) error
 	}{
 		{"readCreateParent", "PARENT_INPUT", func(tx pgx.Tx, caller, key string) error {
 			_, _, err := readCreateParent(ctx, tx, caller, key)
@@ -280,7 +264,6 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
-			// answer is what the site answers, in a transaction that it rolls back.
 			answer := func(caller, key string) error {
 				t.Helper()
 				tx, err := rig.database.Pool.Begin(ctx)
@@ -320,6 +303,7 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 // before either, so this test calls each one directly, in a transaction of the test database that
 // it rolls back, and so holds the branch of each. With a caller that names the private project,
 // each takes the check.
+// If this test fails because it is brittle, delete it.
 func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -331,19 +315,14 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 	for _, site := range []struct {
 		name, code string
 		status     int
-		// check runs the site for a caller that names the project caller, on the check k1 of the
-		// private issue parent.
-		check func(tx pgx.Tx, caller string) error
-		// missing is the status and the body that the route answers the scoped token for a target
-		// that does not exist, as they read for the check k1.
-		missing func(t *testing.T) (int, string)
+		check      func(tx pgx.Tx, caller string) error
+		missing    func(t *testing.T) (int, string)
 	}{
 		{
 			name: "refuseUncoveredCheck", code: "UNKNOWN_CHECK", status: http.StatusBadRequest,
 			check: func(tx pgx.Tx, caller string) error {
 				return refuseUncoveredCheck(ctx, tx, caller, parent, "k1")
 			},
-			// A result on own against k9, which no Verification document above own holds.
 			missing: func(t *testing.T) (int, string) {
 				absent := rig.send(t, scopedToken, http.MethodPost, "/api/v1/issues/"+own+"/results", resultBody("k9", "pass", newHeadCommit, nil))
 				return absent.Code, strings.ReplaceAll(absent.Body.String(), "k9", "k1")
@@ -354,7 +333,6 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 			check: func(tx pgx.Tx, caller string) error {
 				return refuseRetractionOfUncoveredCheck(ctx, tx, caller, parent)
 			},
-			// A retraction of a result id that no result holds, whose answer names no result.
 			missing: func(t *testing.T) (int, string) {
 				absent := rig.send(t, scopedToken, http.MethodPost, "/api/v1/results/"+missingResult+"/retract",
 					map[string]any{"reason": "The run was against the wrong commit."})
@@ -363,7 +341,6 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 		},
 	} {
 		t.Run(site.name, func(t *testing.T) {
-			// answer is what the site answers, in a transaction that it rolls back.
 			answer := func(caller string) error {
 				t.Helper()
 				tx, err := rig.database.Pool.Begin(ctx)
@@ -420,6 +397,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 // project: both ask a token's list about the check's issue (refuseUncoveredCheck,
 // secondProjectResolverFor) and no write here names a document by its id, so the two give one
 // verdict.
+// If this test fails because it is brittle, delete it.
 func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -546,22 +524,16 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	type family struct{ own, private, privateTitle string }
-	// below files a parent of the token's own project and a private child under it.
 	below := func(title string) family {
 		own := rig.issue(t, brokerTestProject, title+", the parent", nil)
 		privateTitle := title + ", the private child"
 		return family{own: own, private: rig.issue(t, privateTestProject, privateTitle, map[string]any{"parent": own}), privateTitle: privateTitle}
 	}
 	cases := []struct {
-		name string
-		body map[string]any
-		// scoped and named are the token's family and the naming token's.
-		scoped, named family
-		// dryRun is the status of the scoped token's dry run.
-		dryRun int
-		// own and private are the status and the parent ("" for none) of the own issue and of the
-		// private issue after the scoped token's call; moved is the private issue's after the
-		// naming token's.
+		name                string
+		body                map[string]any
+		scoped, named       family
+		dryRun              int
 		own, private, moved [2]string
 	}{
 		{
@@ -584,9 +556,6 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			scoped := test.scoped
 			path := "/api/v1/issues/" + scoped.own + "/status-change"
-			// leftOut fails t unless response names the private issue as no entry of changed and
-			// of issues, holds its title nowhere, and names its key nowhere but in the own issue's
-			// parent field.
 			leftOut := func(t *testing.T, what string, response *httptest.ResponseRecorder) {
 				t.Helper()
 				answer := decodeBody[struct {
@@ -636,11 +605,6 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			leftOut(t, "the status change", moved)
 			checker.requireIssue(t, scoped.own, test.own[0], test.own[1])
 			checker.requireIssue(t, scoped.private, test.private[0], test.private[1])
-			// The private issue's row, events, comments and asks stay as they were: the call wrote
-			// no step of it. The issues count and the own issue's events moved with the call's own
-			// writes. A private parent hears the child.status event of its own project's child,
-			// which every status write of a child appends on its parent, so its status and parent
-			// are what stays.
 			if test.own[1] != scoped.private {
 				if after := rig.written(t, scoped.private); privateRow(after) != privateRow(privateBefore) {
 					t.Errorf("the status change changed %s to %s, want the private issue as it was", privateBefore, after)
@@ -655,8 +619,6 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	}
 }
 
-// privateRow is the part of written's answer that holds the issues' rows and their events,
-// comments and asks, which a status change of other issues leaves as they were.
 func privateRow(written string) string {
 	parts := strings.Split(written, "; ")
 	kept := []string{parts[0]}
@@ -687,7 +649,6 @@ func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject, privateTestProject}})
 	type family struct{ parent, child, title string }
-	// family files a parent of the token's own project and an open private child under it.
 	newFamily := func(title string) family {
 		parent := rig.issue(t, brokerTestProject, title+", the parent", nil)
 		childTitle := title + ", the private child"
@@ -699,7 +660,6 @@ func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	patched := newFamily("Closed by a PATCH")
 	rig.makePrivate(t)
 
-	// conflict is the whole of a refusal as these cases read it.
 	type conflict struct {
 		Code   string `json:"code"`
 		Error  string `json:"error"`
@@ -707,8 +667,6 @@ func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			Key string `json:"key"`
 		} `json:"issues"`
 	}
-	// refused fails t unless send answers status and code, changes neither issue of f, and lists
-	// want as its issues; its answer names the child nowhere unless want lists it.
 	refused := func(t *testing.T, what string, f family, status int, code string, want []string, send func() *httptest.ResponseRecorder) {
 		t.Helper()
 		before := rig.written(t, f.parent, f.child)

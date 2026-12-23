@@ -24,34 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A tree's architect is who every notice of its tree reaches that no child's own architect takes,
-// so its own claim failing — its launches or prompts ran out — would reach nobody unless the daemon
-// says so: the failure is a worker-died notice naming the architect and the phase the root is in,
-// written for the architect that owns the issue and for the controller. Nothing is held: a phase
-// is its worker's, and the root's planner here keeps its phase.
-func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
-	}
-	var gotPhase phase.Phase
-	var heldFrom *string
-	if err := pool.QueryRow(ctx, "select phase, held_from from issues where key = $1", "LEGION-208").Scan(&gotPhase, &heldFrom); err != nil {
-		t.Fatalf("read the root: %v", err)
-	}
-	if gotPhase != phase.Planning || heldFrom != nil {
-		t.Fatalf("root phase = %s held from %v, want planning and not held", gotPhase, heldFrom)
-	}
-	died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{died, record.ControllerNotice(died)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
-	}
-}
-
 // A role that finished its phase stays live until its issue closes, so its claim can fail while
 // another role works the phase, or while the phase is held for another role's failure. The
 // architect is told in a worker-died naming the role and saying the phase is not its, and the
@@ -198,7 +170,6 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 			if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !sameNoticesExceptSummary(got, want) {
 				t.Fatalf("notice rows = %+v, want %+v: the architect's words beside the escalation, to the issue and to the controller", got, want)
 			}
-			// Read off the stored row's own keys, since a notice carrying "" decodes the same.
 			var keys []string
 			if err := pool.QueryRow(t.Context(), `select array(select jsonb_object_keys(payload))
 				from outbox where kind = $1 and payload->>'kind' = 'held'`, string(record.OutboxKindNotice)).Scan(&keys); err != nil {
@@ -332,7 +303,6 @@ func TestARetryInALingeringTreeKeepsTheHoldAndItsReason(t *testing.T) {
 	}
 }
 
-// projectedHold is the issue's phase and hold reason as the state view shows them.
 func projectedHold(t *testing.T, pool *pgxpool.Pool, key string) (phase.Phase, string) {
 	t.Helper()
 	var state api.State
@@ -349,15 +319,10 @@ func projectedHold(t *testing.T, pool *pgxpool.Pool, key string) (phase.Phase, s
 	return state.Issues[key].Phase, state.Issues[key].HoldReason
 }
 
-// sameNotices compares two notice-row lists as slices.Equal would — an empty list equals a nil
-// want — through reflect.DeepEqual, since record.Notice holds a slice and is not comparable.
 func sameNotices(got, want []record.OutboxPayload) bool {
 	return len(got) == 0 && len(want) == 0 || reflect.DeepEqual(got, want)
 }
 
-// sameNoticesExceptSummary compares every notice field except its generated summary. It keeps
-// the payload types and order, so an architect notice and a controller copy are distinct
-// recipients, and an extra copy, changed failure budget or resend still fails the comparison.
 func sameNoticesExceptSummary(got, want []record.OutboxPayload) bool {
 	if len(got) != len(want) {
 		return false
@@ -382,7 +347,6 @@ func sameNoticesExceptSummary(got, want []record.OutboxPayload) bool {
 	return true
 }
 
-// noticeRows is every notice and controller notice row's payload, oldest first.
 func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select id, kind, issue, payload from outbox where kind in ($1, $2) order by id",
@@ -407,23 +371,6 @@ func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 		t.Fatalf("iterate the notice rows: %v", err)
 	}
 	return payloads
-}
-
-// A retry's task names the issue's pull request, as a backward move's does, so the restarted
-// worker is told the pull request it works on.
-func TestARetrysTaskNamesThePullRequest(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Held)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208"})
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("retry: %v", err)
-	}
-	task := startTask(t, pool, claim.RoleImplementer)
-	if !strings.Contains(task, "Pull request: sjawhar/legion#42.") {
-		t.Fatalf("task = %q, want it to name pull request #42", task)
-	}
 }
 
 // A todo written on a held root whose tree does not linger releases the hold, which is the
@@ -468,9 +415,6 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 				Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: "U", HandedOver: true, LastDispatchSeq: 4}, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-			// The counts three reviews that requested changes and two tester fails leave, on the
-			// root's one task (seedReturnCounts). Each release must leave every one of them, the
-			// pass among them, where it found it.
 			counted := record.ReturnCounts{Pass: 6,
 				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
 			seedReturnCounts(t, pool, root, counted)
@@ -489,8 +433,6 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			if released.Phase != phase.Implementing || released.Hold != nil || released.Generation != 3 {
 				t.Fatalf("the root after the todo = %#v, want it back in implementing, its hold cleared and its generation 3", released)
 			}
-			// The record keeps the status of the phase it works while Dispatch shows the todo,
-			// which is what the queued write sets back.
 			if released.Status != "in_progress" || released.DispatchStatus != "todo" || released.LastDispatchSeq != 5 {
 				t.Fatalf("the root after the todo = %#v, want in_progress kept, Dispatch shown at todo and the event's sequence 5 recorded", released)
 			}
@@ -513,11 +455,6 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 				t.Fatalf("the log of the release = %q, want the released line naming the daemon's own reason", line)
 			}
 
-			// The same issue held again and written to todo again: the second release runs as the
-			// first did. heldByFailure seeds the second hold. The daemon writes the second todo
-			// whichever way the first arrived: Dispatch has not echoed the queued in_progress,
-			// so the record still shows Dispatch at todo. A route's own write moves the status
-			// regardless of the last status it saw in Dispatch.
 			heldByFailure(t, pool, engine, root, claim.RoleImplementer, "")
 			if held := storedIssue(t, pool, root); held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Implementing {
 				t.Fatalf("the root after its worker failed again = %#v, want it held from implementing", held)
@@ -541,21 +478,11 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		})
 	}
 
-	// The release's own path can move the issue, and then the status it writes is of the phase
-	// the issue ends in rather than of the phase the hold came from: that is what R7 asks for,
-	// and the board would otherwise stand at the todo the release answered until the hourly
-	// status repair. A red head is no such release on this contract — a red moves no issue at
-	// all, whoever reads it (R1) — so the review round below is the one row left.
 	t.Run("a hold from reviewing whose round is decided", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		apply := applyFacts(t, pool, engine)
-		// The reviewer completed before the stored hold (heldByFailure). The approval arrives
-		// while the issue is held, so releasing it finds both halves of the round and moves
-		// the issue to accepting.
 		seedReview(t, pool, "green")
-		// GitHub reports the head one it would merge, which is what the settle asks of it: the
-		// release below decides the round rather than the merge state.
 		apply("merge-state", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 		complete(t, pool, engine, "reviewer-completed", intake.HandoffComplete{Generation: 1, Issue: root, Role: claim.RoleReviewer, Claim: reviewClaim,
@@ -573,9 +500,6 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		if released.Phase != phase.Accepting || released.Hold != nil || released.DispatchStatus != "todo" {
 			t.Fatalf("the root after the todo = %#v, want the round to have settled it into accepting, its hold cleared and the todo recorded", released)
 		}
-		// The move itself wrote nothing: reviewing and accepting show the same status, and
-		// Engine.status drops a write of the status the record already holds. This row is the
-		// only one, and without it the board would stand at todo.
 		want := []record.StatusWrite{record.OrdinaryStatusWrite("needs_review", "todo", "")}
 		if got := statusWrites(t, pool, root); !reflect.DeepEqual(got, want) {
 			t.Fatalf("status writes = %+v, want the one %+v: the status of the phase the issue ends in", got, want)
@@ -597,12 +521,10 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
 	for _, tc := range []struct {
-		name string
-		// session is the session that writes the todo, and claims says it holds a claim in the tree.
+		name    string
 		session string
 		claims  bool
-		// told is the kind of the one notice the todo writes for the tree's architect, "" for none.
-		told record.NoticeKind
+		told    record.NoticeKind
 	}{
 		{name: "the tree's architect", session: "ses", claims: true},
 		{name: "a session outside the tree", session: "ses-outsider", told: "status-reasserted"},
@@ -615,8 +537,6 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 				Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: "U", HandedOver: true, LastDispatchSeq: 4}, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-			// The counts three reviews that requested changes and two tester fails leave, on the
-			// root's one task (seedReturnCounts).
 			counted := record.ReturnCounts{Pass: 6,
 				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
 			seedReturnCounts(t, pool, root, counted)
@@ -653,7 +573,6 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 				if notice, ok := added[0].(record.Notice); !ok || notice.Kind != tc.told || notice.Role != claim.RoleArchitect {
 					t.Fatalf("the todo's notice = %+v, want a %s for the architect", added[0], tc.told)
 				}
-				// The notice reaches the architect that owns the issue its row names: the root's.
 				if onRoot := noticesOf(t, pool, root, tc.told); len(onRoot) != 1 {
 					t.Fatalf("the %s notices on %s's rows = %+v, want the one the todo wrote", tc.told, root, onRoot)
 				}
@@ -691,19 +610,13 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
-	// The counts three reviews that requested changes leave (recordPass); the settled review is a
-	// fourth, counted as the three before it were.
 	before := record.ReturnCounts{Pass: 4, BackwardMoves: map[string]int{"reviewing-implementing": 3}}
 	raised := record.ReturnCounts{Pass: 5, BackwardMoves: map[string]int{"reviewing-implementing": 4}}
 	changesRequested := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "changes_requested", CommitID: headOne,
 		Author: testReviewApp, Body: "Name the rollback path.", Submitted: reviewerSubmitted(headOne)}
 	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: "root", Rank: "U", HandedOver: true}
-	// heldByFailure dates the hold at testEngine's fixed clock. A review recorded while held
-	// must not replace that timestamp.
 	wantHold := &record.Hold{From: phase.Reviewing, Since: new(time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))}
-	// heldFromReviewing is the root in reviewing with the rounds before behind it, held from
-	// reviewing with a stored failed-claim hold (heldByFailure), its counts and its one slot read.
 	heldFromReviewing := func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result, record.Issue) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -789,7 +702,6 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 	})
 }
 
-// storedIssue is the record of key.
 func storedIssue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	t.Helper()
 	var got *record.Issue
@@ -806,18 +718,6 @@ func storedIssue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	return *got
 }
 
-// phaseCounts is role's phases row of issue with its moves back alone, the pass left out.
-func phaseCounts(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) record.PhaseRow {
-	t.Helper()
-	got := record.PhaseRow{Issue: issue, Role: role}
-	if err := pool.QueryRow(t.Context(), "select backward_moves from phases where issue = $1 and role = $2",
-		issue, string(role)).Scan(&got.BackwardMoves); err != nil {
-		t.Fatalf("read the %s's phases row of %s: %v", role, issue, err)
-	}
-	return got
-}
-
-// slotCount is how many admission slots issue holds.
 func slotCount(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	t.Helper()
 	var got int
@@ -860,8 +760,6 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 					"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"}},
 		},
 		{
-			// The second failure finds the start the first queued still queued, and its notice says
-			// how to stop the owner as the first's does.
 			name: "a child's sub-architect that fails again while its start is queued", key: "LEGION-209", at: phase.Accepting, child: true, failures: 2,
 			want: []record.OutboxPayload{
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,

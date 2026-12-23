@@ -37,27 +37,14 @@ import { AgentTokensSection } from "./AgentTokensSection";
 
 type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** What the credential capabilities say, which the section reads to decide whether to draw its
- *  Dispatch sign-in guidance (`useDispatchSignIn`): no sign-in served unless a row says so. */
 let capabilities: Mock<typeof api.getCredentialCapabilities>;
 
-/**
- * What the token list reads off the page to draw the table or the cards, which happy-dom lays out
- * none of (`getBoundingClientRect`): `column`, the width of the list's own box, as wide as the
- * section; and `need`, the width of the copy of the table it draws to measure it (`TableNeed`).
- * A row sets them before the list reads them: as the list is drawn, as a new token list is drawn,
- * or as a row resizes the box. The table fits unless a row says otherwise.
- */
 const widths = { column: 1072, need: 986 };
 
-/** The copy of the table, with the box it stands in, as it stood when the list last read it: the
- *  list draws it only until then, so a row reads its rows here. */
 let lastCopy: Element | undefined;
 
 const drawnRect = Element.prototype.getBoundingClientRect;
@@ -83,24 +70,15 @@ beforeEach(() => {
     return drawnRect.call(this);
   });
 });
-// The rows that pin the clock (`setSystemTime`) restore none themselves: this hook gives the real
-// clock back after every row, a row the command's guard ends among them.
 afterEach(() => {
   capabilities.mockRestore();
   listRect.mockRestore();
   setSystemTime();
 });
 
-/** Tailwind's own rules for the classes that draw one form of a card's days left
- *  (`DAYS_LEFT_FORM`): `hidden`, and the container's variants as they apply in a card 22.25rem
- *  wide or more. happy-dom applies a stylesheet it is given but loads none of the app's generated
- *  CSS and evaluates no container query (`components/ControlRow.test.tsx` reads its row's rules
- *  the same way), so a row puts in the rules a card of its width takes. */
 const HIDDEN_CSS = ".hidden{display:none}";
 const ROOMY_CARD_CSS = String.raw`.\@min-\[22\.25rem\]\/token-cards\:inline{display:inline}.\@min-\[22\.25rem\]\/token-cards\:hidden{display:none}`;
 
-/** Puts in the rules a card takes at its width, `roomy` for 22.25rem or more. Answers their
- *  removal. */
 function cardRules(roomy: boolean): () => void {
   const sheet = document.createElement("style");
   sheet.textContent = roomy ? HIDDEN_CSS + ROOMY_CARD_CSS : HIDDEN_CSS;
@@ -108,8 +86,6 @@ function cardRules(roomy: boolean): () => void {
   return () => sheet.remove();
 }
 
-/** The words `element` draws: its text, less each run under an element the page's rules take
- *  out (`display: none`). */
 function drawnText(element: Element): string {
   let text = "";
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -128,17 +104,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const token: AgentToken = {
   created_at: "2026-09-12T00:00:00Z",
-  // Far from its expiry whenever the file runs, so the token is live and its date plain.
   expires_at: new Date(Date.now() + 90 * DAY_MS).toISOString(),
   id: "11111111-1111-1111-1111-111111111111",
   last_used_at: null,
   name: "architect",
   prefix: "AbCdEf12",
+  projects: [],
   revoked_at: null,
   scopes: ["person", "approve"],
 };
 
-/** The Settings token section listing `listed`, none unless given. */
 function renderSection(listed: AgentToken[] = []): () => void {
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue(listed);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -154,25 +129,21 @@ function renderSection(listed: AgentToken[] = []): () => void {
   };
 }
 
-/** Presses the section's New token and answers the dialog it opens. */
 async function openNewToken(user: UserEvent): Promise<HTMLElement> {
   await user.click(screen.getByRole("button", { name: "New token" }));
   return screen.findByRole("dialog", { name: "New token" });
 }
 
-/** Presses the Edit of the token labelled `name` and answers the dialog it opens. */
 async function openEdit(user: UserEvent, name: string): Promise<HTMLElement> {
   await user.click(await screen.findByRole("button", { name: `Edit ${name}` }));
   return screen.findByRole("dialog", { name: `Edit ${name}` });
 }
 
-/** Writes `label` in the open New token dialog. */
 async function writeLabel(user: UserEvent, label: string): Promise<void> {
   await user.click(screen.getByLabelText("Label"));
   await user.paste(label);
 }
 
-/** The short scope labels the list shows for the token labelled `name`. */
 function scopeLabels(name: string): (string | null)[] {
   return within(screen.getByRole("list", { name: `Scopes of ${name}` }))
     .getAllByRole("listitem")
@@ -218,7 +189,6 @@ test("Settings exposes a new personal token once, copies it, and revokes an exis
       2
     );
     expect(await screen.findByText(plaintext)).toBeDefined();
-    // The mint closed its dialog: the value is shown once, in the section.
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     const snippets = Array.from(document.querySelectorAll("pre code"));
     const configSnippet = snippets.find((snippet) => snippet.textContent?.includes('"dispatch"'));
@@ -236,7 +206,6 @@ test("Settings exposes a new personal token once, copies it, and revokes an exis
 
     await user.click(screen.getByRole("button", { name: "Revoke architect" }));
     await waitFor(() => expect(revokeAgentToken).toHaveBeenCalledWith(token.id, keyedAttempt));
-    // The revoked token stands under the ended tokens, which the list shows closed.
     const ended = await screen.findByRole("button", { name: "Ended tokens (1)" });
     expect(ended.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("Revoked")).toBeNull();
@@ -255,12 +224,6 @@ test("Settings exposes a new personal token once, copies it, and revokes an exis
   }
 });
 
-// The guidance sends a session or tool to a Dispatch sign-in only where the deployment serves one:
-// its page to type the code in (`machine_code_page`) and its broker taking sign-ins
-// (`dispatch_sign_in`). Where either is missing, an older Dispatch's answer that carries no
-// `dispatch_sign_in` among them, the block is not drawn and the token list stands alone. Its
-// Machine login link keeps the line box of its sentence (`dispatch-inline-link`), so the 44 px
-// floor every other link takes below 1280 px does not break the sentence there.
 test("Settings tells a session or tool to use a Dispatch sign-in only where the deployment serves one", async () => {
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
 
@@ -272,7 +235,6 @@ test("Settings tells a session or tool to use a Dispatch sign-in only where the 
       ["an older Dispatch", { machine_code_page: true }, false],
     ] as const) {
       capabilities.mockClear();
-      // An older Dispatch's answer carries no `dispatch_sign_in`, which this build's type requires.
       capabilities.mockResolvedValue(answer as CredentialCapabilities);
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       render(
@@ -394,29 +356,21 @@ test("Settings reports copy failure rather than Copied when copying a new token 
   }
 });
 
-/** The two lists a row draws, by the width the table of its tokens needs against the 1,072 px
- *  column (`widths`): the table, and the cards. Each names the list by its role. */
 const LISTS = [
   ["table", 986],
   ["list", 1100],
 ] as const;
 
-/** Whether `first` stands before `second` in the page. */
 function before(first: Node, second: Node): boolean {
   return (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 }
 
-/** The panel that shows a new token's value once, found by that value. */
 async function shownPanel(value: string): Promise<HTMLElement> {
   const panel = (await screen.findByText(value)).closest<HTMLElement>('[role="status"]');
   if (panel === null) throw new Error(`${value} stands in no status panel`);
   return panel;
 }
 
-// A made token's value is shown once, so its panel stands at the top of the section, under New
-// token and above the token list, at the table's width and as cards: at the section's end, below
-// the list and the sign-in help, it would stand out of view once the dialog closed with a few
-// tokens listed.
 test("a new token's value stands under New token and above the token list, as a table and as cards", async () => {
   const user = userEvent.setup();
   const mints = answerMints();
@@ -441,9 +395,6 @@ test("a new token's value stands under New token and above the token list, as a 
   }
 });
 
-// The panel's first line takes the focus once the New token dialog closes, so the page shows the
-// value wherever the reader had scrolled: the dialog gives the focus back to New token as it
-// closes, and that focus alone would scroll the page back to New token, away from the value.
 test("a new token's value takes the focus once the New token dialog closes, as a table and as cards", async () => {
   const user = userEvent.setup();
   const mints = answerMints();
@@ -467,16 +418,11 @@ test("a new token's value takes the focus once the New token dialog closes, as a
   }
 });
 
-/** The list of tokens as the page draws it: the table, or the cards of the live tokens, or null
- *  where neither is drawn. */
 function drawnList(): "table" | "cards" | null {
   if (screen.queryByRole("table", { name: "Agent tokens" }) !== null) return "table";
   return screen.queryByRole("list", { name: "Agent tokens" }) === null ? null : "cards";
 }
 
-// The table stands where the column holds the table that the listed tokens need, and a card for
-// each token stands where it does not: at one column, the list whose table fits draws the table,
-// and the list whose table is wider draws the cards.
 test("at one column the list whose table fits draws the table, and the list whose table is wider draws the cards", async () => {
   for (const [list, need] of [
     ["table", 1072],
@@ -493,9 +439,6 @@ test("at one column the list whose table fits draws the table, and the list whos
   }
 });
 
-// The layout follows the column's width and the token list, and nothing else: a token whose
-// table the column cannot hold turns the list to cards as it is listed, a wider column turns it
-// back to the table, and a resize that leaves the width as it was moves nothing.
 test("a new token whose table the column cannot hold turns the list to cards, and a column wide enough turns it back", async () => {
   const user = userEvent.setup();
   const sizes = installResizeObserver();
@@ -524,10 +467,6 @@ test("a new token whose table the column cannot hold turns the list to cards, an
   }
 });
 
-// The list measures the table it would draw from a copy, drawn in the commit that brings a new
-// token list and gone in the next: a row for every token, live and ended, whatever the ended
-// toggle shows, with each name cut to its first 40 characters, and nothing in it a reader can
-// reach.
 test("the table's need is read off a copy that holds every token's row, each name cut to 40 characters, and nothing a reader reaches", async () => {
   const long = "n".repeat(40).concat(" and the rest of a long name");
   const restore = renderSection([
@@ -553,23 +492,18 @@ test("the table's need is read off a copy that holds every token's row, each nam
     for (const button of lastCopy.querySelectorAll("button")) {
       expect(button.hasAttribute("disabled"), button.textContent ?? "").toBe(true);
     }
-    // The copy is gone once it has been read.
     expect(document.querySelector("[data-token-table-need]")).toBeNull();
   } finally {
     restore();
   }
 });
 
-// No layout is drawn before the list knows which one fits: the first list the page draws, in
-// the first commit that draws one, is already the one whose table fits or the cards.
 test("the first list drawn is already the one that fits the column", async () => {
   for (const [list, need] of [
     ["table", 986],
     ["cards", 1100],
   ] as const) {
     widths.need = need;
-    // Each list element added to the page, read once the commits are made: an element found
-    // under two added nodes - the list's box, and the list drawn into it - is one list.
     const drawn = new Map<Element, string>();
     const watch = new MutationObserver((changes) => {
       for (const change of changes) {
@@ -580,7 +514,6 @@ test("the first list drawn is already the one that fits the column", async () =>
             ["cards", 'ul[aria-label="Agent tokens"]'],
           ] as const) {
             for (const each of [node, ...node.querySelectorAll(selector)]) {
-              // The copy that measures the table (`aria-hidden`) is no list a reader sees.
               if (each.matches(selector) && each.closest('[aria-hidden="true"]') === null) {
                 drawn.set(each, kind);
               }
@@ -604,9 +537,6 @@ test("the first list drawn is already the one that fits the column", async () =>
   }
 });
 
-// A card writes the days left in full ("in 6 days") where it has the room for them, and in the
-// narrow words the ages take ("in 6d") where it does not, by its own width: the cards' box is
-// their container, and from 22.25rem a card draws the long form.
 test("a card writes the days left in full from 22.25rem of its own width, and in the narrow words below it", async () => {
   const now = new Date(2026, 11, 2, 12, 0, 0);
   setSystemTime(now);
@@ -631,7 +561,6 @@ test("a card writes the days left in full from 22.25rem of its own width, and in
       try {
         const width = roomy ? "a card of 22.25rem" : "a narrower card";
         expect(drawnText(six), width).toBe(`Created 3mo ago · Used never · Expires ${sixWords}`);
-        // "tomorrow" is the same word in both forms, drawn once.
         expect(drawnText(tomorrow), width).toBe("Created 3mo ago · Used never · Expires tomorrow");
       } finally {
         removeRules();
@@ -643,8 +572,6 @@ test("a card writes the days left in full from 22.25rem of its own width, and in
   }
 });
 
-// After Create token the focus is on the value's panel, and the keyboard alone copies the value:
-// one Tab reaches Copy token, and Enter presses it.
 test("after Create token one Tab reaches Copy token, and Enter copies the made token's value", async () => {
   const user = userEvent.setup();
   const mints = answerMints();
@@ -674,17 +601,10 @@ test("after Create token one Tab reaches Copy token, and Enter copies the made t
   }
 });
 
-/** The box labelled `label` for `subject`, as a checkbox the test can read and click. */
 function box(label: string, subject: string): HTMLInputElement {
   return screen.getByRole("checkbox", { name: `${label} (${subject})` }) as HTMLInputElement;
 }
 
-// A token's two scopes are what it may do: act as its person, and settle what its person
-// settles. The list shows the set the token holds as labels, and its Edit dialog its boxes, which
-// start from that set; Save writes back the whole set, since the PATCH replaces it rather than
-// adding to it. No token holds Approve without Act as you, so each box carries the other where the
-// server would refuse the pair. A token that writes is offered no Read only box, and no PATCH
-// sends `read`: no token that writes becomes read only.
 test("a token's Edit dialog shows the scopes it holds, and Save sends the whole set", async () => {
   const user = userEvent.setup();
   const personOnly: AgentToken = { ...token, scopes: ["person"] };
@@ -703,7 +623,6 @@ test("a token's Edit dialog shows the scopes it holds, and Save sends the whole 
 
     await screen.findByRole("cell", { name: "dsp_AbCdEf12" });
     expect(scopeLabels("architect")).toEqual(["Act as you"]);
-    // The list draws no box: the boxes are the dialog's.
     expect(screen.queryByRole("checkbox")).toBeNull();
 
     await openEdit(user, "architect");
@@ -712,7 +631,6 @@ test("a token's Edit dialog shows the scopes it holds, and Save sends the whole 
 
     await user.click(box("Approve and control credentials", "architect"));
     expect(box("Approve and control credentials", "architect").checked).toBe(true);
-    // A box writes nothing until Save.
     expect(setAgentTokenScopes).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -738,7 +656,6 @@ test("a token's Edit dialog shows the scopes it holds, and Save sends the whole 
     expect(screen.getByText("No scope")).toBeDefined();
     for (const call of setAgentTokenScopes.mock.calls) expect(call[1]).not.toContain("read");
 
-    // A Save that changes nothing writes nothing, and Cancel drops what the boxes held.
     await openEdit(user, "architect");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -755,7 +672,6 @@ test("a token's Edit dialog shows the scopes it holds, and Save sends the whole 
   }
 });
 
-/** A day and month, with and without the year, as the reader's locale writes them. */
 const dayMonth = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
 const dayMonthYear = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
@@ -763,8 +679,6 @@ const dayMonthYear = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
 });
 
-/** The bounds `expires_at` must fall in for a mint `days` days ahead pressed between `before` and
- *  `after`: the dialog reads the clock at the press. */
 function expectExpiryDaysAhead(
   expiresAt: string | null | undefined,
   days: number,
@@ -776,9 +690,6 @@ function expectExpiryDaysAhead(
   expect(at).toBeLessThanOrEqual(after + days * DAY_MS);
 }
 
-// A new token holds both scopes unless the reader clears one, expires 90 days after it is made
-// unless the reader picks another time, and the mint sends the set the boxes hold and that
-// expiry.
 test("the New token dialog starts with both scopes and 90 days, and sends the set the reader chose", async () => {
   const user = userEvent.setup();
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
@@ -827,8 +738,6 @@ test("the New token dialog starts with both scopes and 90 days, and sends the se
   }
 });
 
-// Picked 30 days, the token's expiry is 30 days after the press, and the dialog says the date it
-// gives before the press.
 test("New token with 30 days picked mints a token whose expires_at is 30 days ahead", async () => {
   const user = userEvent.setup();
   const createAgentToken = answerMints();
@@ -852,9 +761,6 @@ test("New token with 30 days picked mints a token whose expires_at is 30 days ah
   }
 });
 
-// Picked 366 days, the token's expiry is a minute inside the server's bound, which it measures
-// from the database's clock: a reader's clock a few seconds ahead would otherwise have every such
-// mint refused 400 AGENT_TOKEN_INPUT.
 test("New token with 366 days picked mints a minute inside 366 days", async () => {
   const user = userEvent.setup();
   const createAgentToken = answerMints();
@@ -877,14 +783,10 @@ test("New token with 366 days picked mints a minute inside 366 days", async () =
   }
 });
 
-/** `at` as a date input takes it, in the reader's time zone. */
 function dateValue(at: Date): string {
   return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
 }
 
-// A date the reader picks is the expiry at the press's time of day, from tomorrow to 366 days
-// ahead; a date before or after that, or none, mints nothing, as the server would refuse it (400
-// AGENT_TOKEN_INPUT).
 test("New token with a date mints to that date, and refuses one in the past or past 366 days ahead", async () => {
   const user = userEvent.setup();
   const createAgentToken = answerMints();
@@ -896,7 +798,6 @@ test("New token with a date mints to that date, and refuses one in the past or p
     await user.click(within(dialog).getByRole("radio", { name: "A date…" }));
     const date = within(dialog).getByLabelText<HTMLInputElement>("Expiry date");
     const submitted = date.closest("form") as HTMLFormElement;
-    // The box left empty mints nothing.
     await user.clear(date);
     // The form submitted with no control pressed: user-event has no form for submit.
     fireEvent.submit(submitted);
@@ -913,7 +814,6 @@ test("New token with a date mints to that date, and refuses one in the past or p
     await user.clear(date);
     await user.type(date, dateValue(new Date(Date.now() + 367 * DAY_MS)));
     expect(date.getAttribute("aria-invalid")).toBe("true");
-    // The form submitted with no control pressed, past the date box's own `max`: user-event has no
     // form for submit, and a press of Create token is the browser's to refuse first.
     fireEvent.submit(submitted);
     await settle();
@@ -933,27 +833,23 @@ test("New token with a date mints to that date, and refuses one in the past or p
   }
 });
 
-/** The label of each word's box in the New token dialog. */
 const LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   person: "Act as you",
   approve: "Approve and control credentials",
   p0: "Set P0",
+  settings: "Change settings",
   "issue-create": "Create issues",
   read: "Read only",
 };
 
-/** Each word the New token dialog offers, by the label of its box, in the dialog's order. */
 const MINT_BOXES: readonly (readonly [DispatchTokenScope, string])[] = (
-  ["person", "approve", "p0", "issue-create", "read"] as const
+  ["person", "approve", "p0", "settings", "issue-create", "read"] as const
 ).map((scope) => [scope, LABELS[scope]] as const);
 
-/** The Set P0 box for `subject`, or null where none is drawn: the box is drawn only once whoami
- *  names p0, so a row reads its absence here rather than through `box`, which throws. */
 function setP0Box(subject: string): HTMLInputElement | null {
   return screen.queryByRole<HTMLInputElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
 }
 
-/** The Set P0 box for `subject`, once it is drawn. */
 function drawnSetP0Box(subject: string): Promise<HTMLInputElement> {
   return screen.findByRole<HTMLInputElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
 }
@@ -970,28 +866,22 @@ function drawnIssueCreateBox(subject: string): Promise<HTMLInputElement> {
   });
 }
 
-/** The New token dialog's boxes drawn now, in dialog order. Set P0 and Create issues appear
- *  only once whoami names their scopes; every other box must be drawn from the start. */
 function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
   return MINT_BOXES.flatMap(([id, label]) => {
     const drawn =
-      id === "p0" || id === "issue-create"
+      id === "p0" || id === "settings" || id === "issue-create"
         ? screen.queryByRole<HTMLInputElement>("checkbox", { name: `${label} (new token)` })
         : box(label, "new token");
     return drawn === null ? [] : [[id, drawn] as const];
   });
 }
 
-/** The set the New token dialog's boxes hold now, in the dialog's order. */
 function formHolds(): DispatchTokenScope[] {
   return drawnMintBoxes()
     .filter(([, drawn]) => drawn.checked)
     .map(([id]) => id);
 }
 
-/** The boxes to press to take the New token dialog from its start (person and approve on) to the
- *  set each key names. Each test checks the dialog holds that set before its own press, so a
- *  setup that went wrong fails as a setup and not as the row. */
 const SETUP: Record<string, readonly DispatchTokenScope[]> = {
   "person,approve": [],
   "person,approve,p0": ["p0"],
@@ -1004,25 +894,14 @@ const SETUP: Record<string, readonly DispatchTokenScope[]> = {
   "person,read": ["approve", "read"],
 };
 
-/** What `GET /api/v1/whoami` answers a row: the scopes Dispatch names for the person at the
- *  browser, or a failure. */
 type WhoamiAnswer = { readonly scopes: readonly string[] } | "failed";
 
-/** A browser whoami answer naming person, approve, p0 and issue-create. */
 const NAMES_ALL_OPT_IN: WhoamiAnswer = { scopes: ["person", "approve", "p0", "issue-create"] };
 
-/** A browser whoami answer naming person, approve and p0, but no issue-create. */
 const NAMES_NO_ISSUE_CREATE: WhoamiAnswer = { scopes: ["person", "approve", "p0"] };
 
-/** The same person, as a build before p0 answers one: the two scopes it knew. */
 const NAMES_NO_OPT_IN: WhoamiAnswer = { scopes: ["person", "approve"] };
 
-/**
- * Answers the row's `GET /api/v1/whoami` with `answer` at the test network layer, and counts the
- * reads that reached it. A `held` answer is given only once `release` is called, so the page reads
- * it as a read still out until then; a row that holds it releases it in its `finally`, given or
- * not.
- */
 function answerWhoami(
   answer: WhoamiAnswer,
   { held = false }: { held?: boolean } = {}
@@ -1042,10 +921,26 @@ function answerWhoami(
   return { asked: () => asked, release: () => gate.resolve() };
 }
 
-// The New token dialog's state table, one test per checkbox press. Read only excludes Approve,
-// Set P0 and Create issues in both directions; clearing Act as you keeps independent scopes.
-// Every press is taken, and the other boxes follow it without disabling any box. Whoami names
-// both opt-in scopes, and each row waits for their boxes before its setup presses.
+test("the New token dialog's Change settings starts unticked and cannot coexist with read only", async () => {
+  const user = userEvent.setup();
+  answerWhoami({ scopes: ["person", "approve", "p0", "settings"] });
+  const restore = renderSection();
+  try {
+    await openNewToken(user);
+    const settings = await screen.findByRole<HTMLInputElement>("checkbox", {
+      name: "Change settings (new token)",
+    });
+    expect(settings.checked).toBe(false);
+    await user.click(settings);
+    expect(settings.checked).toBe(true);
+    await user.click(box("Read only", "new token"));
+    expect(settings.checked).toBe(false);
+    expect(box("Read only", "new token").checked).toBe(true);
+  } finally {
+    restore();
+  }
+});
+
 const STATE_TABLE: readonly {
   state: string;
   holds: readonly DispatchTokenScope[];
@@ -1187,7 +1082,6 @@ for (const row of STATE_TABLE) {
   });
 }
 
-// A read-only token's mint sends the set its boxes hold, read among them.
 test("the New token dialog sends read and person for a token that reads as its person", async () => {
   const user = userEvent.setup();
   const createAgentToken = spyOn(api, "createAgentToken").mockResolvedValue({
@@ -1212,7 +1106,6 @@ test("the New token dialog sends read and person for a token that reads as its p
         keyedAttempt
       )
     );
-    // The dialog opens at its start for the next token.
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await openNewToken(user);
     expect(formHolds()).toEqual(["person", "approve"]);
@@ -1223,7 +1116,6 @@ test("the New token dialog sends read and person for a token that reads as its p
   }
 });
 
-// A token that only reads and acts for nobody: the mint sends read alone.
 test("the New token dialog sends read alone for a token that only reads", async () => {
   const user = userEvent.setup();
   const createAgentToken = spyOn(api, "createAgentToken").mockResolvedValue({
@@ -1253,9 +1145,6 @@ test("the New token dialog sends read alone for a token that only reads", async 
   }
 });
 
-// A read-only token's scopes never change, so the list shows them as labels and its Edit dialog
-// shows them as words and offers no box; the dialog of a token that writes beside it keeps its Act
-// as you and Approve boxes and offers no Read only.
 test("a read-only token's Edit dialog shows its scopes and offers no box to change them", async () => {
   const user = userEvent.setup();
   const reader: AgentToken = {
@@ -1305,9 +1194,6 @@ test("a read-only token's Edit dialog shows its scopes and offers no box to chan
   }
 });
 
-// A live token draws its Edit and Revoke, and an ended one the toggle of the ended tokens, so the
-// token table's box takes no Tab stop of its own while it lists any token (`TableShell`'s
-// `holdsControls`); a list of no token draws no control, and its box keeps the browser's default.
 test("the token table's box takes tabindex -1 while it lists a token, live or ended, and none while it lists none", async () => {
   let restore = renderSection([]);
   try {
@@ -1327,24 +1213,16 @@ test("the token table's box takes tabindex -1 while it lists a token, live or en
   }
 });
 
-/** A token labelled `name` as the list answers it, with `fields` over the fixture's. */
 function tokenNamed(name: string, fields: Partial<AgentToken> = {}): AgentToken {
   return { ...token, id: `id-${name}`, name, prefix: `${name.slice(0, 4)}0000`, ...fields };
 }
 
-/** A token labelled `name` as a Dispatch without token expiry lists it: with no `expires_at` at
- *  all, which this build's type requires. */
 function withoutExpiry(name: string): AgentToken {
   return Object.fromEntries(
     Object.entries(tokenNamed(name)).filter(([field]) => field !== "expires_at")
   ) as unknown as AgentToken;
 }
 
-// A Dispatch without token expiry lists its tokens with no `expires_at`, and a tab holding this
-// build reads such a list during a rolling deploy or after a rollback. Each such token is live,
-// and draws no date, no days left and no warning: its table row's Expires cell is empty, and its
-// card's third line names when it was made and last used and nothing more. The clock is pinned,
-// so the ages read the same whenever the file runs.
 test("a token listed with no expires_at draws as live with no expiry, as a table and as cards", async () => {
   setSystemTime(new Date(2026, 11, 2, 12, 0, 0));
   const removeRules = cardRules(true);
@@ -1363,7 +1241,6 @@ test("a token listed with no expires_at draws as live with no expiry, as a table
             .getAllByRole("row")
             .find((each) => each.textContent?.includes("unexp"));
           if (row === undefined) throw new Error("the token's row is not drawn");
-          // Name, Token, Scopes, Created, Last used, then Expires.
           expect(row.children[5]?.textContent, "the Expires cell").toBe("");
         } else {
           const card = screen.getByRole("list", { name: "Agent tokens" }).firstElementChild;
@@ -1380,8 +1257,6 @@ test("a token listed with no expires_at draws as live with no expiry, as a table
   }
 });
 
-// The Edit dialog of such a token opens: its line under the title names the prefix and no
-// expiry, and its scopes stand as they do for any token that writes.
 test("the Edit dialog of a token listed with no expires_at opens and names no expiry", async () => {
   const user = userEvent.setup();
   const restore = renderSection([withoutExpiry("unexpiring")]);
@@ -1395,7 +1270,6 @@ test("the Edit dialog of a token listed with no expires_at opens and names no ex
   }
 });
 
-/** The names of the table's rows of tokens, top to bottom. */
 function rowNames(): string[] {
   return screen
     .getAllByRole("row")
@@ -1406,10 +1280,6 @@ function rowNames(): string[] {
     });
 }
 
-// Live tokens come first, in the list's own order, and the revoked and the expired ones stand
-// below them under "Ended tokens (N)", closed. Open, each ended row is muted and shows Revoked, or
-// nothing for an expired token, in place of Edit and Revoke; an expired token's expiry reads
-// Expired, and a revoked one's its date.
 test("live tokens stand first in the list's order, and ended ones below under a closed toggle", async () => {
   const user = userEvent.setup();
   const revokedAt = "2026-09-20T00:00:00Z";
@@ -1434,7 +1304,6 @@ test("live tokens stand first in the list's order, and ended ones below under a 
     const rows = screen.getAllByRole("row");
     const toggleRow = toggle.closest("tr");
     const rowOf = (name: string) => rows.find((row) => within(row).queryByText(name) !== null);
-    // The toggle stands between the live rows and the ended ones.
     expect(rows.indexOf(toggleRow as HTMLTableRowElement)).toBe(3);
     for (const name of ["revoked-first", "expired-third"]) {
       const row = rowOf(name) as HTMLElement;
@@ -1454,19 +1323,14 @@ test("live tokens stand first in the list's order, and ended ones below under a 
   }
 });
 
-/** The Expires cell of the token labelled `name`. */
 function expiresCell(name: string): HTMLElement {
   const row = screen.getAllByRole("row").find((each) => within(each).queryByText(name) !== null);
   const time = row?.querySelectorAll("time");
-  // Created, Last used where it was, then Expires: the last time of the row.
   const cell = time?.[time.length - 1];
   if (cell === undefined) throw new Error(`no Expires of ${name}`);
   return cell as HTMLElement;
 }
 
-// Within 7 days of its expiry a token's expiry shows the day and the days left in the warning
-// colour, with the whole date and time as its title; at 8 days it is a plain date. The clock is
-// pinned at noon, so the days left are whole days of the calendar whatever the zone.
 test("within 7 days of its expiry a token shows the days left in the warning colour, and at 8 days a plain date", async () => {
   const now = new Date(2026, 11, 2, 12, 0, 0);
   setSystemTime(now);
@@ -1505,14 +1369,6 @@ test("within 7 days of its expiry a token shows the days left in the warning col
   }
 });
 
-// Where the column cannot hold the table its tokens need - here a phone's column - each token is
-// a card of three lines: the name, which opens the token's dialog, with Edit and Revoke; the
-// prefix and the scope labels; and when it was made, last used and expires, in short words, with
-// the date without its year, or within 7 days the days left alone, on a phone's card in the same
-// narrow words ("in 6d"), in the warning colour. An ended card names how it ended in place of the
-// expiry, so no ended card shows a date without its year: a revoked token's date can be a year
-// past a live one's of the same day and month. The dialog's title holds the whole name, which the
-// card may cut: a phone has no hover to show it.
 test("below the table's width each token is a card of three lines, and its name opens its dialog", async () => {
   const user = userEvent.setup();
   const now = new Date(2026, 11, 2, 12, 0, 0);
@@ -1582,10 +1438,6 @@ test("below the table's width each token is a card of three lines, and its name 
   }
 });
 
-// A new token's settings are drawn as two code blocks, which scroll sideways once a line runs
-// past a narrow screen, and Firefox makes a box that scrolls a Tab stop of its own: each block is
-// then a region named as a code block. The test's DOM loads no stylesheet and lays nothing out,
-// so the case gives the blocks their scroll and their overflow.
 test("each block of a new token's settings is a region named as code while its lines run past it", async () => {
   const user = userEvent.setup();
   const sheet = document.createElement("style");
@@ -1597,7 +1449,6 @@ test("each block of a new token's settings is a region named as code while its l
   try {
     await pressNewToken(user, "reviewer");
     await screen.findByText(MINTED);
-    // The blocks are named in the microtask after the commit that draws them.
     await act(async () => {});
     const blocks = screen.getAllByRole("region", { name: SCROLLER_LABELS.code });
     expect(blocks).toHaveLength(2);
@@ -1610,20 +1461,10 @@ test("each block of a new token's settings is a region named as code while its l
   }
 });
 
-// Settings offers Set P0, the scope a priority of 0 needs, only where Dispatch says the person at
-// the browser holds it: the section reads `GET /api/v1/whoami` and draws the box, in the New
-// token dialog and in the Edit dialog of each token that writes, once its scopes name p0. While
-// that read has not answered, has failed, or was answered by a build before p0, no box is drawn
-// and the dialog still mints. Each test below answers that read itself, in the state its name
-// says.
-
-/** The line under the Set P0 box: what a token holding p0 may do. */
 const SET_P0_ALLOWS = "Makes work P0: sets P0, or moves, clears or files work under a P0 issue.";
 
-/** The plaintext Dispatch answers each mint of these tests with. */
 const MINTED = "dsp_abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFG";
 
-/** A token holding person, approve and p0: what the New token dialog makes with Set P0 ticked. */
 const holdsP0: AgentToken = {
   ...token,
   id: "55555555-5555-5555-5555-555555555555",
@@ -1632,7 +1473,6 @@ const holdsP0: AgentToken = {
   scopes: ["person", "approve", "p0"],
 };
 
-/** The mint, answered as Dispatch answers one: a new token holding the scopes the mint named. */
 function answerMints(): Mock<typeof api.createAgentToken> {
   return spyOn(api, "createAgentToken").mockImplementation(async (input) => ({
     ...token,
@@ -1644,8 +1484,6 @@ function answerMints(): Mock<typeof api.createAgentToken> {
   }));
 }
 
-/** Opens the New token dialog unless it is open, writes `label` in it and presses Create
- *  token. */
 async function pressNewToken(user: UserEvent, label: string): Promise<void> {
   if (screen.queryByRole("dialog", { name: "New token" }) === null) await openNewToken(user);
   await writeLabel(user, label);
@@ -1700,10 +1538,6 @@ test("while whoami has not answered, the New token dialog draws no Set P0 and mi
   }
 });
 
-// A whoami that names no p0 is a Dispatch of the build before, which mints no p0; one that failed
-// says nothing of it. Neither draws the box anywhere, and the dialog mints as it did before p0.
-// The read is asserted to have been made, since a section that never asked would draw no box
-// either.
 for (const [state, answer] of [
   ["was answered by a build before p0", NAMES_NO_OPT_IN],
   ["failed", "failed"],
@@ -1773,8 +1607,6 @@ test("with whoami naming p0, ticking Set P0 and pressing Create token sends pers
   }
 });
 
-// The Edit dialog shows Set P0 ticked for a token that holds p0 and clear for one that does not,
-// and Save sends the whole set, since the PATCH replaces it.
 test("with whoami naming p0, a writing token's Edit dialog shows Set P0 as the token holds it, and Save sends the token's whole set with p0", async () => {
   const user = userEvent.setup();
   answerWhoami(NAMES_ALL_OPT_IN);
@@ -1811,9 +1643,6 @@ test("with whoami naming p0, a writing token's Edit dialog shows Set P0 as the t
   }
 });
 
-// Until whoami names p0, the Edit dialog of a token that holds it draws no Set P0 box, and a
-// change made there keeps p0 all the same: Save sends the token's whole set, and that set keeps
-// each word the token holds that the dialog does not draw, so no change drops p0 in silence.
 for (const [state, answer, held] of [
   ["has not answered", NAMES_ALL_OPT_IN, true],
   ["was answered by a build before p0", NAMES_NO_OPT_IN, false],
@@ -1829,7 +1658,6 @@ for (const [state, answer, held] of [
 
     try {
       await screen.findByRole("cell", { name: "dsp_PlNr5678" });
-      // The read is in the state the test names: asked, and held, answered or failed.
       await waitFor(() =>
         expect(whoami.asked(), "the reads of GET /api/v1/whoami").toBeGreaterThan(0)
       );
@@ -1852,8 +1680,6 @@ for (const [state, answer, held] of [
   });
 }
 
-// A read-only token's scopes never change, so its Edit dialog offers no Set P0 either, while the
-// dialog of a token that writes beside it does.
 test("with whoami naming p0, a read-only token's Edit dialog offers no Set P0 box", async () => {
   const user = userEvent.setup();
   answerWhoami(NAMES_ALL_OPT_IN);
@@ -1904,8 +1730,6 @@ test("with whoami naming p0, the New token dialog after a mint with Set P0 ticke
   }
 });
 
-// Create issues is drawn on its own: a whoami that names issue-create and no p0 draws Create
-// issues and no Set P0, and the New token dialog still starts with Act as you and Approve alone.
 test("whoami can offer Create issues without Set P0, and the New token dialog still starts with person and approve", async () => {
   const user = userEvent.setup();
   answerWhoami({ scopes: ["person", "approve", "issue-create"] });
@@ -1922,9 +1746,6 @@ test("whoami can offer Create issues without Set P0, and the New token dialog st
   }
 });
 
-// No mint holds issue-create unless the reader ticks Create issues, and it may hold it alone or
-// beside person, with or without approve. The New token dialog opens again at person and approve,
-// with Create issues and Set P0 clear.
 for (const row of [
   {
     name: "alone",
@@ -2005,8 +1826,6 @@ for (const row of [
   });
 }
 
-// A token's Edit dialog clears and ticks Create issues like any other box: the box writes nothing
-// until Save, and each Save sends the token's whole set, without issue-create or with it again.
 test("a token's Edit dialog removes and restores issue-create, and each Save sends the whole set", async () => {
   const user = userEvent.setup();
   answerWhoami(NAMES_ALL_OPT_IN);
@@ -2066,9 +1885,6 @@ test("a token's Edit dialog removes and restores issue-create, and each Save sen
   }
 });
 
-// Until whoami names issue-create, neither dialog draws Create issues. A Save in the Edit dialog of
-// a token that holds issue-create keeps it all the same, and a mint still sends the default
-// person and approve. Once a held read names issue-create, both dialogs draw the box.
 for (const [state, answer, held] of [
   ["has not answered", NAMES_ALL_OPT_IN, true],
   ["names p0 but no issue-create", NAMES_NO_ISSUE_CREATE, false],
@@ -2144,8 +1960,6 @@ for (const [state, answer, held] of [
   });
 }
 
-// A read-only token's scopes never change, so its Edit dialog offers no Create issues either,
-// while whoami names issue-create and the New token dialog draws the box.
 test("a read-only token's Edit dialog never offers Create issues even when whoami names it", async () => {
   const user = userEvent.setup();
   answerWhoami(NAMES_ALL_OPT_IN);
@@ -2169,16 +1983,10 @@ test("a read-only token's Edit dialog never offers Create issues even when whoam
   }
 });
 
-/** A live token labelled `name`, made `offsetMs` from now: after a press when positive, before
- *  it when negative. */
 function madeAt(id: string, name: string, offsetMs: number): AgentToken {
   return { ...token, created_at: new Date(Date.now() + offsetMs).toISOString(), id, name };
 }
 
-/** The Settings token section, its mint answered `409 KEY_COMMITTED` and its list then read as
- *  `listed`; the list read before the press holds those of `listed` made before it, which the page
- *  tells apart from the lost mint's by id. `confirmAnswers` answers each `window.confirm` in
- *  turn, and `boxes` are the New token dialog's boxes pressed before Create token. */
 async function mintLostWith(
   user: UserEvent,
   listed: AgentToken[],
@@ -2189,8 +1997,6 @@ async function mintLostWith(
   const listAgentTokens = spyOn(api, "listAgentTokens")
     .mockResolvedValueOnce(listed.filter((made) => Date.parse(made.created_at) <= now))
     .mockResolvedValue(listed);
-  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
-  // unit test") says.
   const lostMint = Promise.withResolvers<never>();
   const createAgentToken = spyOn(api, "createAgentToken")
     .mockReturnValueOnce(lostMint.promise)
@@ -2209,7 +2015,6 @@ async function mintLostWith(
       <AgentTokensSection />
     </QueryClientProvider>
   );
-  // The tokens made before the press share the fixture's prefix.
   await screen.findAllByRole("cell", { name: "dsp_AbCdEf12" });
   await openNewToken(user);
   await writeLabel(user, "reviewer");
@@ -2235,17 +2040,10 @@ async function mintLostWith(
   };
 }
 
-/** What the replace offer asks before it revokes `made`. */
 function confirmFor(made: AgentToken): string {
   return `Revoke “${made.name}”, created ${new Date(made.created_at).toLocaleString()}? Agents using it stop working at once, and a new token “${made.name}” is minted in its place.`;
 }
 
-// A mint Dispatch made and lost the answer to (`409 KEY_COMMITTED`) made a token whose value,
-// shown only once, is gone. The dialog closes and lets go of its label, so a second press mints
-// nothing, and the section says the value was lost. Once the list is read again, the one live
-// token of that label made since the press - never an older one of the same label - is offered
-// for revoking, and the reader confirms it by its label and when it was made before it is revoked
-// and another minted, to the expiry the lost one had.
 test("a mint answered KEY_COMMITTED offers the one token made since the press, confirmed first", async () => {
   jest.useFakeTimers();
   const older = madeAt("older", "reviewer", -86_400_000);
@@ -2258,7 +2056,6 @@ test("a mint answered KEY_COMMITTED offers the one token made since the press, c
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    // New token opens on an empty label, and a press of it as it opens mints nothing. The form
     // submitted with no control pressed: user-event has no form for submit.
     await openNewToken(page.user);
     const label = screen.getByLabelText<HTMLInputElement>("Label");
@@ -2269,13 +2066,11 @@ test("a mint answered KEY_COMMITTED offers the one token made since the press, c
     await page.user.click(screen.getByRole("button", { name: "Cancel" }));
 
     const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
-    // Cancelled: nothing revoked.
     await page.user.click(replace);
     expect(page.asked).toEqual([confirmFor(lost)]);
     await tick(20);
     expect(page.revokeAgentToken).not.toHaveBeenCalled();
 
-    // The revoke's answer is held as the lost mint's was, and given inside `act` once it is out.
     const revoked = Promise.withResolvers<void>();
     page.revokeAgentToken.mockReturnValueOnce(revoked.promise);
     await page.user.click(replace);
@@ -2284,7 +2079,6 @@ test("a mint answered KEY_COMMITTED offers the one token made since the press, c
       revoked.resolve();
     });
     await waitFor(() => expect(page.createAgentToken).toHaveBeenCalledTimes(2));
-    // The replacement holds what the lost token held, to the same expiry.
     expect(page.createAgentToken.mock.calls[1]?.[0]).toEqual({
       expires_at: lost.expires_at,
       name: "reviewer",
@@ -2299,8 +2093,6 @@ test("a mint answered KEY_COMMITTED offers the one token made since the press, c
   }
 });
 
-// No live token of that label made since the press is listed - only an older one of the same
-// label, and a revoked new one: the section says so and revokes nothing, and offers no button.
 test("a lost mint with no token made since the press says so and revokes nothing", async () => {
   const older = madeAt("older", "reviewer", -86_400_000);
   const revoked = { ...madeAt("revoked", "reviewer", 60_000), revoked_at: "2099-01-01T00:00:00Z" };
@@ -2325,9 +2117,6 @@ test("a lost mint with no token made since the press says so and revokes nothing
   }
 });
 
-// More than one live token of that label was made since the press (another tab minted one
-// too): the section lists them, newest first, and the reader picks the one to revoke, confirming
-// it by when it was made; only that one is revoked.
 test("a lost mint with several tokens made since the press lists them and revokes the one picked", async () => {
   const first = madeAt("first", "reviewer", 60_000);
   const second = madeAt("second", "reviewer", 120_000);
@@ -2358,10 +2147,6 @@ test("a lost mint with several tokens made since the press lists them and revoke
   }
 });
 
-// The Edit dialog's Save, a token's Revoke and the New token dialog's Create token are each held
-// while their write is out, by `aria-disabled`, never `disabled` (`pressHeld`): the control the
-// reader pressed keeps the focus, and a second press sends nothing. While Save's change is out,
-// the dialog's scope boxes are held too, so a press of one changes nothing.
 test.each([
   {
     name: "Save",
@@ -2385,7 +2170,6 @@ test.each([
     const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([
       { ...token, scopes: ["person"] },
     ]);
-    // The writes' answer, held until the case refuses it inside `act`.
     const answer = Promise.withResolvers<never>();
     const writes = [
       spyOn(api, "setAgentTokenScopes").mockReturnValue(answer.promise),
@@ -2425,8 +2209,6 @@ test.each([
   }
 );
 
-// A scope change Dispatch refuses stands in its Edit dialog, which stays open on the boxes the
-// reader chose, with its Retry.
 test("a refused scope change says so in its Edit dialog and keeps the reader's boxes", async () => {
   const user = userEvent.setup();
   const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockRejectedValue(
@@ -2451,9 +2233,6 @@ test("a refused scope change says so in its Edit dialog and keeps the reader's b
   }
 });
 
-// The lost mint's replace offer is held while its revoke, and the mint after it, are out, by
-// `aria-disabled`, never `disabled` (`pressHeld`): the button the reader pressed keeps the focus,
-// and a second press asks nothing and sends nothing.
 test.each([
   { made: ["lost"], name: "Revoke it and mint another" },
   { made: ["first", "second"], name: "Revoke the one created" },
@@ -2462,7 +2241,6 @@ test.each([
   async ({ made, name }) => {
     const listed = made.map((id, index) => madeAt(id, "reviewer", 60_000 * (index + 1)));
     const page = await mintLostWith(userEvent.setup(), [...listed, token], [true]);
-    // The revoke's answer, held until the case gives it inside `act`.
     const revoked = Promise.withResolvers<void>();
     page.revokeAgentToken.mockReturnValue(revoked.promise);
 
@@ -2481,14 +2259,11 @@ test.each([
   }
 );
 
-// A lost mint's replacement holds what the lost token held, read included: a read-only token's
-// replacement is read only too, never a token that writes.
 test("a lost read-only mint is replaced by a read-only token", async () => {
   const lost: AgentToken = { ...madeAt("lost", "reviewer", 60_000), scopes: ["read", "person"] };
   const page = await mintLostWith(userEvent.setup(), [lost, token], [true], ["approve", "read"]);
 
   try {
-    // The lost mint asked for a read-only token.
     expect(page.createAgentToken.mock.calls[0]?.[0]).toEqual({
       expires_at: expect.any(String),
       name: "reviewer",
@@ -2509,9 +2284,6 @@ test("a lost read-only mint is replaced by a read-only token", async () => {
   }
 });
 
-/** The token section with `listed` read, and the list then asked again - as another tab's
- *  change or a refresh would ask it - with that read's answer held on `staleRead`, so it is still
- *  out when a write the section makes lands. */
 async function renderWithListReadOut(listed: AgentToken[]): Promise<{
   listAgentTokens: Mock<typeof api.listAgentTokens>;
   restore: () => void;
@@ -2543,13 +2315,10 @@ async function renderWithListReadOut(listed: AgentToken[]): Promise<{
   };
 }
 
-/** The prefix cell of every token the section lists, top to bottom. */
 function listedPrefixes(): (string | null)[] {
   return screen.getAllByRole("cell", { name: /^dsp_/ }).map((cell) => cell.textContent);
 }
 
-// A list read still out when a mint's answer lands was asked before the token existed: landing
-// after the answer, it would drop the new token from the list the reader just saw it join.
 test("a list read asked before a mint answered does not drop the token the mint made", async () => {
   const user = userEvent.setup();
   const page = await renderWithListReadOut([token]);
@@ -2565,15 +2334,12 @@ test("a list read asked before a mint answered does not drop the token the mint 
   try {
     await pressNewToken(user, "reviewer");
     await waitFor(() => expect(createAgentToken).toHaveBeenCalledTimes(1));
-    // The answer gives up the read still out and asks for the list again, after the mint: Dispatch
-    // lists the new token then.
     page.listAgentTokens.mockResolvedValueOnce([reviewer, token]);
     await act(async () => {
       minted.resolve({ ...reviewer, token: "dsp_ZyXw9876abcdefghijklmnopqrstuvwxyz0123456789" });
     });
     await waitFor(() => expect(listedPrefixes()).toEqual(["dsp_ZyXw9876", "dsp_AbCdEf12"]));
 
-    // The read asked before the mint answers the list without the new token.
     await act(async () => {
       page.staleRead.resolve([token]);
       await settle();
@@ -2586,8 +2352,6 @@ test("a list read asked before a mint answered does not drop the token the mint 
   }
 });
 
-// A list read still out when a revoke's answer lands was asked while the token was live: landing
-// after the answer, it would show the revoked token live again, with its Revoke offered.
 test("a list read asked before a revoke answered does not show the revoked token live again", async () => {
   const user = userEvent.setup();
   const page = await renderWithListReadOut([token]);
@@ -2599,8 +2363,6 @@ test("a list read asked before a revoke answered does not show the revoked token
   try {
     await user.click(screen.getByRole("button", { name: "Revoke architect" }));
     await waitFor(() => expect(revokeAgentToken).toHaveBeenCalledWith(token.id, keyedAttempt));
-    // The answer gives up the read still out and asks for the list again, after the revoke:
-    // Dispatch lists the token revoked then.
     page.listAgentTokens.mockResolvedValueOnce([{ ...token, revoked_at: "2026-09-13T00:00:00Z" }]);
     await act(async () => {
       revoked.resolve();
@@ -2608,7 +2370,6 @@ test("a list read asked before a revoke answered does not show the revoked token
     await user.click(await screen.findByRole("button", { name: "Ended tokens (1)" }));
     await waitFor(() => expect(screen.queryByText("Revoked")).not.toBeNull());
 
-    // The read asked before the revoke answers the token live.
     await act(async () => {
       page.staleRead.resolve([token]);
       await settle();
@@ -2623,8 +2384,6 @@ test("a list read asked before a revoke answered does not show the revoked token
   }
 });
 
-// A list read still out when a scope change's answer lands was asked before the change: landing
-// after the answer, it would put back the labels the reader just saw the change replace.
 test("a list read asked before a scope change answered does not put back the scopes it replaced", async () => {
   const user = userEvent.setup();
   const personOnly: AgentToken = { ...token, scopes: ["person"] };
@@ -2644,15 +2403,12 @@ test("a list read asked before a scope change answered does not put back the sco
         keyedAttempt
       )
     );
-    // The answer gives up the read still out and asks for the list again, after the change:
-    // Dispatch lists the token with both scopes then.
     page.listAgentTokens.mockResolvedValueOnce([both]);
     await act(async () => {
       changed.resolve(both);
     });
     await waitFor(() => expect(scopeLabels("architect")).toEqual(["Act as you", "Approve"]));
 
-    // The read asked before the change answers the token with Act as you alone.
     await act(async () => {
       page.staleRead.resolve([personOnly]);
       await settle();
@@ -2665,8 +2421,6 @@ test("a list read asked before a scope change answered does not put back the sco
   }
 });
 
-// A mint the reader stopped may have been made: the dialog says so, and that its Retry asks again
-// under the mint's key, rather than a failure it cannot know of.
 test("a mint the reader stopped says Retry asks again under its key", async () => {
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
   const createAgentToken = spyOn(api, "createAgentToken").mockRejectedValue(
@@ -2683,8 +2437,6 @@ test("a mint the reader stopped says Retry asks again under its key", async () =
     const user = userOnFakeClock();
     await pressNewToken(user, "reviewer");
     await stopTheLateWrite(queryClient);
-    // The alert's paragraph, without its Retry button's name, in the dialog the mint was pressed
-    // in.
     const dialog = screen.getByRole("dialog", { name: "New token" });
     expect(within(dialog).getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the new agent token", "made", {

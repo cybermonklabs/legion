@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The three held issues the hold reasons are read on: a task its owner stopped at testing, a
-// parent whose plan has no acceptance step waiting before its retro for the issues beneath it,
-// and an escalated hold, the one reason a caller below OwnerPlanContract knows. stoppedInMerge is
-// a task stopped where it keeps no slot, and beneath an issue beneath childrenIssue, which the
-// held rows of heldWordIssues name. waitingParent is a started parent waiting on its open child
-// openChildOfParent, the row heldWordAndWaitIssues names.
 const (
 	taskStoppedIssue  = "LEGION-230"
 	childrenIssue     = "LEGION-231"
@@ -28,13 +22,11 @@ const (
 	openChildOfParent = "LEGION-237"
 )
 
-// heldFor is key held from from, for reason.
 func heldFor(key string, from phase.Phase, reason record.HoldReason) Issue {
 	return Issue{Key: key, Generation: 1, Phase: phase.Held, Status: "in_progress", Tree: key, Repo: "acme/widgets",
 		HoldReason: string(reason), HeldFrom: string(from)}
 }
 
-// heldIssues is the state golden with the three held issues beside its own.
 func heldIssues(t *testing.T) State {
 	t.Helper()
 	state := populatedState(t)
@@ -47,9 +39,6 @@ func heldIssues(t *testing.T) State {
 	return state
 }
 
-// heldWordIssues is heldIssues with a row of each held word OwnerPlanContract added after the
-// golden's own rows: childrenIssue under children_before_retro, held by beneath, and
-// stoppedInMerge under task_stopped, held by nothing.
 func heldWordIssues(t *testing.T) State {
 	t.Helper()
 	state := heldIssues(t)
@@ -59,11 +48,6 @@ func heldWordIssues(t *testing.T) State {
 	return state
 }
 
-// heldWordAndWaitIssues is heldWordIssues with a row of the word gateBasisContract added after
-// those: waitingParent under awaiting_children, held by its open child. It is the body the one
-// strip of `admission.held[].reason` is read on (shaping.go's withoutUnadmittedHeldWords), which
-// serves a word an older word stands in for as that word and every other word it takes as
-// unclassified, so the body carries one of each.
 func heldWordAndWaitIssues(t *testing.T) State {
 	t.Helper()
 	state := heldWordIssues(t)
@@ -72,8 +56,6 @@ func heldWordAndWaitIssues(t *testing.T) State {
 	return state
 }
 
-// holdsServed is each issue's holdReason and heldFrom as the body carries them, "" for a key the
-// body leaves out.
 func holdsServed(t *testing.T, body []byte) map[string][2]string {
 	t.Helper()
 	var served struct {
@@ -92,8 +74,6 @@ func holdsServed(t *testing.T, body []byte) map[string][2]string {
 	return holds
 }
 
-// recordHoldServed is the holdReason and heldFrom of one issue as the record route serves it to a
-// caller stating contract, "" for a key the body leaves out.
 func recordHoldServed(t *testing.T, handler http.Handler, key string, contract int) [2]string {
 	t.Helper()
 	recorder := recordAsked(t, handler, "192.0.2.1:41000", key, contract)
@@ -120,6 +100,7 @@ func recordHoldServed(t *testing.T, handler http.Handler, key string, contract i
 // its own and is in no pod's reckoning (podContracts). The state the source answered keeps the
 // two reasons for the next caller.
 func TestAnOlderCallerIsServedNoNewHoldReason(t *testing.T) {
+	t.Parallel()
 	const remote = "192.0.2.1:41000"
 	state := heldIssues(t)
 	handler := stateServer(t, state, podClaims(DaemonAPIVersion()))
@@ -162,8 +143,6 @@ func TestAnOlderCallerIsServedNoNewHoldReason(t *testing.T) {
 	}
 }
 
-// heldRowsServed is each row of the body's `admission.held` by issue key, as the wire carries it,
-// so a key the row leaves off is absent from its map and not an empty value.
 func heldRowsServed(t *testing.T, body []byte) map[string]map[string]any {
 	t.Helper()
 	var served struct {
@@ -193,6 +172,7 @@ func heldRowsServed(t *testing.T, body []byte) map[string]map[string]any {
 // as they stand and still neither new word. The state the source answered keeps the two words
 // for the next caller.
 func TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified(t *testing.T) {
+	t.Parallel()
 	const remote = "192.0.2.1:41000"
 	golden := len(heldIssues(t).Admission.Held)
 	state := heldWordIssues(t)

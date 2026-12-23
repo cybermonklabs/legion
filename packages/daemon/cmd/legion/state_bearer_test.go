@@ -13,11 +13,8 @@ import (
 	"testing"
 )
 
-// stateReaderBearer is the operator bearer that the stand-in of TestStatePresentsTheOperatorBearer admits.
 const stateReaderBearer = "operator-bearer-of-the-state-stand-in"
 
-// bearerCheckingDaemon serves GET /legion/v1/state, as project's state, only to a request carrying
-// bearer, and refuses every other with the daemon's 403, as the daemon's stateReader does.
 func bearerCheckingDaemon(t *testing.T, project, bearer string) *httptest.Server {
 	t.Helper()
 	served := `{"daemon":{"project":"` + project + `","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},"issues":{},"pendingStatusWrites":[]}`
@@ -38,14 +35,10 @@ func bearerCheckingDaemon(t *testing.T, project, bearer string) *httptest.Server
 	return server
 }
 
-// serverPort is the port server answers on.
 func serverPort(server *httptest.Server) string {
 	return strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port)
 }
 
-// stateLegionYAML writes dir/legion.yaml, the one operator legion.yaml these tests read, naming port
-// on 127.0.0.1 and the operator_token_file dir/operator-token, which holds bearer, and returns the
-// legion.yaml's path.
 func stateLegionYAML(t *testing.T, dir, port, bearer string) string {
 	t.Helper()
 	writePrivate(t, dir, "operator-token", bearer+"\n")
@@ -53,7 +46,6 @@ func stateLegionYAML(t *testing.T, dir, port, bearer string) string {
 		"\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: "+dir+"\noperator_token_file: ./operator-token\n")
 }
 
-// writePrivate writes contents to name in dir, readable by its owner alone, and returns its path.
 func writePrivate(t *testing.T, dir, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -162,8 +154,6 @@ func TestTheOperatorTokenFileFlagWinsOverTheLegionYAMLs(t *testing.T) {
 	}
 }
 
-// refusingDaemon is a daemon that answers every request with the state read's 403, each request
-// recorded (serveRecorded), so a test can tell no request from a request that presented no bearer.
 func refusingDaemon(t *testing.T) *recordingDaemon {
 	t.Helper()
 	return serveRecorded(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

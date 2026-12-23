@@ -47,19 +47,16 @@ var _ = declareRoute(routeDecl{
 		"approve-only answer, an approval from the review route, a settlement restore or a carried approval " +
 		"does not record named_targets. A token the secrets broker minted for a person's pod acts for its " +
 		"person but does not answer or approve for them: it is 403 PERSON_POD_TOKEN and writes nothing.",
-	Handler:     (*server).answerAsk,
-	Successor:   successorIs(http.MethodPut, "/asks/{id}/state"),
-	WriteClass:  scopeProject,
-	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	OAuthScopes: routeScopeSet{model.ScopePerson},
-	// An approve-only token reaches this route for an approval request alone: answerAsk refuses it
-	// the answer of every other ask, 403 APPROVE_ONLY_TOKEN, once the ask's kind is read
-	// (ask_transitions.go).
+	Handler:             (*server).answerAsk,
+	Successor:           successorIs(http.MethodPut, "/asks/{id}/state"),
+	WriteClass:          scopeProject,
+	ID:                  &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+	OAuthScopes:         routeScopeSet{model.ScopePerson},
 	ApproveOnly:         true,
 	ApproveState:        "answered",
 	ApproveApprovalAsks: true,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: shapedAsk{}, Request: answerAskInput{},
+		Status: http.StatusOK, Response: askMentionResponse{}, Request: answerAskInput{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},
 })

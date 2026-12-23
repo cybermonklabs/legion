@@ -7,16 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A write that carries a question answers with the person that question reached, resolved as
-// every read of it resolves (askedOfPersonExpression): the explicit recipient, then the
-// assignee of its issue, then the default assignee of its project. The caller then knows whose
-// Inbox its question landed in without reading the ask again, and an issue nobody holds no
-// longer answers nobody. This file is the write half of dispatch://INFRA-3090's chain;
-// TestEveryQuestionReachesAPerson holds that every question reaches somebody, and
-// TestOneExpressionDecidesWhoWaits that every read of one question names the same person.
-
-// openQuestion opens a question through target - an issue's ask route or a document's - and
-// returns the ask the route answers with.
 func openQuestion(t *testing.T, handler http.Handler, target, question string) model.Ask {
 	t.Helper()
 	response := sessionRequest(t, handler, http.MethodPost, target, map[string]any{
@@ -28,9 +18,6 @@ func openQuestion(t *testing.T, handler http.Handler, target, question string) m
 	return decodeBody[model.Ask](t, response)
 }
 
-// approvalRequestAnswer asks a person to approve the document's latest version and returns the
-// question the route answered with, nil where it answered none: 201 opens a request or hands an
-// open one back, 200 answers a request that already stands as asked or one already settled.
 func approvalRequestAnswer(t *testing.T, handler http.Handler, artifactID string, status int) *model.Ask {
 	t.Helper()
 	response := sessionRequest(t, handler, http.MethodPost,
@@ -44,20 +31,16 @@ func approvalRequestAnswer(t *testing.T, handler http.Handler, artifactID string
 	}](t, response).Ask
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheWriteNamesThePerson(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	// NAMES is created by alice, so she is the person it defaults to and holds the issue she
-	// filed; the write below moves the default to bob, so the chain's last step and the step
-	// above it name different people.
 	held := createInteractionIssue(t, handler, "NAMES", "An issue alice holds", "A spec\n")
 	putDefaultAssignee(t, handler, "NAMES", "bob")
 	loose := specIssue(t, handler, "NAMES", "An issue nobody holds", "A spec\n")
 	document := createProjectDocument(t, handler, "NAMES", "Design notes", "# Design notes\n")
 
 	for _, opened := range []struct {
-		// owner is what the question stands on, target the route that opens it there and
-		// person whom the write must name.
 		owner  string
 		target string
 		person string
@@ -73,8 +56,6 @@ func TestTheWriteNamesThePerson(t *testing.T) {
 		}
 	}
 
-	// The approval request answers the same way, for the document of an issue a person holds
-	// and for a project document, which has no issue and rests on the project's default.
 	issueRequest := approvalRequestAnswer(t, handler, held.PrimaryArtifactID, http.StatusCreated)
 	if issueRequest == nil || issueRequest.WaitingOnPerson != "alice" {
 		t.Fatalf("the request on the issue's document answered %#v, want a question waiting on alice", issueRequest)
@@ -84,10 +65,6 @@ func TestTheWriteNamesThePerson(t *testing.T) {
 		t.Fatalf("the request on the project document answered %#v, want a question waiting on bob", documentRequest)
 	}
 
-	// The common path: a second request against a document whose request is already open. The
-	// human's reply takes the turn back to the agent, so this request hands the open question
-	// back to her and answers it as the create answered - the same question, and the person it
-	// still reaches.
 	reply := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+held.Key+"/comments",
 		map[string]any{"ask_id": issueRequest.ID, "body": "Say more about the rollout, please."}, "alice")
 	if reply.Code != http.StatusCreated {
@@ -98,8 +75,6 @@ func TestTheWriteNamesThePerson(t *testing.T) {
 		t.Fatalf("the hand-back answered %#v, want the open question %s waiting on alice", handedBack, issueRequest.ID)
 	}
 
-	// A request whose document the human has already approved at its current version settles:
-	// it answers no question at all, and so names nobody.
 	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+documentRequest.ID+"/answer",
 		map[string]any{"selected": []string{"Approve"}}, "alice")
 	if answered.Code != http.StatusOK {
@@ -109,8 +84,6 @@ func TestTheWriteNamesThePerson(t *testing.T) {
 		t.Fatalf("the settled request answered the question %#v, want none", settled)
 	}
 
-	// The project create answers the default it took: the person creating it where the call
-	// names none, and the login it names where it does.
 	for _, created := range []struct {
 		key    string
 		body   map[string]string
@@ -138,7 +111,6 @@ func TestTheWriteNamesThePerson(t *testing.T) {
 func TestOpenQuestionsAnswerTheAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	// Every question below is opened by this one session, the author the read answers for.
 	const author = "session-0123456789abcdef"
 	held := createInteractionIssue(t, handler, "OPEN", "An issue alice holds", "A spec\n")
 	putDefaultAssignee(t, handler, "OPEN", "bob")
@@ -148,10 +120,8 @@ func TestOpenQuestionsAnswerTheAssignee(t *testing.T) {
 
 	rows := authorOpenAsks(t, handler, author)
 	for _, want := range []struct {
-		owner string
-		askID string
-		// assignee is the issue's own assignee, "" where the issue holds nobody, and person
-		// is whom the question reaches.
+		owner    string
+		askID    string
 		assignee string
 		person   string
 	}{

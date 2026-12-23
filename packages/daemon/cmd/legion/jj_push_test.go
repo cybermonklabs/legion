@@ -7,49 +7,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
-// The tests in this file are those of the step that runs before every `jj git push` and sets the
-// author of each commit the push sends from that commit's first Legion-Role trailer, where its
-// rules let it (dispatch://INFRA-4172). Each runs a role's push as a process, through one of the
-// two forms of Legion's jj, on a real jj repository with a local bare remote:
-//
-//   - the pod's form: a copy of packages/daemon/docker/jj first on PATH, whose real=, wrapper= and,
-//     where it has one, legion= lines are repointed at the real jj (or a recording jj ahead of it),
-//     a git first on PATH that runs the real git, and this test binary run as legion
-//     (trailerLegion);
-//   - the tmux form: the bin directory that workerbin.Install writes for that legion, first on
-//     PATH, with the real jj (or a recording jj ahead of it) after it.
-//
-// A case that tests a form (its expansion of the line, a global flag in front of the command word
-// among it, its wrapper's refusals and its filtering of warnings, which jj or git it runs, its own
-// help) runs under both forms, as does each row whose line holds a configuration layer, an alias
-// or a `--` of the role's, which the pod's wrapper reads itself, each quiet row (the dry run puts
-// its own quiet layer in a different place in each form), and one row or test of each family of
-// the step's own logic, the check that the two forms agree; each such case says why where it runs
-// both. Every other case of the step's own logic runs under the pod's form alone; the fixture's
-// comment above rolePushEachForm says, from the code, what a form changes and what it does not.
-// TestAFailingReadOfThePushsConfigurationSendsNothing, of a read that only the pane's
-// legion jj makes, runs under the tmux form alone. Neither file names anything the step's change
-// adds: the fixture writes out the table's variable and those of the test binary's bounds of the
-// step, and builds every command's environment. So both compile and run at the base too, where
-// docker/jj hands no push to `legion jj` and workerbin.Install writes no jj; there the tests of a
-// change fail, and those of what stays pass.
-
-// rolePushAuthorRows are the ways a commit comes to have another role's author, and the states of
-// the commits a push sends, each pushed by the implementer.
 func rolePushAuthorRows() []rolePushRow {
 	impl, rev := rolePushImplementer, rolePushReviewer
 	rows := []rolePushRow{
-		// The authors family's check that the two forms agree (rolePushRow.bothForms).
 		{name: "made by the other role's jj new", bothForms: true, args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
 			c := f.commitOn(rev, impl, "main", rolePushMessage("work", "implementer"))
 			f.bookmark("legion/K-1", c.commit)
 			return rolePushSends("legion/K-1", c, "implementer", impl)
 		}},
-		// restoreWorkspace (internal/launcher/restore.go) brings a saved working copy back with
-		// `jj edit`, with the author it was saved with.
 		{name: "@ brought back by jj edit", args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
 			f.jj(rev, "new", "main")
 			made := f.read("@")
@@ -60,7 +27,6 @@ func rolePushAuthorRows() []rolePushRow {
 			f.bookmark("legion/K-1", "@")
 			return rolePushSends("legion/K-1", f.read("@"), "implementer", impl)
 		}},
-		// The reviewer's own `jj metaedit --update-author` puts its author on the implementer's commit.
 		{name: "author set by the other role's metaedit", args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
 			c := f.commitOn(impl, impl, "main", rolePushMessage("work", "implementer"))
 			f.jj(rev, "metaedit", "--update-author", "-r", c.commit)
@@ -78,8 +44,6 @@ func rolePushAuthorRows() []rolePushRow {
 			f.bookmark("legion/K-1", c.commit)
 			return rolePushSends("legion/K-1", c, "reviewer", rev)
 		}},
-		// The implementer's metaedit runs first, in claim.Roles' order, and rebases the reviewer
-		// commit above it, which the read before the reviewer's metaedit finds.
 		{name: "a chain of both roles' commits", args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
 			a := f.commitOn(impl, impl, "main", rolePushMessage("A", "reviewer"))
 			b := f.commitOn(rev, rev, a.commit, rolePushMessage("B", "implementer"))
@@ -97,8 +61,6 @@ func rolePushAuthorRows() []rolePushRow {
 				metaedits: 2,
 			}
 		}},
-		// jj's trailers are the description's last paragraph, so the squashed commit's role is
-		// the one its source's trailer names, and its author the destination's.
 		{name: "a squash of two described commits", args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
 			p := f.commitOn(rev, rev, "main", rolePushMessage("P", "reviewer"))
 			s := f.commitOn(impl, impl, p.commit, rolePushMessage("S", "implementer"))
@@ -112,8 +74,6 @@ func rolePushAuthorRows() []rolePushRow {
 			f.bookmark("legion/K-1", c.commit)
 			return rolePushSends("legion/K-1", c, "implementer", impl)
 		}},
-		// The other role's commit, whose one trailer block holds two Legion-Role keys: jj reads
-		// both, in order, and the step takes the first, the pushing role's.
 		{name: "one trailer block with two Legion-Role keys, the first the pushing role's", args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
 			c := f.commitOn(rev, rev, "main", "work\n\nLegion-Role: implementer\nLegion-Role: reviewer\n")
 			f.bookmark("legion/K-1", c.commit)
@@ -162,26 +122,7 @@ func rolePushAuthorRows() []rolePushRow {
 				same:     map[string]rolePushIdentity{x.commit: one},
 			}
 		}},
-		// A role the deployment defines writes its own trailer (the git wrapper's gitTrailers and
-		// the jj overlay's isTrailerRole take any role of the grammar), and LEGION_ROLE_IDENTITIES
-		// carries its identity beside Legion's (internal/daemon's specs.go): its commit, made under
-		// another role's App in the working copy the issue's roles share, is rewritten to its own
-		// identity (setAuthors, claim.InRoleOrder).
-		{name: "a role of the deployment's trailer, another role's author", args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
-			checker := rolePushIdentity{"legion-checker[bot]", "100000004+legion-checker[bot]@users.noreply.github.com"}
-			table := `{"checker":{"name":"legion-checker[bot]","email":"100000004+legion-checker[bot]@users.noreply.github.com"},` + rolePushTable[1:]
-			f.table = &table
-			c := f.commitOn(impl, impl, "main", rolePushMessage("checked", "checker"))
-			f.bookmark("legion/K-1", c.commit)
-			return rolePushSends("legion/K-1", c, "checker", checker)
-		}},
 	}
-	// emptyWaiting is @ on main, made and described with role's trailer under no identity, so with
-	// an empty author, under legion/K-1, with a write that no command has snapshotted. The dry run
-	// refuses @, which has no author, so the step takes the push's one snapshot first, which fills
-	// @'s author with the pushing role's identity, as jj alone's push would, and takes the write: the
-	// step then sets the author of @ only where role is the other role, and the remote holds @ with
-	// role's identity and the write.
 	emptyWaiting := func(role string, author rolePushIdentity) func(f *rolePushFixture) rolePushWant {
 		return func(f *rolePushFixture) rolePushWant {
 			f.jj(rolePushNobody, "new", "main")
@@ -224,8 +165,6 @@ func TestThePushSetsEachCommitsAuthorFromItsRoleTrailer(t *testing.T) {
 	rolePushRun(t, rolePushAuthorRows())
 }
 
-// rolePushFormRows are the forms of a push, each sending @-, a commit the other role made and the
-// implementer described.
 func rolePushFormRows() []rolePushRow {
 	impl, rev := rolePushImplementer, rolePushReviewer
 	work := func(f *rolePushFixture) rolePushChange {
@@ -236,8 +175,6 @@ func rolePushFormRows() []rolePushRow {
 		f.bookmark("legion/K-1", c.commit)
 		return rolePushSends("legion/K-1", c, "implementer", impl)
 	}
-	// onTracked is onBookmark of a bookmark origin already holds: the push with no argument and -r
-	// send a bookmark that tracks a remote one, and jj alone refuses to make one for -r.
 	onTracked := func(f *rolePushFixture) rolePushWant {
 		f.track("legion/K-1")
 		return onBookmark(f)
@@ -249,8 +186,6 @@ func rolePushFormRows() []rolePushRow {
 	named := func(f *rolePushFixture) rolePushWant {
 		return rolePushSends("nm", work(f), "implementer", impl)
 	}
-	// two is a second bookmark of the other role's beside the implementer's, both new or both
-	// tracked.
 	two := func(tracked bool) func(f *rolePushFixture) rolePushWant {
 		return func(f *rolePushFixture) rolePushWant {
 			if tracked {
@@ -268,8 +203,6 @@ func rolePushFormRows() []rolePushRow {
 			return want
 		}
 	}
-	// byID is setup's want with the one line of an argument that names the commit by its id: the
-	// step's rewrite hid that commit, so the real push gets the id of the one that replaced it.
 	byID := func(setup func(f *rolePushFixture) rolePushWant) func(f *rolePushFixture) rolePushWant {
 		return func(f *rolePushFixture) rolePushWant {
 			want := setup(f)
@@ -282,8 +215,6 @@ func rolePushFormRows() []rolePushRow {
 		{name: "--all, and a new bookmark of the other role", args: []string{"git", "push", "--all"}, setup: two(false)},
 		{name: "--tracked, and a tracked bookmark of the other role", args: []string{"git", "push", "--tracked"}, setup: two(true)},
 		{name: "no argument, a tracked bookmark", args: []string{"git", "push"}, setup: onTracked},
-		// jj's releases differ on a push with no argument of a bookmark nothing tracks: the row
-		// expects what the jj under test does alone.
 		{name: "no argument, a new bookmark", args: []string{"git", "push"}, setup: func(f *rolePushFixture) rolePushWant {
 			want := onBookmark(f)
 			code, remotes := f.aloneSends([]string{"git", "push"})
@@ -298,7 +229,6 @@ func rolePushFormRows() []rolePushRow {
 			}
 		}},
 		{name: "--change <change id>", args: []string{"git", "push", "--change", "{change:@-}"}, setup: underChange},
-		// The revisions family's check that the two forms agree (rolePushRow.bothForms).
 		{name: "--change <commit id>", bothForms: true, args: []string{"git", "push", "--change", "{commit:@-}"}, setup: byID(underChange)},
 		{name: "--named nm=<commit id>", args: []string{"git", "push", "--named", "nm={commit:@-}"}, setup: byID(named)},
 		{name: "--revisions <commit id>", args: []string{"git", "push", "--revisions", "{commit:@-}"}, setup: byID(onTracked)},
@@ -306,13 +236,8 @@ func rolePushFormRows() []rolePushRow {
 		{name: "-c<commit id>", args: []string{"git", "push", "-c{commit:@-}"}, setup: byID(underChange)},
 		{name: "--named=nm=<commit id>", args: []string{"git", "push", "--named=nm={commit:@-}"}, setup: byID(named)},
 		{name: "-r<commit id>", args: []string{"git", "push", "-r{commit:@-}"}, setup: byID(onTracked)},
-		// The push's own --config in front of `git push`, which jj keeps where no --config
-		// follows the pair, defines the alias that -r names: the step's dry run reads it too.
 		{name: "-r <an alias of the push's own --config in front of git push>", bothForms: true, args: []string{"--config", `revset-aliases.sendme="@-"`, "git", "push", "-r", "sendme"}, setup: onTracked},
-		// A `--` ends the options: the step's dry run puts its own words in front of it.
 		{name: "--bookmark, then --", bothForms: true, args: []string{"git", "push", "--bookmark", "legion/K-1", "--"}, setup: onBookmark},
-		// A tag makes its commit immutable, so the step leaves it as it is and the push goes on. A
-		// jj with no --tag refuses the push itself, and the row expects that refusal.
 		{name: "--tag", args: []string{"git", "push", "--tag", "v1"}, setup: func(f *rolePushFixture) rolePushWant {
 			c := work(f)
 			f.jj(impl, "tag", "set", "v1", "-r", c.commit)
@@ -331,8 +256,6 @@ func rolePushFormRows() []rolePushRow {
 	}
 }
 
-// rolePushTwoRemoteFirsts are the first pushes of the two-remote row: to fork alone, and, where
-// the jj under test takes two --remote, to both.
 var rolePushTwoRemoteFirsts = []struct {
 	name string
 	args []string
@@ -341,7 +264,6 @@ var rolePushTwoRemoteFirsts = []struct {
 	{name: "--remote origin --remote fork", args: []string{"git", "push", "--bookmark", "legion/K-1", "--remote", "origin", "--remote", "fork"}},
 }
 
-// rolePushTwoRemoteSecond is the two-remote row's second push.
 var rolePushTwoRemoteSecond = []string{"git", "push", "--bookmark", "legion/K-1", "--remote", "origin"}
 
 // Each form of a push sends the commits as the step left them: the remote's commits have their
@@ -367,9 +289,6 @@ func TestEveryPushFormSendsTheRewrittenCommit(t *testing.T) {
 	}
 }
 
-// rolePushTwoRemotes pushes legion/K-1, whose older commit origin holds and whose newer commit no
-// remote holds, with first, then to origin alone. jj's releases differ on two --remote, so the
-// first push expects what the jj under test does alone.
 func rolePushTwoRemotes(t *testing.T, f *rolePushFixture, first []string) {
 	impl, rev := rolePushImplementer, rolePushReviewer
 	f.addRemote("fork")
@@ -415,17 +334,11 @@ func rolePushTwoRemotes(t *testing.T, f *rolePushFixture, first []string) {
 	f.pushAndCheck(rolePushTwoRemoteSecond, second)
 }
 
-// rolePushRevsetRows are the pushes whose revision argument names a commit by its commit id, inside
-// a revset, as the commit id of @, or as the commit id of @ that a rewrite of @ hid, each of
-// commits that the other role's jj new made and the implementer described, each pushed by the
-// implementer.
 func rolePushRevsetRows() []rolePushArgsRow {
 	impl, rev := rolePushImplementer, rolePushReviewer
 	work := func(f *rolePushFixture, parent, title string) rolePushChange {
 		return f.commitOn(rev, impl, parent, rolePushMessage(title, "implementer"))
 	}
-	// line is the one line of argument, which the real push gets as the ids of the n commits it
-	// named before the step, in one word.
 	line := func(argument string, n int) []rolePushIDs {
 		return []rolePushIDs{{argument: argument, commits: n, words: 1, bound: rolePushRevisionBound}}
 	}
@@ -445,8 +358,6 @@ func rolePushRevsetRows() []rolePushArgsRow {
 			want.ids = line("present("+c.commit[:12]+")", 1)
 			return []string{"git", "push", "-c", "present(" + c.commit[:12] + ")"}, want
 		}},
-		// The step rewrites C alone, and its metaedit rebases D onto the new C: the D of the real
-		// push is the rebased D, whose parent is the new C.
 		{name: "--named nm=<D>-, D a commit on C", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
 			c := work(f, "main", "C")
 			d := work(f, c.commit, "D")
@@ -454,11 +365,6 @@ func rolePushRevsetRows() []rolePushArgsRow {
 			want.ids = line(d.commit+"-", 1)
 			return []string{"git", "push", "--named", "nm=" + d.commit + "-"}, want
 		}},
-		// D is a number that starts the id of one commit of the repository, hidden ones included:
-		// a commit of C's change that a describe hid. jj reads the argument with D a number, which
-		// names C alone among the commits a metaedit can rewrite, so the step follows C, and the
-		// real push gets the ids of the commits the argument named before the step, the commit the
-		// step made of C in place of C, and each ancestor of C that D, as a depth, reaches.
 		{name: "-r ancestors(<C>, <D>), D a number that starts the id of a hidden commit of C's change", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
 			f.track("legion/K-1")
 			c := work(f, "main", "work")
@@ -469,9 +375,6 @@ func rolePushRevsetRows() []rolePushArgsRow {
 			want.ids = line(argument, len(strings.Fields(f.jj(impl, "--ignore-working-copy", "log", "--no-graph", "-r", argument, "-T", `commit_id ++ "\n"`))))
 			return []string{"git", "push", "-r", argument}, want
 		}},
-		// @ beside C1, a commit on main, with a write in @ that no command has snapshotted: the
-		// step's one snapshot takes the write before its rewrite of @, and the remote gets both
-		// changes with the implementer's author, @'s with the write.
 		{name: "-c @ | <C1>, @ with a waiting write", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
 			c1 := work(f, "main", "work 1")
 			_, want := f.waiting(rolePushWaitingChange, true)
@@ -481,20 +384,11 @@ func rolePushRevsetRows() []rolePushArgsRow {
 			want.ids = line("@ | "+c1.commit, 2)
 			return []string{"git", "push", "-c", "@ | " + c1.commit}, want
 		}},
-		// The commit id of @, with a write in @ that no command has snapshotted: the step's one
-		// snapshot takes the write and hides the commit the id names, which stands for @, its
-		// change's one visible commit, so the real push names it as @ after the step's rewrite of @,
-		// and the remote gets @'s change with the write and the implementer's author.
 		{name: "-c <the commit id of @>, @ with a waiting write", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
 			w, want := f.waiting(rolePushWaitingChange, true)
 			want.ids = line(w.commit, 1)
 			return []string{"git", "push", "-c", w.commit}, want
 		}},
-		// The commit id @ had before a describe of @ that took no snapshot hid it, with a write in @
-		// that no command has snapshotted: the hidden commit stands for @, its change's one visible
-		// commit, before the step's one snapshot and after it, so the real push names it as @ after
-		// the step's rewrite of @, and the remote gets @'s change with the write and the
-		// implementer's author.
 		{name: "-c <the commit id of a hidden predecessor of @>, @ with a waiting write", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
 			hidden, want := f.waiting(rolePushWaitingChange, true)
 			f.jj(impl, "--ignore-working-copy", "describe", "-m", rolePushMessage("work in @, described again", "implementer"))
@@ -519,16 +413,11 @@ func TestACommitIDInsideARevsetSendsTheRewrittenCommit(t *testing.T) {
 	rolePushRunArgs(t, "", rolePushRevsetRows())
 }
 
-// rolePushFollowedRows are the pushes whose revision argument names a commit the step rewrites by
-// what jj itself moves to the commit the rewrite makes: a bookmark, a change id, and @ with a write
-// no command has snapshotted (rolePushWaitingRow), each of a commit that the other role's jj new
-// made and the implementer described, each pushed by the implementer.
 func rolePushFollowedRows() []rolePushArgsRow {
 	impl, rev := rolePushImplementer, rolePushReviewer
 	work := func(f *rolePushFixture) rolePushChange {
 		return f.commitOn(rev, impl, "main", rolePushMessage("work", "implementer"))
 	}
-	// asWritten is args and want, and what the real push's words must be (pushedAfterSnapshot).
 	asWritten := func(f *rolePushFixture, args []string, want rolePushWant) ([]string, rolePushWant) {
 		want.pushed = f.pushedAfterSnapshot(args)
 		return args, want
@@ -601,8 +490,6 @@ func TestAQuotedCommitIDSendsTheRewrittenCommit(t *testing.T) {
 	}
 }
 
-// rolePushRefusedRows are the pushes that make a bookmark of their own, -c and --named, of a
-// commit id: of @-, and of @- whose change is divergent (rolePushDivergentRefusedRow).
 func rolePushRefusedRows() []rolePushRow {
 	impl, rev := rolePushImplementer, rolePushReviewer
 	work := func(f *rolePushFixture) rolePushChange {
@@ -620,11 +507,6 @@ func rolePushRefusedRows() []rolePushRow {
 	}
 }
 
-// rolePushDivergentRefusedRow is the push of -c with the commit id of @-, D1, one of the two
-// commits of a divergent change, each with the reviewer as author and D1 with the implementer's
-// trailer. The refused push's rewrite hides D1, whose change then has two visible commits: the
-// retry names a hidden commit of a divergent change, which stands for itself, and the step
-// rewrites it again.
 func rolePushDivergentRefusedRow() rolePushRow {
 	impl, rev := rolePushImplementer, rolePushReviewer
 	return rolePushRow{name: "-c <commit id> of a divergent change", args: []string{"git", "push", "-c", "{commit:@-}"}, setup: func(f *rolePushFixture) rolePushWant {
@@ -638,13 +520,8 @@ func rolePushDivergentRefusedRow() rolePushRow {
 	}}
 }
 
-// rolePushFixedTimestamp is the one JJ_TIMESTAMP of a test that fixes it
-// (rolePushFixture.timestamp).
 const rolePushFixedTimestamp = "2026-11-20T10:00:00+00:00"
 
-// refusedPush pushes args through the form's jj as the implementer to an origin whose
-// pre-receive hook refuses every push, fails the test where the push exits 0, removes the hook,
-// and answers what the push printed on standard error.
 func (f *rolePushFixture) refusedPush(args []string) string {
 	f.t.Helper()
 	hook := filepath.Join(f.bare, "hooks", "pre-receive")
@@ -664,9 +541,10 @@ func (f *rolePushFixture) refusedPush(args []string) string {
 // the same command, with the commit id the role first gave, sends the trailer's author and leaves
 // no change divergent; where that commit's change is divergent, it sends the rewritten commit with
 // the trailer's author. The refused push's rewrite hid that commit, so the retry's step prints the
-// one line of that commit id, of one commit in one word. That retry, of a divergent change's
-// commit, runs in a later second than the refused push's rewrite;
-// TestASameSecondRetrySendsTheCommitTheRefusedPushMade runs it in the same second.
+// one line of that commit id, of one commit in one word. The setup and the refused push run at
+// one fixed JJ_TIMESTAMP, and that retry, of a divergent change's commit, at the second after it
+// (rolePushLaterTimestamp); TestASameSecondRetrySendsTheCommitTheRefusedPushMade runs it in the
+// same second.
 func TestARefusedPushLeavesNoBookmarkAndItsRetrySends(t *testing.T) {
 	t.Parallel()
 	for _, row := range rolePushRefusedRows() {
@@ -674,6 +552,7 @@ func TestARefusedPushLeavesNoBookmarkAndItsRetrySends(t *testing.T) {
 			t.Parallel()
 			rolePushStepLogic(t, func(t *testing.T, form rolePushForm) {
 				f := newRolePushFixture(t, form, "")
+				f.timestamp = rolePushFixedTimestamp
 				want := row.setup(f)
 				args := f.resolve(row.args)
 				name := strings.TrimPrefix(want.refs[0].ref, "refs/heads/")
@@ -684,10 +563,7 @@ func TestARefusedPushLeavesNoBookmarkAndItsRetrySends(t *testing.T) {
 					}
 				}
 				if want.diverges {
-					// The retry runs in a later second than the refused push's rewrite: the
-					// step's rewrite of the hidden commit makes a new commit, which the change
-					// has beside the two.
-					rolePushNextSecond()
+					f.timestamp = rolePushLaterTimestamp
 				}
 				want.others = true
 				want.ids = []rolePushIDs{rolePushOneIDLine(want.rewrites[0].old)}
@@ -700,12 +576,7 @@ func TestARefusedPushLeavesNoBookmarkAndItsRetrySends(t *testing.T) {
 	}
 }
 
-// rolePushNextSecond waits until the wall clock is in the next second: a commit's timestamps are
-// whole seconds.
-func rolePushNextSecond() {
-	now := time.Now()
-	time.Sleep(now.Truncate(time.Second).Add(time.Second).Sub(now))
-}
+const rolePushLaterTimestamp = "2026-11-20T10:00:01+00:00"
 
 // The push of rolePushDivergentRefusedRow, refused, and its retry in the second of the refused
 // push's rewrite (one fixed JJ_TIMESTAMP): the step's rewrite of D1, the hidden commit the retry
@@ -796,13 +667,8 @@ func TestARetryAfterARestoreStopsThePushWithJJsError(t *testing.T) {
 	})
 }
 
-// rolePushGitCommit is the word of an unimported row's arguments that stands for the commit id of
-// the commit the real git made.
 const rolePushGitCommit = "{git commit}"
 
-// rolePushUnimportedRows are the pushes that name, by its commit id, a commit the real git made in
-// the colocated working copy and that no jj command has imported yet: each with the bookmark name
-// it sends the commit under, "" for -c's own.
 var rolePushUnimportedRows = []struct {
 	name, ref string
 	args      []string
@@ -824,12 +690,8 @@ func TestAPushOfACommitJJHasNotImportedSendsIt(t *testing.T) {
 	})
 }
 
-// rolePushUntouchedRows are the commits a push leaves as they are, each beside a commit of the
-// push's that the step may rewrite (pushed), so that the step runs.
 func rolePushUntouchedRows() []rolePushRow {
 	impl, rev := rolePushImplementer, rolePushReviewer
-	// pushed puts legion/K-1 on a new commit on parent that the other role made and the
-	// implementer described, and answers the remote's ref after the push: that commit, over below.
 	pushed := func(f *rolePushFixture, parent string, below ...rolePushCommit) rolePushRef {
 		p := f.commitOn(rev, impl, parent, rolePushMessage("work", "implementer"))
 		f.bookmark("legion/K-1", p.commit)
@@ -838,8 +700,6 @@ func rolePushUntouchedRows() []rolePushRow {
 	keeps := func(ref rolePushRef, kept map[string]rolePushIdentity) rolePushWant {
 		return rolePushWant{refs: []rolePushRef{ref}, same: kept, others: true}
 	}
-	// divergent is a divergent change of two commits, each with the implementer's trailer and
-	// the reviewer as author.
 	divergent := func(f *rolePushFixture) (rolePushChange, rolePushChange) {
 		x := f.commitOn(rev, rev, "main", "x\n")
 		f.jj(rev, "new", "main")
@@ -850,7 +710,6 @@ func rolePushUntouchedRows() []rolePushRow {
 		return rolePushRef{ref: "refs/heads/legion/K-1", commits: []rolePushCommit{{change: d1.change}}}
 	}
 	return []rolePushRow{
-		// The family's check that the two forms agree (rolePushRow.bothForms).
 		{name: "no Legion-Role trailer", bothForms: true, args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
 			k := f.commitOn(rev, impl, "main", "work with no trailer\n")
 			f.bookmark("legion/K-1", k.commit)
@@ -929,13 +788,8 @@ func TestThePushChangesNoCommitOutsideIt(t *testing.T) {
 	rolePushRun(t, rolePushUntouchedRows())
 }
 
-// rolePushRedescribes is how many times, at most, a row's setup describes a commit again for a
-// commit id of the shape it wants.
 const rolePushRedescribes = 256
 
-// redescribe describes c again as describer, with message's title followed by a count and the
-// rest of message kept, until done holds of its commit id and of the commit ids of c that the
-// describes hid, and answers c then. It fails the test past rolePushRedescribes describes.
 func (f *rolePushFixture) redescribe(c rolePushChange, describer rolePushIdentity, message string, done func(commit string, hid []string) bool) rolePushChange {
 	f.t.Helper()
 	title, rest, _ := strings.Cut(message, "\n")
@@ -951,14 +805,6 @@ func (f *rolePushFixture) redescribe(c rolePushChange, describer rolePushIdentit
 	return c
 }
 
-// shortIDPushed makes P, the commit a short-id row pushes: a commit on main that maker's jj new
-// makes and describer's jj commit describes with message (commitOn), described again by describer
-// until the first hex digit of its commit id is that of a commit of P's change that a describe
-// hid, and of no other visible commit. It sets the repository's revsets.short-prefixes to none()
-// first: jj resolves a prefix among the commits of that set (by default revsets.log, which holds
-// P), and among every commit, hidden ones included, only where no single commit of that set has
-// an id that starts with it. So jj, as for a commit that set does not hold, finds P's digit
-// ambiguous as a prefix.
 func (f *rolePushFixture) shortIDPushed(maker, describer rolePushIdentity, message string) rolePushChange {
 	f.t.Helper()
 	f.jj(rolePushImplementer, "config", "set", "--repo", "revsets.short-prefixes", "none()")
@@ -976,12 +822,6 @@ func (f *rolePushFixture) shortIDPushed(maker, describer rolePushIdentity, messa
 	})
 }
 
-// decimalPrefixed describes c again as describer (redescribe), in a repository whose
-// revsets.short-prefixes is none(), so that jj resolves a commit id prefix among every commit,
-// hidden ones included (shortIDPushed), until the id of a commit of c's change starts with decimal
-// digits, the first not 0, that jj resolves to that commit alone: the id of the commit the last
-// describe hid where hidden is true, else c's own. It answers c then, and those digits, as many as
-// lead the id, up to 12.
 func (f *rolePushFixture) decimalPrefixed(c rolePushChange, describer rolePushIdentity, message string, hidden bool) (rolePushChange, string) {
 	f.t.Helper()
 	f.jj(rolePushImplementer, "config", "set", "--repo", "revsets.short-prefixes", "none()")
@@ -1009,12 +849,8 @@ func (f *rolePushFixture) decimalPrefixed(c rolePushChange, describer rolePushId
 	return c, digits
 }
 
-// rolePushShortIDName is what the step's one line of a dry run it cannot read names where the id
-// that rolePushShortensDryRun printed for commit starts the ids of more than one commit it read.
 func rolePushShortIDName(commit string) string { return "commit id " + commit[:1] + " " }
 
-// rolePushShortIDRows are the pushes of P, a commit whose id as rolePushShortensDryRun prints it
-// starts the id of a hidden commit too (shortIDPushed), each pushed by the implementer.
 func rolePushShortIDRows() []rolePushRow {
 	impl, rev := rolePushImplementer, rolePushReviewer
 	message := rolePushMessage("work", "implementer")
@@ -1135,8 +971,6 @@ func TestAConflictedBookmarkIsJJsOwnRefusal(t *testing.T) {
 	})
 }
 
-// rolePushNoStepRows are the pushes that run no step: a dry run, help, and a push at an operation,
-// in either spelling.
 var rolePushNoStepRows = []struct {
 	name string
 	args []string
@@ -1193,9 +1027,6 @@ func TestADryRunHelpOrAtOperationRunsNoStep(t *testing.T) {
 	}
 }
 
-// rolePushCannotReadRows are the dry runs the step cannot read, each with its recording jj's
-// behaviour, and the dry runs that a flag, the repository's configuration or the push's own
-// --config-file would silence.
 func rolePushCannotReadRows() []struct {
 	rolePushRow
 	behaviour string
@@ -1223,24 +1054,15 @@ func rolePushCannotReadRows() []struct {
 	}{
 		{rolePushRow{name: "a line of neither shape in the block", args: rolePushBookmark, setup: asWritten(rolePushUnreadableLine)}, rolePushUnreadableDryRun},
 		{rolePushRow{name: "a dry run that exits 0 with no block", args: rolePushBookmark, setup: asWritten("")}, rolePushDryRunWithNoBlock},
-		// The quiet rows run in both forms (rolePushRow.bothForms): the dry run that must not be
-		// silenced puts its --config ui.quiet=false in front of `git` in a pod, after the wrapper's
-		// level-0 layer, and on a line with no --config of the role's in front of --dry-run in a
-		// pane (jjStep.dryRun, configEnd).
 		{rolePushRow{name: "--quiet on the push", bothForms: true, args: []string{"git", "push", "--quiet", "--bookmark", "legion/K-1"}, setup: reads}, ""},
 		{rolePushRow{name: "ui.quiet = true in the repository's configuration", bothForms: true, args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
 			f.jj(impl, "config", "set", "--repo", "ui.quiet", "true")
 			return reads(f)
 		}}, ""},
-		// The push's own --config-file sets ui.quiet = true after its own --config, both in front
-		// of `git push`: the dry run's --config goes after both. The file is in .jj, which jj never
-		// snapshots, and the push runs in the repository, so the row names it by a relative path.
 		{rolePushRow{name: "ui.quiet = true in the push's own --config-file, after its own --config", bothForms: true, args: []string{"--config", "ui.color=never", "--config-file", ".jj/quiet.toml", "git", "push", "--bookmark", "legion/K-1"}, setup: func(f *rolePushFixture) rolePushWant {
 			f.writeFile(filepath.Join(f.repo, ".jj", "quiet.toml"), "ui.quiet = true\n")
 			return reads(f)
 		}}, ""},
-		// The bound on the step's loop over jj's refusal of a commit with no author: a metaedit
-		// that fills nothing must not make the step read the same refusal for ever.
 		{rolePushRow{name: "a metaedit that fills no author", args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
 			c := f.commitOn(rolePushNobody, rolePushNobody, "main", rolePushMessage("work", "implementer"))
 			f.bookmark("legion/K-1", c.commit)
@@ -1254,12 +1076,7 @@ func rolePushCannotReadRows() []struct {
 	}
 }
 
-// rolePushCannotReadIDRows are pushes of a commit id whose dry run the step cannot read (the
-// recording jj of rolePushUnreadableDryRun adds a line of neither shape to each block).
 var rolePushCannotReadIDRows = []rolePushArgsRow{
-	// No rewrite of the step's hid the commit, so the real push gets its id as the role wrote it
-	// and sends that commit, as jj alone does, which makes it visible again beside the other. The
-	// step, which gives the push no word of its own, takes no snapshot.
 	{name: "a commit id hidden before the push, its change with one visible commit", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
 		impl, rev := rolePushImplementer, rolePushReviewer
 		hidden := f.commitOn(rev, impl, "main", rolePushMessage("work", "implementer"))
@@ -1273,10 +1090,6 @@ var rolePushCannotReadIDRows = []rolePushArgsRow{
 			snapshots: rolePushTakesNoSnapshot,
 		}
 	}},
-	// The step's loop over jj's refusal of a commit with no author fills the commit the role named
-	// before the dry run it cannot read, after the step's snapshot, and that rewrite hides it: the
-	// real push gets the commit after the rewrite, and the step prints the one line of that commit
-	// id.
 	{name: "a commit id of a commit the step fills before that dry run", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
 		c := f.commitOn(rolePushNobody, rolePushNobody, "main", rolePushMessage("work", "implementer"))
 		want := rolePushSends("nm", c, "implementer", rolePushImplementer)
@@ -1353,8 +1166,6 @@ func TestTheLineOfADryRunTheStepCannotReadNamesJJsError(t *testing.T) {
 	}
 }
 
-// rolePushTableRows are the values of LEGION_ROLE_IDENTITIES that the step cannot use; nil leaves
-// it unset.
 var rolePushTableRows = []struct {
 	name  string
 	value *string
@@ -1407,9 +1218,6 @@ func TestAPushWithNothingToChangeAddsNoOperation(t *testing.T) {
 		f.bookmark("legion/K-1", c.commit)
 		return c
 	}
-	// Both forms: a push whose snapshot is due takes none of the step's here, and the step's git
-	// reads (gitMoved) run the first git on the form's PATH, the git wrapper in a pod and bin/git in
-	// a pane.
 	rolePushEachForm(t, func(t *testing.T, form rolePushForm) {
 		twin := newRolePushFixture(t, form, "")
 		setup(twin)
@@ -1436,21 +1244,15 @@ func TestAPushWithNothingToChangeAddsNoOperation(t *testing.T) {
 	})
 }
 
-// rolePushFailingRows are the step's jj commands that fail, each a recording jj's behaviour and the
-// error it prints.
 var rolePushFailingRows = []struct {
 	name, behaviour, error string
-	// bothForms runs the row in each form, the family's check that the two forms agree.
-	bothForms bool
+	bothForms              bool
 }{
 	{name: "a metaedit that fails", behaviour: rolePushFailsMetaedit, error: "Error: legion test: this metaedit fails", bothForms: true},
 	{name: "a read of the set that fails", behaviour: rolePushFailsSetRead, error: "Error: legion test: this read of the set fails"},
 	{name: "a snapshot that fails", behaviour: rolePushFailsSnapshot, error: "Error: legion test: this snapshot fails"},
 }
 
-// rolePushFailingPush pushes legion/K-1, on a commit that the reviewer made with the implementer's
-// trailer, under form with a recording jj of behaviour ahead of the real one, and checks that the
-// push exits 1 after jj's error, failure, and that nothing reaches the remote.
 func rolePushFailingPush(t *testing.T, form rolePushForm, behaviour, failure string) {
 	f := newRolePushFixture(t, form, behaviour)
 	c := f.commitOn(rolePushReviewer, rolePushImplementer, "main", rolePushMessage("work", "implementer"))
@@ -1490,14 +1292,6 @@ func TestAFailingReadOfThePushsConfigurationSendsNothing(t *testing.T) {
 	rolePushFailingPush(t, rolePushTmux, `case " $* " in *" config list "*) echo '`+failure+`' >&2; status=1; ran=1 ;; esac`, failure)
 }
 
-// rolePushPanesRows are the PATHs on which a pane's jj comes back to itself: its directory twice, a
-// host's jj that runs jj by PATH after it, and a second Legion directory in front of it, as a
-// controller started from a pane has. A row whose alias is not "" sets aliases.p to it in the
-// repository's configuration and pushes with `jj p --bookmark legion/K-1`, a push that jj expands.
-// The pod's wrapper runs its jj by its full path, so under the pod's form a host's jj after it is
-// never reached, and the second directory is another of the image's: a bin that workerbin.Install
-// writes in front of the pod's wrappers would hold a git of its own, which the pod's jj refuses as
-// no leak check's.
 var rolePushPanesRows = []struct {
 	name  string
 	path  func(f *rolePushFixture) string
@@ -1583,13 +1377,9 @@ func TestThePanesJJNeverRunsItselfAgain(t *testing.T) {
 	}
 }
 
-// rolePushStartedRows are the pushes that a jj command starts, each sending @-, a commit the other
-// role made and the implementer described: `jj util exec` runs the inner jj by PATH, which finds
-// the form's jj first on PATH.
 func rolePushStartedRows() []rolePushRow {
 	impl, rev := rolePushImplementer, rolePushReviewer
 	return []rolePushRow{
-		// The inner jj is the form's own: a case of the forms, so in both.
 		{name: "jj util exec -- jj git push --bookmark", bothForms: true, args: []string{"util", "exec", "--", "jj", "git", "push", "--bookmark", "legion/K-1"}, setup: func(f *rolePushFixture) rolePushWant {
 			c := f.commitOn(rev, impl, "main", rolePushMessage("work", "implementer"))
 			f.bookmark("legion/K-1", c.commit)

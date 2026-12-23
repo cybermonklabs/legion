@@ -20,19 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A human's approval is what a request to approve again follows. A request opened on a document
-// with an earlier approval names that approval's version, carried version, time and approver
-// (approval.approved: version, carries_version, at, by), so the human reads what changed since
-// the earlier approval rather than from nothing; a first request names none. A person's answer to an
-// ask block is held once, on the ask's node, and writes one version. When the answer is that
-// version's whole change (docs' changesAskAttributesAlone: text a person was editing in the
-// browser can settle into the same version), the version changes only the server-owned attributes
-// of the ask's block (R3), and R5's case carries an approval across it; the carries are those of
-// a version restoring the approved text, of R2's readings (reading_approval_test.go) and of R5's
-// case (docs.carryApproval).
-
-// carriedAsk is an approval ask as the carry tests read it: the document version it names and the
-// earlier approval it carries, absent when the document was never approved.
 type carriedAsk struct {
 	ID       string `json:"id"`
 	Approval struct {
@@ -42,22 +29,12 @@ type carriedAsk struct {
 	} `json:"approval"`
 }
 
-// approvalCarryHandler serves documents that version on an agent's edit in the edit's own
-// transaction and settle a human's live write - an answer to an ask block, a resolution - in
-// milliseconds, so a test waits for the version that write settles into rather than racing it.
 func approvalCarryHandler(t *testing.T) http.Handler {
 	t.Helper()
 	handler, _, _ := settlingCarryDocuments(t, 20*time.Millisecond)
 	return handler
 }
 
-// settlingCarryDocuments serves documents as approvalCarryHandler does, settling settle after a
-// live write, and answers the store and the document service beside the handler, for a test that
-// writes a document as the server's own code does, as a browser's socket edit does
-// (connectBrowserPeer, whose X-Dispatch-User header the service's Identity admits), or settles it
-// at once. A test that needs two writes in one version - an answer's settlement and an agent's
-// edit - uses a window wide enough that both land in it, and settles the document at once
-// (docs.SettleNow) wherever it needs no window, rather than waiting each window out.
 func settlingCarryDocuments(t *testing.T, settle time.Duration) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	var documentService *docs.Service
@@ -70,8 +47,6 @@ func settlingCarryDocuments(t *testing.T, settle time.Duration) (http.Handler, *
 	return handler, database, documentService
 }
 
-// reviewDocument reviews the document's latest settled version from its header as login and
-// returns the review it wrote.
 func reviewDocument(t *testing.T, handler http.Handler, artifactID, login, state, reason string) model.ArtifactReview {
 	t.Helper()
 	body := map[string]any{"state": state}
@@ -85,8 +60,6 @@ func reviewDocument(t *testing.T, handler http.Handler, artifactID, login, state
 	return decodeBody[model.ArtifactReview](t, reviewed)
 }
 
-// reviseDocument replaces find with with as the asking agent through the edits route, which
-// versions the document in the route's own transaction, and waits until that version reads.
 func reviseDocument(t *testing.T, handler http.Handler, artifactID, find, with string, number int) {
 	t.Helper()
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
@@ -99,8 +72,6 @@ func reviseDocument(t *testing.T, handler http.Handler, artifactID, find, with s
 	waitForArtifactVersion(t, handler, artifactID, number)
 }
 
-// requestApproval opens the asking agent's approval request on the document and returns the ask
-// the route answers with.
 func requestApproval(t *testing.T, handler http.Handler, artifactID string) carriedAsk {
 	t.Helper()
 	requested := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", map[string]any{"actor": sessionActor()})
@@ -112,7 +83,6 @@ func requestApproval(t *testing.T, handler http.Handler, artifactID string) carr
 	}](t, requested).Ask
 }
 
-// readCarriedAsk reads the ask as GET /api/v1/asks/{id} answers it.
 func readCarriedAsk(t *testing.T, handler http.Handler, askID string) carriedAsk {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")
@@ -124,8 +94,6 @@ func readCarriedAsk(t *testing.T, handler http.Handler, askID string) carriedAsk
 	}](t, read).Ask
 }
 
-// requireCarriedApproval fails t unless ask carries exactly review: its version, its created_at as
-// RFC 3339 text, and its actor.
 func requireCarriedApproval(t *testing.T, ask carriedAsk, review model.ArtifactReview) {
 	t.Helper()
 	carried := ask.Approval.Approved
@@ -206,8 +174,6 @@ func TestARequestCarriesTheNewestApprovalWhoeverGaveIt(t *testing.T) {
 
 	requireCarriedApproval(t, requestApproval(t, handler, issue.PrimaryArtifactID), bobs)
 
-	// Alice answers the open request from the header asking for changes, which is a newer review
-	// but no approval; the request the next revision opens still follows bob's approval.
 	changes := reviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "changes_requested", "Name the rollback path.")
 	if changes.Version != 3 || changes.State != "changes_requested" {
 		t.Fatalf("changes requested = %#v, want a changes_requested review of version 3", changes)
@@ -235,24 +201,17 @@ func TestAVersionMoveKeepsTheCarriedApproval(t *testing.T) {
 	requireCarriedApproval(t, moved, review)
 }
 
-// The ask blocks the carry tests write: each a block id, a question and two options.
 const (
 	waveAsk   = ":::ask{#wave urgency=\"med\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
 	regionAsk = ":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 )
 
-// insertDecisionBlocks inserts markdown, holding the ask blocks named by blocks (id to question),
-// at the end of the document as the asking agent (insertDecisionMarkdown); it then waits for
-// settlement to index every block and returns each block's ask id by block id.
 func insertDecisionBlocks(t *testing.T, handler http.Handler, issueKey, artifactID, markdown string, number int, blocks map[string]string) map[string]string {
 	t.Helper()
 	insertDecisionMarkdown(t, handler, artifactID, markdown, number)
 	return indexedDecisionBlocks(t, handler, issueKey, artifactID, blocks)
 }
 
-// insertDecisionMarkdown inserts markdown at the end of the document as the asking agent, which
-// versions the document to number in the edit's own transaction, and waits until that version
-// reads.
 func insertDecisionMarkdown(t *testing.T, handler http.Handler, artifactID, markdown string, number int) {
 	t.Helper()
 	inserted := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
@@ -265,8 +224,6 @@ func insertDecisionMarkdown(t *testing.T, handler http.Handler, artifactID, mark
 	waitForArtifactVersion(t, handler, artifactID, number)
 }
 
-// indexedDecisionBlocks waits for settlement to index each block of blocks (id to question) on the
-// document and returns each block's ask id by block id.
 func indexedDecisionBlocks(t *testing.T, handler http.Handler, issueKey, artifactID string, blocks map[string]string) map[string]string {
 	t.Helper()
 	asks := make(map[string]string, len(blocks))
@@ -277,9 +234,6 @@ func indexedDecisionBlocks(t *testing.T, handler http.Handler, issueKey, artifac
 	return asks
 }
 
-// answerDecisionBlock answers the block ask as login with selected and text, on the revision a
-// block ask nobody reworded carries (no edited_at); replaces, when set, is the `at` of the answer
-// this one changes.
 func answerDecisionBlock(t *testing.T, handler http.Handler, askID, login string, selected []string, text string, replaces *time.Time) {
 	t.Helper()
 	body := map[string]any{"selected": selected, "expected_edited_at": nil}
@@ -295,10 +249,6 @@ func answerDecisionBlock(t *testing.T, handler http.Handler, askID, login string
 	}
 }
 
-// servedReview is one review as GET /api/v1/artifacts/{id}/reviews serves it, its actor kept as
-// the JSON the route wrote so two reviews' actors compare byte for byte. CarriesVersion is the
-// version of the approval the person gave that Dispatch carried to it, nil on a review that is no
-// carry.
 type servedReview struct {
 	ID             string          `json:"id"`
 	Version        int             `json:"version"`
@@ -309,7 +259,6 @@ type servedReview struct {
 	CarriesVersion *int            `json:"carries_version"`
 }
 
-// documentReviews is the document's reviews, newest first.
 func documentReviews(t *testing.T, handler http.Handler, artifactID string) []servedReview {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/reviews", nil, "alice")
@@ -319,11 +268,6 @@ func documentReviews(t *testing.T, handler http.Handler, artifactID string) []se
 	return decodeBody[[]servedReview](t, listed)
 }
 
-// requireReviewCarriedWith fails t unless the document's newest review is the carry of the
-// approval of version from to version: approved, in the approving actor's name byte for byte, with
-// reason and askID, recorded as the carry of the approval the person gave (carries_version: from,
-// or, where the approval of version from is itself a carry, the version that one records), and
-// unless the document now reads approved at version, which is its latest. It returns that review.
 func requireReviewCarriedWith(t *testing.T, handler http.Handler, artifactID string, version, from int, reason string, askID *string) servedReview {
 	t.Helper()
 	reviews := documentReviews(t, handler, artifactID)
@@ -364,7 +308,6 @@ func requireReviewCarriedWith(t *testing.T, handler http.Handler, artifactID str
 	return carried
 }
 
-// requireNoCarry fails t unless the document still has exactly reviews reviews and reads state.
 func requireNoCarry(t *testing.T, handler http.Handler, artifactID string, reviews int, state string) {
 	t.Helper()
 	if listed := documentReviews(t, handler, artifactID); len(listed) != reviews {
@@ -375,8 +318,6 @@ func requireNoCarry(t *testing.T, handler http.Handler, artifactID string, revie
 	}
 }
 
-// carryEvent is one of the issue's events as the carry tests read them: its order on the issue,
-// its actor and its payload.
 type carryEvent struct {
 	Seq     int             `json:"seq"`
 	Type    string          `json:"type"`
@@ -384,7 +325,6 @@ type carryEvent struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-// carryEvents is the issue's event log, oldest first.
 func carryEvents(t *testing.T, handler http.Handler, issueKey string) []carryEvent {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events?limit=200", nil, "alice")
@@ -394,8 +334,6 @@ func carryEvents(t *testing.T, handler http.Handler, issueKey string) []carryEve
 	return decodeBody[[]carryEvent](t, listed)
 }
 
-// eventWriters is the writer of each of the issue's events of eventType, oldest first, each as
-// its actor's kind and id joined by a slash.
 func eventWriters(t *testing.T, handler http.Handler, issueKey, eventType string) []string {
 	t.Helper()
 	var writers []string
@@ -407,7 +345,6 @@ func eventWriters(t *testing.T, handler http.Handler, issueKey, eventType string
 	return writers
 }
 
-// decodePayload decodes event's payload into T.
 func decodePayload[T any](t *testing.T, event carryEvent) T {
 	t.Helper()
 	var payload T
@@ -417,14 +354,8 @@ func decodePayload[T any](t *testing.T, event carryEvent) T {
 	return payload
 }
 
-// storedAnswerAttributes are the attributes of an ask block that hold the answer's words and
-// selection, as their markdown spells them. A version written on a fleet of one build holds
-// neither: it keeps only the state of an ask that is not open, who answered and when, and a copy's
-// provenance (docs.keptAskState), for the release before's readers.
 var storedAnswerAttributes = []string{` selected="`, ` answer="`}
 
-// requireNoAnswerAttributes fails t unless markdown, a stored version's, holds none of the
-// answer's words or selection.
 func requireNoAnswerAttributes(t *testing.T, what, markdown string) {
 	t.Helper()
 	for _, attribute := range storedAnswerAttributes {
@@ -434,16 +365,8 @@ func requireNoAnswerAttributes(t *testing.T, what, markdown string) {
 	}
 }
 
-// askServerAttribute is one server-owned attribute of an ask block's opening line, as a stored
-// version's markdown spells it.
 var askServerAttribute = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|copied_from|copied_from_document)="[^"]*"`)
 
-// requireStateVersionsPast fails t unless, once the document owes no settlement, its latest version
-// is past number - by wrote where wrote is above zero - and each version past number differs from
-// number only in the server-owned attributes of its ask blocks and holds none of an answer's
-// words: each answer, resolution or decline the test made since wrote the version a change of an
-// ask's state writes (R3), its block's kept state (docs.keptAskState), and nothing more; several
-// made within one settle delay share one. It answers the latest version.
 func requireStateVersionsPast(t *testing.T, handler http.Handler, database *store.Store, artifactID string, number, wrote int) int {
 	t.Helper()
 	awaitSettled(t, database, artifactID)
@@ -463,8 +386,6 @@ func requireStateVersionsPast(t *testing.T, handler http.Handler, database *stor
 	return latest
 }
 
-// requireNoVersionPast fails t unless, once the document owes no settlement, its latest version is
-// still number: what the test wrote since - a refused write - wrote nothing.
 func requireNoVersionPast(t *testing.T, handler http.Handler, database *store.Store, artifactID string, number int) {
 	t.Helper()
 	awaitSettled(t, database, artifactID)
@@ -474,9 +395,6 @@ func requireNoVersionPast(t *testing.T, handler http.Handler, database *store.St
 	}
 }
 
-// requireCarriedByTheAttributeCase fails t unless the document reads approved by login at its
-// latest version, number, carried from login's approval of version from (directly, or through the
-// carries between) by R5's case of the server-owned ask attributes.
 func requireCarriedByTheAttributeCase(t *testing.T, handler http.Handler, artifactID, login string, from, number int) {
 	t.Helper()
 	read := readApproval(t, handler, artifactID)
@@ -617,10 +535,6 @@ func TestAnAnswerAResolveAndADeclineLeaveAnApprovalRequestWithThePerson(t *testi
 // that changes one further character supersedes the approval as it does today").
 func TestAnAgentEditBesideAnAnswerSupersedesTheApprovalAndItsVersionHoldsNoAnswer(t *testing.T) {
 	t.Parallel()
-	// Settling past the run (pastTheRun), so no settlement timer versions alice's answer before the
-	// agent's edit does: the edit's own transaction is what versions it, however long a loaded
-	// machine takes between the two requests, and every settlement the test needs it makes at once
-	// (settledDecisionBlocks).
 	handler, _, documents := settlingCarryDocuments(t, pastTheRun)
 	issue := createInteractionIssue(t, handler, "TEST", "Answer beside an edit", "Context\n")
 	insertDecisionMarkdown(t, handler, issue.PrimaryArtifactID, waveAsk+"\n"+regionAsk, 2)
@@ -641,7 +555,6 @@ func TestAnAgentEditBesideAnAnswerSupersedesTheApprovalAndItsVersionHoldsNoAnswe
 	}
 }
 
-// versionMarkdown is the markdown of the document's version number.
 func versionMarkdown(t *testing.T, handler http.Handler, artifactID string, number int) string {
 	t.Helper()
 	version := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, number), nil, "alice")
@@ -664,9 +577,6 @@ func versionMarkdown(t *testing.T, handler http.Handler, artifactID string, numb
 // his approval by R5's case.
 func TestARewordOfAnAnsweredBlockDoesNotCarryAndTheDecidedWordingWrittenBackDoes(t *testing.T) {
 	t.Parallel()
-	// Settling past the run (pastTheRun), so no settlement timer versions alice's second answer
-	// before the agent's reword does, however long a loaded machine takes between the two requests;
-	// every settlement the test needs it makes at once (settledVersion, settledDecisionBlocks).
 	handler, _, documents := settlingCarryDocuments(t, pastTheRun)
 	issue := createInteractionIssue(t, handler, "TEST", "Reword under the answer", "Context\n\n"+regionAsk)
 	asks := settledDecisionBlocks(t, handler, documents, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
@@ -686,9 +596,6 @@ func TestARewordOfAnAnsweredBlockDoesNotCarryAndTheDecidedWordingWrittenBackDoes
 	requireNoAnswerAttributes(t, "version 3", markdown)
 	requireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
 
-	// The decided wording back, and the second block showing what a version keeps of alice's answer
-	// to it (docs' keptAskState): version 4 differs from the approved version 2 in the server-owned
-	// attributes of its ask blocks alone, so R5's case carries the approval.
 	settledVersion(t, handler, documents, issue.PrimaryArtifactID, 4)
 	if restored, approved := versionMarkdown(t, handler, issue.PrimaryArtifactID, 4), versionMarkdown(t, handler, issue.PrimaryArtifactID, 2); askServerAttribute.ReplaceAllString(restored, "") != askServerAttribute.ReplaceAllString(approved, "") || strings.Contains(restored, "goes last?") {
 		t.Fatalf("version 4 = %s, want settlement to have written the decided wording back, giving the approved version 2's text %s but for its ask blocks' server-owned attributes", restored, approved)
@@ -716,7 +623,7 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		attribute string
 		forged    any
-		rendered  string // what version 3's markdown shows for the forgery; "" for an attribute no rendering writes
+		rendered  string
 	}{
 		{"state", "resolved", `state="resolved"`},
 		{"answered_by", "mallory", `answered_by="mallory"`},
@@ -728,10 +635,6 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 		{"copied_from_document", "dispatch://TEST/artifact/other", `copied_from_document="dispatch://TEST/artifact/other"`},
 	} {
 		t.Run(tc.attribute, func(t *testing.T) {
-			// Settling past the run (pastTheRun), so no settlement timer versions alice's second
-			// answer or writes the row back over the forgery before the named version holds both,
-			// however long a loaded machine takes between the requests; every settlement the test
-			// needs it makes at once (settledVersion, settledDecisionBlocks, settledWithoutVersion).
 			handler, database, documents := settlingCarryDocuments(t, pastTheRun)
 			issue := createInteractionIssue(t, handler, "TEST", "Forged "+tc.attribute+" under the answer", "Context\n\n"+regionAsk)
 			asks := settledDecisionBlocks(t, handler, documents, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
@@ -761,9 +664,6 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 			requireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
 
 			if tc.rendered == "" {
-				// Settlement takes the forged attribute off the live block, but a repair no rendering
-				// writes changes no markdown, so it versions nothing: the approval stays stale and the
-				// forgery costs the carry, which the human's next approval replaces. Nothing is approved.
 				settledWithoutVersion(t, database, documents, issue.PrimaryArtifactID)
 				if latest := readApproval(t, handler, issue.PrimaryArtifactID).Approval.LatestVersion; latest != 3 {
 					t.Fatalf("latest version = %d, want settlement's repair of %s to write none", latest, tc.attribute)
@@ -780,15 +680,6 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 	}
 }
 
-// setLiveBlockAttributes writes attributes onto the typed block blockID of the live document as a
-// browser's socket edit does: a document-socket peer sets them on the block in its own tree, which
-// no route's checks hold, and stays connected for the rest of the test, as an open editor does. No
-// server write puts a block's attributes on it alone any more: an answer is held on the ask's node
-// alone, and the roll window's copy is settlement's (docs' rollWindowAskAttributes).
-//
-// It returns once the room holds the edit (syncedPeer.barrier). The peer's update reaches the room
-// on the document server's own goroutine, so a version the test names next could otherwise read
-// the live document before the room applied it, and store the block without the attributes.
 func setLiveBlockAttributes(t *testing.T, documents *docs.Service, artifactID, blockID string, attributes map[string]any) {
 	t.Helper()
 	peer := connectBrowserPeer(t, documents, artifactID)
@@ -812,27 +703,18 @@ func setLiveBlockAttributes(t *testing.T, documents *docs.Service, artifactID, b
 	peer.barrier(t)
 }
 
-// settledVersion settles the document at once and waits until version number reads: the version a
-// write's settlement writes, without waiting out the settle window the write armed.
 func settledVersion(t *testing.T, handler http.Handler, documents *docs.Service, artifactID string, number int) {
 	t.Helper()
 	documents.SettleNow(artifactID)
 	waitForArtifactVersion(t, handler, artifactID, number)
 }
 
-// settledDecisionBlocks settles the document at once and returns its blocks' ask ids as
-// indexedDecisionBlocks does, once settlement has indexed them.
 func settledDecisionBlocks(t *testing.T, handler http.Handler, documents *docs.Service, issueKey, artifactID string, blocks map[string]string) map[string]string {
 	t.Helper()
 	documents.SettleNow(artifactID)
 	return indexedDecisionBlocks(t, handler, issueKey, artifactID, blocks)
 }
 
-// settledWithoutVersion settles the document at once, for a document whose settlement is owed,
-// and waits until that settlement has committed: its pending-settlement row, which a live write
-// leaves and only a settlement's commit clears, is gone. It fails t when the document owes no
-// settlement, since then there would be nothing to wait for. The wait's one bound is the test
-// binary's deadline less testwait's margin.
 func settledWithoutVersion(t *testing.T, database *store.Store, documents *docs.Service, artifactID string) {
 	t.Helper()
 	owed := func() bool {
@@ -1055,8 +937,6 @@ func TestTheCarrysAnswerAndTheRequestsMoveTakeARevisionEach(t *testing.T) {
 	}
 }
 
-// requestApprovalWithVerification opens the asking agent's approval request on the document and
-// the issue's Verification document together, and returns the ask the route answers with.
 func requestApprovalWithVerification(t *testing.T, handler http.Handler, artifactID string) carriedAsk {
 	t.Helper()
 	requested := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests",
@@ -1086,8 +966,6 @@ func TestACarryOnOneDocumentOfATwoDocumentRequestLeavesItOpen(t *testing.T) {
 		t.Fatalf("request = %#v, want one at spec version 2 following the approval of version 1", request.Approval)
 	}
 
-	// The undo restores the text he approved, so the spec's review is carried; the Verification
-	// document, which nobody has approved, keeps the request open.
 	reviseDocument(t, handler, issue.PrimaryArtifactID, "Context, revised", "Context", 3)
 	requireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 3, 1, restoreSentence(1), &request.ID)
 	if still := readBlockAsk(t, handler, request.ID); still.State != "open" {
@@ -1095,8 +973,6 @@ func TestACarryOnOneDocumentOfATwoDocumentRequestLeavesItOpen(t *testing.T) {
 	}
 	requireNoCarry(t, handler, verification.Artifact.ID, 0, "awaiting")
 
-	// Approving the Verification document answers that request, and reviews both documents at the
-	// versions it names.
 	reviewDocument(t, handler, verification.Artifact.ID, "alice", "approved", "")
 	answered := readBlockAsk(t, handler, request.ID)
 	if answered.State != "answered" {

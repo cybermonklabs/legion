@@ -24,12 +24,8 @@ func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) 
 	issue := record.Issue{Key: entryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: entryIssue,
 		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}
 	for _, tc := range []struct {
-		name string
-		// given is the entry the suspended claim was last queued a task of
-		// (record.RoleClaim.GivenEntry).
+		name  string
 		given int64
-		// want is the task the boot's start must carry, "" for the phase's resume task
-		// (phaseResumeTask); each start carries the run's entry as its fence.
 		want  string
 		entry int64
 	}{

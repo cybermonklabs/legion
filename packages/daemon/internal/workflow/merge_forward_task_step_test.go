@@ -1,13 +1,5 @@
 package workflow
 
-// Two tasks of one plan stand at step at one time, each at a step of its own role the deployment
-// defines, and a merge forward of one task's pull request reaches that task's step alone: the ask's
-// hold and its landed message go to that task's agent (mergeForward, mergeForwardLanded), the
-// completion fence tells that agent alone to wait (the workflow core's mergedForwardRefusal), and the ready of a launch
-// holds that agent again, and no agent of the other task (holdSentWorker). The worker of a place
-// is selected from the task's stored run (record.Issue.RunWorkerAt with the pull request's task);
-// the other task's step runs first in task id order.
-
 import (
 	"context"
 	"reflect"
@@ -22,15 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoStepTasks seeds the issue at step at generation 1, whose plan holds task a, `implementer
-// checker`, and task b, `implementer critic`, each running at its step 2, and task c,
-// `implementer`, which needs both and so merges, waiting. a's agents are impl-a and check-a, b's
-// impl-b and crit-b, and c's impl-c. a took the issue's own branch, whose pull request is #42 at
-// ownTaskHeadA, and b a branch of its own, whose pull request is #45 at ownTaskHeadB, each open with
-// its head confirmed conflicting with main; #45 holds ask, made of its own head (none where ask is
-// nil), and #42 none. The implementer's phases row of each task names that task's agent, a's raised
-// after b's, so the implementer's row now names a's impl-a. It answers the engine the test drives,
-// whose deployment defines the checker and the critic (deploymentRoles).
 func twoStepTasks(t *testing.T, pool *pgxpool.Pool, ask *record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Step)
@@ -75,11 +58,9 @@ func twoStepTasks(t *testing.T, pool *pgxpool.Pool, ask *record.MergeForward) *E
 		seedPR(t, pool, pr)
 	}
 	standAsRows(t, pool, root.Key)
-	return withDeployment(returnEngine())
+	return returnEngine()
 }
 
-// stepTaskMessage is the merge-forward message of step to role about b's #45 at ownTaskHeadB,
-// naming step, the phase b's critic stands at, on the claim of agent.
 func stepTaskMessage(t *testing.T, role claim.Role, agent claim.Agent, step record.MergeForwardStep) record.MergeForwardMessage {
 	t.Helper()
 	message := ownTaskMessage(t, role, agent, step)
@@ -87,8 +68,6 @@ func stepTaskMessage(t *testing.T, role claim.Role, agent claim.Agent, step reco
 	return message
 }
 
-// toldCheckA fails unless no merge-forward message the outbox holds goes to a's checker, by its
-// role or by the claim of its agent check-a.
 func toldCheckA(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	checkA := agentClaim(t, "LEGION-208", "check-a")
@@ -143,7 +122,7 @@ func TestAMergeForwardOfOneTaskAtStepHoldsAndTellsThatTasksRoleAlone(t *testing.
 //
 // The first control is Issue.RunWorkerAt dropping its task != "" && step.Task != task filter,
 // selecting a's checker instead of b's critic, under which crit-b's ready holds nothing. The
-// independent ready control is holdSentWorker passing "" instead of task to e.mergeForwardWorker:
+// independent ready control is holdSentWorker passing "" instead of task to record.MergeForwardWorker:
 // the aggregate's first worker is a's checker, which does not match crit-b's role, so b's ready
 // receives no hold.
 func TestTheHoldOfOneTaskAtStepHoldsAgainThatTasksAgentAlone(t *testing.T) {

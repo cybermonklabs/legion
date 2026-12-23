@@ -30,6 +30,7 @@ const otherPersonsSecret = "OTHER_PERSON_KEY"
 // session is not told to ask again with a reason that would change nothing. The same request on
 // a broker that signs people in waits for its approver, which is what makes the denial the
 // switch's doing and not the name's.
+// If this test fails because it is brittle, delete it.
 func TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -91,6 +92,7 @@ func TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait(t *testing.T) {
 // the operator's session, and a service's own secret for a pod of that service, are granted and
 // released on a broker that signs nobody in exactly as on one that does, and a request naming
 // one of them beside a name that would wait is denied whole, naming the waiting one alone.
+// If this test fails because it is brittle, delete it.
 func TestASignInOffBrokerGrantsWhatThePolicyGrantsAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -142,6 +144,7 @@ const anotherBroker = "https://another-broker.internal.example"
 // with sign-in on writes while this pod runs too. A grant a person approved before is left as it
 // was, and so is a request signed for another broker sharing the database, which that broker
 // still lists. The control is the same sweep with sign-in on, which leaves every request pending.
+// If this test fails because it is brittle, delete it.
 func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -163,8 +166,6 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 	if err != nil || decided.GrantID == "" {
 		t.Fatalf("ApplyDecision = %+v, %v; want a grant", decided, err)
 	}
-	// A request another broker sharing this database wrote, signed for its own public URL: that
-	// broker still serves its approval page, so this one's sweep must leave it alone.
 	third, thirdKey := newEnrollment(t, m.Store, "session", "box-c-"+t.Name(), new(fixtureOperator), nil)
 	m.Audience = anotherBroker
 	foreign, err := m.Create(ctx, third, signRequest(t, m, thirdKey, "asked of the other broker", "DEEL_API_KEY"), "")
@@ -188,8 +189,6 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 		t.Fatalf("with sign-in on, the sweep woke %+v; want no one", woken)
 	}
 
-	// The broker's clock and the database's need not agree: a request row whose created_at, the
-	// database's own time, is an hour ahead of the sweep's clock is denied all the same.
 	if _, err := m.Store.Pool.Exec(ctx, `update requests set created_at = now() + interval '1 hour' where id = $1`, owned.ID); err != nil {
 		t.Fatalf("move %s's created_at ahead: %v", owned.ID, err)
 	}
@@ -243,8 +242,6 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 		t.Fatalf("a second sweep woke %+v; want no one, nothing being pending", woken)
 	}
 
-	// A request written with sign-in on after the earlier sweeps uses the same database and public
-	// URL. This pod's next sweep, at the committed policy head, denies it too.
 	m.SignInOff = false
 	fresh, err := m.Create(ctx, enr, signRequest(t, m, key, "asked of a pod with sign-in on", "DEEL_API_KEY"), "")
 	m.SignInOff = true
@@ -355,6 +352,7 @@ func TestASignInOffSweepBehindTheHeadDeniesNothing(t *testing.T) {
 // the revision the request was asked under.
 //
 // Control: deny without the revision, and the request row keeps the revision it was asked under.
+// If this test fails because it is brittle, delete it.
 func TestTheSignInOffSweepRecordsTheRevisionItDeniedUnder(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-signin-off")

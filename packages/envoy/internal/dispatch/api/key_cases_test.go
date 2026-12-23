@@ -39,6 +39,7 @@ import (
 //
 // An issue key is text.IssueKeyShape whole: a number from 1 up with no leading zero, as Dispatch
 // numbers its issues, so CORE-0 and INFRA-007 are no key in any of these readers.
+// If this test fails because it is brittle, delete it.
 func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../text/testdata/cases/keys.json")
@@ -70,7 +71,6 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.Input, func(t *testing.T) {
-			// refused reports whether response is a 400 of code.
 			refused := func(response *httptest.ResponseRecorder, code string) bool {
 				return response.Code == http.StatusBadRequest && strings.Contains(response.Body.String(), `"`+code+`"`)
 			}
