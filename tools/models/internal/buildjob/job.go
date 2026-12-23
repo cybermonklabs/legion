@@ -1,4 +1,3 @@
-// Package buildjob renders one Kubernetes Job for a model's exhaustive or inductive stage.
 package buildjob
 
 import (
@@ -47,8 +46,6 @@ exec /scratch/models run "$2" --depth "$3" --stage ` + stage + ` --jobs 1`
 
 type object = map[string]any
 
-// Manifest returns a batch/v1 Job whose deadline gives the run worst, the end of its checks at
-// their bounds, and 1,800 s of setup. The caller has validated the model and depth.
 func Manifest(model manifest.Model, worst time.Duration, o Options) map[string]any {
 	deadline := 1800 + int64((worst+time.Second-1)/time.Second)
 	// Exhaustive checks run TLC beside a persistent transpile server even with --jobs 1. The
@@ -110,7 +107,6 @@ func heapMiB(heap string) *big.Int {
 	return mib
 }
 
-// ParsePlacement accepts repeatable KEY=VALUE flags, with the last value for each key winning.
 func ParsePlacement(entries []string) (map[string]string, error) {
 	values := make(map[string]string, len(entries))
 	for _, entry := range entries {

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/decisionblock"
 	"github.com/sjawhar/envoy/internal/lint/decisionsdoc"
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
+	"github.com/sjawhar/envoy/internal/lint/dispatchboundary"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/eventtypes"
@@ -76,6 +77,7 @@ var Analyzers = []*analysis.Analyzer{
 	decisionblock.Analyzer,
 	decisionsdoc.Analyzer,
 	deletedwriters.Analyzer,
+	dispatchboundary.Analyzer,
 	errorbody.Analyzer,
 	eventinsert.Analyzer,
 	eventtypes.Analyzer,

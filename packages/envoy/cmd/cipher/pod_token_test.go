@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/pod_token_test.go
-//
-// The projected ServiceAccount token a pod's tests hand the client, and the file it is written to.
-// They build on every platform, unlike pod_enroll_test.go (unix alone), because tests of other
-// files, broker_values_line_test.go and urlcredential_test.go among them, use them too.
 package main
 
 import (

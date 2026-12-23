@@ -1,4 +1,3 @@
-// Package runner executes the selected model checks in temporary trees.
 package runner
 
 import (

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/puddle/v2"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -27,6 +28,13 @@ func logOf(pool BeginPool) *slog.Logger {
 		return layer.logger()
 	}
 	return slog.Default()
+}
+
+func clockOf(pool BeginPool) clock.Clock {
+	if layer := layerOf(pool); layer != nil && layer.clock != nil {
+		return layer.clock
+	}
+	return clock.Real()
 }
 
 // ErrCommitOutcomeUnknown is TransactRaw's answer for a commit whose reply was lost while the
@@ -762,14 +770,15 @@ func watchOutcome(ctx context.Context, pool BeginPool, xid string, hooks []func(
 // closed (puddle.ErrClosedPool) or ctx has ended. Each read takes ctx's hold mark, so a caller
 // that may still hold a connection on its own mark gives it a mark of its own.
 func pollOutcome(ctx context.Context, pool BeginPool, xid string, first time.Duration) (outcome, error) {
+	waits := clockOf(pool)
 	for wait := first; ; wait = min(max(2*wait, outcomeRetryFirst), outcomeRetryMax) {
 		if wait > 0 {
-			timer := time.NewTimer(wait)
+			timer := waits.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
 				return outcomeUnknown, ctx.Err()
-			case <-timer.C:
+			case <-timer.C():
 			}
 		}
 		reading, cancel := context.WithTimeout(ctx, outcomeReadBound)

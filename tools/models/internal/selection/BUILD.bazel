@@ -32,6 +32,7 @@ go_test(
     data = ["//tests/models:manifest.json"],  # keep
     deadline = 30,  # keep
     embed = [":selection"],
+    tools = ["go"],  # keep
     deps = [
         "//tools/models/internal/buildjob",
         "//tools/models/internal/checker",

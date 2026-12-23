@@ -17,7 +17,9 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { stubFailedCopy } from "../../__tests__/clipboard";
+import { holdNotifications } from "../../__tests__/commits";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -30,6 +32,7 @@ import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../ap
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { inlineWarningText } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -2010,9 +2013,12 @@ async function mintLostWith(
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  render(
+  const { unmount } = render(
     <QueryClientProvider client={queryClient}>
-      <AgentTokensSection />
+      {/* The shell draws Settings inside main. */}
+      <main>
+        <AgentTokensSection />
+      </main>
     </QueryClientProvider>
   );
   await screen.findAllByRole("cell", { name: "dsp_AbCdEf12" });
@@ -2036,6 +2042,7 @@ async function mintLostWith(
       revokeAgentToken.mockRestore();
     },
     revokeAgentToken,
+    unmount,
     user,
   };
 }
@@ -2093,6 +2100,29 @@ test("a mint answered KEY_COMMITTED offers the one token made since the press, c
   }
 });
 
+test("leaving Settings while the replacement revoke is pending does not mint another token", async () => {
+  const lost = madeAt("lost", "reviewer", 60_000);
+  const page = await mintLostWith(userEvent.setup(), [lost, token], [true]);
+  const revoked = Promise.withResolvers<void>();
+  page.revokeAgentToken.mockReturnValueOnce(revoked.promise);
+  page.createAgentToken.mockClear();
+
+  try {
+    await page.user.click(
+      await screen.findByRole("button", { name: "Revoke it and mint another" })
+    );
+    await waitFor(() => expect(page.revokeAgentToken).toHaveBeenCalledWith(lost.id, keyedAttempt));
+    page.unmount();
+    await act(async () => {
+      revoked.resolve();
+      await settle();
+    });
+    expect(page.createAgentToken).not.toHaveBeenCalled();
+  } finally {
+    page.restore();
+  }
+});
+
 test("a lost mint with no token made since the press says so and revokes nothing", async () => {
   const older = madeAt("older", "reviewer", -86_400_000);
   const revoked = { ...madeAt("revoked", "reviewer", 60_000), revoked_at: "2099-01-01T00:00:00Z" };
@@ -2146,6 +2176,57 @@ test("a lost mint with several tokens made since the press lists them and revoke
     page.restore();
   }
 });
+
+const revokedChoiceTime = new Date("2099-01-01T00:01:00Z").toLocaleString();
+for (const count of [2, 3]) {
+  for (const notifyListFirst of [true, false]) {
+    test(`Revoke the one created ${revokedChoiceTime} hands the focus on once its write lands`, async () => {
+      const candidates = Array.from({ length: count }, (_, index) => ({
+        ...token,
+        created_at: `2099-01-01T00:0${count - index}:00Z`,
+        id: `candidate-${index}`,
+        name: "reviewer",
+      }));
+      const page = await mintLostWith(userEvent.setup(), [...candidates, token], [true]);
+      const revoke = Promise.withResolvers<void>();
+      const mint = Promise.withResolvers<CreatedAgentToken>();
+      page.revokeAgentToken.mockReturnValue(revoke.promise);
+      page.createAgentToken.mockReturnValue(mint.promise);
+      const stopFixup = emulateChromiumFocusFixup();
+      const choice = await screen.findByRole("button", {
+        name: `Revoke the one created ${revokedChoiceTime}`,
+      });
+      act(() => choice.focus());
+      await page.user.keyboard("{Enter}");
+      const notifications = holdNotifications();
+      try {
+        await waitFor(() => expect(page.revokeAgentToken).toHaveBeenCalledTimes(1));
+        await act(async () => revoke.resolve());
+        if (notifyListFirst) {
+          notifications.tell();
+          await afterFrameAndTasks();
+        }
+        await waitFor(() => expect(page.createAgentToken).toHaveBeenCalledTimes(2));
+        expect(choice).toBeInTheDocument();
+        expect(document.activeElement).toBe(choice);
+        await act(async () =>
+          mint.resolve({ ...token, id: "replacement", name: "reviewer", token: "dsp_replacement" })
+        );
+        notifications.tell();
+        await screen.findByText("dsp_replacement");
+        expect(choice).not.toBeInTheDocument();
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(
+          screen.getByText("Copy this token now. It will not be shown again.")
+        );
+      } finally {
+        notifications.tell();
+        stopFixup();
+        page.restore();
+      }
+    });
+  }
+}
 
 test.each([
   {
@@ -2230,6 +2311,42 @@ test("a refused scope change says so in its Edit dialog and keeps the reader's b
   } finally {
     restore();
     setAgentTokenScopes.mockRestore();
+  }
+});
+
+test("Enter in a scope box of a new token keeps the focus in the box while the token is made", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+      </QueryClientProvider>
+    );
+    await screen.findByText("No agent tokens yet.");
+    await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    const checkbox = box("Act as you", "new token");
+    await pressHeld(user, checkbox, {
+      name: "Act as you (new token)",
+      sent: () => createAgentToken.mock.calls.length,
+    });
+    expect(checkbox).toBeChecked();
+    await user.keyboard(" ");
+    expect(checkbox).toBeChecked();
+    expect(checkbox).toHaveAccessibleName("Act as you (new token)");
+    expect(screen.getByRole("button", { name: "Creating token…" })).toHaveTextContent(
+      "Creating token…"
+    );
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+    createAgentToken.mockRestore();
   }
 });
 

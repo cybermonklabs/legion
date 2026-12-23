@@ -10,11 +10,8 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// CopiedBucketNoGrantBackoff is the default wait after a scheduled bucket read or raise is refused.
 const CopiedBucketNoGrantBackoff = 10 * time.Minute
 
-// WithCopiedBucketNoGrantBackoff sets the wait after a scheduled bucket request is refused.
-// A nonpositive duration keeps CopiedBucketNoGrantBackoff.
 func WithCopiedBucketNoGrantBackoff(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.copiedBucketNoGrantBackoff = d })
 }
@@ -26,9 +23,6 @@ func (c *Client) copiedBucketBackoff() time.Duration {
 	return CopiedBucketNoGrantBackoff
 }
 
-// CopiedBucketNoGrantBackoffOf returns the wait after a refused scheduled bucket request on conn:
-// the backoff of the bus Client that owns conn (WithCopiedBucketNoGrantBackoff), or
-// CopiedBucketNoGrantBackoff when that Client set none or no Client owns conn.
 func CopiedBucketNoGrantBackoffOf(conn *nats.Conn) time.Duration {
 	if owner := clientOwning(conn); owner != nil {
 		return owner.copiedBucketBackoff()
@@ -36,7 +30,6 @@ func CopiedBucketNoGrantBackoffOf(conn *nats.Conn) time.Duration {
 	return CopiedBucketNoGrantBackoff
 }
 
-// ErrCopiedBucketGrantBackoff means a previous refusal is still in backoff; no request was sent.
 var ErrCopiedBucketGrantBackoff = errors.New("bus: copied bucket grant backoff")
 
 const (
@@ -188,8 +181,6 @@ func (c *Client) bucketGrantWait(key bucketRequestKey) time.Duration {
 	return max(0, c.bucketRefusalDeadline(key).Sub(now))
 }
 
-// CopiedBucketGrantWait returns the remaining backoff for a bucket's STREAM.INFO subject on conn.
-// It returns zero if the backoff has expired or no bus Client owns conn.
 func CopiedBucketGrantWait(conn *nats.Conn, bucket string) time.Duration {
 	if owner := clientOwning(conn); owner != nil {
 		return owner.bucketGrantWait(bucketRequestKey{bucket, bucketStreamInfo})
@@ -197,9 +188,6 @@ func CopiedBucketGrantWait(conn *nats.Conn, bucket string) time.Duration {
 	return 0
 }
 
-// ProbeCopiedBucket runs a scheduled bucket read using the client that owns js. If two callers
-// reach the end of a backoff together, the second waits to see whether the first was refused before
-// sending. A raw JetStream context has no shared backoff.
 func ProbeCopiedBucket[T any](ctx context.Context, js nats.JetStreamContext, bucket string, read func() (T, error)) (T, error) {
 	if wrapped, ok := js.(refusalReads); ok && wrapped.owner != nil && wrapped.owner.tracksBucket(bucket) {
 		return probeCopiedBucket(ctx, wrapped.owner, bucketRequestKey{bucket, bucketStreamInfo}, read)

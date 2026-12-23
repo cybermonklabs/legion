@@ -1,8 +1,3 @@
-// Package google is the broker's Google identity provider: a machine's Google identity token,
-// traded at the RFC 8693 exchange for the claims its fleet's entry gives it and the launcher
-// credential it holds; a person's own Google identity token, traded with the machine's as the
-// actor token for the person's sign-in on that machine; and a machine's token presented as an API
-// or NATS caller.
 package google
 
 import (

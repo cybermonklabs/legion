@@ -165,6 +165,7 @@ def ts_control_test(name, patch, driver, command, data, checks = "", **kwargs):
         overlay = API_GENERATED,
         command = command,
         data = [driver, patch] + data,
+        tools = ["patch"] + kwargs.pop("tools", []),
         **kwargs
     )
     _control_patch(

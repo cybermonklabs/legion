@@ -32,9 +32,6 @@ var stageStamp = regexp.MustCompile(`(?m)^models: \S+: stage .+ (started|ended) 
 
 func unstamped(stderr fmt.Stringer) string { return stageStamp.ReplaceAllString(stderr.String(), "") }
 
-// cpus prints the count run gives each fuzz target as its workers and its GOMAXPROCS, which a
-// script that fuzzes by hand passes on (packages/envoy/scripts/airlock-check.sh). The count is set
-// to one Go's own count never gives, so a cpus that printed that count fails on any box.
 func TestCPUsPrintsTheRunnersCount(t *testing.T) {
 	previous := runner.CPUs
 	runner.CPUs = max(runtime.NumCPU(), runtime.GOMAXPROCS(0)) + 3
@@ -111,8 +108,6 @@ func TestListingAndToolsCommands(t *testing.T) {
 	}
 }
 
-// reads prints each model's paths with their roles, sorted by path, as the
-// models command reads them; a manifest of no model prints an empty object.
 func TestReadsPrintsEachModelsInputsAsJSON(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
 	root := runRepo(t, catalog)

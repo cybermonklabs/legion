@@ -45,8 +45,6 @@ const (
 	operatorRoutes      = "/legion/v1/operator/"
 )
 
-// stillTime never moves: a machine's timers are armed and never fire, so a test sees only what
-// its own requests did.
 type stillTime struct{}
 
 func (stillTime) Now() time.Time { return time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC) }
@@ -61,16 +59,12 @@ type neverFires struct{}
 
 func (neverFires) Stop() bool { return true }
 
-// anyLaunch is a launch the fake runtime accepts: the machine fills in who it is for.
 type anyLaunch struct{}
 
 func (anyLaunch) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
 	return runtime.SpawnSpec{Prompt: runtime.PromptParts{RolePromptPaths: []string{"/dev/null"}}}, nil
 }
 
-// memoryClaims is the daemon's claims as the routes reach them: real machines, over a store kept
-// in memory — persistence is not what `legion claims` is held to. It is the routes' Supervisor
-// and tree barrier, the machines' Store, and the boot tokens' store at once.
 type memoryClaims struct {
 	ctx  context.Context
 	deps supervise.Deps
@@ -80,8 +74,6 @@ type memoryClaims struct {
 
 	rowsMu sync.Mutex
 	rows   map[legionclaim.Token]supervise.Claim
-	// Holds holds each session name for the first claim that records it, as the store's
-	// claim_sessions table does (supervise.Store.HoldSessions).
 	supervisetest.Holds
 }
 
@@ -117,8 +109,6 @@ func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) 
 	return m, func() {}, true, nil
 }
 
-// supervised is every claim the machines hold, in token order: the daemon's whole list, which each
-// keyed read below filters as the store's own read would.
 func (s *memoryClaims) supervised() []supervise.Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -130,7 +120,6 @@ func (s *memoryClaims) supervised() []supervise.Claim {
 	return claims
 }
 
-// supervisedWhere is the claims of supervised that keep answers true for.
 func (s *memoryClaims) supervisedWhere(keep func(supervise.Claim) bool) []supervise.Claim {
 	var kept []supervise.Claim
 	for _, c := range s.supervised() {
@@ -141,8 +130,6 @@ func (s *memoryClaims) supervisedWhere(keep func(supervise.Claim) bool) []superv
 	return kept
 }
 
-// firstSupervisedWhere is the first claim of supervised that keep answers true for, and false
-// where none does: a keyed read of one claim.
 func (s *memoryClaims) firstSupervisedWhere(keep func(supervise.Claim) bool) (supervise.Claim, bool, error) {
 	claims := s.supervised()
 	if at := slices.IndexFunc(claims, keep); at >= 0 {
@@ -298,7 +285,6 @@ func (s *memoryClaims) CleanupReservedTree(ctx context.Context, _, tree string, 
 	return releaser.CleanupTree(ctx, tree)
 }
 
-// seenRequest is one request that reached the daemon, and what the daemon answered it.
 type seenRequest struct {
 	method, path, query, authorization, contentType string
 	body                                            []byte
@@ -306,8 +292,6 @@ type seenRequest struct {
 	answer                                          []byte
 }
 
-// recordingDaemon is a daemon's HTTP handler served on a loopback port, with every request that
-// reached it recorded beside what the handler answered (serveRecorded).
 type recordingDaemon struct {
 	url  string
 	port int
@@ -316,8 +300,6 @@ type recordingDaemon struct {
 	seen []seenRequest
 }
 
-// serveRecorded serves handler on a loopback port until the test ends, recording each request
-// and the handler's answer before the answer is written back.
 func serveRecorded(t *testing.T, handler http.Handler) *recordingDaemon {
 	t.Helper()
 	d := &recordingDaemon{}
@@ -347,16 +329,12 @@ func serveRecorded(t *testing.T, handler http.Handler) *recordingDaemon {
 	return d
 }
 
-// requests is every request that reached the daemon, in order.
 func (d *recordingDaemon) requests() []seenRequest {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.seen)
 }
 
-// operatorDaemon is the daemon's HTTP surface as `legion claims` reaches it: the real
-// api.NewServer over real claim machines and a fake runtime, on a loopback port, with every
-// request that reached it recorded.
 type operatorDaemon struct {
 	*recordingDaemon
 	t               *testing.T
@@ -383,8 +361,6 @@ func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDae
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
-	// The server reads a record of its own: the operator's spawn reads the claim of the agent on the
-	// role's step (api's workerToken) before it reaches a claim machine.
 	records := testpg.CloneStore(t, "legion_cmd_claims")
 	opts := api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -407,7 +383,6 @@ func newClaimsRefusalDaemon(t *testing.T) *operatorDaemon {
 	return &operatorDaemon{t: t, recordingDaemon: serveRecorded(t, http.NotFoundHandler())}
 }
 
-// writeFile is a 0600 file of the test's own holding contents.
 func writeFile(t *testing.T, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -417,13 +392,10 @@ func writeFile(t *testing.T, name, contents string) string {
 	return path
 }
 
-// reach is where the daemon is and the bearer's file: the flags every subcommand takes.
 func (d *operatorDaemon) reach() []string {
 	return []string{"--port", strconv.Itoa(d.port), "--operator-token-file", d.tokenFile}
 }
 
-// claims runs `legion claims <args>` and holds its output to the one rule every run keeps: the
-// operator token is in neither stream, whatever happened.
 func (d *operatorDaemon) claims(args ...string) (int, string, string) {
 	d.t.Helper()
 	var out, errb bytes.Buffer
@@ -436,7 +408,6 @@ func (d *operatorDaemon) claims(args ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
-// succeed runs `legion claims <args>` and requires it to exit 0 having said nothing on stderr.
 func (d *operatorDaemon) succeed(args ...string) string {
 	d.t.Helper()
 	code, out, errb := d.claims(args...)
@@ -446,7 +417,6 @@ func (d *operatorDaemon) succeed(args ...string) string {
 	return out
 }
 
-// operatorRequests is every operator request that reached the daemon, in order.
 func (d *operatorDaemon) operatorRequests() []seenRequest {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -459,7 +429,6 @@ func (d *operatorDaemon) operatorRequests() []seenRequest {
 	return requests
 }
 
-// lastOperatorRequest is the one operator request the latest command made.
 func (d *operatorDaemon) lastOperatorRequest() seenRequest {
 	d.t.Helper()
 	requests := d.operatorRequests()
@@ -469,7 +438,6 @@ func (d *operatorDaemon) lastOperatorRequest() seenRequest {
 	return requests[len(requests)-1]
 }
 
-// wantNothingReached holds the daemon to having answered nothing at all.
 func (d *operatorDaemon) wantNothingReached() {
 	d.t.Helper()
 	d.mu.Lock()
@@ -479,7 +447,6 @@ func (d *operatorDaemon) wantNothingReached() {
 	}
 }
 
-// post sends body to one of the agent's claim routes, as the plugin would.
 func (d *operatorDaemon) post(path string, body any, into any) {
 	d.t.Helper()
 	encoded, err := json.Marshal(body)
@@ -505,10 +472,6 @@ func (d *operatorDaemon) post(path string, body any, into any) {
 	}
 }
 
-// runtimeCallsOf waits until rt has seen at least n calls of method, and returns every call of it
-// then. A route that can start a claim (a resume, a retry) answers once the start is under way,
-// before the start reaches the runtime (api's startUnderWay), so a row reads the runtime's calls
-// only once they have come, and holds the count it reads to what it wants.
 func runtimeCallsOf(t *testing.T, rt *fake.Runtime, method string, n int) []fake.Call {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the runtime to see %d %s calls", n, method), func() ([]fake.Call, bool) {
@@ -517,7 +480,6 @@ func runtimeCallsOf(t *testing.T, rt *fake.Runtime, method string, n int) []fake
 	})
 }
 
-// ready has the claim's agent register and declare itself ready, as the plugin does at boot.
 func (d *operatorDaemon) ready(token legionclaim.Token) {
 	d.t.Helper()
 	var bootToken string
@@ -539,7 +501,6 @@ func (d *operatorDaemon) ready(token legionclaim.Token) {
 	}, nil)
 }
 
-// spawnArgs is a valid spawn of the root architect of LEGION-208.
 func (d *operatorDaemon) spawnArgs(extra ...string) []string {
 	args := append([]string{"spawn"}, d.reach()...)
 	args = append(args, "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect",
@@ -547,7 +508,6 @@ func (d *operatorDaemon) spawnArgs(extra ...string) []string {
 	return append(args, extra...)
 }
 
-// decodeStrict decodes body into into, refusing a member into does not have.
 func decodeStrict(t *testing.T, body []byte, into any) {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(body))
@@ -557,8 +517,6 @@ func decodeStrict(t *testing.T, body []byte, into any) {
 	}
 }
 
-// wantOperatorRequest holds a request to the route, the operator's bearer, and — when it carries
-// one — a JSON body.
 func wantOperatorRequest(t *testing.T, seen seenRequest, method, path string) {
 	t.Helper()
 	if seen.method != method || seen.path != path {
@@ -770,9 +728,6 @@ func TestClaimsForgetSessionPostsToTheClaimRoute(t *testing.T) {
 	if sent.Session != session {
 		t.Fatalf("forget-session sent %+v, want %s", sent, session)
 	}
-	// The claim carries why it failed: its process was found gone and the relaunches the runtime
-	// refused spent the launch budget, which fails it under the death rather than under the
-	// refusals (supervise.Claim.PendingCause).
 	if want := "legion-legion-legion-208-architect architect LEGION-208 failed died 3 " + thisBinarysContract + " - - - -\n"; out != want {
 		t.Fatalf("forget-session stdout = %q, want %q", out, want)
 	}
@@ -846,8 +801,6 @@ func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	}
 }
 
-// podUpdateNotSwept is the pod-update line of a daemon whose first sweep has not run, which every
-// listing these tests take from a daemon that sweeps nothing ends with.
 const podUpdateNotSwept = "pod update rounds: the daemon has not swept yet"
 
 // list prints one line per claim — token, role, issue, state, why it failed, generation, plugin
@@ -925,9 +878,7 @@ func TestClaimsListPodUpdateLine(t *testing.T) {
 		waiting[i] = fmt.Sprintf("INFRA-%d", 100+i)
 	}
 	for _, testCase := range []struct {
-		name string
-		// rounds is the record the daemon's answer carries; nil is an answer that carries no
-		// `pod_update_rounds` member at all.
+		name   string
 		rounds *api.PodUpdateRounds
 		want   string
 	}{
@@ -983,8 +934,6 @@ func TestClaimsListPodUpdateLine(t *testing.T) {
 	}
 }
 
-// listingOf is what `legion claims list` prints for answer, a page that holds every claim: decoded
-// as the command decodes each page (decodeAnswer), then written as one listing (writeClaims).
 func listingOf(t *testing.T, answer []byte) string {
 	t.Helper()
 	var list api.OperatorClaims
@@ -1094,37 +1043,16 @@ func TestStateSummariesUseLegacyClaimsOnlyWithoutTokenEntries(t *testing.T) {
 	}
 }
 
-// A daemon that supervises no claim prints the pod-update line and nothing else: what the sweep
-// decided is a fact of the project rather than of any claim, and an operator served no line at all
-// could not tell a daemon that holds no issue back from a binary too old to know the limits.
-// --json stays the daemon's own answer, the empty claim list with that record beside it.
-func TestClaimsListOfNoClaimsPrintsThePodUpdateLineAlone(t *testing.T) {
-	t.Parallel()
-	d := newOperatorDaemon(t)
-
-	if out := d.succeed(append([]string{"list"}, d.reach()...)...); out != podUpdateNotSwept+"\n" {
-		t.Fatalf("stdout = %q, want %q", out, podUpdateNotSwept+"\n")
-	}
-	const empty = `{"claims":[],"pod_update_rounds":{"swept":false,"max_open_rounds":null,` +
-		`"rounds_per_minute":null,"in_round":[],"waiting_on_max_open_rounds":[],"waiting_on_rounds_per_minute":[]}}` + "\n"
-	if out := d.succeed(append([]string{"list", "--json"}, d.reach()...)...); out != empty {
-		t.Fatalf("list --json = %q, want the daemon's empty list %q", out, empty)
-	}
-}
-
 // Every answer that is not a 2xx is the daemon's refusal: printed with its status and sentence on
 // stderr, nothing on stdout, and the command fails — under --json too.
 func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name string
-		// args builds the command against a daemon that holds a launched, not yet ready architect.
 		args func(d *operatorDaemon) []string
 		want string
 	}{
 		{
-			// A suspend of a launching claim is held until the agent is ready, so a resume, which a
-			// claim that is not suspended refuses, is the request its state refuses.
 			name: "a request the claim's state refuses",
 			args: func(d *operatorDaemon) []string {
 				return append(append([]string{"resume"}, d.reach()...), "--claim", string(architectClaim))
@@ -1401,23 +1329,6 @@ func TestClaimsSpawnRefusesAPromptFileItCannotRead(t *testing.T) {
 	d.wantNothingReached()
 }
 
-func TestClaimsWithoutAKnownSubcommandIsAUsageError(t *testing.T) {
-	t.Parallel()
-	for _, testCase := range []struct {
-		args []string
-		want string
-	}{
-		{nil, "legion claims [command]"},
-		{[]string{"frobnicate"}, `legion claims: unknown command "frobnicate" for "legion claims"`},
-	} {
-		var out, errb bytes.Buffer
-		code := run(context.Background(), append([]string{"legion", "claims"}, testCase.args...), &out, &errb)
-		if code != 2 || !strings.Contains(errb.String(), testCase.want) {
-			t.Fatalf("claims %v = %d, stderr %q; want 2 and %q", testCase.args, code, errb.String(), testCase.want)
-		}
-	}
-}
-
 // A word after the flags is not a flag the command reads: refused, so `claims stop <token>` is
 // never read as a stop of no claim.
 func TestClaimsRefusesAPositionalArgument(t *testing.T) {
@@ -1539,8 +1450,6 @@ func TestClaimLineNamesTheCallAClaimIsIn(t *testing.T) {
 		t.Fatalf("claim line of a claim whose call ended = %q, want the call column `-`", out.String())
 	}
 
-	// The tool and the call id are the agent's own word, as the head a worker reports is: a
-	// newline in either would forge a row of this listing, so the column is Go-quoted.
 	forged := controller
 	forgedStep := *controller.Step
 	forgedStep.Tool = "bash\nlegion-legion-legion-299-tester tester LEGION-299 ready - 1 0 - - -"

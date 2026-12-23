@@ -7,7 +7,6 @@ import (
 	"strings"
 )
 
-// QuintStages are a Quint model's stages, in the order a run reports them.
 var QuintStages = []string{"typecheck", "test", "inductive", "simulate", "exhaustive", "go-tests"}
 
 // quintStagesAt returns the stages a Quint model runs at a depth: typecheck always, test where it

@@ -1,7 +1,3 @@
-// Package responsessdk is agentloop's ResponsesSDK: the part of a run on openai-responses that
-// reaches Grafana's OpenAI provider and OpenAI's own SDK, openai-go. It imports no part of
-// agentloop, so agentloop's own tests register it with no import cycle. A binary registers it
-// through agentloop/protocols.
 package responsessdk
 
 import (
@@ -22,7 +18,6 @@ type SDK struct{}
 // PromptArrayField is the array of stateless input items this adapter emits.
 func (SDK) PromptArrayField() string { return "input" }
 
-// Model turns the vendor client's own retries off, so the only retry is the transport's.
 func (SDK) Model(baseURL, modelID string, client *http.Client) provider.LanguageModel {
 	service := responses.NewResponseService(
 		openaiopt.WithHTTPClient(client), openaiopt.WithMaxRetries(0),
@@ -30,8 +25,6 @@ func (SDK) Model(baseURL, modelID string, client *http.Client) provider.Language
 	return openai.NewResponsesWithClient(openaisdk.Client{Responses: service}, modelID)
 }
 
-// Options makes the call stateless: store false, and the reasoning's encrypted content returned
-// so the next call can carry it.
 func (SDK) Options(reasoningEffort string) provider.ProviderOption {
 	store := false
 	return openai.OpenAIResponsesOptions{
@@ -53,8 +46,6 @@ func (SDK) Breakpoint() provider.ProviderOption {
 	return openai.OpenAIPartOptions{PromptCacheBreakpoint: &openai.PromptCacheBreakpoint{Mode: "explicit"}}
 }
 
-// Meta reads the metadata through the SDK's own type, which names every field, so a key is never
-// spelled out here.
 func (SDK) Meta(metadata provider.ProviderMetadata) (phase, itemID string, encrypted *string) {
 	var meta openai.OpenAIPartOptions
 	if raw, ok := metadata["openai"]; ok {

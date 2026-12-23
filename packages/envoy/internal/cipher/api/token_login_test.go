@@ -1,6 +1,3 @@
-// token_login_test.go drives POST /v1/launcher-credentials/token, a service logging in with its own
-// projected Kubernetes ServiceAccount token, which no person approves, on the same real broker
-// api_test.go mounts.
 package api_test
 
 import (

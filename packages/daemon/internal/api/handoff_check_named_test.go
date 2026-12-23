@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// completeCheck writes the wire member even before the Go request acquires it, so the first
-// run exercises readBody's refusal rather than a compiler error.
 func completeCheck(h *harness, req HandoffCompleteRequest, opened time.Time) *httptest.ResponseRecorder {
 	return h.request(http.MethodPost, "/legion/v1/handoff/complete", struct {
 		HandoffCompleteRequest
@@ -83,8 +81,6 @@ func TestAVerifyingIssuesUnnamedLookReportAsksForItsCheckOpening(t *testing.T) {
 	seedIssueAt(t, h, key, phase.Verifying)
 	seedCheck(t, h, key, claim.RoleTester, false, false)
 	c := newCheckLookClaim(t, h, key, claim.RoleTester, 2)
-	// The plugin prepares a phase completion from the tester's handoff record when the
-	// call omits the opening. Its commit must not bypass the unnamed-look refusal.
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "production passes", Verdict: "pass",
 		Commit: headSHA, Report: c.report("test", 1)}),
 		http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
@@ -108,10 +104,6 @@ func TestAMergerCanCompleteItsMergeWhileTheIssueIsVerifying(t *testing.T) {
 	}
 }
 
-// A merger whose claim has served no run may finish the merge while its merging task is still
-// unread and the issue is already in verifying. The held task backs that merge's completion, so
-// it clears what the issue owes, and still backs a retry after the mark is cleared: the retry
-// reaches the recorded completion's key instead of being refused as a completion of no run.
 func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *testing.T) {
 	t.Parallel()
 	h, handlers, _ := statusHarness(t)
@@ -129,20 +121,13 @@ func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *
 	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 }
 
-// The merger's held-task exception takes only its own unread merging task, of the issue's current
-// generation and of the entry its run stands on, and only while the issue is in verifying. A
-// merger's held merging task of another entry is refused naming both entries. A task of another
-// generation, a task of another phase, another role's claim holding the merging task, and the
-// merger's own merging task while the issue is in implementing, after a move back, are each
-// refused HANDOFF_NO_RUN with their case's reason. None records a completion or clears what the
-// issue still owes its merger.
 func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		role        claim.Role
 		mergerEntry int64
-		at          phase.Phase // the issue's phase at the completion; zero leaves it in verifying
+		at          phase.Phase
 		task        supervise.RequestDeliver
 		says        []string
 	}{
@@ -274,7 +259,6 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 				}
 				look()
 			case "unconfirmed look":
-				// No turn confirmed the look's task: the look id, not the turn, names the look.
 				if err := m.Handle(t.Context(), supervise.StreamTurnEnd{Claim: c.token}); err != nil {
 					t.Fatal(err)
 				}

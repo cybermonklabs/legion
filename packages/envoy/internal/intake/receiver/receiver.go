@@ -1,4 +1,3 @@
-// Package receiver verifies and durably stores GitHub and Slack webhook deliveries.
 package receiver
 
 import (
@@ -23,14 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
-// Route is one route of the receiver's table: the path it serves and the route its deliveries
-// are stored under.
 type Route struct {
 	Path  string
 	Route delivery.Route
 }
 
-// Routes is the receiver's route table, which its handler serves and every test of a route walks.
 func Routes() []Route {
 	return []Route{
 		{Path: "/webhook/github", Route: delivery.GitHub},
@@ -38,39 +34,23 @@ func Routes() []Route {
 	}
 }
 
-// Reason is why the receiver answered a request other than 2xx.
 type Reason string
 
-// The reasons a request is refused.
 const (
-	// FullStore is a 503: the delivery stream or the body store is full.
-	FullStore Reason = "full_store"
-	// StoreTimeout is a 503: the store did not acknowledge within the request's bound.
-	StoreTimeout Reason = "store_timeout"
-	// StoreError is a 503: the store answered an error.
-	StoreError Reason = "store_error"
-	// NoRoom is a 503 with Retry-After: 1: the body budget had no room for the body.
-	NoRoom Reason = "no_room"
-	// BadSignature is a 401: a bad or absent signature.
-	BadSignature Reason = "bad_signature"
-	// BadRequest is a 400: a signed Slack body is not a JSON object.
-	BadRequest Reason = "bad_request"
-	// TooLarge is a 413: a body above 25 MiB from GitHub or 1 MiB from Slack.
-	TooLarge Reason = "too_large"
-	// Method is a 405 with Allow: POST: any method but POST.
-	Method Reason = "method"
-	// HeadersTooLarge is an HTTP/1 431 from net/http before a handler runs.
+	FullStore       Reason = "full_store"
+	StoreTimeout    Reason = "store_timeout"
+	StoreError      Reason = "store_error"
+	NoRoom          Reason = "no_room"
+	BadSignature    Reason = "bad_signature"
+	BadRequest      Reason = "bad_request"
+	TooLarge        Reason = "too_large"
+	Method          Reason = "method"
 	HeadersTooLarge Reason = "headers_too_large"
-	// Malformed is another HTTP/1 response net/http writes before a handler runs
-	// (400, 417, 501 or 505).
-	Malformed Reason = "malformed"
+	Malformed       Reason = "malformed"
 )
 
-// NoRoute is the route label of a refusal whose request line names neither route's path, or whose
-// request line the receiver did not read (requestConnection).
 const NoRoute delivery.Route = "none"
 
-// Reasons is every reason the receiver refuses for, which every test of a refusal walks.
 func Reasons() []Reason {
 	return []Reason{FullStore, StoreTimeout, StoreError, NoRoom, BadSignature, BadRequest, TooLarge, Method, HeadersTooLarge, Malformed}
 }
@@ -79,52 +59,31 @@ const loggedUnverified = 128
 
 func unverifiedSender(id string) string { return id[:min(len(id), loggedUnverified)] }
 
-// The receiver's metrics.
 const (
-	// DeliveriesMetric counts each delivery by route, hook and outcome: stored, duplicate or
-	// refused.
-	DeliveriesMetric = "envoy_intake_deliveries_total"
-	// RefusalsMetric counts each refusal by route, hook and reason.
-	RefusalsMetric = "envoy_intake_refusals_total"
-	// AnswerSecondsMetric is the histogram of the answer time by route, from the request's
-	// first byte to its answer.
+	DeliveriesMetric    = "envoy_intake_deliveries_total"
+	RefusalsMetric      = "envoy_intake_refusals_total"
 	AnswerSecondsMetric = "envoy_intake_answer_seconds"
 )
 
-// The receiver's log lines, each one JSON line.
 const (
-	// RefusedLine is written once for each refusal, with the sender's id, the route, the hook,
-	// the reason and the time.
-	RefusedLine = "intake refused"
-	// StartedLine, HeartbeatLine and StoppedLine are written when a receiver starts to listen,
-	// every 5 seconds after, and when it stops.
+	RefusedLine   = "intake refused"
 	StartedLine   = "intake receiver started"
 	HeartbeatLine = "intake receiver heartbeat"
 	StoppedLine   = "intake receiver stopped"
 )
 
-// UnverifiedHook is the hook label of a request whose signature does not check, so no unsigned
-// request adds a label value.
 const UnverifiedHook = "unverified"
 
-// ErrStoreFull is the error a Store answers when the delivery stream or the body store refuses
-// a write for want of room.
 var ErrStoreFull = errors.New("intake receiver: the store is full")
 
-// ErrRefused is the error a Store answers when the store itself refuses a write for any other
-// reason, so the write is known not to be stored.
 var ErrRefused = errors.New("intake receiver: the store refused the write")
 
-// Store is where the receiver stores a delivery. An error that is ErrStoreFull or ErrRefused is
-// the store's own refusal, or a refusal before anything was sent, and nothing of the write is
-// stored. Any other error, a timeout's or a lost connection's, leaves unknown whether it was.
 type Store interface {
 	PutBody(ctx context.Context, name string, body []byte) error
 	DeleteBody(ctx context.Context, name string) error
 	Publish(ctx context.Context, msg *nats.Msg) (duplicate bool, err error)
 }
 
-// Config is one receiver.
 type Config struct {
 	GitHubSecret string
 	SlackSecret  string
@@ -138,7 +97,6 @@ type Config struct {
 	Metrics      *metrics.Registry
 }
 
-// Receiver holds the route table's shared body budget and observations.
 type Receiver struct {
 	config               Config
 	github, slack        *bodybudget.Partition
@@ -146,8 +104,6 @@ type Receiver struct {
 	answers              *metrics.Histogram
 }
 
-// New constructs a receiver. Startup checks of provisioned stores belong to the
-// program, before it exposes this handler.
 func New(config Config) (*Receiver, error) {
 	if config.Store == nil {
 		return nil, errors.New("intake receiver: no store")
@@ -185,7 +141,6 @@ func New(config Config) (*Receiver, error) {
 	}, nil
 }
 
-// Handler serves each path from Routes, including its method check.
 func (r *Receiver) Handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range Routes() {
@@ -417,10 +372,6 @@ func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, 
 	http.Error(w, "intake refused: "+string(reason), status)
 }
 
-// RefusedByServer records an answer of status that net/http writes before any handler runs
-// (Server): a refusal like each other, with the hook "unverified", under the route its
-// connection's first request line names where the receiver read that line whole, and NoRoute for
-// any other path and any other request (requestConnection).
 func (r *Receiver) RefusedByServer(route delivery.Route, status int) {
 	reason, err := serverRefusal(status)
 	r.record(route, "", UnverifiedHook, reason, err)
