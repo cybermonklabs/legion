@@ -98,6 +98,8 @@ theorem reportAnswerRecordsExactObligation (s : RuleRunner.State) (w : ReportPro
   have execute : WorkStep (fleet s).work .dispatch (.answer w.request) (reportAnswerWork s w deadline) :=
     .execute _ w.request (.deliver w.id) _ queued unanswered record
   refine ⟨.base _ _ _ _ (.work _ _ _ _ execute trivial) trivial trivial, ?_, ?_, ?_⟩
+  all_goals rw [show (reportAnswerFleet s w deadline).fleet =
+    (fleet s).applyWork (reportAnswerWork s w deadline) from afterBaseFleet _ _ _]
   · change put (fleet s).workReplies w.request (some .committed) w.request = _
     simp [put]
   · change put (world s).dispatch.recordedReports w.id (some w.report) w.id = _
