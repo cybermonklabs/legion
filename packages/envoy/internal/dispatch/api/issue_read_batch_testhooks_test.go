@@ -50,7 +50,8 @@ func bareIssue(t *testing.T, handler http.Handler, database *store.Store, deps D
 }
 
 // The issue read costs two round trips, and one for an issue with nothing the second batch is
-// for, where the sequential loaders spent a statement on each part of the answer.
+// for, where the sequential loaders spent a statement on each part of the answer. Neither counts
+// the sight gate's resolve of the caller's viewer (withoutViewerResolve).
 func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -60,6 +61,7 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 
 	response := countedIssueRead(t, handler, fixture.key)
 	trips, batched := counter.takeBatched()
+	trips = withoutViewerResolve(t, trips)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -73,7 +75,7 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 
 	bareKey := bareIssue(t, handler, database, deps)
 	bareRead := countedIssueRead(t, handler, bareKey)
-	bareTrips := counter.take()
+	bareTrips := withoutViewerResolve(t, counter.take())
 	if bareRead.Code != http.StatusOK {
 		t.Fatalf("read the bare issue: status=%d body=%s", bareRead.Code, bareRead.Body.String())
 	}

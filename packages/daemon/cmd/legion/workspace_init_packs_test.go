@@ -5,15 +5,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -26,6 +29,13 @@ import (
 // notServedLine is the line provision says /tar filled a fresh clone with because the cache serves
 // no /packs: a cache with no bucket, or of a release before the bucket.
 const notServedLine = "workspace-init: source=/tar reason=/packs is not served\n"
+
+// vouchedLine is the pattern of the line provision may print between /tar's source line and its
+// summary: the cache vouched for the history it streamed and the clone holds exactly that history,
+// so no `git fsck` ran. A test of the source and the summary takes it as optional, since the
+// cache's own check of its history, which runs after its first refresh, may not have ended when the
+// provision asks for /tar.
+const vouchedLine = `(?:workspace-init: history=sha256:[0-9a-f]{64} checked whole by the repository cache\n)?`
 
 // tarSummaryLine is the pattern of the line provision ends a fresh clone filled from a cache's tar
 // with, byte for byte as before the bucket: the tar's bytes from the cache at cache, how long it
@@ -41,12 +51,12 @@ func tarSummaryLine(cache string) string {
 // took and how long the history took to verify, then the delta's bytes from GitHub and its refs.
 var bucketSummaryLine = regexp.MustCompile(`^workspace-init: ([0-9,]+) bytes from the repository cache http://[^ ]+ \(bucket\) in [0-9.]+(?:µs|ms|s), its history verified in [0-9.]+(?:µs|ms|s); ([0-9,]+) bytes from GitHub for the delta \([0-9]+ refs?\)$`)
 
-// packsCacheRun is a `workspace-init cache` a test runs in-process on its volume's root, beside a
+// packsCacheRun is a standalone `workspace-init cache` process on the test volume's root, beside a
 // double of Cloud Storage and IAM (fakegcs) on a loopback address of its own that
 // STORAGE_EMULATOR_HOST names, as the real-binary harness runs it: the cache's address, the
 // double, how far the double's clock runs ahead of the test's, which a signed download's expiry
 // reads, what the command printed on its standard output and error, and stop, which ends the
-// command with its context and answers its exit; a run the test does not stop is stopped when the
+// command with SIGTERM and answers its exit; a run the test does not stop is stopped when the
 // test ends, and fails the test there unless it exits 0.
 type packsCacheRun struct {
 	base           string
@@ -60,10 +70,8 @@ type packsCacheRun struct {
 // packs the remote so the cache's clone holds a pack and its index, and runs the cache on the
 // volume's process, its bucket set when bucket is, its token cmdCacheToken, until the test ends. It
 // returns once the cache answers a manifest on /packs with the bucket set, or ready on /healthz
-// without. The volume's environment stays set for the provision the test runs next. The double's
-// address is the one variable it sets on the test process itself (STORAGE_EMULATOR_HOST): the
-// cache's bucket reads it there, as Google's clients do, so a test that calls this runs beside no
-// other.
+// without. The volume's environment stays set for the provision the test runs next.
+// Only the cache child gets STORAGE_EMULATOR_HOST, so cases can run beside each other.
 func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun, string) {
 	t.Helper()
 	remote := v.env["WINIT_REMOTE"]
@@ -87,27 +95,31 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 	cache.double = double
 	v.provisionEnv()
 	v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken+"\n")
-	t.Setenv("STORAGE_EMULATOR_HOST", running.Addr())
 	if bucket {
 		v.env[repocache.BucketEnv] = cmdTestBucket
 	} else {
 		delete(v.env, repocache.BucketEnv)
 	}
-	// The cache's process is read here, before its goroutine starts, so a variable the test sets
-	// on the volume for its provision afterwards is no write beside the cache's read.
-	process := v.process()
-	ctx, cancel := context.WithCancel(context.Background())
-	stdout, stderr := cache.stdout, cache.stderr
-	exited := make(chan int, 1)
-	go func() {
-		exited <- runIn(ctx, append([]string{"legion", "workspace-init"}, v.cacheArgs()...), stdout, stderr, process)
-	}()
+	cmd := exec.CommandContext(testwait.Context(t), buildLegion(t), append([]string{"workspace-init"}, v.cacheArgs()...)...)
+	cmd.Env = append(v.process().environ, "STORAGE_EMULATOR_HOST="+running.Addr())
+	cmd.Stdout, cmd.Stderr = cache.stdout, cache.stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the cache: %v", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
 	stopped, code := false, 0
 	cache.stop = func() int {
 		if !stopped {
 			stopped = true
-			cancel()
-			code = testwait.Receive(t, "the cache to stop with its context", exited)
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				t.Errorf("stop the cache: %v", err)
+				_ = cmd.Process.Kill()
+			}
+			if err := testwait.Receive(t, "the cache to stop after SIGTERM", exited); err != nil {
+				t.Logf("the cache returned: %v", err)
+				code = 1
+			}
 		}
 		return code
 	}
@@ -116,12 +128,14 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 			return
 		}
 		if code := cache.stop(); code != 0 {
-			t.Errorf("cache exited %d once stopped, stderr %q", code, stderr.String())
+			t.Errorf("cache exited %d once stopped, stderr %q", code, cache.stderr.String())
 		}
 	})
-	// Each wait, and each request within it, ends when what is left of the test binary's deadline
-	// less 30 s has passed, so a cache that never answers fails the row by name.
-	wait := testwait.Bounded(t, 1<<60, 30*time.Second)
+	stdout, stderr := cache.stdout, cache.stderr
+	// Each of the two waits below takes testwait.Remaining's bound, and every request within them
+	// shares one context that ends that bound from here, so a cache that never answers fails the
+	// row by name.
+	wait := testwait.Remaining(t)
 	bounded, boundedCancel := context.WithTimeout(context.Background(), wait)
 	t.Cleanup(boundedCancel)
 	address := ""
@@ -205,7 +219,7 @@ func (v *issueVolume) cacheObjectLines(t *testing.T) ([]string, int64) {
 // and the signature of each signed download the double received.
 func requirePrintsNoSecret(t *testing.T, cache *packsCacheRun, stdout, stderr string) {
 	t.Helper()
-	secrets := []string{cmdCacheToken, "ghs_test", "X-Goog-"}
+	secrets := []string{cmdCacheToken, provisionToken, "X-Goog-"}
 	for _, request := range cache.double.Requests() {
 		if request.Route == fakegcs.RouteDownload {
 			secrets = append(secrets, request.URL.RawQuery, request.URL.Query().Get("X-Goog-Signature"))
@@ -226,13 +240,15 @@ func requirePrintsNoSecret(t *testing.T, cache *packsCacheRun, stdout, stderr st
 // its downloads carry no Authorization; the clone's main is the remote's; and a provision onto the
 // clone it filled prints the kept clone's line, and no source. A signed download the bucket refuses
 // (an address past its expiry) has it print `source=/tar` with the failed download's reason, then
-// /tar's summary as before; a cache with no bucket has it print that /packs is not served, then
-// /tar's summary, and sends the double nothing. A provision with no cache named prints the line it
+// /tar's summary; a cache with no bucket has it print that /packs is not served, then /tar's
+// summary, and sends the double nothing. Between /tar's two lines it may print the cache's vouch
+// for the history (vouchedLine). A provision with no cache named prints the line it
 // did before the bucket and no source. No provision prints the cache's bearer, the provisioning
 // token, or a signed address's query or signature.
 func TestWorkspaceInitProvisionReportsPackSource(t *testing.T) {
-	// Not parallel: its cache rows set STORAGE_EMULATOR_HOST for the whole process (startPacksCache), which the cache's bucket reads there as Google's clients do.
+	t.Parallel()
 	t.Run("a bucket whose every object holds fills the clone", func(t *testing.T) {
+		t.Parallel()
 		v := newIssueVolume(t).withRemote(t, "main")
 		cache, _ := v.startPacksCache(t, true)
 		remote := v.env["WINIT_REMOTE"]
@@ -279,6 +295,7 @@ func TestWorkspaceInitProvisionReportsPackSource(t *testing.T) {
 	})
 
 	t.Run("a signed download the bucket refuses falls back to /tar", func(t *testing.T) {
+		t.Parallel()
 		v := newIssueVolume(t).withRemote(t, "main")
 		cache, _ := v.startPacksCache(t, true)
 		cache.skew.Store(int64(workspace.BucketFetchTimeout + time.Minute))
@@ -290,7 +307,7 @@ func TestWorkspaceInitProvisionReportsPackSource(t *testing.T) {
 		}
 		reason := regexp.QuoteMeta("workspace-init: source=/tar reason=failed download: acme/widgets/objects/pack/") +
 			`pack-[0-9a-f]{40}\.(?:pack|idx)` + regexp.QuoteMeta(": the bucket answered 403 Forbidden (ExpiredToken)\n")
-		if !regexp.MustCompile(`(?m)^` + reason + tarSummaryLine(cache.base)).MatchString(withoutStepLines(stdout)) {
+		if !regexp.MustCompile(`(?m)^` + reason + vouchedLine + tarSummaryLine(cache.base)).MatchString(withoutStepLines(stdout)) {
 			t.Fatalf("stdout %q, want /tar as the source for the refused download, then /tar's line", stdout)
 		}
 		if got := cache.double.Count(fakegcs.RouteDownload); got.Requests == 0 || got.WithAuthorization != 0 {
@@ -300,12 +317,13 @@ func TestWorkspaceInitProvisionReportsPackSource(t *testing.T) {
 	})
 
 	t.Run("a cache with no bucket serves no /packs", func(t *testing.T) {
+		t.Parallel()
 		v := newIssueVolume(t).withRemote(t, "main")
 		cache, _ := v.startPacksCache(t, false)
 		v.env[cacheURLEnv] = cache.base
 		code, stdout, stderr := v.answered(t, "workspace-init provision from a cache with no bucket", v.args("LEGION-42"))
 		t.Logf("the provision printed %q", stdout)
-		if code != 0 || !regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(notServedLine)+tarSummaryLine(cache.base)).MatchString(withoutStepLines(stdout)) {
+		if code != 0 || !regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(notServedLine)+vouchedLine+tarSummaryLine(cache.base)).MatchString(withoutStepLines(stdout)) {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want /tar as the source, /packs not served, then /tar's line", code, stdout, stderr)
 		}
 		if requests := cache.double.Requests(); len(requests) != 0 {
@@ -315,6 +333,7 @@ func TestWorkspaceInitProvisionReportsPackSource(t *testing.T) {
 	})
 
 	t.Run("a provision with no cache named fetches from GitHub", func(t *testing.T) {
+		t.Parallel()
 		v := newIssueVolume(t).withRemote(t, "main")
 		v.provisionEnv()
 		code, stdout, stderr := v.answered(t, "workspace-init provision with no cache", v.args("LEGION-42"))

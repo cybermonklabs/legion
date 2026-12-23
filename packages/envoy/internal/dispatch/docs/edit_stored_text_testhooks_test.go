@@ -32,8 +32,9 @@ func countBlockReadBacks(t *testing.T) *atomic.Int64 {
 // answers with is cut from the rendering it stores. A conditional batch runs its operations a
 // second time to resolve the blocks its precondition must name, and judges nothing in that run, so
 // it costs the same.
+//
+//nolint:paralleltest // it installs process-wide render and block read-back counters.
 func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing.T) {
-	// Not parallel: it installs process-wide render and block read-back counters.
 	const replaces = 4
 	words := make([]string, 2000)
 	for index := range words {

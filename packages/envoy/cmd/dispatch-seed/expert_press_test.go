@@ -16,6 +16,7 @@ import (
 )
 
 func TestExpertPressSeedProfile(t *testing.T) {
+	t.Parallel()
 	const scale = 0.001
 	ctx := t.Context()
 	database := storetest.Open(t)

@@ -3,10 +3,9 @@
 package docs
 
 import (
-	"strings"
-
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,14 +19,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// equivalenceFlows are the flows each document is put through: the comment routes that write a
-// margin record (api/comment_create.go, api/comment_actions.go), both after an operation of their
-// own transaction left a rendering to reuse and as the transaction's first document operation,
-// the record bound's refusal on each of those two paths, and a margin write on each stored tree
-// outside the schema.
-func equivalenceFlows() []equivalenceFlow {
-	longBody := strings.Repeat("A margin record past its bound. ", maxMarginRecordBytes/32+8)
-	flows := []equivalenceFlow{
+// equivalenceFlow is one route's document calls, run in a joined transaction of its own.
+type equivalenceFlow struct {
+	name string
+	// corrupt gives the document a stored tree outside the schema, written while no room holds
+	// it, in place of the browser edit every other flow starts from.
+	corrupt func(context.Context, *store.Store, string) error
+	// wantErr is the refusal the flow ends in, nil for one that commits.
+	wantErr error
+	// refreshing names the operations whose anchor refresh must write: the browser edit before
+	// the flow moved anchors for them to refresh, so a refresh there that writes nothing tests
+	// nothing.
+	refreshing []string
+	run        func(*flowRun) error
+}
+
+func oversizedMarginBody() string {
+	return strings.Repeat("A margin record past its bound. ", maxMarginRecordBytes/32+8)
+}
+
+// The create route reuses the rendering left by MarkQuote, including when a browser edit lands
+// during the transaction. The oversized record must be refused on the same path.
+func anchoredCommentFlows() []equivalenceFlow {
+	longBody := oversizedMarginBody()
+	return []equivalenceFlow{
 		{name: "an anchored comment", refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
 			return r.anchoredComment("A new comment on this sentence.", false)
 		}},
@@ -37,6 +52,17 @@ func equivalenceFlows() []equivalenceFlow {
 		{name: "an anchored comment beside a browser edit", refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
 			return r.anchoredComment("A new comment written while a browser edits.", true)
 		}},
+		{name: "an anchored comment past the record bound", wantErr: ErrDocumentTooLarge, refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
+			return r.anchoredComment(longBody, false)
+		}},
+	}
+}
+
+// A reply, resolve or reopen writes the margin record as its first document operation. Accepting
+// a suggestion changes the document too.
+func existingCommentFlows() []equivalenceFlow {
+	longBody := oversizedMarginBody()
+	return []equivalenceFlow{
 		{name: "a reply", refreshing: []string{"ProjectMark"}, run: func(r *flowRun) error {
 			return r.reply("A reply to the seeded comment.")
 		}},
@@ -46,27 +72,17 @@ func equivalenceFlows() []equivalenceFlow {
 		{name: "a reply past the record bound", wantErr: ErrDocumentTooLarge, run: func(r *flowRun) error {
 			return r.reply(longBody)
 		}},
-		{name: "an anchored comment past the record bound", wantErr: ErrDocumentTooLarge, refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
-			return r.anchoredComment(longBody, false)
-		}},
 	}
-	for _, corruption := range OutsideSchemaCorruptionsForTest {
-		flows = append(flows, equivalenceFlow{
-			name: "a reply on " + corruption.Name, corrupt: corruption.Corrupt, wantErr: ErrDocSchema,
-			run: func(r *flowRun) error { return r.reply("A reply to the seeded comment.") },
-		})
-	}
-	// A mark no manifest of this build names is an element this build does not know, which a
-	// newer build serving the same database can have written: a write over it is refused as
-	// newer content, which no repair answers, not as a tree outside the schema.
-	flows = append(flows, equivalenceFlow{
-		name:    "a reply on a mark this build does not know",
-		corrupt: appendTextMark(crdt.Attributes{"unknown": map[string]any{}}),
-		wantErr: ErrDocNewerContent,
-		run:     func(r *flowRun) error { return r.reply("A reply to the seeded comment.") },
-	})
-	return flows
 }
+
+// marginPath is how a margin write came by the rendering it records: reused from the
+// transaction's previous operation, or read and rendered from its fork.
+type marginPath string
+
+const (
+	reusedRendering marginPath = "reused the rendering its transaction kept"
+	readRendering   marginPath = "read and rendered the document"
+)
 
 // flowRun is one flow on one side: the transaction it runs in and what it observes.
 type flowRun struct {
@@ -94,6 +110,25 @@ func (r *flowRun) operation(name string, call func() (any, error)) error {
 	operation.to = r.eventBoundary()
 	r.observed.Operations = append(r.observed.Operations, operation)
 	return err
+}
+
+// eventBoundary marks how many events the transaction had appended at this point of its write
+// phase: a statement of the write phase, queued here, writing nothing, whose callback the batch
+// runs in statement order, as the appends' own callbacks run in theirs. Both sides queue one
+// before and one after every operation alike. A flow that is refused never runs its write phase,
+// so its boundaries stay unreached (-1) and it appended nothing at all.
+func (r *flowRun) eventBoundary() *int {
+	at := -1
+	if err := r.ledger.Queue(func(b *store.WriteBatch) error {
+		b.Queue("", `select 1`).Exec(func(pgconn.CommandTag) error {
+			at = len(r.ledger.events)
+			return nil
+		})
+		return nil
+	}); err != nil {
+		r.t.Fatalf("queue an event boundary: %v", err)
+	}
+	return &at
 }
 
 // project writes the margin record as the side does, and holds the margin write to the path the
@@ -251,49 +286,6 @@ func (r *flowRun) accept() error {
 	})
 }
 
-// equivalenceFlow is one route's document calls, run in a joined transaction of its own.
-type equivalenceFlow struct {
-	name string
-	// corrupt gives the document a stored tree outside the schema, written while no room holds
-	// it, in place of the browser edit every other flow starts from.
-	corrupt func(context.Context, *store.Store, string) error
-	// wantErr is the refusal the flow ends in, nil for one that commits.
-	wantErr error
-	// refreshing names the operations whose anchor refresh must write: the browser edit before
-	// the flow moved anchors for them to refresh, so a refresh there that writes nothing tests
-	// nothing.
-	refreshing []string
-	run        func(*flowRun) error
-}
-
-// eventBoundary marks how many events the transaction had appended at this point of its write
-// phase: a statement of the write phase, queued here, writing nothing, whose callback the batch
-// runs in statement order, as the appends' own callbacks run in theirs. Both sides queue one
-// before and one after every operation alike. A flow that is refused never runs its write phase,
-// so its boundaries stay unreached (-1) and it appended nothing at all.
-func (r *flowRun) eventBoundary() *int {
-	at := -1
-	if err := r.ledger.Queue(func(b *store.WriteBatch) error {
-		b.Queue("", `select 1`).Exec(func(pgconn.CommandTag) error {
-			at = len(r.ledger.events)
-			return nil
-		})
-		return nil
-	}); err != nil {
-		r.t.Fatalf("queue an event boundary: %v", err)
-	}
-	return &at
-}
-
-// marginPath is how a margin write came by the rendering it records: reused from the
-// transaction's previous operation, or read and rendered from its fork.
-type marginPath string
-
-const (
-	reusedRendering marginPath = "reused the rendering its transaction kept"
-	readRendering   marginPath = "read and rendered the document"
-)
-
 // comparableVersion is result without the clock its row took from the database, and without the
 // facts its block index stated: those are addressed by the document's own ref_key and dated its
 // own version's time, so two documents never state them alike, and they are no part of what the
@@ -302,4 +294,24 @@ func comparableVersion(result VersionResult) VersionResult {
 	result.Version.CreatedAt = time.Time{}
 	result.Blocks = graphstore.Uncaused{}
 	return result
+}
+
+func invalidSchemaMarginFlows() []equivalenceFlow {
+	flows := make([]equivalenceFlow, 0, len(OutsideSchemaCorruptionsForTest)+1)
+	for _, corruption := range OutsideSchemaCorruptionsForTest {
+		flows = append(flows, equivalenceFlow{
+			name: "a reply on " + corruption.Name, corrupt: corruption.Corrupt, wantErr: ErrDocSchema,
+			run: func(r *flowRun) error { return r.reply("A reply to the seeded comment.") },
+		})
+	}
+	// A mark no manifest of this build names is an element this build does not know, which a
+	// newer build serving the same database can have written: a write over it is refused as
+	// newer content, which no repair answers, not as a tree outside the schema.
+	flows = append(flows, equivalenceFlow{
+		name:    "a reply on a mark this build does not know",
+		corrupt: appendTextMark(crdt.Attributes{"unknown": map[string]any{}}),
+		wantErr: ErrDocNewerContent,
+		run:     func(r *flowRun) error { return r.reply("A reply to the seeded comment.") },
+	})
+	return flows
 }

@@ -11,6 +11,7 @@ import {
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
 import { customEntries } from "@legion/pi-shared/custom-entry";
+import { storedFacts, stringField } from "@legion/pi-shared/read-once";
 
 /** The custom type of every card the extension shows the session. */
 const ENVOY_MESSAGE = "envoy-message";
@@ -85,72 +86,26 @@ export function replaySnapshot(entries: readonly unknown[], now = Date.now()): L
   return state === undefined ? { ledger } : { state, ledger };
 }
 
-/** A non-empty string field of `value`, if it has one. */
-function stringField(value: object, field: string): string | undefined {
-  const found: unknown = field in value ? Reflect.get(value, field) : undefined;
-  return typeof found === "string" && found !== "" ? found : undefined;
-}
-
-/** A card's text: its text, or its text blocks joined, when it carries pictures. */
-function cardText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const texts: string[] = [];
-  for (const block of content) {
-    if (typeof block !== "object" || block === null) continue;
-    if (stringField(block, "type") !== "text") continue;
-    const text = stringField(block, "text");
-    if (text !== undefined) texts.push(text);
-  }
-  return texts.join("\n");
-}
-
-/**
- * The event a card's rendered text names: the `id` of the `envoy:` block `renderInbound` renders
- * a frame as, or the `event_id` of a failure notice's. A TOON value is bare, or quoted as JSON.
- */
-function cardEventID(text: string): string | undefined {
-  const lines = text.split("\n");
-  if (lines[0] !== "envoy:") return undefined;
-  for (const line of lines.slice(1)) {
-    const match = /^ {2}(id|event_id): (.+)$/.exec(line);
-    const raw = match?.[2];
-    if (raw === undefined) continue;
-    let value: unknown = raw;
-    if (raw.startsWith('"')) {
-      try {
-        value = JSON.parse(raw);
-      } catch {
-        return undefined;
-      }
-    }
-    return typeof value === "string" && value !== "" && value !== "unknown" ? value : undefined;
-  }
-  return undefined;
-}
-
 /**
  * The frame an `envoy-message` card shows, or names in a failure notice, read from a message the
  * host wrote or the `custom_message` entry it wrote it as: the identity its `details` carry (the
  * frame's `ledgerIdentity`, which the extension puts there), else the event id its rendered
- * text names. Undefined for anything else, the extension's own notices included.
+ * text names. Undefined for anything else, the extension's own notices included. Its details and
+ * content come from `storedFacts`, which reads each once per process.
  */
 export function writtenCardIdentity(message: unknown): LedgerIdentity | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if (stringField(message, "customType") !== ENVOY_MESSAGE) return undefined;
-  const details: unknown = "details" in message ? message.details : undefined;
-  if (typeof details === "object" && details !== null) {
-    const eventID = stringField(details, "event_id");
-    const key = stringField(details, "dedupe_key");
-    if (eventID !== undefined || key !== undefined) {
-      return {
-        ...(eventID === undefined ? {} : { event_id: eventID }),
-        ...(key === undefined ? {} : { dedupe_key: key }),
-      };
-    }
+  const { cardEvent, details } = storedFacts(message);
+  const eventID = stringField(details, "event_id");
+  const key = stringField(details, "dedupe_key");
+  if (eventID !== undefined || key !== undefined) {
+    return {
+      ...(eventID === undefined ? {} : { event_id: eventID }),
+      ...(key === undefined ? {} : { dedupe_key: key }),
+    };
   }
-  const eventID = cardEventID(cardText("content" in message ? message.content : undefined));
-  return eventID === undefined ? undefined : { event_id: eventID };
+  return cardEvent === undefined ? undefined : { event_id: cardEvent };
 }
 
 /**

@@ -10,15 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -53,26 +52,89 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	database, err := openServerStore(ctx, boot)
+	webDistDir, err := defaultWebDistDir(boot.WebDist)
 	if err != nil {
-		slog.Error("dispatch: open database", "error", err)
-		os.Exit(1)
+		slog.Error("dispatch: resolve web dist dir", "error", err)
+		startup.exitBoot()
 	}
-	if err := database.Migrate(ctx); err != nil {
-		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-		os.Exit(1)
+	release, dashboardEntry, err := readinessBuildForDist(boot, webDistDir)
+	if err != nil {
+		slog.Error("dispatch: identify release prerequisites", "error", err)
+		startup.exitBoot()
+	}
+
+	// A step-on process runs no migration and no release pass: `envoy-dispatch migrate` runs
+	// them. It opens the database, trying again until it can, and waits until the readiness gate's
+	// poll reads every release prerequisite done, which /readyz reports meanwhile. A step-off
+	// process migrates here and runs the release passes below, before it listens.
+	var database *store.Store
+	if boot.MigrateStep {
+		database = openStepDatabase(ctx, boot)
+		if database == nil {
+			startup.exitBoot()
+		}
+		// Per-process worker.
+		go startup.gate.poll(ctx, database.Pool, release)
+		select {
+		case <-startup.gate.prerequisites:
+		case <-ctx.Done():
+			startup.exitBoot()
+		}
+	} else {
+		database, err = openServerStore(ctx, boot)
+		if err != nil {
+			slog.Error("dispatch: open database", "error", err)
+			os.Exit(1)
+		}
+		// Boot pass.
+		if err := database.MigrateForServing(ctx); err != nil {
+			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
+			os.Exit(1)
+		}
+	}
+	// A rollback of the text_trees partitioning leaves text_trees a plain table with its partitioning
+	// migrations still recorded, so this build's migrations run nothing and no partition could be
+	// attached: refuse to start, with the recovery, rather than serve a table every display tree
+	// store fails on.
+	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
+		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
+		// slog's text handler quotes the error and escapes the double quotes of the command it
+		// ends with, so the command copied from that line would not run: print it as written too.
+		fmt.Fprintln(os.Stderr, err)
+		startup.exitBoot()
 	}
 	// Every process reads display trees, even when its fill is disabled. Record its build before
 	// it serves or starts retention; otherwise a peer could delete trees it still reads.
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: record the display tree build", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
+	}
+	// text_trees is partitioned by display-tree version (migration 20261221081302): a step-off boot
+	// makes this version's partition before serving, so no store has to, and repairs it where a
+	// newer build's retention left it detach-pending. A lock timeout, or another process's repair, is
+	// tried again for textTreePartitionBootWindow; past that, or on any other error, the boot logs it
+	// and serves: the first store at this version makes a missing partition, and the display tree
+	// fill repairs a pending one before its first store. A step-on process runs no ensure at boot:
+	// `envoy-dispatch migrate` made the partition, and where its ensure failed, the first store
+	// at this version makes it, whenever that store comes (a row-writing loop's can come before the
+	// readiness gate opens), and the fill, started once the gate has opened, repairs a pending one.
+	if !boot.MigrateStep {
+		if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
+			slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
+		}
 	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
-	// The indexes a search of the present reads on search_items are built here, after the
-	// migrations, where the table is small, and otherwise by a background task once the process
-	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
-	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
+	// The indexes a search of the present reads on search_items are built here, after a step-off
+	// boot's migrations, where the table is small, and otherwise by a background task once the
+	// process serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds
+	// them). A step-on process builds none before it is ready: envoy-dispatch migrate builds them
+	// where the table is small, and serve starts the background task once the process is ready
+	// (startSearchIndexBuildOnceReady).
+	var searchIndexesInBackground bool
+	if !boot.MigrateStep {
+		// Boot pass.
+		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
+	}
 
 	// A test process told to creates the elements its manifest stages for the next version
 	// (applyStagedSetting, which the production build answers with nothing). The switch is set
@@ -86,9 +148,10 @@ func (startup *startupState) openDatabase() {
 	// own, started beside the other woken loops in startStoreLoops. Each opens the pool's
 	// transactions, so each marks its context for the pool's nested-acquire guard
 	// (poolguard.WithTransactionTracking).
+	// Boot pass.
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 
 	// The change rows a Legion write recorded in the change log's outbox and never moved into
@@ -98,6 +161,7 @@ func (startup *startupState) openDatabase() {
 	// this boot is what moves them when none was alive, and its drain's notification wakes every
 	// hub listening by then. A drain that fails is logged and the boot goes on: the hub drains
 	// before each read, and each Legion facts pass after its commit.
+	// Boot pass.
 	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
 		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
 	} else if moved > 0 {
@@ -120,117 +184,56 @@ func (startup *startupState) openDatabase() {
 	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
 	if err != nil {
 		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
-		WithMergeableReadSince(mergeableReadSince)
+		WithMergeableReadSince(mergeableReadSince).WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
-	// document_search (migration 20261101182447) holds each document's latest search vector,
-	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
-	// documents stored before that. It runs here, in committed batches, rather than as migration
-	// 20261101182501: one transaction over artifact_versions measured 35.5 s on a
-	// production-shaped database, and 20261101182454's trigger makes every concurrent version
-	// write to a document the pass has already written wait that whole transaction out
-	// (20261101182501's comment holds the measurement).
-	//
-	// A failure stops the boot, unlike the count below: this release's search reads
-	// document_search alone, so a process that served with the table unfilled would answer a
-	// search with documents missing. The rolling deploy keeps that correct - the release
-	// before this one serves every request until this process has filled the table and begins
-	// serving.
-	if filled, err := database.FillDocumentSearch(ctx); err != nil {
-		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled document_search for the documents stored before this release", "rows", filled)
-	}
-
-	// session_titles (migration 20261117100008) holds each session's newest stamped title,
-	// 20261117100015's trigger keeps it in step from the deploy on, and this fills it for the
-	// events stored before that, in committed batches, for document_search's reason above
-	// (20261117100016's comment). Production runs two replicas under `strategy: RollingUpdate`.
-	// This pod listens only after the fill, so the old pods serve while it migrates and fills.
-	// The old build reads titles from events, and the trigger stores the titles the old pods write.
-	// A failed fill exits this pod, stops the rollout and leaves the old pods serving: with the
-	// table unfilled, delivery.ResolveSessionTitles would name every earlier session by its id.
-	if filled, err := database.FillSessionTitles(ctx); err != nil {
-		slog.Error("dispatch: fill session_titles for the events stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
-	}
-
-	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
-	// session event with its earliest created_at, 20261204124951's triggers keep it in step from
-	// the deploy on, and this fills it for the events stored before that in committed batches
-	// (20261204124952's comment). It must finish before any caller of the two statements that read
-	// issue_sessions starts: the Legion facts consumer (legionfacts.Run) and the HTTP listener
-	// (net.Listen), which serves the Legion board's PhaseWorkOf. On failure exit so the old pods
-	// keep serving under RollingUpdate until the fill finishes; the old build reads events and
-	// never reads issue_sessions.
-	if filled, err := database.FillIssueSessions(ctx); err != nil {
-		slog.Error("dispatch: fill issue_sessions for the events stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled issue_sessions", "rows", filled)
-	}
-
-	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
-	// release before wrote is stated on its ask's node and marked, in committed batches, before
-	// this process serves, as document_search is filled above. A reading's check of its ask takes
-	// the answer from the node, which reads an ask the backfill has not stated as open, so a
-	// failure stops the boot, and the release before keeps serving in a roll until this process
-	// can. The process waits here for the step's lock only while the first phase owes a row, so a
-	// process that holds the lock, stalled or not, keeps no boot waiting when nothing is owed. Its
-	// catch-up, its count of what the restore and the conversion owe, and its later passes run on
-	// its own tick (decisionStep.Run, which startStoreLoops starts): the boot reads only what the
-	// first phase reads, so a table it does not need, held by another transaction, keeps no
-	// process from serving.
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
-	// kept for one release: decisions-step
-	if !boot.HoldDecisionsStep {
-		if err := decisionStep.Boot(ctx); err != nil {
-			slog.Error("dispatch: the decisions step's backfill", "error", err)
+	releaseEnv := releasePassEnv{
+		Database: database, Build: release.ReleaseBuild, HoldDecisionsStep: boot.HoldDecisionsStep,
+		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
+	}
+	if !boot.MigrateStep {
+		// Fill the four reader tables and finish decisions phase 1 before serving. Each pass
+		// commits its batches separately, so a process killed here leaves progress for the next.
+		// Boot fill.
+		for _, pass := range [...]struct {
+			index   int
+			failure string
+		}{
+			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
+			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
+			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
+			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
+			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
+		} {
+			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
+				slog.Error(pass.failure, "error", err)
+				os.Exit(1)
+			}
+		}
+
+		// Migration 0148 indexes only lower-case document ids in anchors. Report the rows
+		// an older release left outside that index, but keep serving if the count fails.
+		if outside, err := database.AsksOutsideAnchorArtifactIndex(ctx); err != nil {
+			slog.Warn("dispatch: count the anchored asks left out of asks_anchor_artifact_id", "error", err)
+		} else if outside > 0 {
+			slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
+		}
+		// Boot pass.
+		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
+			slog.Error("dispatch: publish dashboard assets", "error", err)
 			os.Exit(1)
 		}
-	}
-
-	// asks_anchor_artifact_id (migration 0148) indexes the anchors whose artifact_id is a
-	// lower-case document id, the form every server-written anchor carries. A row an earlier
-	// release stored with another spelling is left out, and settlement records no mark for it:
-	// the migration refuses no such row, so the log is where its count is visible. A count that
-	// fails is a log line too, never a boot that stops: the server serves without it.
-	if outside, err := database.AsksOutsideAnchorArtifactIndex(ctx); err != nil {
-		slog.Warn("dispatch: count the anchored asks left out of asks_anchor_artifact_id", "error", err)
-	} else if outside > 0 {
-		slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
-	}
-
-	webDistDir, err := defaultWebDistDir(boot.WebDist)
-	if err != nil {
-		slog.Error("dispatch: resolve web dist dir", "error", err)
-		os.Exit(1)
-	}
-	// The build's assets are in the database before the process serves, before it binds its port
-	// or adopts the socket DISPATCH_LISTEN_FD names, so a page of this build that another process
-	// serves, during a rolling update or a rollback, finds its chunks here, and this process
-	// answers another build's from there (the dashboard.Store configureRuntime gives the router). A
-	// process that cannot publish exits before it is ready, and a rolling update keeps the
-	// processes it would have replaced. The build is what serve registers (joinRegistry) as the
-	// build this process serves, and its entry chunk what GET /api/v1/dashboard/builds answers as
-	// this process's and GET /api/v2/dashboard-builds marks as serving.
-	dashboardBuild, err := publishDashboard(poolguard.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
-	if err != nil {
-		slog.Error("dispatch: publish dashboard assets", "error", err)
-		os.Exit(1)
 	}
 
 	// The store's construction reads no network: credentials come with the first request.
 	fileStore, err := openFileStore(ctx, boot)
 	if err != nil {
 		slog.Error("dispatch: configure the file store", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	if fileStore != nil {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
@@ -241,10 +244,57 @@ func (startup *startupState) openDatabase() {
 	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
 	startup.webDistDir = webDistDir
-	startup.dashboardBuild = dashboardBuild
+	startup.release = release
+	startup.dashboardEntry = dashboardEntry
+	startup.releaseEnv = releaseEnv
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
+}
+
+// textTreePartitionBootWindow is how long a step-off boot, or envoy-dispatch migrate before a
+// rollout, tries again to make the partition of text_trees for its display-tree version
+// (ensureTextTreePartitionAtBoot) after a lock timeout, or while another process holds the
+// partition key for its own repair of a detach-pending partition. What it can meet is its own
+// repair's FINALIZE, or a retention's detach or FINALIZE in another process: each single wait of
+// theirs ends at its 14 s lock timeout with 55P03, which it tries again; one stuck in its own
+// catalog work, or a rare chain of four or more lock waits that together pass 55 s, ends at the
+// 55 s statement timeout with 57014, which it does not try again, since a statement timeout can be
+// a genuinely slow statement, and the next fill pass repairs the partition; or another process's
+// repair. So a minute outlasts any one wait.
+const textTreePartitionBootWindow = time.Minute
+
+// textTreePartitionBootPause is the pause between two tries of ensureTextTreePartitionAtBoot.
+const textTreePartitionBootPause = 250 * time.Millisecond
+
+// textTreePartitionBootFailedLine is the line a step-off boot logs when it could not make or repair
+// the partition of its version, before it serves anyway, and envoy-dispatch migrate before it goes
+// on.
+const textTreePartitionBootFailedLine = "dispatch: make the display tree partition of this build's version; the first store at it makes a missing one, and the display tree fill repairs a pending one"
+
+// ensureTextTreePartitionAtBoot makes text_trees' partition of version (store.EnsureTextTreePartition),
+// repairing it where a newer build's retention left it detach-pending, and tries again after each
+// lock timeout (55P03) and each repair another process holds the partition key for
+// (store.ErrTextTreePartitionRepairBusy) until within has passed since it began; it answers the
+// error of its last try. A step-off boot runs it before the process serves, and envoy-dispatch
+// migrate before the rollout; each logs that error and goes on: reads do not need the partition,
+// and the first store at the version or the display tree fill makes or repairs it.
+func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, version int, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		err := store.EnsureTextTreePartition(ctx, pool, version)
+		retry := store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || errors.Is(err, store.ErrTextTreePartitionRepairBusy)
+		if err == nil || !retry || !time.Now().Before(deadline) {
+			return err
+		}
+		pause := time.NewTimer(min(textTreePartitionBootPause, time.Until(deadline)))
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return err
+		case <-pause.C:
+		}
+	}
 }
 
 // defaultWebDistDir resolves the SPA build directory: configured (DISPATCH_WEB_DIST) when it is
@@ -305,35 +355,25 @@ func defaultWebDistDir(configured string) (string, error) {
 //     ship pg_textsearch and name it in shared_preload_libraries, which on Cloud SQL the flag
 //     cloudsql.enable_pg_textsearch does.
 //
-// Classified the same way the rest of this codebase classifies a specific Postgres failure
-// (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go's errors.As(..., &pgErr)
-// checks): by the stable SQLSTATE code, not by matching the fully wrapped error's text, which a
-// locale or Postgres version could change; pgErr.Message is Postgres's own unwrapped message, so
-// the extension-name check still narrows each code to its one failure rather than every error of
-// that code any migration could ever raise.
+// The classifier reads the stable SQLSTATE rather than matching the full error text, which a
+// locale or Postgres version could change; Postgres's own unwrapped message names the extension,
+// so each check still narrows to its one failure rather than every error of that code any
+// migration could ever raise.
 func explainMigrateError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return err
-	}
-	const (
-		insufficientPrivilege = "42501"
-		featureNotSupported   = "0A000"
-		raiseException        = "P0001"
-	)
+	s := store.ReadSQLState(err)
 	switch {
-	case pgErr.Code == insufficientPrivilege && strings.Contains(pgErr.Message, `extension "vector"`):
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
 				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
 				"against this database for the first time - not something retrying the migration fixes)",
 			err,
 		)
-	case pgErr.Code == featureNotSupported && strings.Contains(pgErr.Message, `extension "pg_textsearch"`),
-		pgErr.Code == raiseException && strings.Contains(pgErr.Message, "pg_textsearch library not loaded"):
+	case s.Is(pgerrcode.FeatureNotSupported) && strings.Contains(s.PgError().Message, `extension "pg_textsearch"`),
+		s.Is(pgerrcode.RaiseException) && strings.Contains(s.PgError().Message, "pg_textsearch library not loaded"):
 		return fmt.Errorf(
 			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
 				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+
@@ -348,45 +388,6 @@ func explainMigrateError(err error) error {
 // A first publish writes the whole build, 45 files and 5.4 MB for the dashboard of 2026-10-27; a
 // restart on a stored build writes nothing.
 const dashboardPublishTimeout = 60 * time.Second
-
-// publishDashboard stores the dashboard build at webDistDir in the database
-// (dashboard.Publish, stamped with buildCommit) and then prunes the builds no process needs any
-// more (dashboard.Prune), both within timeout, and returns what it published: the build's id
-// (routes.DashboardBuild's) and entry chunk among it. A dist with no index.html (the Go test
-// rigs serve an empty directory) publishes nothing, logs that it did not, and returns the zero
-// Published, whose empty build and entry say this process serves no dashboard. A failed publish
-// is the error returned, and refuses the boot; a failed prune is logged and the start goes on,
-// since it leaves only builds the next boot's prune deletes.
-func publishDashboard(ctx context.Context, pool *store.Pool, webDistDir string, timeout time.Duration) (dashboard.Published, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	published, err := dashboard.Publish(ctx, pool, webDistDir, buildCommit)
-	switch {
-	case errors.Is(err, dashboard.ErrNoBuild):
-		slog.Info("dispatch: no dashboard build to publish: the web dist holds no index.html", "dir", webDistDir)
-	case err != nil:
-		return dashboard.Published{}, err
-	default:
-		slog.Info("dispatch: published dashboard assets", "build", published.Build, "entry", published.Entry,
-			"assets", published.Assets, "written", published.Written)
-	}
-	// The prune keeps every build a live server process serves (processes.Live, read here at boot)
-	// beside the newest dashboard.KeepNewest. This process registers only once it listens, after
-	// this, so it is not among them yet; the publish above has just renewed its build's
-	// last_started_at, which puts it among the newest.
-	liveBuilds, err := api.LiveDashboardBuilds(ctx, pool)
-	if err != nil {
-		slog.Error("dispatch: prune dashboard builds", "error", err)
-		return published, nil
-	}
-	pruned, err := dashboard.Prune(ctx, pool, liveBuilds)
-	if err != nil {
-		slog.Error("dispatch: prune dashboard builds", "error", err)
-		return published, nil
-	}
-	slog.Info("dispatch: pruned dashboard builds", "builds", pruned.Builds, "assets", pruned.Assets)
-	return published, nil
-}
 
 // searchFillDeferredLine is the line a process logs once at boot when DISPATCH_SEARCH_FILL=off
 // keeps it from starting the keyword fill.

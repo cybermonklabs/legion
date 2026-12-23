@@ -231,7 +231,7 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	ctx := context.Background()
 	var observed flowObservation
 	if side.classes == nil {
-		t.Fatal("no room of the side was loaded with the class recorder (recordClasses), which a flow that starts from the browser edit installs")
+		t.Fatal("the side has no class recorder")
 	}
 	side.classes.mu.Lock()
 	classesFrom := len(side.classes.classes)

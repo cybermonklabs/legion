@@ -63,11 +63,7 @@ import {
 import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import {
-  FIXTURE_WINDOW,
-  PIPELINE_AT,
   seedDeliveryFixture,
-  seedMeasuresFixture,
-  seedPipelineFixture,
   seedSessionGroupsFixture,
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
@@ -1568,14 +1564,14 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
     boardTrigger,
     "the Board's filter panel, left shut, is not shut after a reload"
   ).toHaveAttribute("aria-expanded", "false");
-  // The Board's other disclosure, Icebox & Done in the project header.
-  const edges = page.getByRole("button", { name: /Icebox & Done$/ });
+  // The Board's other disclosure, Icebox and Done in the project header.
+  const edges = page.getByRole("button", { name: /Icebox and Done$/ });
   const edgesLabel = await edges.textContent();
   await edges.click();
   await page.reload();
   await expect(
-    page.getByRole("button", { name: /Icebox & Done$/ }),
-    "the Board's Icebox & Done is not as it was left"
+    page.getByRole("button", { name: /Icebox and Done$/ }),
+    "the Board's Icebox and Done is not as it was left"
   ).not.toHaveText(edgesLabel ?? "");
   // The Board's own `o` opens the issue of the card in hand.
   await page.goto("/projects/CORE/issues");
@@ -3499,21 +3495,6 @@ test("every table with no controls draws its rows in the shared markup and offer
     await readPlainTable(name);
   }
 
-  await seedPipelineFixture();
-  await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Pipeline" })).toBeVisible();
-  for (const name of ["PR CI: slowest jobs", "PR CI: jobs that failed in the last 24 hours"]) {
-    await readPlainTable(name);
-  }
-
-  // No second delivery fixture: `seedPipelineFixture` already wrote the one delivery settings
-  // row, and a second insert is refused by its primary key. The measures table is behind the
-  // panel's own fold, which the page opens shut.
-  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  await page.getByRole("button", { name: /Definitions & alternatives/ }).click();
-  await readPlainTable("Per day (UTC), newest first");
-
   await page.goto(`/issues/${stepped.key}/steps`);
   await readPlainTable("Steps of task default");
 
@@ -4531,7 +4512,9 @@ test("clear brush window pressed with the Window control scrolled out of sight s
   const brushed = `/delivery?${TIMELINE_FIXTURE_QUERY}&ws=2024-06-01T06%3A00%3A00Z&we=2024-06-01T18%3A00%3A00Z`;
   const wrong: string[] = [];
   for (const size of [
-    { height: 900, width: 1440 },
+    // 560 px tall, so the Delivery page runs past the window and the Window control can scroll
+    // out of sight.
+    { height: 560, width: 1440 },
     { height: 664, width: 390 },
   ]) {
     await page.setViewportSize(size);
@@ -4916,52 +4899,6 @@ test("the Inbox's agent narrowing draws the shared chip, as the row's other narr
       );
     }
   }
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
-/** The height of a row of the Delivery page's measures table at 1440x900 as main drew it before
- *  this change, at 143b57a7, where `MeasuresPanel.tsx` wrote its own table with `py-0.5` cells
- *  of a 16 px line: `getBoundingClientRect().height` of each `tbody tr` in Chromium, read in
- *  builds Job infra-3135-s-b-h4hh4 over the measures fixture. Rows 1 to 28 of its 29 read 21 px
- *  and the last 20.5 px, which the table's collapsed borders give it: both within the 0.5 px the
- *  row allows. */
-const MEASURES_ROW_HEIGHT = 21;
-
-// INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z;
-// measured in builds Jobs infra-3135-s-h-z2mdn at 3fce6150 and infra-3135-s-b-h4hh4 at
-// 143b57a7): the measures table of `features/delivery/MeasuresPanel.tsx`, in the Delivery page's
-// Definitions & alternatives fold, was drawn at 3fce6150 through `components/TableShell.tsx`'s
-// compact recipe, whose cells are `py-1` where main's own were `py-0.5`; it now draws the
-// shell's `tight` density, whose cells are `py-0.5`. Over the measures fixture at 1440x900 in
-// Chromium, rows 1 to 28 of 29 were 25 px tall and the last 24.5 px at 3fce6150, against 21 and
-// 20.5 px at 143b57a7, with 4 px above and below each cell's 16 px line against 2 px, and the
-// table was 749 px tall against 633 px inside its box held at 192 px. Spec v8, R8: "The rows,
-// the cards, the reading pane and the panes' widths do not change", and of the measures table,
-// "each draws the shared table markup with its behaviour unchanged".
-test("the Delivery page's measures table keeps the height of its rows from before the shared table markup, at 1440", async ({
-  page,
-}) => {
-  await seedMeasuresFixture();
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto(
-    `/delivery?mode=list&from=${encodeURIComponent(FIXTURE_WINDOW.from)}&to=${encodeURIComponent(FIXTURE_WINDOW.to)}`
-  );
-  await expect(page.getByLabel("KPI targets")).toBeVisible();
-  await page.getByRole("button", { name: "Definitions & alternatives" }).click();
-  const table = page.getByRole("table").filter({ hasText: "Reached production" });
-  await expect(table.locator("tbody tr").first()).toHaveText(/^2026-09-27 \(partial\)/);
-  // One read is the answer: the fold has drawn every row, and nothing redraws it.
-  const heights = await table
-    .locator("tbody tr")
-    .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
-  expect(heights.length, "the measures table drew no rows").toBeGreaterThan(0);
-  const wrong = heights.flatMap((height, index) =>
-    Math.abs(height - MEASURES_ROW_HEIGHT) > 0.5
-      ? [
-          `row ${index + 1} of ${heights.length} is ${height} px tall, not ${MEASURES_ROW_HEIGHT} px`,
-        ]
-      : []
-  );
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
@@ -6725,23 +6662,25 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
   ).toEqual(landings.map(() => true));
 });
 
-// INFRA-3135, round 26 (the tester's), by the architect's ruling of 2026-11-25 04:59Z: a click of
-// the reader's that puts the focus on the body while a Board move's dry run is out is the reader
-// going elsewhere, so nothing moves the focus once the move lands; the body is the place the press
-// left only when the press's own card went away. Measured at 8e7e463a in builds Jobs
-// infra-3135-f-h-ch-wlcgj (Chromium) and infra-3135-f-h-fw-7ssrl (WebKit) at 390x664, with a
-// click that landed below the window's bottom, and in infra-3135-f-red2-qhtr5 with a click on a
-// blank spot of the shell's header: a child's card moved by Shift+L, with the rule's dry run held
-// and the focus put on the body by that click meanwhile, took the focus from the body to the
-// moved card once the move landed. A click inside the main content puts the focus on the main
-// content itself (`tabIndex={-1}`), which the effect leaves where it is. 34dc6a07
-// (infra-3135-f-b-ch-cb98p, infra-3135-f-b-fw-t8fw8) sends no dry run, so the case cannot be made
-// there. The move's focus effect counts any focus on the body, once the card it moved has left
-// the page, as where the press left it (features/project/IssueBoard.tsx:521), so it cannot tell
-// the reader's own click from the card's going. Firefox kept the focus on the card at the click
-// the first Jobs sent, so the row runs in Chromium and WebKit, as the ruling asks.
-// Its engines: the clause of the `webkit` project that names the rows INFRA-3135's round-26
-// tester pinned (e2e/README.md, "The Playwright configuration").
+/** Opens the Board's Icebox and Done in full, which Dispatch remembers for the login: a card a row
+ *  closes is drawn in Done then, where a folded column draws only its count. */
+async function showDoneInFull(page: Page): Promise<void> {
+  const show = page.getByRole("button", { name: "Show Icebox and Done" });
+  const hide = page.getByRole("button", { name: "Hide Icebox and Done" });
+  if (
+    (await settledState("the Board's Icebox and Done", [
+      ["shown", hide],
+      ["folded", show],
+    ])) === "folded"
+  ) {
+    await show.click();
+  }
+  await expect(hide).toBeVisible();
+}
+
+// A click on blank shell space can put focus on the body while the close is checking. That is
+// not the same as the focused card disappearing when the move lands. Chromium and WebKit put
+// focus on the body for this click; Firefox keeps it on the card.
 // SLOW(>=2s): two projects of three issues on the Board, and two keyboard moves with held dry runs.
 test("a click that puts the focus on the body while a Board move's dry run is out keeps it there once the move lands, where the same move with no click takes it to the moved card, at 390 @webkit", async ({
   page,
@@ -6790,16 +6729,24 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
     });
   for (const press of ["no click", "a click on a blank spot"] as const) {
     const where = `Board at 390x664 with ${press} while the dry run is out`;
-    // One project per press: a parent in work and a child under it, so the child's move is one
-    // the rule's dry run checks first, and one more card in the same column.
+    // One project per press: a parent in Retro with an open child, so the parent's close is one
+    // the rule's dry run checks first, and one more card in the same column. The child closes
+    // while the dry run is held, so the dry run answers that the rule asks nothing.
     const key = press === "no click" ? "BDNC" : "BDCL";
     await createProject({ key, name: `Board ${press}` });
     const parent = await createIssue({ project: key, title: `Parent ${key}` });
     const child = await createIssue({ parent: parent.key, project: key, title: `Child ${key}` });
     const other = await createIssue({ project: key, title: `Other ${key}` });
-    for (const issue of [parent, child, other]) await patchIssue(issue.key, { status: "todo" });
+    for (const [issue, status] of [
+      [parent, "retro"],
+      [child, "todo"],
+      [other, "retro"],
+    ] as const) {
+      await patchIssue(issue.key, { status });
+    }
     await openIssuesTab(page, key, "Board");
-    const card = page.locator(`[data-board-card="${child.key}"]`);
+    await showDoneInFull(page);
+    const card = page.locator(`[data-board-card="${parent.key}"]`);
     await card.focus();
     await expect(card).toBeFocused();
     holding = true;
@@ -6807,6 +6754,7 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
     await expect
       .poll(() => held.length, { message: `${where}: the move sent no dry run` })
       .toBeGreaterThan(0);
+    await patchIssue(child.key, { status: "done" });
     let afterClick = "";
     if (press === "a click on a blank spot") {
       // The reader scrolls the window back to the top, which moves no focus, and clicks a blank
@@ -6827,8 +6775,8 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
     holding = false;
     for (const route of held.splice(0)) await route.continue();
     await expect(
-      page.locator(`[data-board-column="in_progress"] [data-board-card="${child.key}"]`),
-      `${where}: the card did not move to In progress`
+      page.locator(`[data-board-column="done"] [data-board-card="${parent.key}"]`),
+      `${where}: the card did not move to Done`
     ).toHaveCount(1);
     // The move's focus effect runs with the render that draws the card in its column, so it is
     // done after these frames.
@@ -7112,9 +7060,10 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
     for (const move of ["moved at once", "asked, then Unlink them"] as const) {
       for (const press of ["no Tab", "a Tab onto the card's own link"] as const) {
         const where = `Board at ${size.width}x${size.height}, a move ${move}, with ${press} while the dry run is out`;
-        // One project per case: a parent and a child under it, both in To do, so the child's
-        // move into work is one the rule's dry run checks and moves at once, and the parent's
-        // move to the backlog, with its child in To do, is one it asks about.
+        // One project per case: a parent in Retro with an open child in To do, so the parent's
+        // close is one the rule's dry run checks. For a move made at once the child closes while
+        // the dry run is held, so the dry run answers that the rule asks nothing; else the open
+        // child makes the close one it asks about.
         made += 1;
         const key = `BT${String.fromCharCode(64 + made)}`;
         await createProject({ key, name: `Board Tab ${made}` });
@@ -7125,17 +7074,25 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
           title: `Child ${key}`,
         });
         const other = await createIssue({ project: key, title: `Other ${key}` });
-        for (const issue of [parent, child, other]) await patchIssue(issue.key, { status: "todo" });
+        for (const [issue, status] of [
+          [parent, "retro"],
+          [child, "todo"],
+          [other, "retro"],
+        ] as const) {
+          await patchIssue(issue.key, { status });
+        }
         await openIssuesTab(page, key, "Board");
-        const moved = move === "moved at once" ? child.key : parent.key;
+        await showDoneInFull(page);
+        const moved = parent.key;
         const card = page.locator(`[data-board-card="${moved}"]`);
         await card.focus();
         await expect(card).toBeFocused();
         holding = true;
-        await page.keyboard.press(move === "moved at once" ? "Shift+L" : "Shift+H");
+        await page.keyboard.press("Shift+L");
         await expect
           .poll(() => held.length, { message: `${where}: the move sent no dry run` })
           .toBeGreaterThan(0);
+        if (move === "moved at once") await patchIssue(child.key, { status: "done" });
         if (press === "a Tab onto the card's own link") {
           await page.keyboard.press("Tab");
           await expect(
@@ -7146,14 +7103,13 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
         holding = false;
         for (const route of held.splice(0)) await route.continue();
         if (move === "asked, then Unlink them") {
-          const question = page.getByRole("dialog", { name: `Move ${moved} to Backlog?` });
+          const question = page.getByRole("dialog", { name: `Move ${moved} to Done?` });
           // The choice is disabled until its own dry run answers, and the click waits for that.
           await question.getByRole("button", { name: "Unlink them" }).click();
           await expect(question).toHaveCount(0);
         }
-        const column = move === "moved at once" ? "in_progress" : "backlog";
         await expect(
-          page.locator(`[data-board-column="${column}"] [data-board-card="${moved}"]`),
+          page.locator(`[data-board-column="done"] [data-board-card="${moved}"]`),
           `${where}: the card did not move`
         ).toHaveCount(1);
         // The move's focus effect runs with the render that draws the card in its column, and

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // loggedEvent is one event of an issue's Dispatch event log, as Dispatch serves it
@@ -161,7 +162,7 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	issue := createScratchDispatchIssue(t, baseURL)
 	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which export keeps its header?"}, nil, asPerson)
 	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, nil, asPerson)
-	client := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
 	ctx := context.Background()
 	closed, err := client.IssueRow(ctx, issue)
 	if err != nil || closed.Status != "done" {
@@ -255,7 +256,7 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
 	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"repo:x"}}, nil, asPerson)
-	client := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
 	ctx := context.Background()
 	seedClosedTreeOf(t, pool, records, issue)
 
@@ -269,7 +270,7 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.HandOverStatusWrite("todo", "in_progress", "LEGION-900", 2), now))
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, now: func() time.Time { return now }, log: quietLogger()}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the hand-over: %v", err)
 	}
@@ -400,7 +401,7 @@ func TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.HandOverStatusWrite("todo", "in_progress", "LEGION-900", 2), now))
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: fencingDispatch{fake}, now: func() time.Time { return now }, log: quietLogger()}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: fencingDispatch{fake}, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the hand-over: %v", err)
 	}
@@ -435,7 +436,7 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	dispatchCall(t, d.server.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository",
 		map[string]string{"repo": liveRepo}, nil)
 	closedSeq := d.patch(mnwRoot, map[string]any{"status": "done", "labels": []string{"legion"}})
-	client := dispatch.New(d.server.base, dispatch.BearerTransport(d.server.token, nil))
+	client := dispatch.New(d.server.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.server.token, nil))
 	r := newMNWRig(t, client, "")
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, r.records, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", closedSeq), phase.Done); err != nil {
@@ -487,7 +488,7 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	// Rebuild every workflow handler as at a restart. The route has answered, so no writer in
 	// r.pool's registry remains in flight.
 	engine := workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock}, quietLogger(), workflowtest.Core)
 	admission := admit.New(r.records, engine, 4, mnwProject, quietLogger())
 	admission.UseClock(r.clock)
 	handlers := []intake.Handler{blockers.NewMirror(r.records, mnwProject), engine, admission}

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type engineStub struct {
@@ -135,7 +136,7 @@ func newAdmissionForProject(t *testing.T, project string, cap int, steps []recor
 func newAdmissionDrawing(t *testing.T, project string, cap int, steps []record.DesignStep, log *slog.Logger, source func(uint64) (uint64, error)) *Admission {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: project, Repositories: testRepositories, Steps: steps,
-		ExperimentSource: source, Clock: func() time.Time { return fixedNow }}, log)
+		ExperimentSource: source, Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(record.NewStore(), engine, cap, project, log)
 	admission.now = func() time.Time { return fixedNow }
 	return admission
@@ -216,10 +217,16 @@ func assertEffects(t *testing.T, pool *pgxpool.Pool, want []effect) {
 // same number and a comparison of two runs reads it like any other field.
 //
 // The state lane's rows are left out too (notStateRows): these tests assert the effects of the
-// other lanes, and the state events are asserted where they are written.
+// other lanes, and the state events are asserted where they are written. So are the core point
+// lane's rows (record.LaneCorePoint), and a start's owe identity (OwedEffect, Obligation,
+// ObligationGeneration) is cleared: every start of a step is the workflow core's to owe, and each
+// start the core owes carries the identity of its owe and queues its
+// obligation's work, controller and outage points, which the core numbers in its own sequence and
+// the core's and the runner's tests pin. These tests assert what admission writes.
 func effects(t *testing.T, pool *pgxpool.Pool) []effect {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select kind, issue, payload from outbox where `+notStateRows+` order by id`)
+	rows, err := pool.Query(context.Background(), `select kind, issue, payload from outbox where `+notStateRows+` and kind <> $1 order by id`,
+		string(record.OutboxKindCorePoint))
 	if err != nil {
 		t.Fatalf("list outbox: %v", err)
 	}
@@ -241,6 +248,8 @@ func effects(t *testing.T, pool *pgxpool.Pool) []effect {
 			if start.Op == "start" && start.Task == "" && start.Phase != "" {
 				continue
 			}
+			start.OwedEffect, start.Obligation, start.ObligationGeneration = 0, nil, 0
+			payload = start
 		}
 		got = append(got, effect{kind: row.Kind, issue: row.Issue, payload: payload})
 	}
@@ -461,7 +470,7 @@ func seedLifecycleTxForProject(t *testing.T, tx pgx.Tx, project, key string) {
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
-	if _, err := record.NewStore().OpenTreeLifecycle(context.Background(), tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
+	if _, err := record.NewStore().OpenTreeLifecycle(testpg.Held(t, context.Background()), tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", key, err)
 	}
 }
@@ -491,7 +500,7 @@ func seedWaitingForProject(t *testing.T, pool *pgxpool.Pool, project, key, rank 
 
 func inTx(t *testing.T, pool *pgxpool.Pool, fn func(pgx.Tx)) {
 	t.Helper()
-	tx, err := store.NewPool(pool).BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
+	tx, err := testpg.ForProject(pool).BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin transaction: %v", err)
 	}
@@ -544,7 +553,11 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 		listed[i] = intake.ListedIssue(summary)
 	}
 	var refused []string
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		// The reconcile runs under the project barrier held exclusive, as the daemon's does.
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		var err error
 		if refused, err = admission.Reconcile(ctx, tx, listed, target, position); err != nil {

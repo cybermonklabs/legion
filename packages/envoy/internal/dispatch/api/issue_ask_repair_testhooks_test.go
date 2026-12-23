@@ -153,8 +153,9 @@ func unreadableRepairFixture(t *testing.T, address string) (repairFixture, strin
 
 // A real closed-issue sweep preserves its document refusal for the caller, but neither the
 // per-issue log nor the interval's joined-error log may contain the refused enum value.
+//
+//nolint:paralleltest // captureLogs replaces the default logger through logtest.SetDefault.
 func TestAnAskRepairRefusalIsLoggedWithoutDocumentText(t *testing.T) {
-	// Not parallel: captureLogs replaces the default logger through logtest.SetDefault.
 	const address = "person-7@example.com"
 	ctx := context.Background()
 	f, issueKey, askID := unreadableRepairFixture(t, address)
@@ -211,8 +212,8 @@ func (h *expireRepairOnFailure) Handle(ctx context.Context, record slog.Record) 
 	return nil
 }
 
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog(t *testing.T) {
-	// Not parallel: it replaces the default logger with logtest.SetDefault.
 	const address = "person-7@example.com"
 	f, unreadable, _ := unreadableRepairFixture(t, address)
 	// Both issues have open asks, so the repair visits them in key order: PRIV before ZZZZ.

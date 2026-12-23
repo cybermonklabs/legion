@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"time"
@@ -71,20 +70,6 @@ func requireDeletedBy(t *testing.T, database *store.Store, artifactID, kind, id 
 	at, by := deletedMark(t, database, artifactID)
 	if at == nil || by == nil || by.Kind != kind || by.ID != id {
 		t.Fatalf("the mark of %s is at %v by %+v, want it deleted by %s %s", artifactID, at, by, kind, id)
-	}
-}
-
-// requireMarkWriteRefused fails unless response is status with code, its message holding each of words.
-func requireMarkWriteRefused(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string, words ...string) {
-	t.Helper()
-	refusal := decodeBody[refusedWrite](t, response)
-	if response.Code != status || refusal.Code != code {
-		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
-	}
-	for _, word := range words {
-		if !strings.Contains(refusal.Error, word) {
-			t.Fatalf("%s: the refusal %q does not say %q", what, refusal.Error, word)
-		}
 	}
 }
 

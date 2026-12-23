@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,8 +25,9 @@ import (
 )
 
 // KnownSessionRetention is how long a session stays known after the last write of its record: a
-// registration, an interest change, a clean stop, or the sweep's touch of the record of a session
-// of the listener's machine that is not gone (knownSessionTouchAge). It is the
+// full registration, an interest change, a clean stop, the session reaper's write of a gone
+// session's last heartbeat, or the sweep's touch of the record of a session of the listener's
+// machine that is not gone (knownSessionTouchAge). It is the
 // envoy_known_sessions bucket's TTL, and the window a record's own last_seen is read against
 // (KnownSessions.Get). It is well past the 72 hours Envoy keeps a session's messages, so a
 // suspended Legion session that resumes under the same id is still known when its queued messages
@@ -35,13 +37,17 @@ import (
 const KnownSessionRetention = bus.KnownSessionBucketMaxAge
 
 // KnownSessionRefreshAge is how young a stored record must be for a write of the same content to
-// be skipped (KnownSessions.RecordWithin): a session heartbeats every 90 seconds, so an unchanged
-// record is rewritten at most once per this, whatever the number of heartbeats and however many
-// listeners serve the session. A record's last_seen therefore lags the session's last heartbeat by
-// less than this, which nothing reads as liveness: the session entry (SessionBucket) is the store
-// that answers that. The sweep's touch moves last_seen too, once no write has moved it for
-// knownSessionTouchAge, so a session that is not gone stays known whether or not its heartbeat
-// rewrites its record.
+// be skipped (KnownSessions.RecordWithin, RecordRegistrationWithin): a full registration rewrites
+// an unchanged record once it is this old, whatever the number of registrations and however many
+// listeners serve the session. A heartbeat that changes nothing writes no record at all (the
+// listener's unchanged path), so a record's last_seen is not the session's last heartbeat, and
+// nothing reads it as liveness: the session entry (SessionBucket) is the store that answers that.
+// While the session changes nothing, last_seen lags its heartbeat until the sweep's touch, which
+// writes the record once no write has moved its last_seen for knownSessionTouchAge, with the
+// session's last heartbeat as last_seen where that is later, so a session that is not gone stays
+// known whether or not its heartbeat rewrites its record; and the session reaper writes a gone
+// session's last heartbeat into the record before it deletes the entry
+// (SessionRegistry.ReapSessions).
 const KnownSessionRefreshAge = 10 * time.Minute
 
 // knownSessionSweepInterval is how often the store's sweep makes its pass (sweepUntilStopped): it
@@ -54,15 +60,22 @@ const KnownSessionRefreshAge = 10 * time.Minute
 // session. 100,000 armed timers would cost more than the records do; a read filters a record past
 // its deadline out on its own (Get, MatchEach), so the drop is only there to give the memory back,
 // and an hour's delay in doing that changes no answer. Nor does an hour's delay in a touch, which
-// comes a day after the record's last write and 29 days before the bucket's TTL removes it.
+// comes once the record's last_seen is a day old, at least 29 days before the bucket's TTL removes
+// it.
 const knownSessionSweepInterval = time.Hour
 
 // knownSessionTouchAge is how old a record's last_seen must be, in this listener's copy and at the
-// bucket's stream leader both, before the sweep touches it (touchDue): a day. The sweep makes a
-// pass every knownSessionSweepInterval, so the record of a session that is not gone and whose entry
-// names this listener's machine is written by the touch at most once a day by each listener
-// process of that machine, and while one runs the record lasts at least KnownSessionRetention less
-// this and one interval past the session's last heartbeat.
+// bucket's stream leader both, before the sweep touches it (touchDue): a day. The touch writes as
+// last_seen the later of the record's own and the session's last heartbeat (touch), never the
+// store's own time, so once the heartbeat is all that moves the record, this age is read off the
+// session's last heartbeat. A session whose last heartbeat is younger than a day at a touch gets
+// one touch a day from each listener process of its machine, each moving last_seen to that
+// heartbeat. One whose last heartbeat is itself a day old or older - an unresponsive session under
+// a gone horizon past a day - leaves last_seen as it was, so its record stays due and the touch
+// writes the same last_seen again at every pass (knownSessionSweepInterval), each write restarting
+// the bucket's age, until the session is gone. While a listener of the machine runs, the record
+// lasts at least KnownSessionRetention less this and one interval past the session's last
+// heartbeat.
 const knownSessionTouchAge = 24 * time.Hour
 
 // knownBucketOpenWait bounds the first JetStream read if the server does not answer. On a bus
@@ -105,8 +118,10 @@ const repairAttemptTimeout = 30 * time.Second
 // Beside those it holds the principal the session last registered as (Principal, with
 // PrincipalRecorded), which a role claim that names the session as the one it replaces reads, and
 // the handover passes and successor read that claim's record starts (cmd/listener's handover
-// gate), and nothing else: not the client instance id in particular, which only a role claim's
-// arbitration reads (cmd/listener/role_holder.go), and that reads the live session entry.
+// gate), and the projects that registration's token listed (Scope, read by ScopeRecorded), which a
+// listener that is not an edge one holds a read of and a send to the stopped session to, and
+// nothing else: not the client instance id in particular, which only a role claim's arbitration
+// reads (cmd/listener/role_holder.go), and that reads the live session entry.
 type KnownSession struct {
 	SessionID    string   `json:"session_id"`
 	Title        string   `json:"title"`
@@ -129,6 +144,135 @@ type KnownSession struct {
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
 	PrincipalRecorded bool `json:"principal_recorded,omitempty"`
+	// Scope is the projects the token the session last registered or claimed a role with listed,
+	// as the live entry's SessionEntry.Projects, and the principal a write of this build recorded
+	// them under; nil for a record no such write recorded one on. A registration writes it
+	// (RecordRegistrationWithin), a broker token's role claim that landed writes its projects
+	// (RecordClaimScopeWithin), and every other write keeps the one the bucket holds, as it keeps
+	// Principal. On the bucket it carries the last_seen of the write that recorded it, and every
+	// write of this build stamps it with its own (MarshalJSON): a record whose scope's stamp is not
+	// its last_seen - an earlier build's write moved last_seen and carried the scope's key over
+	// among those it does not know - is decoded with no scope (UnmarshalJSON). ScopeRecorded says
+	// whether a reader may take its projects as the scope of the session's last registration. A
+	// record the store answers shares its Scope with every record of the same scope (knownRow), and
+	// no caller can change it (KnownScope).
+	Scope *KnownScope `json:"scope,omitempty"`
+}
+
+// KnownScope is the scope a write of this build recorded on a session's known-session record
+// (KnownSession.Scope): the projects its token listed, none included, and the principal the
+// session registered as, none included. Its fields are read through its methods, so records may
+// share one scope and no reader changes another's.
+//
+// Beside them, a scope a clean stop or a claim wrote carries the admission token of the live
+// registration the record stands for then (Registration): the stop's, the token of the live entry
+// it copied onto the record before it deleted that entry (RecordStopScopeWithin), and a claim's,
+// the token of the registration its refresh left (RecordClaimScopeWithin). A claim whose session
+// stopped before its scope was written reads it to tell the registration it refreshed from a
+// newer one. A registration's write records none, so no heartbeat changes the record for it, and
+// a record naming no token is a registration's own. Only a read of the bucket's leader carries it:
+// the store's copy of a record shares its scope with every record of the same projects and
+// principal (knownRow), and every write keeps the scope the leader holds, its token with it
+// (leaderRegistration).
+type KnownScope struct {
+	projects     []string
+	principal    string
+	registration string
+}
+
+// NewKnownScope is a scope listing projects under principal, holding its own copy of projects.
+// A registration's write records it under the principal the registration names
+// (RecordRegistrationWithin), whatever principal it carries.
+func NewKnownScope(principal string, projects []string) *KnownScope {
+	return &KnownScope{projects: slices.Clone(projects), principal: principal}
+}
+
+// Projects is a copy of the projects s lists.
+func (s *KnownScope) Projects() []string { return slices.Clone(s.projects) }
+
+// Principal is the principal s was recorded under.
+func (s *KnownScope) Principal() string { return s.principal }
+
+// Registration is the admission token of the live registration a clean stop or a claim recorded s
+// for, empty where none did (KnownScope).
+func (s *KnownScope) Registration() string { return s.registration }
+
+// knownScopeWire is a scope as the bucket holds it: its projects, its principal, the admission
+// token of the registration a clean stop or a claim recorded it for, and the last_seen of the
+// write that recorded it.
+type knownScopeWire struct {
+	Projects     []string `json:"projects"`
+	Principal    string   `json:"principal"`
+	Registration string   `json:"registration,omitempty"`
+	RecordedAt   int64    `json:"recorded_at"`
+}
+
+// knownSessionFields is KnownSession without its methods, which its codecs encode and decode the
+// fields through.
+type knownSessionFields KnownSession
+
+// MarshalJSON encodes k with its scope stamped with k's last_seen: k is the record this write
+// stores, so the scope it carries is recorded at it.
+func (k KnownSession) MarshalJSON() ([]byte, error) {
+	wire := struct {
+		knownSessionFields
+		Scope *knownScopeWire `json:"scope,omitempty"`
+	}{knownSessionFields: knownSessionFields(k)}
+	if k.Scope != nil {
+		wire.Scope = &knownScopeWire{Projects: k.Scope.projects, Principal: k.Scope.principal, Registration: k.Scope.registration, RecordedAt: k.LastSeen}
+	}
+	return json.Marshal(wire)
+}
+
+// UnmarshalJSON decodes a record, with its scope only where the scope's stamp is the record's
+// last_seen: a scope the write that stored the record did not stamp is no scope this build
+// recorded at that write.
+func (k *KnownSession) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		knownSessionFields
+		Scope *knownScopeWire `json:"scope"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*k = KnownSession(wire.knownSessionFields)
+	k.Scope = nil
+	if wire.Scope != nil && wire.Scope.RecordedAt == k.LastSeen {
+		k.Scope = &KnownScope{projects: wire.Scope.Projects, principal: wire.Scope.Principal, registration: wire.Scope.Registration}
+	}
+	return nil
+}
+
+// ScopeRecorded reports whether k's scope is that of the registration that recorded k's principal:
+// a write of this build recorded it, at the write that stored the record (UnmarshalJSON), and the
+// principal it recorded it under is still k's, recorded. A record an earlier build wrote holds
+// none; a write of an earlier build moves last_seen and keeps the scope's key among those it does
+// not know, which leaves the scope unstamped by it; and an admission that cleared the principal
+// (AdmitRegistration) leaves it standing for none. Each reads as a record whose scope nobody
+// recorded, never as one whose token listed no project.
+func (k KnownSession) ScopeRecorded() bool {
+	return k.Scope != nil && k.PrincipalRecorded && k.Scope.principal == k.Principal
+}
+
+// ScopeProjects is a copy of the projects k's scope lists, nil for a record that holds none. Only a
+// scope ScopeRecorded answers for is the scope of the session's last registration.
+func (k KnownSession) ScopeProjects() []string {
+	return slices.Clone(k.scopeProjects())
+}
+
+// scopeProjects is the projects k's scope lists, shared with every record of the same scope: the
+// store's own reads, which change none of them.
+func (k KnownSession) scopeProjects() []string {
+	if k.Scope == nil {
+		return nil
+	}
+	return k.Scope.projects
+}
+
+// keepRegistration sets k's principal and scope to registration's: what every write but a
+// registration's keeps of the record the bucket holds (writeWithin).
+func (k *KnownSession) keepRegistration(registration KnownSession) {
+	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
 }
 
 // knownSessionKeys are KnownSession's JSON keys; any other key of a stored record is kept beside
@@ -168,6 +312,11 @@ type knownSessionsOpts struct {
 	touches KnownSessionTouches
 	// counters are WithKnownSessionCounters', none unless the listener passes them.
 	counters KnownSessionCounters
+	// censusView keeps the census's rows (WithKnownSessionCensusView).
+	censusView bool
+	// repairs is told each background repair attempt's end (WithKnownSessionRepairs). No
+	// deployment sets it.
+	repairs func(error)
 }
 
 // WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
@@ -205,20 +354,33 @@ func WithKnownSessionTimers(c envoyclock.Clock) KnownSessionsOption {
 }
 
 // KnownSessionTouches are the sessions whose known-session records the store's sweep touches
-// (WithKnownSessionTouches). Sessions answers the ids of the sessions that are not gone and whose
-// entry names this listener's machine. Ready waits for the session copy's first completed read,
-// and answers ctx's error once ctx ends first: the sweep's start pass waits for it beside the
-// store's own first read, so the pass after a start judges every session of the machine. Either
-// may be nil: no Sessions touches nothing, and no Ready waits for nothing.
+// (WithKnownSessionTouches). Sessions answers each session that is not gone and whose entry names
+// this listener's machine, with the heartbeat its entry carried when it was listed
+// (ListedSession): a session whose entry leaves after the listing is touched with that heartbeat,
+// and one listed with none is touched with the last_seen its record holds. Ready waits for the
+// session copy's first completed read, and answers ctx's error once ctx ends first: the sweep's
+// start pass waits for it beside the store's own first read, so the pass after a start judges
+// every session of the machine. Either may be nil: no Sessions touches nothing, and no Ready waits
+// for nothing.
 type KnownSessionTouches struct {
-	Sessions func() []string
+	Sessions func() []ListedSession
 	Ready    func(context.Context) error
 }
 
-// WithKnownSessionTouches sets the sessions whose records the store's sweep touches once a day
-// (touchDue), so a session that is not gone stays known however long its registration writes
-// nothing. The listener passes its session copy's (cmd/listener's knownTouchSessions). A store
-// opened without it touches nothing, and its start pass waits for its own first read alone.
+// ListedSession is one session KnownSessionTouches.Sessions lists: its id, and UpdatedAt, the
+// last heartbeat its entry carried when it was listed (SessionEntry.UpdatedAt), 0 for none.
+type ListedSession struct {
+	SessionID string
+	UpdatedAt int64
+}
+
+// WithKnownSessionTouches sets the sessions whose records the store's sweep touches once their
+// last_seen is knownSessionTouchAge old (touchDue), so a session that is not gone stays known
+// however long its registration writes nothing. Each touch writes the later of the record's
+// last_seen and the session's listed heartbeat, so a record whose session's last heartbeat is
+// itself that old is written again, unchanged but for the bucket's age, at every pass until the
+// session is gone. The listener passes its session copy's (cmd/listener's knownTouchSessions). A
+// store opened without it touches nothing, and its start pass waits for its own first read alone.
 func WithKnownSessionTouches(touches KnownSessionTouches) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.touches = touches }
 }
@@ -237,6 +399,24 @@ type KnownSessionCounters struct {
 // productionCheckCounters).
 func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.counters = counters }
+}
+
+// WithKnownSessionCensusView keeps the absence census's rows (CensusKeyPrefix) in a view of their
+// own, for a listener whose census is enabled. Without it the watcher drops every census key at
+// its prefix and holds nothing of it: Dispatch, a host listener and a listener with the census
+// off pay no memory for the census.
+func WithKnownSessionCensusView(enabled bool) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.censusView = enabled }
+}
+
+// WithKnownSessionRepairs has report called at the end of each attempt of the store's background
+// repair (repairUntilStopped), with that attempt's error, nil for one that succeeded. A failed
+// attempt logs nothing: its next attempt waits on the store's clock, so a test that moves that
+// clock itself learns here that the attempt it waits on ended without the bucket, and fails at
+// once naming the error rather than waiting for a retry its clock will never reach. report runs on
+// the repair's goroutine and must not block. No deployment sets it.
+func WithKnownSessionRepairs(report func(error)) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.repairs = report }
 }
 
 // WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
@@ -327,6 +507,9 @@ type KnownSessions struct {
 	counters KnownSessionCounters
 	// bucketWrap is the test build's bucket wrapper, empty in production.
 	bucketWrap bucketWrapHook
+	// repairs is told each background repair attempt's end (WithKnownSessionRepairs). No
+	// deployment sets it.
+	repairs func(error)
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
@@ -352,6 +535,12 @@ type KnownSessions struct {
 	// TestKnownSessionsMemoryForAHundredThousandRecords holds. A value is never modified once
 	// decoded, so a write may carry it as it stands.
 	unknown map[string]map[string]json.RawMessage
+	// census is the copy of the absence census's rows (CensusKeyPrefix), which the watcher's
+	// decode sends here instead of to records, so no known-session read and no sweep sees them.
+	census kvwatch.Copy[CensusRow]
+	// censusView says census keys go to census; without it they are dropped
+	// (WithKnownSessionCensusView).
+	censusView bool
 	// markerPurgeFailed is set once a marker pass that failed has been logged, so a NATS user
 	// without STREAM.PURGE on the bucket says so once per process rather than every pass, and
 	// cleared by a pass that purged.
@@ -403,6 +592,23 @@ type KnownSessions struct {
 	// whichever of StopWatch and EndWatch comes first.
 	stopped  chan struct{}
 	stopOnce sync.Once
+	// registrationWriteFault, when set, runs before each registration's compare-and-swap write of
+	// its record is sent (writeWithin), with the context that write is sent under, and an error it
+	// returns fails that write unsent. It is unset outside tests (SetRegistrationWriteFault).
+	registrationWriteFault atomic.Pointer[func(ctx context.Context, sessionID string) error]
+}
+
+// SetRegistrationWriteFault makes each registration's write of its record
+// (RecordRegistrationWithin, RecordRegistrationAgainWithin) call fault first, with the context the
+// write is sent under and the session's id, and fail, unsent, with the error it returns; nil
+// removes it. It is a seam for tests, which stall a write past its bound or fail it as the bucket
+// would; nothing else sets it.
+func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string) error) {
+	if fault == nil {
+		s.registrationWriteFault.Store(nil)
+		return
+	}
+	s.registrationWriteFault.Store(&fault)
 }
 
 // newKnownSessions is a store with no bucket open yet: no watcher, an empty copy and index, and
@@ -421,6 +627,8 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		touches:      opts.touches,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
+		censusView:   opts.censusView,
+		repairs:      opts.repairs,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
@@ -435,6 +643,11 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		Removed: func(key string, _ knownRow) {
 			s.topics.Remove(key)
 			delete(s.unknown, key)
+		},
+	})
+	s.census = kvwatch.NewCopy(kvwatch.Rows[CensusRow]{
+		Decode: func(entry kvwatch.Entry) (CensusRow, bool, error) {
+			return CensusRow{Value: entry.Value, Written: entry.Created}, true, nil
 		},
 	})
 	return s
@@ -546,6 +759,9 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 		}
 		timer.Stop()
 		result, err := s.retryRepair()
+		if s.repairs != nil {
+			s.repairs(err)
+		}
 		switch {
 		case errors.Is(err, bus.ErrCopiedBucketGrantBackoff), errors.Is(err, nats.ErrPermissionViolation):
 			s.openMu.RLock()
@@ -834,7 +1050,7 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 		return KnownSession{}, false
 	}
 	row, ok := s.cached(sessionID)
-	return row.KnownSession, ok
+	return row.session(), ok
 }
 
 // cached is the row the copy holds for sessionID within the retention, whether or not the store
@@ -882,7 +1098,7 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 	defer s.mu.RUnlock()
 	s.topics.Match(topic, func(key string) {
 		if row, ok := s.records.Get(key); ok && row.LastSeen >= cutoff {
-			visit(row.KnownSession)
+			visit(row.session())
 		}
 	})
 }
@@ -890,9 +1106,9 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 // RecordWithin writes record, stamped with the store's clock, its bucket write waiting no longer
 // than ctx, nor past the loss of the connection it goes out on (bus.BoundedOn): an HTTP route
 // passes its request's own context. A record whose content equals the one the store holds is not
-// written while that one is younger than
-// KnownSessionRefreshAge, so a session's 90-second heartbeat costs one write per refresh age
-// rather than one per heartbeat. What that skip compares is this listener's own copy of the record
+// written while that one is younger than KnownSessionRefreshAge, so writes that repeat the same
+// content, a full registration's among them (RecordRegistrationWithin), cost one write per refresh
+// age. What that skip compares is this listener's own copy of the record
 // (cachedKeeping), never the bucket: the record as this listener's watcher last delivered it, or
 // as this listener's own write left it (store.Registry.UpsertWithin, by contrast, reads the stored
 // row). A record another listener wrote is therefore compared as this listener's watcher last
@@ -900,7 +1116,7 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 // watcher has delivered the others' writes, and a write made before that compares an older copy,
 // which costs at most one write of a record the bucket already holds.
 //
-// RecordWithin ignores the record's Principal and PrincipalRecorded, and writes the ones the
+// RecordWithin ignores the record's Principal, PrincipalRecorded and Scope, and writes the ones the
 // bucket holds: the routes that write here - an interest change, a role claim's narrowing of the
 // session it took the role from - are no registration and know no principal, which is a
 // registration's alone to write, fenced on its admission (RecordRegistrationWithin). A write that
@@ -924,8 +1140,12 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 // read of the bucket's stream then finds none, a bucket deleted under the store's watcher: nothing
 // landed, and the listener names the bucket missing from its own read. Any other failure, a write
 // past ctx among them, is answered as itself, and the registration logs it and is answered.
-func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession) error {
-	return s.writeWithin(ctx, record, true, nil)
+//
+// sent is the series the caller counts this call's bucket writes on, nil for none: each chunk,
+// head and delete of a replaced chunk it sends, a beaten head and each attempt after it included,
+// counted as it is sent (writeWithin, kvchunk.Write).
+func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession, sent kvchunk.Sent) error {
+	return s.writeWithin(ctx, record, true, nil, sent)
 }
 
 // writeWithin is the write every one of this store's write paths makes. throttled is
@@ -938,13 +1158,15 @@ func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession) e
 //
 // A write that keeps the stored principal skips an unchanged record on this listener's copy
 // alone, since it changes no principal. A registration's skip is confirmed by its admission,
-// which found the record naming its principal at the bucket's leader (Admission), and by one more
+// which found the record naming its principal, and the projects this registration's token lists
+// recorded under it, at the bucket's leader (Admission), and by one more
 // leader read that finds the record still at the admission's revision (leaderAt): the copy can
-// be behind a registration of the session as another principal through another listener, made
-// before the admission or after it, and skipping on it alone would answer the registration as
-// recorded while that principal stands as the one the session last registered as. That costs each
-// heartbeat the copy throttles one leader read. A skip the leader does not confirm, or does not
-// answer for, is the registration's compare-and-swap write instead.
+// be behind a registration of the session as another principal, or as this one with another
+// token's projects, through another listener, made before the admission or after it, and skipping
+// on it alone would answer the registration as recorded while that registration stands as the
+// session's last. That costs each registration the copy throttles one leader read. A skip the
+// leader does not confirm, or does not answer for, is the registration's compare-and-swap write
+// instead.
 //
 // A registration's write is one compare-and-swap at its admission's revision: a write another one
 // beat writes nothing and is ErrPrincipalUnrecorded and ErrRecordWrittenSince
@@ -960,8 +1182,9 @@ func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession) e
 // RecordRegistrationWithin says what a registration's failure is read as, and cmd/listener's
 // answerRegistration how the registration route answers it. A subscription change (RecordWithin)
 // and a clean stop (TouchWithin) each answer whatever the write did, and the error is for the call
-// site's WARN.
-func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, throttled bool, admission *Admission) error {
+// site's WARN. sent is the series the caller counts each bucket write this sends on, nil for none
+// (writeRecord).
+func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, throttled bool, admission *Admission, sent kvchunk.Sent) error {
 	watcher := s.watch()
 	if record.SessionID == "" || watcher == nil {
 		return nil
@@ -975,7 +1198,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	// throttle below.
 	held, unknown, holds := s.cachedKeeping(record.SessionID)
 	if admission == nil && holds {
-		record.Principal, record.PrincipalRecorded = held.Principal, held.PrincipalRecorded
+		record.keepRegistration(held.session())
 	}
 	record.LastSeen = now.UnixMilli()
 	buf, err := store.EncodeKeeping(record, unknown)
@@ -988,21 +1211,26 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		// KnownSession, and the difference between a null and an empty list, are then covered by
 		// the encoding itself. The stored record is stamped with this write's last_seen, the one
 		// field a write of unchanged content would move.
-		unchanged := held.KnownSession
+		unchanged := held.session()
 		unchanged.LastSeen = record.LastSeen
 		stored, err := store.EncodeKeeping(unchanged, unknown)
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(buf, stored) && (admission == nil || (admission.holds && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
+		if bytes.Equal(buf, stored) && (admission == nil || (admission.holds && admission.holdsScope(record.ScopeProjects()) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
 			return nil
 		}
 	}
 	kv, epoch := watcher.Handle()
 	if admission != nil {
-		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(ctx context.Context, value []byte) (uint64, error) {
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+			if fault := s.registrationWriteFault.Load(); fault != nil {
+				if err := (*fault)(ctx, record.SessionID); err != nil {
+					return 0, err
+				}
+			}
 			return kv.UpdateWithin(ctx, record.SessionID, value, admission.revision)
-		}, nil)
+		}, sent)
 		if err != nil {
 			return err
 		}
@@ -1020,17 +1248,17 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			}
 			return fmt.Errorf("session: keep the principal of the known-session record of %s: %w", record.SessionID, err)
 		}
-		record.Principal, record.PrincipalRecorded = leaderPrincipal(stored)
+		record.keepRegistration(leaderRegistration(stored))
 		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
 			return err
 		}
-		head := func(ctx context.Context, value []byte) (uint64, error) {
+		head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 			if stored.Kind == bus.LeaderAbsent {
 				return kv.CreateWithin(ctx, record.SessionID, value)
 			}
 			return kv.UpdateWithin(ctx, record.SessionID, value, stored.Revision)
 		}
-		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), head, nil)
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), head, sent)
 		if errors.Is(err, ErrKnownSessionsUnavailable) {
 			return nil
 		}
@@ -1047,17 +1275,197 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	}
 }
 
+// RecordClaimScopeWithin writes, as sessionID's scope, projects, the projects the broker token of
+// a role claim that landed listed, under the principal the session last registered as, so a
+// stopped session is judged by the credential that last claimed with it, as its live entry was
+// (session.SessionRegistry.ClaimCredentialWithin): a claim that moved the session to a private
+// project leaves no older scope standing for its stop. cmd/listener's roleSetHandler calls it for
+// a broker token's claim alone: a claim with no broker token keeps the session's credential, its
+// record's scope among it.
+//
+// It is fenced to registration, the registration the claim's refresh left (PutClearingGap), and
+// writes only through rewriteScopeWithin's read order: the record first, then the live entry:
+//   - a live entry that holds the claim's registration (ClaimRegistration.Holds) stands, and the
+//     claim writes its scope;
+//   - a live entry that holds another registration, a registration admitted since or another
+//     claim's refresh, has its own scope, and the claim writes nothing;
+//   - no live entry is a session whose stop deleted it. The stop copied the live entry's scope and
+//     admission token onto the record before it deleted the entry (RecordStopScopeWithin), so the
+//     claim writes its scope only where the record names the claim's registration's token: that
+//     stop stopped the claim's own registration, and no registration has written the record since
+//     (each registration writes its own scope, naming no token). A record naming another token,
+//     or none, is another registration's, and is left as it is.
+//
+// The write's scope carries the claim's registration's admission token. sent is the series the
+// caller counts each bucket write of it on, as it is sent (rewriteScopeWithin), nil for none.
+func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID string, projects []string, registration ClaimRegistration, live func(context.Context) (SessionEntry, bool, error), sent kvchunk.Sent) error {
+	return s.rewriteScopeWithin(ctx, sessionID, "the claim's scope", true, live, func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, error) {
+		switch {
+		case found && !registration.Holds(entry):
+			return nil, nil
+		case !found && (registration.AdmissionToken == "" || record.Scope == nil || record.Scope.registration != registration.AdmissionToken):
+			return nil, nil
+		}
+		return &KnownScope{projects: slices.Clone(projects), principal: record.Principal, registration: registration.AdmissionToken}, nil
+	}, sent)
+}
+
+// RecordStopScopeWithin copies the credential of stopping.Entry, the live revision the stop is
+// about to delete - its projects - onto sessionID's known-session record as the record's scope,
+// under the principal the record names, with that entry's admission token. The stop runs it on the
+// very revision it then deletes, fenced on that revision (SessionRegistry.StopWithin), and runs it
+// again on the newer revision a lost delete reads, so the record holds the scope of the
+// registration that stopped, a claim that landed on it included, whatever order the stop's delete
+// and a claim's two writes come in, and the token says which registration that was, for a claim
+// whose scope write comes after the delete (RecordClaimScopeWithin).
+//
+// It writes through rewriteScopeWithin: the record read at the bucket's leader, then the live
+// entry read again at the session bucket's leader (Stopping.Stands), then the record written back
+// by one compare-and-swap at the revision it was read at. A live entry that is no longer the
+// revision the stop read - a newer registration, a claim's credential, or a newer registration
+// that registered and stopped while this stop paused, leaving its own record - writes nothing and
+// answers ErrStopRevisionMoved, which StopWithin reads again from the live entry: the copy never
+// writes an older revision's scope over a newer registration's record. While that revision stands
+// its scope is the session's, and is copied over whatever registration the record names: a
+// registration whose own record write lost to a claim of the registration before it leaves a
+// record naming that older one, and the stop must still end it. A record that moves between the
+// read and the write makes the write lose, and the next attempt reads both again. A value that is
+// no record of sessionID's registration (stopping.Record false), and a live entry whose credential
+// nothing recorded (entryScope's unknown: an earlier build's entry naming no project), write
+// nothing: the stop then deletes no credential the record lacks. A record already holding that
+// scope and token is left as it is. The copy keeps the record's last_seen, which the touch after
+// the delete moves (TouchWithin); the scope is stamped at that time, which the write stores. sent
+// is the series the caller counts each bucket write of the copy on, as it is sent, nil for none.
+func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID string, stopping Stopping, sent kvchunk.Sent) error {
+	live := func(ctx context.Context) (SessionEntry, bool, error) {
+		stands, err := stopping.Stands(ctx)
+		switch {
+		case err != nil:
+			return SessionEntry{}, false, err
+		case !stands:
+			return SessionEntry{}, false, ErrStopRevisionMoved
+		}
+		return stopping.Entry, stopping.Record, nil
+	}
+	return s.rewriteScopeWithin(ctx, sessionID, "the stopping registration's scope", false, live, func(held KnownSession, entry SessionEntry, found bool) (*KnownScope, error) {
+		if !found || (len(entry.Projects) == 0 && !entry.CredentialRecorded()) {
+			return nil, nil
+		}
+		return &KnownScope{projects: slices.Clone(entry.Projects), principal: held.Principal, registration: entry.AdmissionToken}, nil
+	}, sent)
+}
+
+// rewriteScopeWithin writes, as sessionID's known-session record's scope, what scope answers for
+// the record and the live entry, or nothing where it answers nil; an error scope or live answers
+// ends it with nothing written, as that error. Each attempt reads the record
+// from the bucket's stream leader first, joined from the leader's chunks (kvchunk.Read) and never
+// from this listener's copy, then asks live for the session's live entry as the session bucket's
+// leader holds it, and only then writes, one compare-and-swap at the revision the record was read
+// at. So a registration that lands while the write is made - its live entry, then its record - is
+// seen either by the live read or by the compare-and-swap, which loses to its record, and the next
+// attempt reads both again and judges afresh.
+//
+// The write changes the scope alone, and last_seen to now where moveSeen is set; every other field
+// and every key this build does not name is written as the leader holds it. An attempt another write
+// beat is made again, up to knownKeepAttempts times, and so is one whose write the bucket did not
+// answer, which may have landed: the next attempt reads the record again and writes nothing over a
+// record that holds the scope already; a write the bucket refused (bus.ErrRefused) is not made
+// again. A key the leader holds no record of, a record
+// whose scope is the one scope answers already, and a record this build cannot decode are left as
+// they are: every reader reads an undecodable record as none, which holds the session as one whose
+// scope nothing recorded, and a write over it would drop what it holds; the last is logged. A store
+// whose bucket is not open writes nothing and answers nil, as RecordWithin does. A read of the record
+// or of the live entry that did not answer, a record whose chunks no read can join, and a write every
+// attempt of which lost are the error, naming what, the scope written. sent is the series each
+// bucket write an attempt sends is counted on as it is sent, a beaten one's included (writeRecord),
+// nil for none.
+func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what string, moveSeen bool, live func(context.Context) (SessionEntry, bool, error), scope func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, error), sent kvchunk.Sent) error {
+	if s == nil {
+		return nil
+	}
+	watcher := s.watch()
+	if watcher == nil {
+		return nil
+	}
+	for attempt := 1; ; attempt++ {
+		kv, epoch := watcher.Handle()
+		stored, err := kv.ReadFromLeader(ctx, sessionID)
+		if err != nil {
+			if knownBucketGone(ctx, kv) {
+				return nil
+			}
+			return fmt.Errorf("session: record %s on the known-session record of %s: %w", what, sessionID, err)
+		}
+		if stored.Kind != bus.LeaderPut {
+			return nil
+		}
+		value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
+		switch {
+		case errors.Is(err, nats.ErrKeyNotFound):
+			return nil
+		case err != nil:
+			return fmt.Errorf("session: record %s on the known-session record of %s: read it whole: %w", what, sessionID, err)
+		}
+		var record KnownSession
+		unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
+		if err != nil {
+			s.logger().Warn("the known-session store left a record it cannot decode as it was, and wrote no scope on it",
+				slog.String("session_id", sessionID), slog.String("scope", what), slog.String("error", err.Error()))
+			return nil
+		}
+		entry, found, err := live(ctx)
+		if err != nil {
+			return fmt.Errorf("session: record %s on the known-session record of %s: read the live entry: %w", what, sessionID, err)
+		}
+		next, err := scope(record, entry, found)
+		if err != nil {
+			return err
+		}
+		if next == nil {
+			return nil
+		}
+		if record.Scope != nil && record.Scope.principal == next.principal && record.Scope.registration == next.registration && slices.Equal(record.Scope.projects, next.projects) {
+			return nil
+		}
+		record.Scope = next
+		if moveSeen {
+			record.LastSeen = s.now().UnixMilli()
+		}
+		buf, err := store.EncodeKeeping(record, unknown)
+		if err != nil {
+			return err
+		}
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+			return kv.UpdateWithin(ctx, sessionID, value, revision)
+		}, sent)
+		switch {
+		case errors.Is(err, ErrKnownSessionsUnavailable):
+			return nil
+		case err != nil && attempt < knownKeepAttempts && ctx.Err() == nil && !errors.Is(err, bus.ErrRefused):
+			// A write whose answer did not come may have landed: the next attempt reads the
+			// record again, and one that holds this scope already writes nothing.
+			continue
+		case err != nil:
+			return err
+		case written.Stored:
+			return nil
+		case attempt == knownKeepAttempts:
+			return fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes of %s", sessionID, knownKeepAttempts, what)
+		}
+	}
+}
+
 // writeRecord writes record, encoded as buf, under key through kv with head, the write of the
-// record's head - a compare-and-swap, or a put (kvchunk.Write) - sent under the context
-// kvchunk.Write hands it, ctx, and replaced the layout of the record head replaces, and puts a
-// record the bucket stored in the copy, with unknown, the keys of it this build does not name that
-// buf carries (store.EncodeKeeping). A head the bucket refused as a compare-and-swap another write
-// beat stores nothing, and is Written.Stored false with no error. sent counts each bucket write the
-// write sends (kvchunk.Sent): the sweep's touch passes its Refreshes counter, and every other
-// caller nil.
+// record's head - a compare-and-swap, or a put (kvchunk.Write) - sent under the context and through
+// the handle kvchunk.Write hands it, ctx and kv counting on sent, and replaced the layout of the
+// record head replaces, and puts a record the bucket stored in the copy, with unknown, the keys of
+// it this build does not name that buf carries (store.EncodeKeeping). A head the bucket refused as
+// a compare-and-swap another write beat stores nothing, and is Written.Stored false with no error.
+// sent counts each send of each bucket write the write sends (kvchunk.Sent): each caller passes its
+// own caller's series, and the sweep's touch its Refreshes counter.
 // key is separate from the record's SessionID so a touch keeps a copied record's stored fields.
 func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, key string, record KnownSession, buf []byte,
-	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(ctx context.Context, value []byte) (uint64, error), sent kvchunk.Sent) (kvchunk.Written, error) {
+	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error), sent kvchunk.Sent) (kvchunk.Written, error) {
 	// A chunked record's manifest carries the record with the topics it can fit in place of its
 	// full list (store.ChunkedRecordView), which a listener of an earlier build reads as this
 	// session: such a listener does not join chunks, and would otherwise know nothing of a
@@ -1111,15 +1519,17 @@ func knownBucketGone(ctx context.Context, kv bus.KeyValue) bool {
 
 // TouchWithin moves sessionID's record to now, keeping its content, which is what a clean stop
 // writes: the session stopped, and a publish must still count it as a recipient of the topics it
-// followed. Its principal is the one the bucket holds, as RecordWithin keeps it. A session the
-// store holds no record of writes nothing, since a stop carries no topics of its own to record.
+// followed. Its principal and scope are the ones the bucket holds, as RecordWithin keeps them: the
+// stop recorded the stopping registration's scope before it deleted the live entry
+// (RecordStopScopeWithin). A session the store holds no record of writes nothing, since a stop
+// carries no topics of its own to record.
 //
-// The write is made whatever the refresh-age throttle would say. A live session rewrites its
-// record at least once per KnownSessionRefreshAge, so at a clean stop the stored record is almost
-// always younger than that and an unchanged-content write would be skipped, leaving last_seen up
-// to a refresh age before the stop - which a send to the stopped session answers and both tools
-// print. A stop is one write per session lifetime, so the throttle buys nothing here.
-func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string) error {
+// The write is made whatever the refresh-age throttle would say: a record a full registration
+// wrote less than KnownSessionRefreshAge before the stop would be skipped as unchanged, leaving
+// last_seen before the stop - which a send to the stopped session answers and both tools print. A
+// stop is one write per session lifetime, so the throttle buys nothing here. sent is the series
+// the caller counts this call's bucket writes on, nil for none (writeWithin).
+func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string, sent kvchunk.Sent) error {
 	if s == nil {
 		return nil
 	}
@@ -1127,7 +1537,7 @@ func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string) error
 	if !ok {
 		return nil
 	}
-	return s.writeWithin(ctx, held.KnownSession, false, nil)
+	return s.writeWithin(ctx, held.session(), false, nil, sent)
 }
 
 // Rewatch moves the cache's watcher and the handle the store writes through to conn
@@ -1336,11 +1746,11 @@ func (s *KnownSessions) pass(ctx context.Context) {
 
 // sweep drops every record that has aged out of KnownSessionRetention, giving back the strings and
 // topic lists it held, the keys of it this build does not name, and the index nodes its topics
-// alone kept. The bucket's TTL removes such a record with no record of the removal a watcher
-// delivers, so nothing else would ever drop it. The copy keeps the key's revision in its fence
-// (kvwatch.Copy.Remove) until a completed read finds the bucket no longer holds the key. It writes
-// nothing to the bucket: the touches that follow it in the pass are the sweep's only record writes
-// (touchDue).
+// alone kept, and every census row as old. The bucket's TTL removes such a record or row with no
+// record of the removal a watcher delivers, so nothing else would ever drop it. The copy keeps the
+// key's revision in its fence (kvwatch.Copy.Remove) until a completed read finds the bucket no
+// longer holds the key. It writes nothing to the bucket: the touches that follow it in the pass are
+// the sweep's only record writes (touchDue).
 func (s *KnownSessions) sweep() {
 	cutoff := s.cutoff()
 	s.mu.Lock()
@@ -1352,16 +1762,23 @@ func (s *KnownSessions) sweep() {
 			delete(s.unknown, key)
 		}
 	}
+	for key, row := range s.census.All() {
+		if row.Written.UnixMilli() < cutoff {
+			s.census.Remove(key)
+		}
+	}
 }
 
 // touchDue touches, one after another, the record of each session KnownSessionTouches.Sessions
 // answers whose record this listener's copy holds with a last_seen knownSessionTouchAge old or
 // older (touch), so a session that is not gone stays known however long its registration writes
-// nothing. The copy only picks the records to read: what each touch writes is read from the
-// bucket's stream leader. A touch that failed is counted, and the pass logs the count in one WARN
-// line, not a line for each session, while the store is running; the next pass tries each again.
-// A touch that failed on ctx's end, the store's stop, ends the touches without logging a retry.
-// A store opened without touches, and one whose bucket is not open, touches nothing.
+// nothing. Each touch carries the heartbeat the listing gave its session, so one whose entry left
+// after the listing is still touched with its own last heartbeat. The copy only picks the records
+// to read: what each touch writes is read from the bucket's stream leader. A touch that failed is
+// counted, and the pass logs the count in one WARN line, not a line for each session, while the
+// store is running; the next pass tries each again. A touch that failed on ctx's end, the store's
+// stop, ends the touches without logging a retry. A store opened without touches, and one whose
+// bucket is not open, touches nothing.
 func (s *KnownSessions) touchDue(ctx context.Context) {
 	watcher := s.watch()
 	if watcher == nil || s.touches.Sessions == nil {
@@ -1369,12 +1786,12 @@ func (s *KnownSessions) touchDue(ctx context.Context) {
 	}
 	failed := 0
 	var last error
-	for _, sessionID := range s.touches.Sessions() {
+	for _, listed := range s.touches.Sessions() {
 		now := s.now()
-		if held, ok := s.cached(sessionID); !ok || now.UnixMilli()-held.LastSeen < knownSessionTouchAge.Milliseconds() {
+		if held, ok := s.cached(listed.SessionID); !ok || now.UnixMilli()-held.LastSeen < knownSessionTouchAge.Milliseconds() {
 			continue
 		}
-		if err := s.touch(ctx, watcher, sessionID, now); err != nil {
+		if err := s.touch(ctx, watcher, listed, now); err != nil {
 			failed++
 			last = err
 			if ctx.Err() != nil {
@@ -1388,50 +1805,104 @@ func (s *KnownSessions) touchDue(ctx context.Context) {
 	}
 }
 
-// touch writes sessionID's record again with last_seen moved to now, as the bucket's stream
-// leader holds it rather than as this listener's copy does: a copy behind another listener's write
-// would put an older record back, its principal with it. The record is read from the leader
-// (bus.KeyValue.ReadFromLeader) and, stored in chunks, joined from the leader's chunks
-// (kvchunk.Read), so every topic, the principal and whether a registration recorded it, and every
-// key this build does not name (store.DecodeKeeping) are written as the leader holds them. A key
-// the leader holds no record of, and a record the leader holds younger than knownSessionTouchAge,
-// are left as they are. The write is one compare-and-swap at the revision read, through
-// writeRecord with the layout read as the one it replaces: a write another one beat is the other
-// write's record, kept as it landed with no retry and no error. Each bucket write the touch sends,
-// a beaten one's included, moves the store's Refreshes counter (WithKnownSessionCounters) as it is
-// sent. A leader read that did not answer, and a record no reader can join (kvchunk.ErrDamaged),
-// are the error.
-func (s *KnownSessions) touch(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, now time.Time) error {
+// touch writes listed's record again as the bucket's stream leader holds it (rewriteLastSeen),
+// with last_seen the later of the record's own and listed's heartbeat (ListedSession.UpdatedAt),
+// never the store's own time: a record's last_seen then never runs ahead of the session's last
+// heartbeat, and a session listed with no heartbeat keeps the last_seen its record holds. The
+// write is made even where that leaves last_seen as it was, since what the touch is for is the
+// write itself, which restarts the bucket's age (KnownSessionRetention). A record the leader holds
+// younger than knownSessionTouchAge is left as it is. A write another one beat is the other write's
+// record, kept as it landed with no retry and no error. Each bucket write the touch sends, a beaten
+// one's included, moves the store's Refreshes counter (WithKnownSessionCounters) as it is sent.
+func (s *KnownSessions) touch(ctx context.Context, watcher *kvwatch.Watcher, listed ListedSession, now time.Time) error {
+	_, _, err := s.rewriteLastSeen(ctx, watcher, listed.SessionID, func(stored int64) (int64, bool) {
+		return max(stored, listed.UpdatedAt), now.UnixMilli()-stored >= knownSessionTouchAge.Milliseconds()
+	}, s.counters.Refreshes)
+	if err != nil {
+		return fmt.Errorf("session: touch the known-session record of %s: %w", listed.SessionID, err)
+	}
+	return nil
+}
+
+// recordLastHeartbeat writes heartbeat, the UpdatedAt of sessionID's entry that the session
+// reaper judged gone and is about to delete (SessionRegistry.ReapSessions), as the last_seen of the
+// session's known-session record, where the record stands and holds an older one: a send to the
+// session and its stopped answer read the record once the entry is gone, and with no registration
+// rewriting the record of a session whose heartbeats changed nothing, its last_seen can be older
+// than the session's last heartbeat. The record is written as the bucket's stream leader holds it,
+// last_seen alone moved (rewriteLastSeen), by one compare-and-swap at the revision read; a record
+// whose last_seen is the heartbeat or later, and a key the leader holds no record of, are sent
+// nothing. Each bucket write it sends - each chunk, the head and each delete of a replaced chunk -
+// is counted on sent as it is sent, whether or not its answer comes.
+//
+// A write that did not land - a write another one beat, a read or a write that failed or did not
+// answer - is the error, and the reaper keeps the entry for its next pass, which reads the record
+// again. A nil store, and one whose bucket is not open, hold no record to write, as their reads
+// answer none, and answer nil, so the reaper is not held back by a bucket this listener may not
+// open.
+func (s *KnownSessions) recordLastHeartbeat(ctx context.Context, sessionID string, heartbeat int64, sent kvchunk.Sent) error {
+	watcher := s.watch()
+	if watcher == nil {
+		return nil
+	}
+	written, attempted, err := s.rewriteLastSeen(ctx, watcher, sessionID, func(stored int64) (int64, bool) {
+		return heartbeat, stored < heartbeat
+	}, sent)
+	switch {
+	case err != nil:
+		return fmt.Errorf("session: write the last heartbeat %d of %s to its known-session record: %w", heartbeat, sessionID, err)
+	case attempted && !written.Stored:
+		return fmt.Errorf("session: write the last heartbeat %d of %s to its known-session record: another write of the record landed since its read", heartbeat, sessionID)
+	}
+	return nil
+}
+
+// rewriteLastSeen writes sessionID's record again with last_seen set as next answers for the
+// last_seen it holds, as the bucket's stream leader holds it rather than as this listener's copy
+// does: a copy behind another listener's write would put an older record back, its principal with
+// it. The record is read from the leader (bus.KeyValue.ReadFromLeader) and, stored in chunks,
+// joined from the leader's chunks (kvchunk.Read), so every topic, the principal and whether a
+// registration recorded it, and every key this build does not name (store.DecodeKeeping) are
+// written as the leader holds them. A key the leader holds no record of - no message, a marker, a
+// put the server wrote, or a manifest whose head moved since the read - and a record next leaves
+// alone (write false) are left as they are, and nothing is sent. The write is one compare-and-swap
+// at the revision read, through writeRecord with the layout read as the one it replaces, each
+// bucket write of it counted on sent as it is sent (kvchunk.Write). attempted reports a write
+// sent, and written what it stored: Stored false beside attempted is a write another one beat,
+// which stored nothing. A leader read that did not answer, and a record no reader can join
+// (kvchunk.ErrDamaged) or decode, are the error.
+func (s *KnownSessions) rewriteLastSeen(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, next func(stored int64) (lastSeen int64, write bool), sent kvchunk.Sent) (written kvchunk.Written, attempted bool, err error) {
 	kv, epoch := watcher.Handle()
 	stored, err := kv.ReadFromLeader(ctx, sessionID)
 	if err != nil {
-		return fmt.Errorf("session: touch the known-session record of %s: %w", sessionID, err)
+		return kvchunk.Written{}, false, err
 	}
 	if stored.Kind != bus.LeaderPut {
-		return nil
+		return kvchunk.Written{}, false, nil
 	}
 	value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
-		return nil
+		return kvchunk.Written{}, false, nil
 	case err != nil:
-		return fmt.Errorf("session: touch the known-session record of %s: read it whole: %w", sessionID, err)
+		return kvchunk.Written{}, false, fmt.Errorf("read it whole: %w", err)
 	}
 	var record KnownSession
 	unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
 	if err != nil {
-		return fmt.Errorf("session: touch the known-session record of %s: decode it: %w", sessionID, err)
+		return kvchunk.Written{}, false, fmt.Errorf("decode it: %w", err)
 	}
-	if now.UnixMilli()-record.LastSeen < knownSessionTouchAge.Milliseconds() {
-		return nil
+	lastSeen, write := next(record.LastSeen)
+	if !write {
+		return kvchunk.Written{}, false, nil
 	}
-	record.LastSeen = now.UnixMilli()
+	record.LastSeen = lastSeen
 	buf, err := store.EncodeKeeping(record, unknown)
 	if err != nil {
-		return err
+		return kvchunk.Written{}, false, err
 	}
-	_, err = s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, value []byte) (uint64, error) {
+	written, err = s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 		return kv.UpdateWithin(ctx, sessionID, value, revision)
-	}, s.counters.Refreshes)
-	return err
+	}, sent)
+	return written, true, err
 }

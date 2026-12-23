@@ -36,7 +36,7 @@ default_image=ghcr.io/cybermonklabs/legion/ci@sha256:65645c7bb6a0661892a8b03b89d
 daemon_dir=packages/daemon/internal/daemon
 driver_files=(
   broker_boot_recovery_diagnostics_test.go
-  broker_boot_recovery_capture_test.go
+  broker_boot_recovery_diagnostics_live_test.go
   broker_boot_recovery_origin_test.go
   broker_boot_recovery_proxy_test.go
   broker_boot_recovery_kernel_test.go
@@ -668,7 +668,7 @@ psql_env LEGION_TEST_PG_DSN -X -q -t -c 'select 1' >/dev/null 2>&1 || refuse "th
 
 check=build
 declare -A built
-# Dispatch is the test server, built with -tags testhooks as every launcher of one builds it; the
+# Dispatch is the test server, built with -tags testhooks; the
 # broker and the issuer are built untagged, as Bazel builds them.
 for name in cipherd dispatch dev-oidc-issuer; do
   tags=()

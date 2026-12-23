@@ -43,7 +43,7 @@ import (
 //   - one earlier event of T-1 that s1 must take first, and one written between the comments that
 //     only A-2 waits behind, each until the outbox sends it, at any step;
 //   - the rows' claims, and the statements on them, restated from their SQL (cmOwns, cmFree,
-//     cmRefreshWrites, owed; TestTheClaimModelsRulesAreTheSQLsRules): a send's try
+//     cmRefreshWrites, owed): a send's try
 //     (sendCommentMention), which reads the rule alone for a send that waited before and otherwise
 //     claims the attempt as claimCommentDeliveryAttempt does - a free claim, or one at or past the
 //     send's own and less than a lease after it - then waits for an earlier event or sends; the
@@ -422,8 +422,8 @@ type cmSite struct {
 var cmSites sync.Map
 
 // cmCaller is the site of the function skip frames above cmCaller's caller, classed by the list of
-// the sender's lock sites (mentionSenderLockSites), which TestTheLockSiteListNamesTheSendersLocks
-// holds to the sender's source in every run of the package.
+// the sender's lock sites (mentionSenderLockSites), which the code-rule analyzer senderlocks holds
+// to the sender's source in every vet run.
 //
 //go:noinline
 func cmCaller(skip int) cmSite {

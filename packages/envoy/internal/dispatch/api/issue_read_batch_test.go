@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -417,12 +418,15 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 
 // roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
 // statement run on its own and one for each batch, whatever that batch holds. It also keeps each
-// batched statement's SQL and counts executed SET command tags as pgx reads the results.
+// batched statement's SQL and counts, apart, the settings a batch executed as pgx reads the
+// results: queueLocalSetting's statement (localSettingSQL), and a SET command tag, the `set local`
+// the helper replaced, which no batch on the pool should send.
 type roundTrips struct {
-	mu          sync.Mutex
-	statements  []string
-	batched     []string
-	setCommands int
+	mu            sync.Mutex
+	statements    []string
+	batched       []string
+	localSettings int
+	setTags       int
 }
 
 // take returns the statements counted since the last take, a batch as one "batch" entry.
@@ -441,13 +445,14 @@ func (r *roundTrips) takeBatched() (trips, batched []string) {
 	return trips, batched
 }
 
-// takeSetCommands returns the number of SET command tags executed since its last call.
-func (r *roundTrips) takeSetCommands() int {
+// takeSettings returns the number of queueLocalSetting statements and of SET command tags batches
+// executed since its last call.
+func (r *roundTrips) takeSettings() (local, set int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	count := r.setCommands
-	r.setCommands = 0
-	return count
+	local, set = r.localSettings, r.setTags
+	r.localSettings, r.setTags = 0, 0
+	return local, set
 }
 
 func (r *roundTrips) record(ctx context.Context, statement string) {
@@ -480,8 +485,12 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.batched = append(r.batched, data.SQL)
-	if data.Err == nil && data.CommandTag.String() == "SET" {
-		r.setCommands++
+	switch {
+	case data.Err != nil:
+	case data.SQL == localSettingSQL:
+		r.localSettings++
+	case data.CommandTag.String() == "SET":
+		r.setTags++
 	}
 }
 
@@ -539,14 +548,45 @@ func issueReadStatementNames(statements []string) []string {
 	return names
 }
 
+// isViewerResolve is whether statement is the one that resolves what the caller sees
+// (access.Resolve, which sends access.VisibleProjectsSQL as the whole of one statement): the
+// statement the sight gate sends, on the server's own pool, for every route it judges before the
+// route's handler runs (holdToSight through requestViewer), and which every reader behind it takes
+// from the request rather than read again (viewerFrom). It is the gate's cost of a request, the
+// same for every route, and no read's own, as the sign-in lookup is.
+func isViewerResolve(statement string) bool {
+	return statement == access.VisibleProjectsSQL
+}
+
+// withoutViewerResolve is statements without the sight gate's resolve of the caller's viewer
+// (isViewerResolve), which it requires among them exactly once: a counted request of a route the
+// gate judges sends it before the handler, and a read's own cost is what is left. A request that
+// sent none, or a second (a reader behind the gate resolving again), fails here, so the resolve is
+// counted as one known statement and never dropped unseen.
+func withoutViewerResolve(t *testing.T, statements []string) []string {
+	t.Helper()
+	resolves := 0
+	for _, statement := range statements {
+		if isViewerResolve(statement) {
+			resolves++
+		}
+	}
+	if resolves != 1 {
+		t.Fatalf("the request resolved its caller's viewer %d times, want the sight gate's once:\n%s",
+			resolves, strings.Join(roundTripLines(statements), "\n"))
+	}
+	return slices.DeleteFunc(slices.Clone(statements), isViewerResolve)
+}
+
 // The read of an issue's row alone answers the issue's own fields, each as the row PATCH answers
 // is read (loadIssue) and as the detail answers it, and nothing of the issue's documents, asks,
 // comments or children. Read with no Dispatch-Trees header, as here, it costs one round trip, one
 // batch of the row's statement and its external links', whatever the issue holds: an issue with
 // two documents of two versions each, a file, three asks and a child with a grandchild runs no
-// statement on any of them. Each reader the detail takes reads it alike - a person, an agent's
-// bearer, and a broker-issued token, the Legion daemon's - and a key no issue carries answers 404
-// ISSUE_NOT_FOUND.
+// statement on any of them. Beside it stands the sight gate's one resolve of the caller's viewer,
+// sent before the handler (withoutViewerResolve), which the count requires once and leaves out.
+// Each reader the detail takes reads it alike - a person, an agent's bearer, and a broker-issued
+// token, the Legion daemon's - and a key no issue carries answers 404 ISSUE_NOT_FOUND.
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -557,6 +597,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 
 	response := countedGet(t, rig.handler, target)
 	trips, batched := counter.takeBatched()
+	trips = withoutViewerResolve(t, trips)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
@@ -694,4 +735,19 @@ func preparedStatementNames(t *testing.T, database *store.Store) []string {
 		t.Fatalf("scan the connection's prepared statements: %v", err)
 	}
 	return names
+}
+
+// TestIssueDetailWritesThePullRequestBeforeTheArtifacts holds the order a reader of the start of
+// GET /api/v1/issues/{key} relies on: merge-bot-check's verdict-time stops at artifacts, so a pull
+// request written after them would read as none.
+func TestIssueDetailWritesThePullRequestBeforeTheArtifacts(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(issueDetail{PullRequest: &issuePullRequest{Repo: "acme/widgets", Number: 7}, Artifacts: []artifactRead{}})
+	if err != nil {
+		t.Fatalf("encode an issue's read: %v", err)
+	}
+	pull, artifacts := bytes.Index(b, []byte(`"pull_request":`)), bytes.Index(b, []byte(`"artifacts":`))
+	if pull < 0 || artifacts < 0 || pull > artifacts {
+		t.Fatalf("pull_request at byte %d and artifacts at byte %d of %s; want both, the pull request first", pull, artifacts, b)
+	}
 }

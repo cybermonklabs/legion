@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -41,18 +42,21 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -279,7 +283,7 @@ func TestResolveBootConfigReadsTheDomainSignIn(t *testing.T) {
 func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 	t.Parallel()
 	_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{"DISPATCH_SIGNIN_GROUP": ""})))
-	if want := "Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing"; err == nil || err.Error() != want {
+	if want := "the Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing"; err == nil || err.Error() != want {
 		t.Fatalf("sign-in with neither a group nor a domain: err = %v, want %q", err, want)
 	}
 }
@@ -289,7 +293,7 @@ func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 // malformed domain, a group under Google's issuer.
 func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	t.Parallel()
-	const lead = "Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: "
+	const lead = "the Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: "
 	const both = "DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain"
 	noSignIn := map[string]string{"DATABASE_URL": "postgres://dispatch", "DISPATCH_AGENT_TOKEN": "agent-token"}
 	issuerUserinfo := "madeUpIssuerUser0123:madeUpIssuerSecret0123" + "@"
@@ -375,7 +379,7 @@ func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 // A setting a release removed is refused, never silently ignored.
 func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"DISPATCH_ALLOWED_LOGINS", "DISPATCH_APP_CLIENT_SECRET", "COHERE_API_KEY", "DISPATCH_AGENT_SECRETS_TOKEN", "DISPATCH_AGENT_SECRETS_TOKEN_FILE", "DISPATCH_ASSET_STORE_BUCKET", "DISPATCH_REPO_PROJECTS", "DISPATCH_DEFAULT_PROJECT"} {
+	for _, name := range []string{"DISPATCH_ALLOWED_LOGINS", "DISPATCH_APP_CLIENT_SECRET", "COHERE_API_KEY", "DISPATCH_AGENT_SECRETS_TOKEN", "DISPATCH_AGENT_SECRETS_TOKEN_FILE", "DISPATCH_ASSET_STORE_BUCKET", "DISPATCH_REPO_PROJECTS", "DISPATCH_DEFAULT_PROJECT", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE"} {
 		_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{name: "value"})))
 		if err == nil || !strings.Contains(err.Error(), name+" is no longer read") {
 			t.Errorf("%s set: err = %v, want a refusal naming it", name, err)
@@ -395,13 +399,6 @@ func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s set: err = %v, want it to name %q", name, err, want)
 			}
-		}
-	}
-	// The status-scope switch is refused at either value it took, so neither on nor off boots.
-	for _, value := range []string{"on", "off"} {
-		_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{"DISPATCH_LEGION_STATUS_SCOPE": value})))
-		if err == nil || !strings.Contains(err.Error(), "DISPATCH_LEGION_STATUS_SCOPE is no longer read and must be unset") {
-			t.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%s: err = %v, want a refusal naming it as removed", value, err)
 		}
 	}
 }
@@ -649,8 +646,8 @@ func TestResolveBootConfigRefusesACredentialInAgentSecretsURLByTheSettingAlone(t
 
 // Dispatch's shape refusals of a URL setting print the value through redact.URL, so a credential
 // in a value no credential refusal can read (one with no http scheme, written <name>:<secret>@<host>,
-// where net/url finds an opaque part and no user) prints in none: ENVOY_URL and the embeddings and
-// chat endpoints. Each still names its setting.
+// where net/url finds an opaque part and no user) prints in none: ENVOY_URL, the embeddings endpoint
+// and the command bar's model endpoint. Each still names its setting.
 func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	t.Parallel()
 	const secret = "madeUpEndpointSecret0123"
@@ -662,9 +659,13 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
 	}))
-	_, embedErr := resolveAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}))
-	_, chatErr := chatEndpoint(envGetter(map[string]string{"DISPATCH_CHAT_ENDPOINT": "chat:" + secret + at + "chat.example/v1"}), "DISPATCH_CHAT_ENDPOINT", "endpoint")
-	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, "DISPATCH_CHAT_ENDPOINT=": chatErr} {
+	embedProblems := settingProblems{firstOnly: true}
+	collectAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}), &embedProblems)
+	embedErr := embedProblems.first()
+	chatProblems := settingProblems{firstOnly: true}
+	resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), false, &chatProblems)
+	chatErr := chatProblems.first()
+	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, commandBarModel + "ENDPOINT=": chatErr} {
 		if err == nil || !strings.Contains(err.Error(), setting) {
 			t.Errorf("the refusal = %v, want one naming %s", err, setting)
 			continue
@@ -675,7 +676,7 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	}
 }
 
-// ENVOY_URL, the three model endpoints and DISPATCH_GITHUB_API_BASE refuse a user name, a
+// ENVOY_URL, the embeddings and command bar model endpoints and DISPATCH_GITHUB_API_BASE refuse a user name, a
 // password, an "@" past the host, a query and a fragment, each by the setting alone, as
 // DISPATCH_AGENT_SECRETS_URL does (credentialURLRefusal): each URL booted with any of them, and
 // Dispatch's clients printed it in their errors, which reach the API's answers (the listener
@@ -699,11 +700,8 @@ func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
 		"DISPATCH_AZURE_EMBED_ENDPOINT": func(value string) map[string]string {
 			return azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": value})
 		},
-		"DISPATCH_AZURE_CHAT_ENDPOINT": func(value string) map[string]string {
-			return azureChatEnvironment(map[string]string{"DISPATCH_AZURE_CHAT_ENDPOINT": value})
-		},
-		"DISPATCH_CHAT_ENDPOINT": func(value string) map[string]string {
-			return endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": value})
+		commandBarModel + "ENDPOINT": func(value string) map[string]string {
+			return signInEnvironment(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": value}))
 		},
 		"DISPATCH_GITHUB_API_BASE": func(value string) map[string]string {
 			return signInEnvironment(map[string]string{"DISPATCH_GITHUB_API_BASE": value})
@@ -960,7 +958,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 	}
 
 	boot, err := resolveBootConfig(env(nil))
-	if err != nil || boot.OIDCIssuer != "" || boot.OIDCAudience != "" {
+	if err != nil || boot.OIDCIssuers != nil || boot.OIDCAudience != "" {
 		t.Fatalf("unset: boot=%#v err=%v", boot, err)
 	}
 
@@ -978,14 +976,14 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 		"DISPATCH_OIDC_ISSUER":   "https://oidc.example",
 		"DISPATCH_OIDC_AUDIENCE": "dispatch",
 	}))
-	if err != nil || boot.OIDCIssuer != "https://oidc.example" || boot.OIDCAudience != "dispatch" {
+	if err != nil || !slices.Equal(boot.OIDCIssuers, []oidc.NamedIssuer{{URL: "https://oidc.example"}}) || boot.OIDCAudience != "dispatch" {
 		t.Fatalf("both: boot=%#v err=%v", boot, err)
 	}
 }
 
 func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 	t.Parallel()
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -1007,7 +1005,7 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -1052,7 +1050,7 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 				ok     string
 			}{{database, http.StatusOK, "true"}, {nil, http.StatusServiceUnavailable, "false"}} {
 				response := httptest.NewRecorder()
-				handler := dispatchHandler(http.NewServeMux(), metrics.New(), db.store, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, nil, issuers{}, nil)
+				handler := dispatchHandler(http.NewServeMux(), metrics.New(), db.store, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, nil, issuers{}, nil)
 				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 				var body map[string]json.RawMessage
 				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
@@ -1121,7 +1119,7 @@ func TestDispatchHandlerLivezAnswersWithoutDependencies(t *testing.T) {
 		t.Errorf("the router served %s %s", r.Method, r.URL.Path)
 	})
 	response := httptest.NewRecorder()
-	dispatchHandler(router, metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	dispatchHandler(router, metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("GET /livez status = %d, want %d", response.Code, http.StatusNoContent)
 	}
@@ -1144,7 +1142,7 @@ func TestDispatchHandlerServesMetrics(t *testing.T) {
 	failures.Inc([2]string{"reason", "denied"})
 
 	response := httptest.NewRecorder()
-	dispatchHandler(router, registry, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	dispatchHandler(router, registry, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /metrics status = %d, want %d", response.Code, http.StatusOK)
 	}
@@ -1166,7 +1164,7 @@ func TestDispatchHandlerReportsTheFileStore(t *testing.T) {
 	probe := func(store files.Store) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1197,7 +1195,7 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	probe := func(configured issuers) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1212,7 +1210,7 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	serviceTokenIssuer.PublishKey(t, "signing-key")
 	configured := issuers{
 		signIn:        oidc.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", "", oidc.WithWaitArm(testwait.BoundArm(t))),
-		serviceTokens: oidc.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
+		serviceTokens: oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: serviceTokenIssuer.URL()}}, "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
 	}
 	if status, health := probe(configured); status != http.StatusOK || health["ok"] != true || health["signin"] != false || health["service_tokens"] != false {
 		t.Fatalf("healthz before either issuer is discovered: %d %v, want 200 ok with signin and service_tokens false", status, health)
@@ -1237,7 +1235,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, nil, issuers{}, nil)
 	probe := func() map[string]any {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -1276,7 +1274,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	t.Parallel()
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health map[string]any
 	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 		t.Fatalf("decode health response: %v", err)
@@ -1386,7 +1384,7 @@ type gitHubReadsHealth struct {
 func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (int, gitHubReadsHealth) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health gitHubReadsHealth
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
 		t.Fatalf("decode health response %s: %v", response.Body.String(), err)
@@ -1471,7 +1469,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		go func() { publisher.Run(ctx); close(done) }()
 		stop := func() { cancel(); <-done }
 		t.Cleanup(stop)
-		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
+		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
 	}
 	probe := func(p *process) bool {
 		t.Helper()
@@ -1534,7 +1532,7 @@ func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 		"no database":       {nil, http.StatusServiceUnavailable},
 	} {
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), probe.database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), probe.database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		if response.Code != probe.status {
 			t.Errorf("healthz with %s: status %d, want %d", name, response.Code, probe.status)
 		}
@@ -1575,8 +1573,8 @@ func highestMigrationFile(t *testing.T) int {
 // is cancelled. The probe therefore takes its connection from a pool of its own, and the short
 // client timeout here is what tells a queued probe from an answered one. The shared pool here
 // holds four connections: the property holds at any size, and holding all of production's
-// sixty-four while the other packages' tests share the server would push a default Postgres
-// past its hundred.
+// shared pool (store's sharedPoolSize) while the other packages' tests share the server would
+// push a default Postgres past its hundred.
 func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1596,7 +1594,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	client := &http.Client{Timeout: 3 * time.Second}
 	started := time.Now()
@@ -1630,9 +1628,9 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 // makes this the cold case; the warm one, which production actually runs, is the unbounded one,
 // and TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound measures it: a
 // probe over a health connection already open, to a database that then stops answering.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (the client's 5 s timeout around a 2 s unanswered probe).
 func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the client's 5 s timeout
-	// around a 2 s unanswered probe).
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
@@ -1653,7 +1651,7 @@ func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
 
 	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
 	// as main arms it: that bound is what this row tests.
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	// The shared pool's own round trip is the control: the link works right up to the outage.
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -1696,9 +1694,9 @@ func (unansweringBucket) Healthy(ctx context.Context) error {
 // file store's bucket both stop answering. Each probe is bounded at two seconds on its own, so
 // run one after the other they took four, and the compose healthcheck and the deploy script
 // read that silence as a dead process; run side by side they take two.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (the client's 3 s timeout around a 2 s probe and a 2 s bucket).
 func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the client's 3 s timeout
-	// around a 2 s probe and a 2 s bucket).
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
@@ -1718,7 +1716,7 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 	bucket := unansweringBucket{filestest.NewMemory()}
 	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
 	// as main arms it: that bound is what this row tests.
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 
 	client := &http.Client{Timeout: 3 * time.Second}
@@ -1804,19 +1802,7 @@ const maxPostgresFirstMessage = 4 + 10_000
 // and pumps both ways.
 func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
 	defer client.Close()
-	var length [4]byte
-	if _, err := io.ReadFull(client, length[:]); err != nil {
-		return
-	}
-	size := binary.BigEndian.Uint32(length[:])
-	if size < 8 || size > maxPostgresFirstMessage {
-		return
-	}
-	first := make([]byte, size)
-	copy(first, length[:])
-	if _, err := io.ReadFull(client, first[4:]); err != nil {
-		return
-	}
+	first := readPostgresFirstMessage(client)
 	switch action := slowPostgresFirstMessage(first); action {
 	case postgresForward, postgresDelay:
 		if delayEveryDial || action == postgresDelay {
@@ -1831,6 +1817,31 @@ func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Dur
 	default:
 		return
 	}
+	forwardPostgresStartup(client, upstream, first)
+}
+
+// readPostgresFirstMessage reads one complete startup packet, or returns nil for an invalid
+// length or a connection that ends before the packet is complete.
+func readPostgresFirstMessage(client net.Conn) []byte {
+	var length [4]byte
+	if _, err := io.ReadFull(client, length[:]); err != nil {
+		return nil
+	}
+	size := binary.BigEndian.Uint32(length[:])
+	if size < 8 || size > maxPostgresFirstMessage {
+		return nil
+	}
+	first := make([]byte, size)
+	copy(first, length[:])
+	if _, err := io.ReadFull(client, first[4:]); err != nil {
+		return nil
+	}
+	return first
+}
+
+// forwardPostgresStartup sends the startup packet already read from client, then pumps both
+// ways until a connection ends. Its caller closes client.
+func forwardPostgresStartup(client net.Conn, upstream string, first []byte) {
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
@@ -1888,9 +1899,7 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 // socket, so the wait is not a connection the client sees refused; it is the answer taking its time.
 func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool) {
 	defer client.Close()
-	for blackholed.Load() {
-		time.Sleep(20 * time.Millisecond)
-	}
+	holdWhileBlackholed(blackholed)
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
@@ -1900,6 +1909,14 @@ func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomi
 	go pumpUntilBlackholed(server, client, blackholed, done)
 	go pumpUntilBlackholed(client, server, blackholed, done)
 	<-done
+}
+
+// holdWhileBlackholed returns once the link is no longer black-holed: a dropped packet is held, not
+// refused, so the proxy waits rather than closing anything.
+func holdWhileBlackholed(blackholed *atomic.Bool) {
+	for blackholed.Load() {
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // pumpUntilBlackholed copies src to dst, freezing while the link is black-holed rather than
@@ -1917,6 +1934,8 @@ func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<-
 		}
 		read, err := src.Read(buffer)
 		if read > 0 {
+			// The link may have been cut while Read was waiting for these bytes.
+			holdWhileBlackholed(blackholed)
 			if _, err := dst.Write(buffer[:read]); err != nil {
 				return
 			}
@@ -1944,22 +1963,31 @@ func envGetter(values map[string]string) settingValues {
 // under the `memory` tag) drive a real Dispatch process and read its own resident memory.
 const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 
+// lazyTemplatesEnv lets comparisons that use their own database fixtures skip eager preparation.
+const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
+
 // dispatchTestParallelism is how many of this package's parallel tests run at once when the
 // command line names no -parallel (TestMain). Most of them wait - on a Dispatch process they
 // started, on Postgres, on a product timer - rather than compute: serially the test binary and its
 // processes kept about a tenth of a core busy (41 CPU-s over 376 s, 4 CPUs, build pod). go test's
 // default, GOMAXPROCS, is four on CI's runner; eight lets the tests that start no process run
-// beside the ones that hold the four process slots (dispatchSlots).
+// beside the ones that hold the process slots (dispatchSlots).
 //
 // The memory build sets it to zero, which keeps go test's default (parallelism_memory_test.go):
 // its tests measure processes' memory against a runner's 16 GB and were sized at that default.
 var dispatchTestParallelism = 8
 
+// stopFailoverBroker stops the failover drill's broker server (proof_failover_test.go, built under
+// the failover tag), the one Postgres server that every drill test of this binary that starts a
+// secrets broker shares: pg_ctl's immediate shutdown when the server runs, then the removal of its
+// directory, answering the first error. It is nil unless a failover build made that directory,
+// and the drill sets it before initdb runs, so a start that failed is removed too. No test's
+// cleanup stops that server, so TestMain calls it once the tests have ended.
+var stopFailoverBroker func() error
+
 var twoBuildCLIDir string
 
-// serverTag is the build tag of every Dispatch server these tests build, as every launcher of a
-// server for a test builds it: testhooks, the build that holds the test hooks and the
-// DISPATCH_TEST_* settings the tests start servers with.
+// serverTag is the build tag of every Dispatch server these tests build: testhooks.
 const serverTag = "testhooks"
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
@@ -1969,18 +1997,22 @@ const serverTag = "testhooks"
 // still wins. It starts selected builds, and, before running the tests, makes Open's template and
 // the package's two filled templates, the boot test's (issueSessionsBootTemplate) and
 // restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
-// storetest.MainEager, so no test pays for them: made by that test's OpenFilled, restoreTemplate's
-// write and fill of the short specs would be in the test's own time. So making it here moves them
-// out of that test, and saves no work. Every run of the binary that runs the tests pays for it,
-// 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in the test's first
-// leaf: the rest is the template's copy of Open's and storetest's checks of it. That is paid by a
-// run of other tests by name too, such as dispatch_alone_test's run of the rows whose bound is on
-// time, alone (BUILD.bazel). A
-// copy run as the server makes neither template: it runs main and exits before MainEager. Only
-// TestMain makes a server of a copy a test starts: without it, such a copy runs the tests, each of
-// which starts copies that run them again. dispatchCopy refuses to start a copy in such a process
-// (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain and
-// TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in such a build by name.
+// storetest.RunProcesses, so no test pays for them: made by that test's OpenFilled,
+// restoreTemplate's write and fill of the short specs would be in the test's own time. So making
+// it here saves no work: it moves 0.45 to 0.7 s of fixture preparation on the pod out of the
+// tests' own times. A named run such as dispatch_alone_test pays it too. The build comparisons
+// set lazyTemplatesEnv because none of their selected tests uses Open's template or either
+// filled template. The tests run through mergewindowtest.Run, whose origin each merge-window
+// harness copies. Before the templates, RunProcesses takes the binary's
+// slots of the test connection budget for its tests and for up to
+// testlimits.MaxProcessesAtOnce Dispatch processes at once, no fewer than
+// testlimits.FewestProcesses, and TestMain sizes dispatchSlots at the processes the take allows,
+// before any test reads it. A copy run as the server makes neither template and takes no slot: it
+// runs main and exits before RunProcesses. Only TestMain makes a server of a copy a test starts:
+// without it, such a copy runs the tests, each of which starts copies that run them again.
+// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
+// TestACopyStartedAsTheServerRunsMain and TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in
+// such a build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
@@ -1990,6 +2022,11 @@ func TestMain(m *testing.M) {
 		serveIAPFixture()
 		os.Exit(0)
 	}
+	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
+	if set && lazyTemplates != "1" {
+		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
+		os.Exit(1)
+	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -1998,11 +2035,24 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
-		code := storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate)
+		code := mergewindowtest.Run(func() int {
+			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
+				dispatchSlots = newProcessSlots(processes)
+				return testwait.Run(m)
+			}, !set, issueSessionsBootTemplate, restoreTemplate)
+		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		if stopFailoverBroker != nil {
+			if err := stopFailoverBroker(); err != nil {
+				fmt.Fprintf(os.Stderr, "stop the failover drill's broker server and remove its directory: %v\n", err)
 				if code == 0 {
 					code = 1
 				}
@@ -2743,10 +2793,11 @@ func TestBackfillFilesRefusesWhileAProcessWithoutABucketIsLive(t *testing.T) {
 		store.OwnerLockProtocol).Scan(&bucketless); err != nil {
 		t.Fatalf("add a bucketless server process: %v", err)
 	}
-	// A build that predates the fleet columns predates the owner lock protocol too: its row reads 0.
+	// Leave the fleet capabilities at their defaults, but use the supported owner lock protocol.
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, commit, signing_keys) values (gen_random_uuid(), 'older0commit', '{fingerprint}')
-		returning instance::text`).Scan(&older); err != nil {
+		insert into server_processes (instance, commit, signing_keys, owner_lock_protocol)
+		values (gen_random_uuid(), 'older0commit', '{fingerprint}', $1)
+		returning instance::text`, store.OwnerLockProtocol).Scan(&older); err != nil {
 		t.Fatalf("add a server process of a build that predates the fleet columns: %v", err)
 	}
 
@@ -2873,7 +2924,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		const commit = "restore0commit"
 		registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
 			Commit: commit, SigningKeys: []string{"keyword-versions-restore-test-key"},
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("register a live server process of this build: %v", err)
 		}
@@ -2922,8 +2973,16 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		if len(gone) == 0 || len(gone) > 10 {
 			t.Fatalf("%d rows marked 'version' name spec version %d of %s (%v); the line names ten at most, and the test needs one to ten", len(gone), number, artifact, gone)
 		}
-		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, artifact, number); err != nil {
-			t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+		// The update that sets the markdown null keeps the row's vector (artifact_versions_search
+		// keeps it, as for a row turned into a delta), so a statement of its own nulls the vector
+		// after it.
+		for _, statement := range []string{
+			`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
+			`update artifact_versions set search = null where artifact_id = $1::uuid and number = $2`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement, artifact, number); err != nil {
+				t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+			}
 		}
 		code, out := runKeywordVersionsRestore(t, database)
 		want := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=0 failed_rows=%s\n", len(narrowed)-len(gone), len(gone), strings.Join(gone, ","))
@@ -3076,7 +3135,7 @@ func requireIssueVersionsAtCuts(t *testing.T, database *store.Store, cuts []time
 
 func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial(t *testing.T) {
 	t.Parallel()
-	pgErr := &pgconn.PgError{Code: "42501", Message: `permission denied to create extension "vector"`}
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `permission denied to create extension "vector"`}
 	original := fmt.Errorf("apply migration 72: execute migration: migration 0072_embeddings_core.up.sql: %w", pgErr)
 	explained := explainMigrateError(original)
 	if !errors.Is(explained, original) {
@@ -3092,8 +3151,8 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 func TestExplainMigrateErrorNamesWhatTheServerNeedsForPgTextsearch(t *testing.T) {
 	t.Parallel()
 	for name, pgErr := range map[string]*pgconn.PgError{
-		"no pg_textsearch on the server": {Code: "0A000", Message: `extension "pg_textsearch" is not available`},
-		"its library not preloaded": {Code: "P0001",
+		"no pg_textsearch on the server": {Code: pgerrcode.FeatureNotSupported, Message: `extension "pg_textsearch" is not available`},
+		"its library not preloaded": {Code: pgerrcode.RaiseException,
 			Message: "pg_textsearch library not loaded. Add pg_textsearch to shared_preload_libraries and restart."},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -3116,23 +3175,25 @@ func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.
 	cases := map[string]error{
 		"a different SQLSTATE entirely": fmt.Errorf(
 			"apply migration 42: execute migration: migration 0042_something.up.sql: %w",
-			&pgconn.PgError{Code: "42P01", Message: `relation "widgets" does not exist`},
+			&pgconn.PgError{Code: pgerrcode.UndefinedTable, Message: `relation "widgets" does not exist`},
 		),
-		"42501 but not about the vector extension": fmt.Errorf(
+		"insufficient privilege but not about the vector extension": fmt.Errorf(
 			"apply migration 43: execute migration: migration 0043_other.up.sql: %w",
-			&pgconn.PgError{Code: "42501", Message: `permission denied for table widgets`},
+			&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `permission denied for table widgets`},
 		),
-		"0A000 about another extension": fmt.Errorf(
+		pgerrcode.FeatureNotSupported + " about another extension": fmt.Errorf(
 			"apply migration 44: execute migration: migration 0044_other.up.sql: %w",
-			&pgconn.PgError{Code: "0A000", Message: `extension "widgets" is not available`},
+			&pgconn.PgError{Code: pgerrcode.FeatureNotSupported, Message: `extension "widgets" is not available`},
 		),
-		"P0001 raised by another statement": fmt.Errorf(
+		pgerrcode.RaiseException + " raised by another statement": fmt.Errorf(
 			"apply migration 45: execute migration: migration 0045_other.up.sql: %w",
-			&pgconn.PgError{Code: "P0001", Message: `a widget must have a name`},
+			&pgconn.PgError{Code: pgerrcode.RaiseException, Message: `a widget must have a name`},
 		),
 		"no PgError in the chain at all": errors.New(
 			`apply migration 72: execute migration: migration 0072_embeddings_core.up.sql: ERROR: permission denied to create extension "vector"`,
 		),
+		"query canceled, regardless of caller": fmt.Errorf("migration: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled}),
+		"context canceled":                     fmt.Errorf("migration: %w", context.Canceled),
 	}
 	for name, original := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -3181,9 +3242,8 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	textversionstest.SeedIssue(t, database)
 	writeKeywordFillComments(t, database, 200)
 	// The heartbeat of the peer is an hour ahead of the database's clock, so the peer stays live
-	// (processes.Live) for the whole test with no heartbeat of its own. The peer has the owner
-	// lock protocol of this build, as a peer of this build registers it (processes.admit), so the
-	// process does not find an earlier build in the fleet.
+	// (processes.Live) for the whole test with no heartbeat of its own. It registers at this
+	// build's owner lock protocol, so only the mismatched signing keys refuse the boot.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
 		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,
@@ -3381,7 +3441,7 @@ func TestTheKeywordFillDeferralSaysWhetherEachTableHoldsARow(t *testing.T) {
 			`insert into search_text_versions_fill (id, event_id, rules) values (1, 0, 1)`},
 			"search_text_versions_rows=none search_text_versions_fill_rows=some"},
 		{"the keyword table dropped", []string{`drop table search_text_versions`},
-			`search_text_versions_rows=unknown search_text_versions_rows_error=ERROR: relation "public.search_text_versions" does not exist (SQLSTATE 42P01) search_text_versions_fill_rows=some`},
+			`search_text_versions_rows=unknown search_text_versions_rows_error=ERROR: relation "public.search_text_versions" does not exist (SQLSTATE ` + pgerrcode.UndefinedTable + `) search_text_versions_fill_rows=some`},
 	} {
 		for _, statement := range step.statements {
 			if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -3413,7 +3473,7 @@ func TestATableTheKeywordFillDeferralCannotReadDoesNotStopTheBoot(t *testing.T) 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "off"}})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
-	want := keywordFillDeferredLine + ` search_text_versions_rows=unknown search_text_versions_rows_error="ERROR: relation \"public.search_text_versions\" does not exist (SQLSTATE 42P01)" search_text_versions_fill_rows=some`
+	want := keywordFillDeferredLine + ` search_text_versions_rows=unknown search_text_versions_rows_error="ERROR: relation \"public.search_text_versions\" does not exist (SQLSTATE ` + pgerrcode.UndefinedTable + `)" search_text_versions_fill_rows=some`
 	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
 	}
@@ -3449,31 +3509,25 @@ var quickSearchFillEnv = map[string]string{
 // admits it, and still no backend waits for the lock. Every read here, the process's included,
 // runs at quickSearchFill's lock and statement timeouts. The client's deadline of each read here
 // is on a fake clock the row never moves, and the process's is staged past the run
-// (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own timeout can end a read.
+// (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own timeout can end a read. How
+// soon the read ends at a deployment's bounds is a service level, which
+// TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock holds in benchtime's timing lane.
 func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("open the transaction that holds the lock: %v", err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `lock table public.search_text_versions_fill in access exclusive mode`); err != nil {
-		t.Fatalf("lock search_text_versions_fill: %v", err)
-	}
-	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)`
+	lockKeywordFillCursorTable(t, database)
+	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to lock timeout (SQLSTATE ` + pgerrcode.LockNotAvailable + `)`
 
-	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), quickSearchFill)); got != fields {
 		t.Errorf("under the lock, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "55P03", "lock timeout", quickSearchFill)
+	requireTheServerEndsTheRead(t, benchtime.EveryRun, database, "search_text_versions_fill", pgerrcode.LockNotAvailable, "lock timeout", quickSearchFill)
 	requireNoKeywordFillCursorLockWait(t, database, "after the reads returned")
 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
-	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)"`
+	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to lock timeout (SQLSTATE ` + pgerrcode.LockNotAvailable + `)"`
 	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
 	}
@@ -3490,48 +3544,120 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 // admits it. Every read here, the process's included, runs at quickSearchFill's lock and statement
 // timeouts. The client's deadline of each read here is on a fake clock the row never moves, and
 // the process's is staged past the run (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only
-// Postgres's own timeout can end a read.
+// Postgres's own timeout can end a read. How soon the read ends at a deployment's bounds is a
+// service level, which TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock holds in
+// benchtime's timing lane.
 func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	for _, statement := range []string{
-		`drop table public.search_text_versions_fill`,
-		`create view public.search_text_versions_fill as select 1 as id from pg_sleep(30)`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to statement timeout (SQLSTATE 57014)`
-	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
+	slowKeywordFillCursorTable(t, database)
+	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to statement timeout (SQLSTATE ` + pgerrcode.QueryCanceled + `)`
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), quickSearchFill)); got != fields {
 		t.Errorf("with a read that runs on, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "57014", "statement timeout", quickSearchFill)
+	requireTheServerEndsTheRead(t, benchtime.EveryRun, database, "search_text_versions_fill", pgerrcode.QueryCanceled, "statement timeout", quickSearchFill)
 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
-	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"`
+	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to statement timeout (SQLSTATE ` + pgerrcode.QueryCanceled + `)"`
 	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
 	}
 }
 
+// TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock is the two rows above in
+// benchtime's timing lane (benchtime.TimedRow), at a deployment's bounds (searchFillBounds(0): a
+// 5 s lock timeout, a 6 s statement timeout and a 10 s client deadline) and with the client's
+// deadline on the real clock a deployment arms: a read Postgres ends on its own lock timeout, and
+// one it ends on its statement timeout, each ends before the client's deadline on the machine's
+// clock. Those rows hold that Postgres ends each read on its own timeout, at quickSearchFill's
+// bounds and with the client's deadline on a fake clock; this one holds how soon, at a
+// deployment's. Each reading is the machine's load as much as the read's work, so CI never runs
+// this row.
+//
+//nolint:paralleltest // it holds each read's time on the machine's clock to the client's deadline, which the load of the package's parallel tests could push past.
+func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {
+	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), keywordFillTableReadsAtADeploymentsBounds)
+}
+
+// keywordFillTableReadsAtADeploymentsBounds is the timed twin's scene: the locked and the slow
+// cursor table of the two rows above, each read once by requireTheServerEndsTheRead at a
+// deployment's bounds; lane says whether the read's time is held to the client's deadline.
+func keywordFillTableReadsAtADeploymentsBounds(t *testing.T, lane benchtime.Lane) {
+	for _, row := range []struct {
+		name, code, timeout string
+		prepare             func(t *testing.T, database *store.Store)
+	}{
+		{"a locked cursor table", pgerrcode.LockNotAvailable, "lock timeout", lockKeywordFillCursorTable},
+		{"a cursor table read that runs on", pgerrcode.QueryCanceled, "statement timeout", slowKeywordFillCursorTable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			row.prepare(t, database)
+			requireTheServerEndsTheRead(t, lane, database, "search_text_versions_fill", row.code, row.timeout, searchFillBounds(0))
+		})
+	}
+}
+
+// lockKeywordFillCursorTable holds ACCESS EXCLUSIVE on search_text_versions_fill in a transaction
+// another connection keeps open until the test ends, so every read of the cursor's table waits
+// for the lock.
+func lockKeywordFillCursorTable(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the transaction that holds the lock: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `lock table public.search_text_versions_fill in access exclusive mode`); err != nil {
+		t.Fatalf("lock search_text_versions_fill: %v", err)
+	}
+}
+
+// slowKeywordFillCursorTable replaces search_text_versions_fill with a view whose select sleeps
+// 30 s, past the client's deadline of each read the test makes itself (quickSearchFill's or a
+// deployment's), so a read of the cursor's table runs on with no lock to wait for.
+func slowKeywordFillCursorTable(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, statement := range []string{
+		`drop table public.search_text_versions_fill`,
+		`create view public.search_text_versions_fill as select 1 as id from pg_sleep(30)`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
 // requireTheServerEndsTheRead reads table alone at bounds, as searchFillTableRows reads each table,
 // on a store of the database's own that traces the read (readBounds), and fails the test unless
-// Postgres itself ends the read. The client's deadline is on a fake clock the row never moves, so
-// nothing but the server or the shared wait's end (testwait.Context) can end the read here; two
-// facts say that the server's bound comes first wherever the client's deadline runs. The setting of
-// that timeout (lock_timeout, statement_timeout) the read runs under, read in the read's own session
-// as the read begins, is set and shorter than bounds' client deadline. And the read ends with an
-// error of the SQLSTATE code whose message cancels the statement due to that timeout (lock timeout,
+// Postgres itself ends the read. On every run (benchtime.EveryRun) the read is not timed and the
+// client's deadline is on a fake clock the row never moves, so nothing but the server or the
+// shared wait's end (testwait.Context) can end the read here; two facts say that the server's
+// bound comes first wherever the client's deadline runs. The setting of that timeout
+// (lock_timeout, statement_timeout) the read runs under, read in the read's own session as the
+// read begins, is set and shorter than bounds' client deadline. And the read ends with an error of
+// the SQLSTATE code whose message cancels the statement due to that timeout (lock timeout,
 // statement timeout): a cancel from the client is one Postgres reports as due to user request, or
-// the context's own error, and fails it.
-func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
+// the context's own error, and fails it. On the clock (benchtime.OnTheClock) the client's deadline
+// is the real clock a deployment arms (clock.Real), and the read is timed and held to ending
+// before that deadline.
+func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
 	t.Helper()
 	traced := &readBounds{read: "select exists(select 1 from public." + table + ")", setting: strings.ReplaceAll(timeout, " ", "_")}
-	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, clocktest.New(time.Now()), table, bounds)
+	var deadline bootClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	var started time.Time
+	if lane == benchtime.OnTheClock {
+		deadline = clock.Real()
+		started = time.Now()
+	}
+	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, deadline, table, bounds)
+	var took time.Duration
+	if lane == benchtime.OnTheClock {
+		took = time.Since(started)
+	}
 	switch {
 	case !traced.seen:
 		t.Errorf("the read of %s never sent %q; want the read searchFillTableHoldsRow sends", table, traced.read)
@@ -3541,9 +3667,15 @@ func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, cod
 		t.Errorf("the read of %s ran under %s = %q; want a bound above 0 and shorter than the client's deadline, %v, so that the server ends the read first",
 			table, traced.setting, traced.value, bounds.client)
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != code || !strings.Contains(pgErr.Message, "due to "+timeout) {
+	state := store.ReadSQLState(err)
+	if !state.Is(code) || !strings.Contains(state.PgError().Message, "due to "+timeout) {
 		t.Errorf("the read of %s ended with %v; want Postgres's own error %s, canceling the statement due to %s", table, err, code, timeout)
+	}
+	if lane == benchtime.OnTheClock {
+		t.Logf("the read of %s ended after %v under a %s of %q", table, took.Round(time.Millisecond), traced.setting, traced.value)
+		if took >= bounds.client {
+			t.Errorf("the read of %s took %v; want less than the client's deadline, %v", table, took.Round(time.Millisecond), bounds.client)
+		}
 	}
 }
 

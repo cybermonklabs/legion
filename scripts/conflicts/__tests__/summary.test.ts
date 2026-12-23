@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
   applyFixStates,
-  category,
   compare,
   readRawRun,
   resolveWindow,
@@ -629,16 +628,24 @@ describe("readRawRun", () => {
   });
 });
 
-describe("category", () => {
-  test("a file under a .changes/ directory or named CHANGELOG.md is a changelog", () => {
-    expect(
-      [
-        ".changes/unreleased/x.yaml",
-        "packages/envoy/.changes/unreleased/x.yaml",
-        "packages/x/CHANGELOG.md",
-        "packages/x/changes.md",
-        "packages/x/changes/y.go",
-      ].map(category)
-    ).toEqual(["changelog", "changelog", "changelog", "doc", "code"]);
-  });
+test("groups .changes entries and CHANGELOG.md together in the reported file table", async () => {
+  const run = await fixture("window.json");
+  const pr = run.prs[0];
+  const paths = [
+    ".changes/unreleased/x.yaml",
+    "packages/envoy/.changes/unreleased/x.yaml",
+    "packages/x/CHANGELOG.md",
+    "packages/x/changes.md",
+    "packages/x/changes/y.go",
+  ];
+  run.prs = [{ ...pr, merges: [{ ...pr.merges[0], conflicts: paths }] }];
+  const files = summarise(run, { prefix: "legion/" }).combined.tables.files;
+  const categories = new Map(files.map((row) => [row.path, row.category]));
+  expect(paths.map((path) => categories.get(path))).toEqual([
+    "changelog",
+    "changelog",
+    "changelog",
+    "doc",
+    "code",
+  ]);
 });

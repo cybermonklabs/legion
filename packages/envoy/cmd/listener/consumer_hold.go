@@ -23,6 +23,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -88,7 +89,8 @@ func consumerFloorReadBound() time.Duration {
 // passRecords): main.go's asks the server once per refusal episode and answers yes with no read
 // while a consumer call succeeded recently, so a delivery pays a read only at an episode's turn. A
 // no is taken only where the refusal is known (consumerGrantAnswer.knownRefused). A grant read
-// that did not answer, as in a NATS outage, also answers no, and a granted listener that left the
+// that did not answer, as in a NATS outage, also answers no, its error left to the takeover pass
+// that waits for the connection on it (holdsConsumerGrant), and a granted listener that left the
 // copy then would lose the wake of every session whose process ended in that time; it reads
 // instead, and a consumer read that does not answer either reports the wake (consumerTookCopy).
 // The grant read is bounded by consumerFloorReadBound on cfg's clock.
@@ -98,7 +100,8 @@ func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
 	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), consumerFloorReadBound())
 	defer cancel()
-	return cfg.holdsConsumerGrant(ctx) || !cfg.consumerGrant.knownRefused()
+	holds, _ := cfg.holdsConsumerGrant(ctx)
+	return holds || !cfg.consumerGrant.knownRefused()
 }
 
 // decideConsumerCopy decides a stored copy on the agent subject of a session whose own consumer
@@ -164,7 +167,7 @@ func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
 // timed it.
 func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer) {
 	metadata := message.metadata
-	if metadata == nil {
+	if metadata == nil || envoyReceipt(item) {
 		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
 		return
 	}
@@ -229,6 +232,17 @@ func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message delivery
 		clearAttempt: true,
 	})
 	message.finalize(false)
+}
+
+// envoyReceipt reports whether item is Envoy's receipt to the sender of a message a session took
+// (keptRoleReceipt): from source envoy, under a receipt's key (receiptKeyPrefix). A receipt wakes
+// nobody and is handed off to nobody: it tells its sender that a session took its message, which
+// is no reason to start a released sender's pod and a model turn, so on the agent subject of a
+// session with no record, or of one whose consumer did not take it, it is acknowledged as a copy
+// the session's consumer has (decideConsumerCopy, decideNoRecordAgentMessage). The session's own
+// consumer still delivers it to a session that reads its subject.
+func envoyReceipt(item contracts.Envelope) bool {
+	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, receiptKeyPrefix)
 }
 
 // consumerTookCopy reports whether session sessionID's consumer took the stored copy at stream

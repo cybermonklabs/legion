@@ -50,9 +50,9 @@ const inFlightSettleDelay = 400 * time.Millisecond
 // before the row took the lock; and for Shutdown's, which fails at once if Shutdown's drain budget
 // stopped it short of the lock. The row logs the time from the edit to the title change queued
 // behind the lock, which sizes inFlightSettleDelay.
+//
+//nolint:paralleltest // the test must take the issue's lock before the edit's timer fires, inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
-	// Not parallel: the test must take the issue's lock before the edit's timer fires,
-	// inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		SettleDelay: inFlightSettleDelay,

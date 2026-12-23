@@ -315,7 +315,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	}
 	afterResume := c.Released() && held.Ended() && !later
 	owed := stop.LaunchOwed || afterResume
-	rec := store.PauseStopRecord{Pause: held, Stop: pauseStopClaimOf(c), At: at, LaunchOwed: owed}
+	rec := store.PauseStopRecord{Pause: held, Stop: pauseStopClaimOf(c), At: at, LaunchOwed: owed, PodUID: stop.PodUID}
 	var issue *record.Issue
 	if c.State == supervise.StateSuspended {
 		rec.HoldPod = !held.Ended()
@@ -668,10 +668,12 @@ func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 // holds no suspension, so a turn that ends inside it leaves the role idle and unstopped until the
 // row comes due (decision 4: a restart holds the stop again).
 //
-// Each of the two writes logs what it did as the hook of its own commit.
-func (p *projectPause) askBootStops(ctx context.Context, open store.Pause) error {
+// Each of the two writes logs what it did as the hook of its own commit, and runs on a bound of its
+// own, the context claimCall makes for it of ctx (plan.claimCall at boot).
+func (p *projectPause) askBootStops(ctx context.Context, open store.Pause, claimCall func(context.Context, string) (context.Context, context.CancelFunc)) error {
 	at := p.now().UTC()
-	if err := store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	asking, endAsking := claimCall(ctx, askLivePauseStopsCall)
+	err := store.Transact(asking, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		asked, err := p.store.AskLivePauseStops(ctx, open.ID, at, pause.StopRow)
 		if err != nil || len(asked) == 0 {
 			return err
@@ -681,10 +683,14 @@ func (p *projectPause) askBootStops(ctx context.Context, open store.Pause) error
 				"pause", open.ID, "claims", stopTokens(asked))
 		})
 		return nil
-	}); err != nil {
+	})
+	endAsking()
+	if err != nil {
 		return err
 	}
-	return store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	expediting, endExpediting := claimCall(ctx, expeditePauseStopsCall)
+	defer endExpediting()
+	return store.Transact(expediting, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		again, err := p.store.ExpeditePauseStops(ctx, open.ID, at)
 		if err != nil || again == 0 {
 			return err
@@ -759,10 +765,14 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
-	machine, found := r.supervisor.Machine(token)
+	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
+	if err != nil {
+		return fmt.Errorf("read claim %s for pause %d: %w", token, held.ID, err)
+	}
 	if !found {
 		return r.endPauseStop(ctx, row, issue, held, token, store.PauseStopFailed, "the daemon supervises no claim of the role")
 	}
+	defer release()
 	// The read before the stop is claimToStop's. The read after it is the published view
 	// (supervise.Machine.View), which never waits: what the stop's own decision left.
 	if _, stoppable := claimToStop(machine); !stoppable {

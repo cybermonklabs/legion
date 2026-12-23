@@ -17,9 +17,9 @@ import (
 // A version that holds an element this build reads but may not create yet holds content the
 // document already stored, so a rebuild from it restores that content: the seed puts back what the
 // version holds and creates nothing.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
 func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest).
 	restore, err := pmdoc.UseStagedBlockForTest("future", false)
 	if err != nil {
 		t.Fatalf("stage the future block as not creatable: %v", err)

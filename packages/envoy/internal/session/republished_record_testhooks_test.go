@@ -22,13 +22,13 @@ func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *tes
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	const sessionID = "ses_clear_foreign"
-	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
+	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	foreign := SessionEntry{SessionID: "ses_someone_else", MachineID: "edge-a", Projects: []string{"PRIV"},
 		Delivery: DeliveryConsumer, Epoch: "e9", ConsumerStart: 99, ClientInstanceID: "foreign", Capabilities: []string{"forged"}, RepositoryGap: "foreign-mark"}
 	restore := r.SetStoredByWriterSeamForTest(sessionID, foreign, true, nil)
-	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	restore()
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
@@ -57,18 +57,18 @@ func TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.T
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	const none, noKey = "ses_clear_none", "ses_clear_no_key"
-	prior, own, _, err := r.PutClearingGap(ctx, none, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err := r.PutClearingGap(ctx, none, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", none, err)
 	}
 	requireNoOwnRecord(t, prior, own, "over no record at all")
 
-	if _, err := r.PutWithin(ctx, noKey, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
+	if _, _, err := r.PutWithin(ctx, noKey, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 		t.Fatalf("register %s: %v", noKey, err)
 	}
 	restore := r.SetStoredByWriterSeamForTest(noKey, SessionEntry{MachineID: "edge-a", Projects: []string{"PUB"}, ClientInstanceID: "instance-no-key",
 		unknown: map[string]json.RawMessage{"forged_key": json.RawMessage(`"forged"`)}}, true, nil)
-	prior, own, _, err = r.PutClearingGap(ctx, noKey, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err = r.PutClearingGap(ctx, noKey, "edge-a", true)
 	restore()
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", noKey, err)

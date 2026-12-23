@@ -254,13 +254,20 @@ func TestAV2VersionReadCarriesThatVersionsBlocksWithIncludeBlocks(t *testing.T) 
 }
 
 // versionBlocksFixtures holds, from this package's directory, the answers
-// TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
-// commit, which -update (updateFixtures) rewrites: a version read that lists each task block's
-// parent, an older build's refusal of it, and a version read that lists a task block's owner beside
-// the parents of its parts. The daemon's tests read them through its real Dispatch client
-// (packages/daemon/internal/dispatch/client_plan_test.go, and servedVersion in
-// packages/daemon/internal/api/plan_test.go).
+// TestAVersionsBlocksCarryTheParentOfATaskBlock, TestAVersionsBlocksCarryTheOwnerOfATaskBlock and
+// TestAVersionReadListsRequirementsAndChecksThatHoldAList commit, which -update (updateFixtures)
+// rewrites: a version read that lists each task block's parent, an older build's refusal of it, a
+// version read that lists a task block's owner beside the parents of its parts, version reads that
+// list requirements and checks holding a list, and an older build's refusal of one. The daemon's
+// tests read them through its real Dispatch client: client_plan_test.go in
+// packages/daemon/internal/dispatch, servedVersion in packages/daemon/internal/api/plan_test.go,
+// and the tests of the gate basis and of the re-parent read.
 var versionBlocksFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks")
+
+// paragraphsOnlyManifest is the last manifest version whose requirement and check blocks hold
+// paragraphs alone, as this build reads it (pmdoc.ManifestAsOfForTest): its build refuses a version
+// whose requirement holds a list, whichever manifest this build embeds.
+const paragraphsOnlyManifest = 19
 
 // versionBlocksProcess is one Dispatch process on database, with a document service of its own,
 // as one build of a release serves. stop ends its routes' background work and shuts its service
@@ -381,6 +388,65 @@ const sizedPlanLists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;RE
 // sizedPlanText is a plan.md whose one task, task, holds size and sizedPlanLists.
 func sizedPlanText(size string) string {
 	return ":::plan_task{#task size=\"" + size + "\"" + sizedPlanLists + "}\nBody.\n:::\n"
+}
+
+// A plan a build of block schema version 16 to 18 stored, at that build's renderer version, 10,
+// holds its task's size as the total minutes followed by one `m` (size="90m"), any whole count
+// (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
+// number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
+// /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
+// The text read is no part of this: it answers the document's live room where one is open, which
+// this test's write left holding the size it wrote, so what it spells depends on the room's life
+// (docs' TestStoredTextReadRendersAStoredUnitFormSizeAsThePlainInteger holds the text read).
+func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	// The renderer version the shipped builds of block schema 16 to 18 stamp.
+	stamp := 10
+	for _, count := range []string{"90", "0", "12000"} {
+		plan := createIssueDocument(t, handler, issue.Key, "plan-"+count+".md", sizedPlanText("90"))
+		written := versionText(t, database, plan.ID, 1)
+		stored := strings.Replace(written, `size="90"`, `size="`+count+`m"`, 1)
+		if stored == written {
+			t.Fatalf("version 1 of the plan holds no size=\"90\" to store in the unit form:\n%s", written)
+		}
+		storeVersionAs(t, database, plan.ID, 1, stored, &stamp)
+		want := map[string]string{"size": count, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+		for _, target := range []string{
+			"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",
+			"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
+		} {
+			if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+				t.Errorf("GET %s of the version stored with size=\"%sm\" lists the task's attributes %v, want %v", target, count, got, want)
+			}
+		}
+	}
+}
+
+// A stored version holds a task's size as the plain count this build's rendering writes
+// (size="90"), or as the total minutes followed by one `m` that the version-16 build and
+// legion-envoy-v37.0.0 wrote (size="90m"). A version read lists either spelling as the one JSON
+// number of minutes it counts: GET /api/v1/artifacts/{id}/versions/{n}?blocks=true answers 90 for
+// both. This build creates size, so it writes each plan itself.
+func TestAStoredSizeInEitherSpellingReadsAsOneNumber(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	stamp := pmdoc.RendererVersion
+	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+	for _, spelling := range []string{"90", "90m"} {
+		plan := createIssueDocument(t, handler, issue.Key, "plan-"+spelling+".md", sizedPlanText("90"))
+		stored := strings.Replace(versionText(t, database, plan.ID, 1), `size="90"`, `size="`+spelling+`"`, 1)
+		if !strings.Contains(stored, ` size="`+spelling+`" `) {
+			t.Fatalf("version 1 of the plan holds no size to store as %q:\n%s", spelling, stored)
+		}
+		storeVersionAs(t, database, plan.ID, 1, stored, &stamp)
+		target := "/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true"
+		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s of the version stored with size=%q lists the task's attributes %v, want %v", target, spelling, got, want)
+		}
+	}
 }
 
 // servedTaskAttributes is each attribute of the one plan_task block the answer to GET target

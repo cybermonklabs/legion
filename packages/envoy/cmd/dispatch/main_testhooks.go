@@ -4,7 +4,9 @@ package main
 
 import (
 	"log/slog"
+	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -93,4 +95,26 @@ func appTestHooks(built *routes.AppContextOptions) {
 		return
 	}
 	built.TestHooks.Enabled = true
+}
+
+// recordRequestStarts stamps each request at the server's root handler
+// (accesslog.RecordRequestStart), so a route's access line and its refusal read the moment the
+// server took the request, which the test hooks' traces compare. The production build's twin
+// answers handler as it is.
+func recordRequestStarts(handler http.Handler) http.Handler {
+	if testHooksOff {
+		return handler
+	}
+	return accesslog.RecordRequestStart(handler)
+}
+
+// repairTestHooks turns the API's test hooks on in the dependencies migrate's parent status repair
+// writes with (api.Deps.TestHooks), as appTestHooks turns them on for the serving API, so a
+// reopen the repair writes meets the hooks a serving process's would. The production build's twin
+// does nothing.
+func repairTestHooks(deps *api.Deps) {
+	if testHooksOff {
+		return
+	}
+	deps.TestHooks.Enabled = true
 }

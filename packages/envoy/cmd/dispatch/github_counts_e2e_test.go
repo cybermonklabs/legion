@@ -32,7 +32,7 @@ package main
 //	DISPATCH_TEST_DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 //	  [SERVED_ADDRESSES_E2E_DISPATCH_BIN=<envoy-dispatch>] [SERVED_ADDRESSES_E2E_ISSUER_BIN=<dev-oidc-issuer>] \
 //	  [SERVED_ADDRESSES_E2E_DISPATCH_CLI=<bin/dispatch.ts>] \
-//	  go test -tags e2e,testhooks -count=1 -run '^TestGitHubCountsServer' ./cmd/dispatch/
+//	  go test -tags e2e,testhooks -count=1 -run '^TestGitHub(CountsServer|QuotaOnRunningDispatch)' ./cmd/dispatch/
 //
 // DISPATCH_TEST_DATABASE_URL names the Postgres server the tests make and drop a database on for
 // each process (storetest.Open). The three optional variables are the rig's (e2eDispatchBinEnv,
@@ -78,6 +78,7 @@ const (
 	countsProxyPath     = "/api/github/rest" + countsPullPath
 	countsCICheck       = "go-checks"
 	countsInstallation  = "1"
+	countsRefusalPath   = "/repos/acme/widgets/pulls/2"
 )
 
 // countsGitHub is the loopback GitHub of the counts test: one installation, 1, of the account
@@ -137,6 +138,12 @@ func (g *countsGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}}})
 	case r.Method == http.MethodGet && r.URL.Path == countsPullPath:
 		_, _ = fmt.Fprint(w, `{"number":1,"state":"open"}`)
+	case r.Method == http.MethodGet && r.URL.Path == countsRefusalPath:
+		header.Set("X-RateLimit-Used", "5000")
+		header.Set("X-RateLimit-Remaining", "0")
+		header.Set("X-RateLimit-Reset", strconv.FormatInt(g.reset+60, 10))
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
@@ -226,13 +233,13 @@ type gitHubSample struct {
 // metricsLabel is one label of a sample as the registry writes it: name="value".
 var metricsLabel = regexp.MustCompile(`([a-z_]+)="([^"]*)"`)
 
-// gitHubSamples are the samples of /metrics's text whose name begins envoy_dispatch_github_.
+// gitHubSamples selects Dispatch's request and quota series from the real scrape.
 func gitHubSamples(t *testing.T, text string) []gitHubSample {
 	t.Helper()
 	var samples []gitHubSample
 	for line := range strings.Lines(text) {
 		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "envoy_dispatch_github_") {
+		if !strings.HasPrefix(line, "envoy_dispatch_github_") && !strings.HasPrefix(line, "github_api_rate_limit_") {
 			continue
 		}
 		space := strings.LastIndexByte(line, ' ')
@@ -401,6 +408,72 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			t.Errorf("envoy_dispatch_github_requests_total counts %v calls of the rate reading under %s, want its first pass's installation list at least", reading, app)
 		}
 	})
+
+}
+
+func TestGitHubQuotaOnRunningDispatch(t *testing.T) {
+	rig := newE2ERig(t)
+	github := newCountsGitHub()
+	fake := githubtest.Serve(t, githubtest.Spec{Handle: github.serve})
+	settings := rig.settings(rig.atCanonical)
+	maps.Copy(settings, githubAppEnv(t, fake.URL))
+	server := rig.start(t, rig.dispatchBin, settings)
+	session := server.signIn(t, "a.example.test").cookie
+	if session == nil {
+		t.Fatal("no person signed in")
+	}
+	headers := http.Header{"Cookie": {session.Name + "=" + session.Value}}
+	if answer := server.send(t, server.caller, http.MethodGet, e2eCanonical+countsProxyPath, headers, ""); answer.status != http.StatusOK || github.readsOf(countsPullPath) != 1 {
+		t.Fatalf("the quota read did not reach GitHub once: %s", answer)
+	}
+	refusal := server.send(t, server.caller, http.MethodGet, e2eCanonical+"/api/github/rest"+countsRefusalPath, headers, "")
+	if got := github.readsOf(countsRefusalPath); got != 1 {
+		t.Fatalf("GitHub received %d refusal requests, want exactly one; proxy answered %s", got, refusal)
+	}
+	body := server.direct(t, http.MethodGet, "/metrics", "", nil, "")
+	if body.status != http.StatusOK {
+		t.Fatalf("quota scrape answered %s", body)
+	}
+	samples := gitHubSamples(t, string(body.body))
+	match := map[string]string{"installation": countsInstallation, "resource": "core", "source": "response"}
+	const prefix = "github_api_rate_limit_"
+	for _, want := range []struct {
+		reset                  int64
+		used, remaining, ratio float64
+	}{
+		{github.reset, 250, 4750, 0.05},
+		{github.reset + 60, 5000, 0, 1},
+	} {
+		var windows []gitHubSample
+		for _, sample := range samples {
+			if sample.name == prefix+"reset_timestamp_seconds" && sample.value == float64(want.reset) &&
+				sample.labels["installation"] == countsInstallation && sample.labels["source"] == "response" {
+				windows = append(windows, sample)
+			}
+		}
+		if len(windows) != 1 || windows[0].labels["window_slot"] == "" {
+			t.Fatalf("reset %d: want one quota window, got %v", want.reset, windows)
+		}
+		match["window_slot"] = windows[0].labels["window_slot"]
+		for name, value := range map[string]float64{"used": want.used, "remaining": want.remaining, "limit": 5000, "utilization_ratio": want.ratio} {
+			var count int
+			var got float64
+			for _, sample := range samples {
+				if sample.name == prefix+name && maps.Equal(sample.labels, match) {
+					count++
+					got = sample.value
+				}
+			}
+			if count != 1 || got != value {
+				t.Errorf("reset %d: %s = %v on %d samples, want %v on one sample", want.reset, name, got, count, value)
+			}
+		}
+	}
+	delete(match, "window_slot")
+	match["class"] = "primary"
+	if at := counted(samples, prefix+"last_refusal_timestamp_seconds", match); at < float64(time.Now().Add(-time.Minute).Unix()) {
+		t.Errorf("the just-refused primary quota event did not reach the metrics scrape (timestamp %v)", at)
+	}
 }
 
 // The covered repositories the service reads: a merged head's repository, which the head stores

@@ -165,3 +165,21 @@ func TestBuiltInBlockTargetsAreTheBlocksTheBlockListHolds(t *testing.T) {
 		}
 	}
 }
+
+func withoutIssueTreeNeeds(t *testing.T, schema BlockSchema) BlockSchema {
+	t.Helper()
+	types := slices.Clone(schema.Types)
+	i := slices.IndexFunc(types, func(typ BlockTypeSchema) bool { return typ.Name == "plan_task" })
+	if i < 0 {
+		t.Fatal("the manifest has no plan_task block")
+	}
+	attributes := slices.Clone(types[i].Attributes)
+	j := slices.IndexFunc(attributes, func(attr BlockAttribute) bool { return attr.Name == "needs" })
+	if j < 0 {
+		t.Fatal("the manifest has no plan_task.needs")
+	}
+	attributes[j].IssueTreeCreatableSince = 0
+	types[i].Attributes = attributes
+	schema.Types = types
+	return schema
+}

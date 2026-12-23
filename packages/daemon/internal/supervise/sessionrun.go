@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -70,6 +73,10 @@ type SessionRun struct {
 	// Session/SessionFile; writeTry pins an older session's profile before a resumed process can
 	// emit a launch row. Only forgetting the session clears it; a finished turn keeps it.
 	Profile string `json:"profile,omitempty"`
+	// Backend and Role belong to the session, not the current configuration. An older record
+	// can name neither. In particular, an ID without a file does not identify a backend.
+	Backend runtime.Backend `json:"backend,omitempty"`
+	Role    claim.Role      `json:"role,omitempty"`
 	// Ends is how many launches of the session ended in one of the three ways counted since it
 	// last finished a turn.
 	Ends int `json:"ends,omitempty"`
@@ -79,6 +86,21 @@ type SessionRun struct {
 	Endings []string `json:"endings,omitempty"`
 	// TurnFinished is whether the session has finished a turn under this claim.
 	TurnFinished bool `json:"turnFinished,omitempty"`
+}
+
+// A pre-upgrade claim can identify its backend by a transcript format. An unrecognized file or
+// an ID alone does not tell us to discard the session.
+func (c *Claim) recordedSessionBackend() runtime.Backend {
+	if b := c.SessionRun.Backend; b != "" || c.SessionFile == "" {
+		return b
+	}
+	if _, ok := claudelaunch.Transcript(c.SessionFile); ok {
+		return runtime.BackendClaude
+	}
+	if stem, ok := strings.CutSuffix(filepath.Base(c.SessionFile), ".jsonl"); ok && ompSessionFileID(stem) != "" {
+		return runtime.BackendOmp
+	}
+	return ""
 }
 
 // sessionEnded counts one charged end of a launch of the project controller's recorded session
@@ -249,7 +271,7 @@ func turnPastBound(m *Machine, ctx context.Context, ev Event) error {
 // turn under it does not, and the claim's times show the turn open (Claim.OpenTurn), which every
 // turn that runs does. No wake can be waiting to replace the process first: the controller's
 // launch is never parked, since the wake gate, the project pause and the pod-start gate each pass
-// it (gatePaces, pauseHolding, gated).
+// it (gatePaces, PauseHolding, gated).
 //
 // Otherwise it ends the launch as the stall backstop ends a stalled turn, whether or not steps still
 // arrive in the turn (replaceProcess): the task the turn served goes back to waiting and is sent to

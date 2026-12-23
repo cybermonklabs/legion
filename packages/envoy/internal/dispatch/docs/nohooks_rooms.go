@@ -46,6 +46,9 @@ func (*testHooks) countAwarenessChange(string, uint64, awarenessChange) {}
 
 func (*testHooks) countSettlementResumption([]string, time.Time) {}
 
+// releaseFlushHold does nothing: no append is held until a flush.
+func (*testHooks) releaseFlushHold(string) {}
+
 // awaitPersistenceHold does nothing: no append waits.
 func (*testHooks) awaitPersistenceHold(context.Context, string) {}
 

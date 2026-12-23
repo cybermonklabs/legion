@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
@@ -33,9 +35,28 @@ import (
 // searches answering while the drain is held in its call to the model service, with everything
 // it holds there: its claim on the pending rows, its share of the token budget and its limiter's
 // slot. A search that waited behind that work would not answer until the drain was let go, which
-// happens only once every search has answered.
+// happens only once every search has answered. How soon each search answers is a service level,
+// which TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled holds in benchtime's timing lane.
 func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 	t.Parallel()
+	searchWhileEmbedqueueIsThrottled(t, benchtime.EveryRun)
+}
+
+// TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is the row above in benchtime's timing
+// lane (benchtime.TimedRow): each of its five live searches, made while the background drain is
+// held in its call of the model service, answers within a second of its request. That second is
+// a reading of the machine's clock, which a shared runner's load moves as much as the search's own
+// work, so only this twin holds it; that each search answers at all while the drain is held is
+// the row above's, which every run proves.
+//
+//nolint:paralleltest // it holds each search's time on the machine's clock to a second, which the load of the package's parallel tests could push past.
+func TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled(t *testing.T) {
+	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), searchWhileEmbedqueueIsThrottled)
+}
+
+// searchWhileEmbedqueueIsThrottled is the scene of the two rows above; lane says whether each
+// search is timed and held to a second (benchtime.Lane).
+func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
@@ -103,10 +124,21 @@ func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 
 	for i := range 5 {
 		answered := make(chan *httptest.ResponseRecorder, 1)
+		var requested time.Time
+		if lane == benchtime.OnTheClock {
+			requested = time.Now()
+		}
 		go func() { answered <- searchRequestOn(t, handler, "/api/v1/search", "q=wibbleflorp") }()
 		raw := testwait.Receive(t, fmt.Sprintf("live search request %d to answer while the background drain is held in its call of the model service", i), answered)
 		if embedder.holding.Load() == 0 {
 			t.Fatalf("search request %d answered once the background drain's call was no longer held, which shows nothing", i)
+		}
+		if lane == benchtime.OnTheClock {
+			took := time.Since(requested)
+			t.Logf("search request %d answered %v after it was made, while the background drain was held", i, took.Round(time.Millisecond))
+			if took > time.Second {
+				t.Errorf("search request %d took %v while embedqueue was throttled and its drain held, want within 1s: a live search never waits behind background work", i, took.Round(time.Millisecond))
+			}
 		}
 		if raw.Code != http.StatusOK {
 			t.Fatalf("search request %d: status=%d body=%s", i, raw.Code, raw.Body.String())

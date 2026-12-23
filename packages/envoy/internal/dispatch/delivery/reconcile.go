@@ -73,6 +73,16 @@ type Reconcile struct {
 	// on which a page GitHub answered its own timeout is asked again only once the test moves the
 	// fake past the wait before it.
 	clock reconcileClock
+	// parentReadEvery is what ReadParentPullRequestsEvery set, zero for ParentPullRequestReadEvery.
+	parentReadEvery time.Duration
+	// buildCommit is the commit this process serves (ServesBuild), "" for an unstamped build: the
+	// move of the parent pull requests runs only while every live process serves it
+	// (processes.EveryLiveServes, moveParentPullRequests).
+	buildCommit string
+	// log is where the pass writes each recovered_by_search line (logRecovered) and where the parent
+	// pull requests step writes its lines: slog.Default where nil, as NewReconcile leaves it, and a
+	// test's logger where it reads those lines (logger).
+	log *slog.Logger
 }
 
 // reconcileClock is the part of a clock a reconcile pass reads: its moment (Now), and the waits of
@@ -92,6 +102,15 @@ func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Bro
 // ClosePullRequests sets the close step. A nil closer leaves the step off.
 func (r *Reconcile) ClosePullRequests(c PullRequestCloses) *Reconcile {
 	r.prCloses = c
+	return r
+}
+
+// ServesBuild names the commit this process serves, which the move of the parent pull requests
+// waits for every live process to serve (processes.EveryLiveServes). An unstamped build names ""
+// (or never calls it), which is one build with every other unstamped process and not with a
+// stamped one.
+func (r *Reconcile) ServesBuild(commit string) *Reconcile {
+	r.buildCommit = commit
 	return r
 }
 
@@ -148,17 +167,37 @@ func (r *Reconcile) HasApp() bool {
 // requests - so N processes reconciling is N times those calls for one result.
 const deliveryReconcileLease = "delivery-reconcile"
 
-// Run re-imports delivery facts about every interval it ticks on (ReconcileInterval unless
-// TickEvery shortened it), and never waits longer than that interval after a pass, until ctx is
-// cancelled. The first tick is jittered so a restart does not stampede GitHub, and a server
-// without App credentials logs once and stops: no import can be signed.
+// Run repairs missing delivery facts at ReconcileInterval using duty.RunJittered. The first
+// scheduled tick is jittered within one interval even when FirstPassAtStart adds an immediate
+// pass before the loop. TickEvery can override the interval for a test. A server without App
+// credentials logs once and stops.
 //
-// Each pass runs under deliveryReconcileLease for one period of duty.LeasePeriod of that interval,
-// so one process reconciles per period however many serve the database: the two tickers are
-// jittered to phases of their own, so the second's tick lands between the first's rather than on
-// it, and finds the period reconciled. leases is required: unlike StartIntakes, which opens the
-// lease pool itself because it is the boot's error-returning constructor, Run has no error to
-// return, so it takes the pool cmd/dispatch has already opened (and exits at boot without).
+// Each pass takes deliveryReconcileLease with duty.LeasePeriod of the effective interval.
+// It refreshes only unread or old-attribution head rows (ListStalePullRequestHeads), and never a
+// row with a read_via, which the parent pull requests step reads instead, under its own caller
+// kind. After the head pass the parent pull requests step runs (ReadParentPullRequests), whatever
+// the settings say: it reads each open pull request of a fork's parent that Dispatch learned from
+// the fork's commit and keeps under the parent (pull_request_heads.read_via), once its last read
+// is an hour old (ParentPullRequestReadEvery), at most 50 a pass, with the fork's installation
+// token, since no event of the parent reaches Dispatch; one whose read failed is stamped and read
+// again an hour on. It also reads, once, each merged such row that no read has stamped, which a
+// read-through leaves where its attribution was incomplete; a merged row a read has stamped, and a
+// closed one, is never read again, so a raised attribution rule judges no such merged row again.
+// Before it reads, and only while every live process serves this build
+// (processes.EveryLiveServes, which takes an unstamped build's empty commit as one build with
+// every other unstamped process), it moves to the parent's key each row the release before keyed
+// under the fork, whose url names a pull request of the repository GitHub names as the fork's
+// parent and whose head a read with the fork's token shows lives in the fork; a row that names
+// another repository and is no parent's (another fork's pull request, a transfer, a rename to a
+// repository the App is not installed on) stays where it is, named once a process at WARN, and a
+// move that fails is logged at WARN and noted on the pass's attempt, holds back no other row, and
+// does not fail the pass. Its calls count under the caller kind parent_pull_requests, and it logs
+// one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
+// DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
+// deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
+// closer (PullRequestCloses.ClosePass) under the same lease. None of the three steps needs
+// delivery settings or the deploy repository permission check. The remaining deployment-timeline
+// work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
@@ -178,10 +217,11 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
-// runOnce refreshes pull request heads, then runs the close step if enabled. Where delivery is
-// configured, it also checks permissions (so a missing Actions or Pull-requests read grant is
-// named, never confused with a transient failure), searches for merged pull requests, reads
-// the deploy and PR-checks workflows' runs and jobs, and completes any partial rows.
+// runOnce refreshes pull request heads, then reads the parent pull requests
+// (ReadParentPullRequests), then runs the close step if enabled. Where delivery is configured, it
+// also checks permissions (so a missing Actions or Pull-requests read grant is named, never
+// confused with a transient failure), searches for merged pull requests, reads the deploy and
+// PR-checks workflows' runs and jobs, and completes any partial rows.
 // Each windowed step keeps its own progress (delivery_reconcile_progress), so a step that
 // fails part way through resumes where it stopped
 // rather than restarting its whole window: a 28-day backfill of a busy deploy repository is tens
@@ -199,7 +239,10 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // and a result recorded at a head a later push replaced stands at no basis there too. It is
 // outside the deploy repository's permission check for the same reason: that check asks about
 // the deploy repository's Actions and Pull-requests grants, while the head pass reads each
-// row's own repository with that row's own token.
+// row's own repository with that row's own token. The parent pull requests step
+// (ReadParentPullRequests) follows it, whatever the settings say, for the same reason: it moves
+// the rows of a fork's parent's pull requests to the parent's key and reads each open one on its
+// timer, the one read such a row ever gets.
 //
 // The close step reads those same rows, so it runs after the refresh whatever the settings say.
 // The close logs a missing pull_requests: write grant each pass without failing the pass.
@@ -235,6 +278,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
+	parentErr := r.ReadParentPullRequests(ctx, now)
 	// The intake records the effects of each delivery it applies whether or not delivery is
 	// configured (a pull request's head among them), so their prune runs beside the head pass,
 	// ahead of every step the settings gate. A failure is logged, and the next pass prunes again.
@@ -245,16 +289,18 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	// Before record exists, the head refresh and close cannot add their failures to last_error.
-	// If GetSettings fails, there is no readable delivery_settings row. If the deploy_repo split
-	// or permission check fails, r.fail records the failure that ended the pass. In either case,
-	// log both steps' failures and note them on the GitHub-read attempt, as recordRead does.
+	// Before record exists, the head refresh, the parent pull requests step and the close step
+	// cannot add their failures to last_error. If GetSettings fails, there is no readable
+	// delivery_settings row. If the deploy_repo split or permission check fails, r.fail records the
+	// failure that ended the pass. In either case, log the three steps' failures and note them on
+	// the GitHub-read attempt, as recordRead does.
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
 			err  error
 		}{
 			{"reconcile pull request heads", headErr},
+			{"reconcile parent pull requests", parentErr},
 			{"close pull requests", closeErr},
 		} {
 			if step.err != nil {
@@ -321,9 +367,10 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 
 	recordRead("reconcile merged pull requests", r.reconcileMergedPullRequests(ctx, settings, searchScope, now))
 	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
-	// The refresh and any close step ran before the settings were read. Record their failures
-	// here so last_error names the steps in this list's order.
+	// The head refresh, the parent pull requests step and any close step ran before the settings
+	// were read. Record their failures here so last_error names the steps in this list's order.
 	recordRead("reconcile pull request heads", headErr)
+	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
 	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now))
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
@@ -350,7 +397,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The production deploys this pass's runs reached, then the attribution of merged pull
 	// requests to the deploys whose commits hold their merges, within its own allowance of calls,
 	// so a deploy recorded here can be attributed in the same pass.
-	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
 	}
 	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))
@@ -552,7 +599,9 @@ func (r *Reconcile) searchResultRepo(pr FetchedPullRequest) (string, error) {
 // since the search itself filtered on it)/repository/task-label, then the row. A deploy-repo PR
 // the label rule cannot classify yet (IsTaskPR's "neither label" error) is logged and left for a
 // later pass, exactly as intake does. now is the pass's moment (runOnce, on r.clock): the window
-// the classification reads ends an hour past it.
+// the classification reads ends an hour past it. A pull request of the population that no row
+// held before the upsert is one whose delivery never stored it, and is logged
+// (logRecoveredPullRequest).
 func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time) error {
 	raw := RawPullRequest{Repo: repoFull, Number: pr.Number, Title: pr.Title, Author: pr.Author, Labels: pr.Labels, MergedAt: *pr.MergedAt}
 	isPopulation, err := IsPopulationPR(raw, settings, TimeWindow{Start: time.Unix(0, 0), End: now.Add(time.Hour)})
@@ -562,11 +611,21 @@ func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliveryS
 	if !isPopulation {
 		return DeletePullRequest(ctx, r.pool, repoFull, pr.Number)
 	}
-	return UpsertPullRequest(ctx, r.pool, DeliveryPullRequest{
+	stored, err := pullRequestStored(ctx, r.pool, repoFull, pr.Number)
+	if err != nil {
+		return fmt.Errorf("read whether it is stored: %w", err)
+	}
+	if err := UpsertPullRequest(ctx, r.pool, DeliveryPullRequest{
 		Repo: repoFull, Number: pr.Number, Title: pr.Title, URL: pr.URL, Author: pr.Author,
 		CreatedAt: &pr.CreatedAt, MergedAt: pr.MergedAt, Rework: IsRework(pr.Title),
 		Partial: true, // the search response never carries MergeCommitSHA/Additions/Deletions/FirstCommitAt
-	})
+	}); err != nil {
+		return err
+	}
+	if !stored {
+		r.logRecoveredPullRequest(repoFull, pr.Number, *pr.MergedAt, now)
+	}
+	return nil
 }
 
 // boundedFanOut runs fn(ctx, item) for every item in items, up to concurrency goroutines at
@@ -937,9 +996,23 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 			blocked = true
 			return fmt.Errorf("list unfetchable %s run jobs: %w", kind, err)
 		}
+		// The deploy-run listing judges what its writes recovered (logRecoveredRuns), from the
+		// window's rows as they were before it wrote them, including on a rate limit's early return.
+		var before map[int64]storedRunState
+		var written []FetchedRun
+		if kind == DeliveryRunKindDeploy {
+			if before, err = readStoredRunStates(ctx, r.pool, repoFull, fetchedRunIDs(runs)); err != nil {
+				blocked = true
+				return fmt.Errorf("read the stored %s runs: %w", kind, err)
+			}
+			defer func() { r.logRecoveredRuns(ctx, repoFull, written, before, until) }()
+		}
 		windowFailed := false
-		for _, run := range runs {
+		for i, run := range runs {
 			attempted++
+			if kind == DeliveryRunKindDeploy {
+				written = runs[:i+1]
+			}
 			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, jobsUnfetchable)
 			if err == nil {
 				continue
@@ -1010,7 +1083,7 @@ func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull stri
 		return fmt.Errorf("list jobs: %w", err)
 	}
 	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
-	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, jobs, JobsComplete(jobs))
+	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, JobsComplete(jobs))
 }
 
 // mapRunConclusionPtr is mapRunConclusion of FetchedRun.Conclusion's pointer, nil while a run is

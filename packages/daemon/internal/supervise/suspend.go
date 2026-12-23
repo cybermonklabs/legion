@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -26,9 +27,10 @@ var ErrPauseEnded = errors.New("the pause this stop names has ended, so nothing 
 // queued for a phase and still pending unconfirmed (acknowledged and then refused, or lost to the
 // transport) is retired with it (settle): the next resume is started with its new phase's task,
 // never handed the finished one's. A task of no phase — an operator's own, an architect's — is
-// not the workflow's to end, and neither is the phase task of a claim whose idle pod was released:
-// that suspension ends no phase, and the wake that brings the pod back resumes the claim with the
-// task it kept (SuspendSource.RetiresPhaseTask).
+// not the workflow's to end, and neither is the phase task of a claim whose idle pod was released
+// or that the project release stopped: neither suspension ends a phase, and the wake that brings
+// the pod back, or the next boot's start, resumes the claim with the task it kept
+// (SuspendSource.RetiresPhaseTask).
 func suspend(m *Machine, ctx context.Context, ev Event) error {
 	request, err := suspendRequest(m, ev)
 	if err != nil {
@@ -125,18 +127,21 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	if ev.(RequestSuspend).By.Holds() {
 		deadline = m.deps.Clock.Now().Add(m.deps.Timeouts.Stop)
 	}
+	// The hold keeps the request's word that the claim holds no name it records
+	// (RequestSuspend.sessionNotHeld), and a request that takes it over sets that word to its own.
 	switch {
 	case m.held == nil:
-		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause}, false
+		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause,
+			sessionNotHeld: request.sessionNotHeld}, false
 		m.log.Info("supervise: the suspension is held for the agent's turn to end", "reason", request.Reason, "by", request.By)
 	case request.outranks(*m.held):
 		m.log.Info("supervise: a suspension that outranks the held suspension takes it over", "reason", request.Reason,
 			"by", request.By, "held", m.held.Reason, "heldBy", m.held.By)
-		m.held.By, m.held.Reason, m.held.Pause = request.By, request.Reason, 0
+		m.held.By, m.held.Reason, m.held.Pause, m.held.sessionNotHeld = request.By, request.Reason, 0, request.sessionNotHeld
 	case request.Pause != 0 && m.held.By == SuspendedByReleased:
 		m.log.Info("supervise: the project's pause takes the held suspension over", "pause", request.Pause,
 			"heldPause", m.held.Pause, "held", m.held.Reason)
-		m.held.Pause, m.held.Reason = request.Pause, request.Reason
+		m.held.Pause, m.held.Reason, m.held.sessionNotHeld = request.Pause, request.Reason, request.sessionNotHeld
 	}
 	// The held suspension's mark follows this request by the rank rule (stepMark).
 	m.held.StepSuspend = stepMark(m.held.By, m.held.StepSuspend, request)
@@ -274,14 +279,18 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 
 // suspendedAgain is a suspension of an agent already suspended, and the one place a suspension's
 // source changes under it (Claim.SuspendedBy). A source takes the agent over only when it
-// outranks the one that holds it (suspensionRank): an operator's or the controller's suspend of an
-// agent the daemon suspended, so the rule resumes it no more until a resume lifts it, an
-// operator's suspend of an agent the controller suspended, so the controller's resume_agent lifts
-// it no more, and a daemon's, the controller's or an operator's suspend of an agent whose idle pod
-// was released, so the linger, park, close, hand-over or hold that asked for it owns the agent and no
-// later wake acts on it. The step-suspension mark follows this request by the rank rule (stepMark).
-// The controller's suspend of an agent the operator holds is refused before it gets here
-// (suspendRequest, Claim.HeldAgainst).
+// outranks the one that holds it (suspensionRank, which says why each stands where it does): an
+// operator's or the controller's suspend of an agent the daemon suspended, so the rule resumes it
+// no more until a resume lifts it; an operator's suspend of an agent the controller suspended, so
+// the controller's resume_agent lifts it no more; the project release's suspend of an agent whose
+// idle pod was released, so the boot starts it rather than a wake; a daemon's, the controller's or
+// an operator's suspend of an agent whose idle pod was released, so the linger, park, close,
+// hand-over or hold that asked for it owns the agent and no later wake acts on it; and a daemon's,
+// the controller's or an operator's suspend of an agent the project release stopped, so the boot
+// does not start it. A take-over by the project release leaves the claim's update round in the
+// same write (persistSuspension). The step-suspension mark follows this request by the rank rule
+// (stepMark). The controller's suspend of an agent the operator holds is refused before it gets
+// here (suspendRequest, Claim.HeldAgainst).
 func suspendedAgain(m *Machine, ctx context.Context, ev Event) error {
 	request, err := suspendRequest(m, ev)
 	if err != nil {
@@ -300,7 +309,31 @@ func suspendedAgain(m *Machine, ctx context.Context, ev Event) error {
 	if !changed {
 		return nil
 	}
+	return m.persistSuspension(ctx)
+}
+
+// persistSuspension writes the suspended claim. A claim the project release stops leaves its
+// update round in that same write (leaveRoundForRelease), and every other suspension leaves the
+// round exactly as it is.
+func (m *Machine) persistSuspension(ctx context.Context) error {
+	if m.claim.ProjectReleased() && m.claim.UpdateRound != "" {
+		return m.leaveRoundForRelease(ctx)
+	}
 	return m.persist(ctx)
+}
+
+// leaveRoundForRelease takes a claim the project release stopped out of its update round, in the
+// write that stores it suspended, as a retirement does (retire): the release deletes the pod the
+// round was opened over and replaces none, and the claim's next start, at the daemon's next boot,
+// is in a new pod no round names. The ask an older daemon queued as a task and no turn confirmed
+// goes with the round
+// (dropsUpdateTask), in that same write; a task a turn confirmed stays, for the boot's start to
+// send again. A suspended claim is asked nothing after the drop (answerAskFirstAfterDrop).
+func (m *Machine) leaveRoundForRelease(ctx context.Context) error {
+	drops := m.dropsUpdateTask()
+	m.log.Info("supervise: the project release stops the claim and takes it out of its update round",
+		"round", m.claim.UpdateRound, "dropsAsk", drops)
+	return m.writeLeavingRound(ctx, drops)
 }
 
 // suspensionRank orders the sources a suspended claim can be held by, weakest first: a released
@@ -310,18 +343,34 @@ func suspendedAgain(m *Machine, ctx context.Context, ev Event) error {
 // project-wide work no rule lifts; the operator's is strongest and nothing takes it over. An
 // exit's, and one recorded before sources existed, are the daemon's own and rank with its
 // suspension, so that suspension leaves them where they are.
+//
+// The project release's stands between the idle release's and the daemon's. Above the idle
+// release, so the project release takes over a claim an idle release is stopping and the next
+// boot starts it rather than leaving it for a wake. Below the daemon, so a linger, park or close
+// that lands during the project release takes over a claim it stopped: that claim's issue or
+// tree has left the workflow, and the boot then leaves it to the close. The controller's and an
+// operator's suspend take it over too, which is how the release holds the claims of a pod it
+// leaves, and a suspension of either that holds is not taken over by the project release.
+//
+// A project pause's stop is a released suspension that names its pause (RequestSuspend.Pause),
+// so it stands at the idle release's rank and takes no suspended claim over: the project
+// release, a linger, park or close, the controller and the operator take over a claim a pause
+// stopped as they take over one an idle release stopped. Which pause a held released suspension
+// fires for is decided where it is held (holdSuspension, holdSuspendUntilReady), not by rank.
 func suspensionRank(source SuspendSource) int {
 	switch source {
 	case SuspendedByReleased:
 		return 1
+	case SuspendedByProjectRelease:
+		return 2
 	case SuspendedByDaemon:
-		return 2
-	case SuspendedByController:
 		return 3
-	case SuspendedByOperator:
+	case SuspendedByController:
 		return 4
+	case SuspendedByOperator:
+		return 5
 	default:
-		return 2
+		return 3
 	}
 }
 
@@ -380,14 +429,15 @@ func suspendAtTimeout(m *Machine, ctx context.Context, _ Event) error {
 
 // suspendRequest is the event a suspension's row is handed. The table routes only RequestSuspend
 // there (kindOf's onSuspend); another event is a wiring error, and so is a suspension that names
-// none of the operator, the controller, the daemon and the idle pod's release (a root's exit
-// suspends it through RequestExit, never this), since the source is what decides whether the
-// daemon may resume the claim and what becomes of the phase's task. So is a project pause's id on
-// any source but the release's, or an id that is no pause's (RequestSuspend.Pause). Each is
-// refused before anything is stopped, rather than a panic, a journal line with no reason, or a
-// claim suspended by nobody. So is the controller's suspension of an agent the operator's
-// suspension holds, held or landed (ErrOperatorHolds, Claim.HeldAgainst): it would change nothing
-// of the claim, and the refusal says so where an answer of success would not.
+// none of the operator, the controller, the daemon, the idle pod's release and the project release
+// (a root's exit suspends it through RequestExit, never this), since the source is what decides
+// whether the daemon may resume the claim and what becomes of the phase's task. So is a project
+// pause's id on any source but the idle release's, or an id that is no pause's
+// (RequestSuspend.Pause). Each is refused before anything is stopped, rather than a panic, a
+// journal line with no reason, or a claim suspended by nobody. So is the controller's suspension
+// of an agent the operator's suspension holds, held or landed (ErrOperatorHolds,
+// Claim.HeldAgainst): it would change nothing of the claim, and the refusal says so where an
+// answer of success would not.
 //
 // A project pause's stop whose pause is no longer the open one is answered ErrPauseEnded before
 // anything reads the held suspension, in every row, so it stops nothing and takes no hold over: the
@@ -402,9 +452,9 @@ func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
 		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspend action was handed %T, not a RequestSuspend", m.claim.Token, ev)
 	}
 	switch request.By {
-	case SuspendedByOperator, SuspendedByController, SuspendedByDaemon, SuspendedByReleased:
+	case SuspendedByOperator, SuspendedByController, SuspendedByDaemon, SuspendedByReleased, SuspendedByProjectRelease:
 	default:
-		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspension names source %q, not operator, controller, daemon or released", m.claim.Token, request.By)
+		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspension names source %q, not operator, controller, daemon, released or project_release", m.claim.Token, request.By)
 	}
 	if request.Pause < 0 {
 		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspension names pause %d, which is no pause's id", m.claim.Token, request.Pause)
@@ -447,10 +497,11 @@ func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
 // row, its registration and the surviving process stand as they were, across a restart too. A stop
 // that landed is followed by the record, and only once that write has landed or failed owed are the
 // clean stop of the process's Envoy session sent, its capability revoked and its session's
-// registration stopped (suspended, stopMade). A record the store then refuses acts on none of
-// those: the claim is built again over its row, which still records the process the runtime
-// stopped, and the next observation finds that process gone and recovers it as a daemon start over
-// the same row would (rebuild).
+// registration stopped (suspended, stopMade). A request whose sender read that the claim holds no
+// session name it records sends no clean stop (RequestSuspend.owes). A record the store then
+// refuses acts on none of those: the claim is built again over its row, which still records the
+// process the runtime stopped, and the next observation finds that process gone and recovers it as
+// a daemon start over the same row would (rebuild).
 func (m *Machine) suspendNow(ctx context.Context, request RequestSuspend, launch bool) error {
 	launch = launch || m.stopOwesLaunch()
 	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
@@ -475,7 +526,8 @@ func (m *Machine) stopOwesLaunch() bool {
 // launch is whether the stop met one its caller knows of — a start it cancelled, a launch held
 // until ready, a wake's turn, a waiting relaunch — and a launch still waiting on the machine is
 // read here too (launchMet); the task the claim holds is read where the stop is written
-// (putStop). stops is suspended's.
+// (putStop). stops is suspended's, less the clean stop a request whose sender read that the claim
+// holds no session name it records owes none of (RequestSuspend.owes).
 func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, launch bool, stops suspensionStops) error {
 	var stop *PauseStop
 	if request.Pause != 0 {
@@ -486,7 +538,7 @@ func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, laun
 	// its own mark here through suspendHeld, which a step preparation set when it took the hold
 	// (holdSuspension). It is set before the write below persists it.
 	m.claim.StepSuspended = request.StepSuspend
-	if err := m.suspended(ctx, request.By, stop, stops); err != nil {
+	if err := m.suspended(ctx, request.By, stop, request.owes(stops)); err != nil {
 		return err
 	}
 	m.log.Info("supervise: suspended", "reason", request.Reason, "by", request.By)
@@ -504,26 +556,32 @@ func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, laun
 // registration stopped, and, as stops says, the runtime's stop of the process the claim recorded
 // (Runtime.Suspend of the locator read before letGo cleared it) and the clean stop of its Envoy
 // session once that stop has returned (sessionGone). suspendNow made the runtime's stop before the
-// record (stopMade), so only the clean stop follows it. Every other suspension that lets a process
-// go — one over a process found gone or replaced, a root's exit — stops it after the record, best
-// effort: a stop the runtime refuses then is logged at Error and recorded as a process possibly
-// running (stopUnconfirmed), the suspension stands, and no clean stop follows it (stopRecorded). A
-// suspension over a process a report found gone holds that clean stop for the record itself, ahead
-// of the runtime's stop and whatever that stop answers (stopSent, suspendOverADeadProcess). A
-// suspension the store refuses acts on none of it: the claim is built again over its row, and the
-// decision answers the refusal. A claim that records no process — a start this suspension
-// cancelled, a wake parked over none, a relaunch waiting — has nothing to stop, and revokes and
-// stops what the let-go leaves.
+// record (runtimeStopMade), so at most the clean stop follows it (cleanStopOwed). Every other
+// suspension that lets a process go — one over a process found gone or replaced, a root's exit —
+// stops it after the record, best effort: a stop the runtime refuses then is logged at Error and
+// recorded as a process possibly running (stopUnconfirmed), the suspension stands, and no clean
+// stop follows it (stopRecorded). A suspension over a process a report found gone holds that clean
+// stop for the record itself, ahead of the runtime's stop and whatever that stop answers (stopSent,
+// suspendOverADeadProcess). A suspension the store refuses acts on none of it: the claim is built
+// again over its row, and the decision answers the refusal. A claim that records no process — a
+// start this suspension cancelled, a wake parked over none, a relaunch waiting — has nothing to
+// stop, and revokes and stops what the let-go leaves.
 //
 // A launch its issue pod's gate holds leaves the gate as this suspension's at the end of the
 // decision, so the start the gate grants next names a suspension as what ended its wait
 // (endPodPark, podSuspension).
+//
+// A project pause's stop is made here: it names the pod it stops the role in (pauseStopPod), read
+// before letGo clears the locator and the pod the launch waits on, and the machine's clock now.
 func (m *Machine) suspended(ctx context.Context, by SuspendSource, stop *PauseStop, stops suspensionStops) error {
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
+	if stop != nil {
+		stop.PodUID, stop.At = m.pauseStopPod(loc), m.deps.Clock.Now()
+	}
 	after := m.letGo(ctx, endSuspended(by))
 	if loc != nil {
-		s := processStop{loc: loc, made: stops == stopMade}
-		if stops != stopSent {
+		s := processStop{loc: loc, made: stops&runtimeStopMade != 0}
+		if stops&cleanStopOwed != 0 {
 			s.session, s.sessionFile = session, file
 		}
 		after.stops = []processStop{s}
@@ -533,7 +591,31 @@ func (m *Machine) suspended(ctx context.Context, by SuspendSource, stop *PauseSt
 	if stop != nil {
 		return m.persistStop(ctx, *stop)
 	}
-	return m.persist(ctx)
+	return m.persistSuspension(ctx)
+}
+
+// pauseStopPod is the pod in which a project pause's stop stops the claim's role
+// (PauseStop.PodUID), read before the stop lets the process go (letGo clears what it reads): the
+// pod of loc, the claim's process; else the pod the claim's launch waits on (awaitsPod); else the
+// pod the runtime reads the claim's issue holds now (runtime.IssuePodReader), the one the role
+// would have run in. It is "" where none can be named: a runtime whose processes run in no pod,
+// and an issue whose Sandbox holds no pod or that the runtime cannot read. A stop that names no
+// pod covers whatever pod the issue has (pods.PauseStopPods).
+func (m *Machine) pauseStopPod(loc *runtime.Locator) string {
+	if pod := locatorPod(loc); pod != "" {
+		return pod
+	}
+	if awaited := m.awaitsPod; awaited != nil {
+		if pod := locatorPod(&awaited.pod); pod != "" {
+			return pod
+		}
+	}
+	if reader, ok := m.deps.Runtime.(runtime.IssuePodReader); ok {
+		if pod, read := reader.IssuePod(m.claim.Issue); read {
+			return pod
+		}
+	}
+	return ""
 }
 
 // suspendHeld runs the held suspension's stop. One the runtime refuses stays held and is tried
@@ -601,22 +683,59 @@ func (m *Machine) endHeld(ctx context.Context, launch bool, stops suspensionStop
 }
 
 // suspensionStops is what a suspension that lets its claim's process go owes that process once
-// the suspension's record is written (suspended): the runtime's stop, and the clean stop of the
-// process's Envoy session once that stop has returned (sessionGone).
-type suspensionStops int
+// the suspension's record is written (suspended), as two flags: runtimeStopMade, the runtime's
+// stop made before the record, so no runtime stop follows it, and cleanStopOwed, the clean stop of
+// the process's Envoy session (sessionGone) owed after the record. Without runtimeStopMade the
+// runtime's stop follows the record, best effort (stopRecorded); without cleanStopOwed no clean
+// stop follows it, whether the decision sends that stop itself or its request owes none
+// (RequestSuspend.owes).
+type suspensionStops uint8
 
 const (
-	// stopOwed owes both: the decision has stopped nothing and sent nothing, and its stop is best
-	// effort (letProcessGoFor over a replaced process, a root's exit).
-	stopOwed suspensionStops = iota
-	// stopSent owes the runtime's stop alone: the decision letting the process go sends the clean
-	// stop itself, for a process a death or a report found gone — died before its take-back, and
-	// suspendOverADeadProcess among the acts that wait for the record, ahead of this stop.
-	stopSent
-	// stopMade owes the clean stop alone: the decision made the runtime's stop before the record,
-	// and a stop the runtime refused ended the decision there (suspendNow).
-	stopMade
+	// runtimeStopMade says the decision made the runtime's stop before the record, and a stop the
+	// runtime refused ended the decision there (suspendNow), so no runtime stop follows the record
+	// (processStop.made).
+	runtimeStopMade suspensionStops = 1 << iota
+	// cleanStopOwed says the clean stop of the process's Envoy session is owed after the record:
+	// once the runtime's stop has returned, or at once where runtimeStopMade is set
+	// (processStop.session). owes clears it for a request that owes no clean stop.
+	cleanStopOwed
 )
+
+// The stops a decision tells suspended, by what it did before the record. owes may clear
+// cleanStopOwed from any of them before suspended reads them (RequestSuspend.owes).
+const (
+	// stopOwed is cleanStopOwed alone: the decision has stopped nothing and sent nothing, so the
+	// runtime's stop, best effort, and then the clean stop follow the record (letProcessGoFor over a
+	// replaced process, a root's exit). owes answers stopSent for it where the request owes no
+	// clean stop.
+	stopOwed = cleanStopOwed
+	// stopSent is neither flag: the runtime's stop alone follows the record, and no clean stop. A
+	// decision tells it where it handles the clean stop itself, for a process a death or a report
+	// found gone: died sends it before its take-back (sessionGone), and suspendOverADeadProcess joins
+	// it to the acts that wait for the record, ahead of this stop, where its request owes one. owes
+	// answers it too for stopOwed where the request owes no clean stop, which then nothing sends.
+	stopSent suspensionStops = 0
+	// stopMade is both flags: the decision made the runtime's stop before the record (suspendNow),
+	// so only the clean stop follows it. owes answers runtimeStopMade alone for it where the
+	// request owes no clean stop, and then no stop of the process follows the record.
+	stopMade = runtimeStopMade | cleanStopOwed
+)
+
+// owes is what a suspension for r owes the process it lets go once its record is written: stops,
+// less cleanStopOwed where r's sender read that the claim holds no session name it records
+// (RequestSuspend.sessionNotHeld), and stops unchanged for any other request. That clean stop's
+// hold check (sessionGone) would refuse it, and it asks the store on Machine.write's own bounds,
+// which neither the sender's bound nor a stop of the daemon ends, so the request owes it not and
+// asks nothing: stopOwed becomes stopSent, the runtime's stop alone, whose clean stop nothing
+// sends; stopMade becomes runtimeStopMade alone, which leaves no stop of the process to follow the
+// record; and stopSent stays as it is.
+func (r RequestSuspend) owes(stops suspensionStops) suspensionStops {
+	if r.sessionNotHeld {
+		return stops &^ cleanStopOwed
+	}
+	return stops
+}
 
 // suspendOverADeadProcess runs the suspension of a claim stored working that no process stands
 // behind: the daemon's last report of the process it records found it gone, and the relaunch that
@@ -653,7 +772,8 @@ const (
 // has reported it — this is the one stop that death gets, and without it the listener would keep
 // the dead session's role and issue claims while the fresh session forgets that session's id. Where
 // died did judge the death, the stop goes again for a registration already ended, which tells the
-// listener nothing new.
+// listener nothing new. A request whose sender read that the claim holds no name it records sends
+// none, and asks the store nothing for one (RequestSuspend.sessionNotHeld).
 //
 // What the dead process ended is recorded as its death once the take-back has landed (recordEnd,
 // endDied, of the same goneDeath): the take-back's own mark is what tells the record that the
@@ -682,8 +802,10 @@ func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSu
 		return err
 	}
 	m.recordEnd(ctx, endDied(m.goneDeath), m.goneDeath.Cause.Kind, false, false, false)
-	m.awaitRecord(afterRecord{stops: []processStop{{loc: cloneLocator(m.claim.Locator), made: true,
-		session: m.claim.Session, sessionFile: m.claim.SessionFile}}})
+	if !request.sessionNotHeld {
+		m.awaitRecord(afterRecord{stops: []processStop{{loc: cloneLocator(m.claim.Locator), made: true,
+			session: m.claim.Session, sessionFile: m.claim.SessionFile}}})
+	}
 	return m.letProcessGoFor(ctx, request, false, stopSent)
 }
 
@@ -700,9 +822,10 @@ func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSu
 // to hear (the daemon's stallBackstopRecord).
 //
 // Once the runtime's stop has returned it sends the clean stop of the process's Envoy session,
-// unless stops says this decision sends it itself (stopSent, suspended). launch is a launch the
-// caller knows the stop meets, beside the launch the claim itself owes, read before the let-go
-// clears what it reads (stopOwesLaunch).
+// unless stops says this decision sends it itself (stopSent, suspended), or request's sender read
+// that the claim holds no name it records (RequestSuspend.owes). launch is a launch the caller
+// knows the stop meets, beside the launch the claim itself owes, read before the let-go clears
+// what it reads (stopOwesLaunch).
 func (m *Machine) letProcessGoFor(ctx context.Context, request RequestSuspend, launch bool, stops suspensionStops) error {
 	return m.suspendedFor(ctx, request, launch || m.stopOwesLaunch(), stops)
 }

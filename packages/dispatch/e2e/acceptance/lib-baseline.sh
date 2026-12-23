@@ -385,8 +385,13 @@ baseline_read_extra_env() {
 # refused registration by the one already live.
 baseline_boot() {
   local name="$1" binary="$2" database_url="$3"
-  local held="$baseline_workspace/scripts/e2e/lib/held-port.py"
+  local held="$baseline_workspace/scripts/e2e/lib/held-port.py" held_python
   [[ -r "$held" ]] || baseline_fail "$held is missing: it holds the port each server here serves on"
+  # The server gets HOME=/nonexistent (below), so held-port.py runs on python3 by its own path,
+  # read here under the caller's HOME (scripts/e2e/lib/host-tools.sh).
+  # shellcheck source-path=SCRIPTDIR source=../../../../scripts/e2e/lib/host-tools.sh
+  . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/e2e/lib/host-tools.sh"
+  held_python=$(host_tool python3) || baseline_fail "python3 has no path of its own; host_tool said why above"
   baseline_log="$baseline_work/logs/$name.log"
   : >"$baseline_log" || baseline_fail "could not write $baseline_log"
   (
@@ -426,7 +431,7 @@ baseline_boot() {
     # a variable of this shell, so that a NAME this shell uses too (binary, held, an array) reaches
     # the server as the caller wrote it and changes nothing here. None can replace one of the
     # harness's own names, which baseline_read_extra_env refused.
-    exec env "${baseline_extra_env[@]}" python3 "$held" exec --fd-env DISPATCH_LISTEN_FD \
+    exec env "${baseline_extra_env[@]}" "$held_python" "$held" exec --fd-env DISPATCH_LISTEN_FD \
       --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
       -- "$binary"
   ) >>"$baseline_log" 2>&1 &

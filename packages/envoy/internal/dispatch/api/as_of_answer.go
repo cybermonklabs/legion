@@ -63,9 +63,11 @@ type pastAnswer struct {
 }
 
 // serveAtCut runs next under cut as the answer of the route named route ("<method> <pattern>").
-// It records where the cut came from on the request's line (accesslog.NoteCut). The store binds
-// every statement next sends to the cut (asof.WithCut), and every answer next writes carries the
-// headers of a past-time answer with the members it left out taken out.
+// It records where the cut came from on the request's line (accesslog.NoteCut), and the line
+// names the read as one at a cut (as_of=set, noteReadShape), so every route of kind asOfAnswers
+// tells its reads at a cut apart from its reads of the present, whose line names no as_of. The
+// store binds every statement next sends to the cut (asof.WithCut), and every answer next writes
+// carries the headers of a past-time answer with the members it left out taken out.
 func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.Cut, source accesslog.CutSource, next http.HandlerFunc) {
 	accesslog.NoteCut(r.Context(), source)
 	(&pastAnswer{ResponseWriter: w, route: route, cut: cut, misnamed: misnamedAbsent}).serve(r, next)
@@ -75,6 +77,7 @@ func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.C
 // returns (finish).
 func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
 	ctx := context.WithValue(asof.WithCut(r.Context(), a.cut), pastAnswerKey{}, a)
+	noteReadShape(ctx, readShape{})
 	next(a, r.WithContext(ctx))
 	a.finish()
 }
@@ -139,8 +142,8 @@ var refusedAnswerHeaders = []string{
 // refuse answers 500 INTERNAL, as writeHandlerError answers a failure it does not know, in place
 // of the answer, whose status has not gone out. The writer then drops every byte the handler
 // writes (refused). It calls the server's own writer, so that the 500 does not pass through this
-// writer's own decision, under /api/v1's name: only a /api/v1 route answers at a cut, since no
-// /api/v2 row answers as_of (v2AsOf for a row that takes a route file's class, readNoHistory for the others).
+// writer's own decision, under the name of the route's version: every /api/v1 route of kind
+// answers, and the one /api/v2 row of that kind, GET /api/v2/me/inbox (v2AsOf).
 func (a *pastAnswer) refuse() {
 	a.mu.Lock()
 	a.refused = true
@@ -150,7 +153,11 @@ func (a *pastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	writeVersionedError(a.ResponseWriter, apiV1, apicode.InternalError, 0, "internal server error")
+	version := apiV1
+	if strings.Contains(a.route, " /api/v2/") {
+		version = apiV2
+	}
+	writeVersionedError(a.ResponseWriter, version, apicode.InternalError, 0, "internal server error")
 }
 
 // isRefused reports whether the answer is refused, so that the writer drops what the handler

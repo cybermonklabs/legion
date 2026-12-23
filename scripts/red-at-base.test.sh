@@ -54,12 +54,17 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly project_root
 readonly tool="${project_root}/scripts/red-at-base.sh"
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/red-at-base-test.XXXXXX")"
+scratch="$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/red-at-base-test.XXXXXX")"
 readonly scratch
 readonly repo="${scratch}/repo"
 # The TMPDIR of every run of the tool, so this test can read what a run left there.
 readonly tool_tmp="${scratch}/tool-tmp"
 background_pid=''
+
+# A cached module would invalidate the case that expects an offline module lookup to fail.
+export GOCACHE="${scratch}/go-cache" GOMODCACHE="${scratch}/go-mod-cache"
+export GOENV=off GOTOOLCHAIN=local GOPROXY=off GOWORK=off
+unset GOFLAGS
 
 # A run this test started in the background is stopped by the process id it recorded, and the
 # scratch directory, which holds the repository and every worktree the tool made of it, is removed
@@ -76,7 +81,7 @@ trap cleanup EXIT
 # A no-break space, U+00A0, as UTF-8: a field of a list may hold it, and Go rewrites it to _.
 readonly nbsp=$'\xc2\xa0'
 
-for program in git go bun awk realpath python3; do
+for program in git go bun awk realpath; do
   command -v "$program" >/dev/null || {
     echo "red-at-base.test.sh: $program is not on PATH, and the tool needs it" >&2
     exit 1
@@ -207,15 +212,11 @@ write bin/shell-options.sh 'printf "BASHOPTS=%s\nSHELLOPTS=%s\nend-of-options\n"
 write bin/pass-executable '#!/usr/bin/env bash
 echo "pass-executable ran"'
 chmod +x "${repo}/bin/pass-executable"
-write bin/check-directory.py 'import os
-import sys
-
-cwd = os.getcwd()
-print("PWD=" + os.environ.get("PWD", "<absent>"), flush=True)
-print("cwd=" + cwd, flush=True)
-assert os.environ.get("PWD") == cwd, "PWD does not identify the working directory"
-assert os.environ.get("OLDPWD") == sys.argv[1], "OLDPWD does not identify the launch directory"
-print("PWD matches the working directory; OLDPWD matches the launch directory")'
+write bin/check-directory.ts 'const cwd = process.cwd();
+if (process.env.PWD !== cwd || process.env.OLDPWD !== process.argv[2]) {
+  throw new Error(`PWD=${process.env.PWD} OLDPWD=${process.env.OLDPWD}, expected ${cwd} and ${process.argv[2]}`);
+}
+console.log("PWD matches the working directory; OLDPWD matches the launch directory");'
 write version.txt '1'
 # Files of the base that the change renames away: a module that another module imports, a Go file
 # beside one that does not read it, and a Go file beside one that reads it.
@@ -1221,7 +1222,7 @@ scratch_git worktree add --detach --quiet "$directory_base" "$base_commit"
 for directory in . web; do
   set +e
   (cd "$repo" && export OLDPWD=not-the-launch-directory && cd "${directory_base}/${directory}" &&
-    python3 "${directory_base}/bin/check-directory.py" "$repo") >"${scratch}/direct" 2>&1
+    bun --no-install "${directory_base}/bin/check-directory.ts" "$repo") >"${scratch}/direct" 2>&1
   direct_status=$?
   set -e
   echo "-- direct non-shell directory check in $directory (exit $direct_status)"
@@ -1230,8 +1231,8 @@ for directory in . web; do
 done
 scratch_git worktree remove --force "$directory_base"
 run_tool "$(list directory-environment \
-  "cmd . directory-environment -- python3 bin/check-directory.py $repo" \
-  "cmd web nested-directory-environment -- python3 ../bin/check-directory.py $repo")" OLDPWD=not-the-launch-directory
+  "cmd . directory-environment -- bun --no-install bin/check-directory.ts $repo" \
+  "cmd web nested-directory-environment -- bun --no-install ../bin/check-directory.ts $repo")" OLDPWD=not-the-launch-directory
 expect_status 1
 expect_lines 2
 expect_verdict 1 GREEN 'PWD matches the working directory; OLDPWD matches the launch directory'

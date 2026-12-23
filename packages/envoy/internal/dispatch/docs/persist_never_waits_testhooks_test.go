@@ -15,8 +15,9 @@ import (
 // update to a worker that is behind without waiting for it (persistUpdate). Before that, the
 // commit blocked on the full buffer while the worker blocked on the lock the committer held, and
 // neither moved until the lock holder's database session was ended (INFRA-6061's lock path).
+//
+//nolint:paralleltest // settleWithin reads every goroutine's stack in the process when it fails.
 func TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock(t *testing.T) {
-	// Not parallel: settleWithin reads every goroutine's stack in the process when it fails.
 	service, room := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, room, "before")

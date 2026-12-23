@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The tests of this file hold this build's delete to that of legion-envoy-v36.7.0 and v37.0.0,
@@ -427,7 +428,7 @@ func TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow(t *
 					rows, cursor, done, document.ID, pass.done)
 			}
 			assertNoRowNamesTheDocument(t, database, document.ID)
-			if _, err := database.FillDocumentSearch(ctx); err != nil {
+			if _, err := database.FillDocumentSearch(ctx, versions.HeadForm); err != nil {
 				t.Errorf("the boot's fill after the removal of the document its cursor names: %v", err)
 			}
 		})

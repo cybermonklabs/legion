@@ -5,7 +5,6 @@ package bus
 
 import (
 	"context"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -71,12 +70,12 @@ func (c *Client) rereadForTransport(ctx context.Context) {
 	c.subjectsRereadMu.Lock()
 	reading := c.subjectsRereading
 	switch {
-	case reading != nil && time.Since(c.subjectsRereadStarted) < c.subjectsRereadWait():
+	case reading != nil && c.rereadClock().Now().Sub(c.subjectsRereadStarted) < c.subjectsRereadWait():
 		c.subjectsRereadMu.Unlock()
 		return
 	case reading == nil:
 		conn := c.ConnectedConn()
-		if conn == nil || time.Since(c.subjectsRereadAt) < streamSubjectsRereadGap {
+		if conn == nil || c.rereadClock().Now().Sub(c.subjectsRereadAt) < streamSubjectsRereadGap {
 			c.subjectsRereadMu.Unlock()
 			return
 		}
@@ -105,6 +104,13 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 		published(item.Topic, ack.Duplicate, ack.Resent)
 	}
 	return nil
+}
+
+// MaxPayload reads the connected server's advertised limit within ctx and ConnLockWait.
+// The webhook uses only an answered positive limit to weigh a body before publishing.
+func (c *Client) MaxPayload(ctx context.Context) (int64, bool) {
+	limit, answered := readPayloadLimit(ctx, c.Connection())
+	return limit, answered && limit > 0
 }
 
 // PublishAckWithin publishes item on its own topic as PublishReportingDuplicateWithin does, over
@@ -155,14 +161,39 @@ func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetS
 	return c.publishAckOn(ctx, item, jetStream, nil)
 }
 
+// PublishAckByKeyWithinKeptFor publishes like PublishAckWithinKeptFor, under the message id of
+// item's own dedupe key on its topic (ForwardMsgID), whatever that key's form. A caller that named
+// the key promises one message under it, so every repeat of it inside the stream's duplicate window
+// is stored once and answered as a duplicate of the first copy; under StoredMsgID's rule only a
+// key that names its event earns that. The listener's send route publishes a send that names its
+// idempotency_key through it.
+func (c *Client) PublishAckByKeyWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep) (StoredAck, error) {
+	return c.publishAckOnAs(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header(), ForwardMsgID(item.DedupeKey, item.Topic))
+}
+
+// PublishAckByKeyOn publishes like PublishAckOn, under the message id of item's own dedupe key as
+// PublishAckByKeyWithinKeptFor does. The listener's publish route publishes a publish that names its
+// idempotency_key through it.
+func (c *Client) PublishAckByKeyOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
+	return c.publishAckOnAs(ctx, item, jetStream, nil, ForwardMsgID(item.DedupeKey, item.Topic))
+}
+
 // publishAckOn publishes on the caller's chosen transport without judging it again, with header
-// on the stored path.
+// on the stored path, under the envelope's own message id (StoredMsgID).
 func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {
+	return c.publishAckOnAs(ctx, item, jetStream, header, "")
+}
+
+// publishAckOnAs is publishAckOn under msgID on the stored path, and under the envelope's own
+// message id where msgID is empty. Either way the stored publish is publishJetStream's, which holds
+// the envelope under that id to the relay frame's room as well as the max payload
+// (ownTopicTooLarge).
+func (c *Client) publishAckOnAs(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header, msgID string) (StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}
 	if !jetStream {
 		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
 	}
-	return c.publishJetStream(ctx, item, header)
+	return c.publishJetStream(ctx, item, header, msgID)
 }

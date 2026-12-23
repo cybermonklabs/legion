@@ -5,6 +5,7 @@ import {
   serviceSubjectLabel,
   signInScopes,
 } from "@legion/contracts";
+import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import { type CredentialPendingRow, DispatchServiceError } from "../dispatch-http";
@@ -187,6 +188,16 @@ export async function limitsCommand(context: SessionContext): Promise<DispatchTo
       `One block of a body - a paragraph, list, quote, table or code block: ${count(limits.block_units)} characters (UTF-16 units).`,
       `Blocks in one body: ${count(limits.item_blocks)}.`,
       `An ask's question and its options together: ${count(limits.ask_units)} characters (UTF-16 units).`,
+      ...(limits.ask_question_units === undefined
+        ? []
+        : [
+            `An ask question when opened through the API: ${count(limits.ask_question_units)} characters (UTF-16 units).`,
+          ]),
+      ...(limits.approval_summary_units === undefined
+        ? []
+        : [
+            `An approval request's summary: ${count(limits.approval_summary_units)} characters (UTF-16 units).`,
+          ]),
       `Options on one ask: ${count(limits.ask_options)}.`,
       `The body an event carries whole: ${count(limits.event_body_units)} characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.`,
       `One request: ${count(limits.request_bytes)} bytes.`,
@@ -348,8 +359,8 @@ function credentialRequestLine(request: CredentialPendingRow): string {
   ].join(" · ");
 }
 
-/** Why one of the Inbox's two side reads failed, as its warning line names it: the code and
- *  message Dispatch refused with, or whatever else went wrong. */
+/** Why the credential request read failed, as its warning line names it: the code and message
+ *  Dispatch refused with, or whatever else went wrong. */
 function inboxReadRefusal(error: unknown): string {
   return error instanceof DispatchServiceError
     ? `${error.code} ${error.message}`
@@ -360,7 +371,7 @@ function inboxReadRefusal(error: unknown): string {
 type SettledSideRead<T> = { answer: T } | { error: unknown };
 
 /** A read of the Inbox the command can do without, settled into its answer or its failure: the
- *  two reads it cannot do without throw first, and a rejection caught only after that would be
+ *  Inbox read it cannot do without throws first, and a rejection caught only after that would be
  *  an unhandled one. */
 function settleSideRead<T>(read: Promise<T>): Promise<SettledSideRead<T>> {
   return read.then(
@@ -370,9 +381,9 @@ function settleSideRead<T>(read: Promise<T>): Promise<SettledSideRead<T>> {
 }
 
 /** The answer of one such read, or nothing and a warning naming the band the caller loses: the
- *  asks are the greater part of the Inbox, so one failed read does not cost the caller the rest
- *  of it. A refusal for want of a scope is the exception: the credential itself is wrong, and
- *  reporting that as a missing section would hide it. */
+ *  Inbox is the greater part of what the command prints, so one failed read does not cost the
+ *  caller the rest of it. A refusal for want of a scope is the exception: the credential itself
+ *  is wrong, and reporting that as a missing section would hide it. */
 function sideRead<T>(settled: SettledSideRead<T>, what: string, warnings: string[]): T | undefined {
   if (!("error" in settled)) return settled.answer;
   const error = settled.error;
@@ -399,9 +410,10 @@ function sideRead<T>(settled: SettledSideRead<T>, what: string, warnings: string
  * waits on nobody (`awaitsDecision`), so it is not counted here, as the page does not count it,
  * though `Credential requests` lists and counts it until somebody dismisses it.
  *
- * `Unread threads` is the page's thread list (`GET /api/v1/me/replies?kind=reply,agent`): the
- * threads the person is reading that somebody else has written in since, and the messages they
- * sent an agent session that it answered, newest reply first.
+ * `Unread threads` is the page's thread list, the thread entries of the one Inbox read
+ * (`GET /api/v2/me/inbox?state=unread`): the threads the person is reading that somebody else
+ * has written in since, and the messages they sent an agent session that it answered, newest
+ * reply first.
  *
  * `Credential requests` is the broker's list as Dispatch relays it, in its order: the pending
  * requests first, then the expired ones nobody has dismissed.
@@ -463,25 +475,30 @@ export async function inboxCommand(
     reading: { identity, cut },
   } = context;
   const client = context.newClient();
-  // The three reads at once: they depend on nothing of each other, and the credential list is
-  // the slow one, since Dispatch relays it to the secrets broker. Whoami was read before them
-  // (`readAtCut`). At a cut the two side reads are left out: their routes hold no history.
+  // The two reads at once: they depend on nothing of each other, and the credential list is the
+  // slow one, since Dispatch relays it to the secrets broker. Whoami was read before them
+  // (`readAtCut`). At a cut the credential read is left out, since its route holds no history,
+  // and the Inbox read answers the asks open then and no thread.
   const pending = cut === undefined ? settleSideRead(client.credentialPending()) : undefined;
-  const unread = cut === undefined ? settleSideRead(client.myReplies()) : undefined;
   if (cut !== undefined) {
     cut.leave(LEFT_OUT.unreadThreads);
     cut.leave(LEFT_OUT.credentialRequests);
     cut.leave(LEFT_OUT.snoozes);
   }
-  let rows: InboxRow[];
+  let inbox: MeInbox;
   try {
-    rows = await client.inbox("me", cut);
+    inbox = await client.myInbox(cut);
   } catch (error) {
     // The inbox route needs `person`, and a credential without it is refused 403
     // OAUTH_SCOPE_REQUIRED, whose message names the scope: the code is what the caller acts
     // on, so it reaches the text.
     throw refusalWithCode(error);
   }
+  // An ask entry carries the item the Inbox page draws for the ask, and a thread entry the item
+  // the page's thread list draws: the shapes the summary reads, generated from the same Go types.
+  const rows: InboxRow[] = (inbox.items ?? []).flatMap((item) =>
+    item.kind === "ask" && item.ask !== undefined ? [item.ask] : []
+  );
   const viewer = whoamiPerson(identity);
   const warnings: string[] = [];
   // A Dispatch with no secrets broker answers null, which is an ordinary deployment: it has
@@ -491,9 +508,11 @@ export async function inboxCommand(
       ? undefined
       : (sideRead(await pending, "credential requests", warnings)?.pending ?? []);
   const threads: readonly MyReplyRow[] | undefined =
-    unread === undefined
+    cut !== undefined
       ? undefined
-      : (sideRead(await unread, "unread threads", warnings)?.rows ?? []);
+      : (inbox.items ?? []).flatMap((item) =>
+          item.kind === "thread" && item.thread !== undefined ? [item.thread] : []
+        );
   return {
     text: formatInboxSummary(rows, threads, requests, readTime(cut)),
     details: {

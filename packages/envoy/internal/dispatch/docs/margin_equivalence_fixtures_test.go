@@ -255,12 +255,12 @@ func prepareEquivalenceDocument(t *testing.T, source equivalenceSource) *equival
 	if err != nil {
 		t.Fatalf("choose the anchored sentences: %v", err)
 	}
-	document.newQuote = quotes[anchorCount]
+	document.newQuote = quotes[anchorCount].text
 	for index, quote := range quotes[:anchorCount] {
 		anchor := seedAnchor{
 			id:       equivalenceCommentID(index + 1),
 			kind:     MarkComment,
-			quote:    quote,
+			quote:    quote.text,
 			body:     fmt.Sprintf("Seeded comment %d on this sentence.", index+1),
 			resolved: index == reopenTarget,
 		}
@@ -270,13 +270,10 @@ func prepareEquivalenceDocument(t *testing.T, source equivalenceSource) *equival
 		document.anchors = append(document.anchors, anchor)
 	}
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		for _, anchor := range document.anchors {
-			found, err := pmdoc.FindQuote(written, anchor.quote, nil, nil)
-			if err != nil {
-				return err
-			}
+		writer := pmdoc.NewMarkWriter(fragment)
+		for i, anchor := range document.anchors {
 			spec := MarkSpec{Kind: anchor.kind, ID: anchor.id, By: equivalenceAuthor}
-			if err := pmdoc.MarkRange(txn, fragment, found, spec.pmMark()); err != nil {
+			if err := writer.Mark(txn, quotes[i].positions, spec.pmMark()); err != nil {
 				return err
 			}
 			plain, err := toPlain(anchor.record())
@@ -401,9 +398,14 @@ func browserEdit(t *testing.T, document *equivalenceDocument, state []byte, clie
 	return crdt.EncodeStateAsUpdateV1(peer, synced), crdt.EncodeStateAsUpdateV1(peer, nil)
 }
 
-// pickQuotes is count sentences of tree's paragraphs - outside tables and typed blocks - that each
-// match once in the document, spread evenly through it in document order.
-func pickQuotes(tree *pmdoc.Node, count int) ([]string, error) {
+type pickedQuote struct {
+	text      string
+	positions pmdoc.Range
+}
+
+// pickQuotes selects sentences that match once, spread through the document in order. Keep the
+// matched positions so seeding the corresponding marks does not walk the document again.
+func pickQuotes(tree *pmdoc.Node, count int) ([]pickedQuote, error) {
 	var candidates []string
 	var visit func(*pmdoc.Node)
 	visit = func(node *pmdoc.Node) {
@@ -424,18 +426,21 @@ func pickQuotes(tree *pmdoc.Node, count int) ([]string, error) {
 	if len(candidates) < 2*count {
 		return nil, fmt.Errorf("the document holds %d candidate sentences, want at least %d", len(candidates), 2*count)
 	}
-	picked := make([]string, 0, count)
+	finder := pmdoc.NewQuoteFinder(tree)
+	picked := make([]pickedQuote, 0, count)
 	next := 0
 	for slot := range count {
 		found := false
 		for index := max(next, (2*slot+1)*len(candidates)/(2*count)); index < len(candidates); index++ {
-			if slices.Contains(picked, candidates[index]) {
+			text := candidates[index]
+			if slices.ContainsFunc(picked, func(q pickedQuote) bool { return q.text == text }) {
 				continue
 			}
-			if _, err := pmdoc.FindQuote(tree, candidates[index], nil, nil); err != nil {
+			positions, err := finder.Find(text, nil, nil)
+			if err != nil {
 				continue
 			}
-			picked, next, found = append(picked, candidates[index]), index+1, true
+			picked, next, found = append(picked, pickedQuote{text, positions}), index+1, true
 			break
 		}
 		if !found {
@@ -501,7 +506,7 @@ func newEquivalenceSide(t *testing.T, name string, margin bool, write marginWrit
 	if _, err := database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('EQ', 'Equivalence', 'alice')`); err != nil {
 		t.Fatalf("create the %s's project: %v", name, err)
 	}
-	side := &equivalenceSide{name: name, margin: margin, write: write, database: database, service: service}
+	side := &equivalenceSide{name: name, margin: margin, write: write, database: database, service: service, classes: installClassRecorder(service)}
 	service.afterAnchorRefresh = func(_ string, refreshed int) { side.refreshes.Add(int64(refreshed)) }
 	return side
 }
@@ -564,9 +569,7 @@ func (side *equivalenceSide) setUp(t *testing.T, document *equivalenceDocument, 
 	if flow.corrupt != nil {
 		return
 	}
-	if side.classes == nil {
-		side.classes, _ = recordClasses(t, side.service, ids.artifact)
-	} else if err := side.service.warmLiveDocument(ctx, ids.artifact); err != nil {
+	if err := side.service.warmLiveDocument(ctx, ids.artifact); err != nil {
 		t.Fatalf("load the flow's room: %v", err)
 	}
 	side.applyBrowserEdit(t, ids.artifact, document.edit, browserEditor)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -12,8 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -148,6 +152,18 @@ func taskDrift(t *testing.T, database *store.Store, key string) bool {
 	return drifted
 }
 
+// taskTreeOf is markdown's rendering (pmdoc.ParseRendering), the tree a read of a version
+// stored as that markdown renders, for a test that writes a version row itself and records the
+// count of its tree as the seed hook does.
+func taskTreeOf(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("render %q: %v", markdown, err)
+	}
+	return tree
+}
+
 // requireCounted fails unless issue key's stored count is done of total at version, stamped with
 // that version and TaskProgressRule, and so not drift.
 func requireCounted(t *testing.T, database *store.Store, key string, done, total, version int) {
@@ -161,6 +177,102 @@ func requireCounted(t *testing.T, database *store.Store, key string, done, total
 	if taskDrift(t, database, key) {
 		t.Fatalf("%s's current count is still drift", key)
 	}
+}
+
+// taskOwedKeys is every issue key task_progress_owed holds, each once, in key order.
+func taskOwedKeys(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select distinct issue_key from task_progress_owed order by issue_key`)
+	if err != nil {
+		t.Fatalf("read the owed issues: %v", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the owed issues: %v", err)
+	}
+	return keys
+}
+
+// requireTaskOwed fails unless the issues task_progress_owed owes are exactly keys, in key order,
+// however many rows owe each.
+func requireTaskOwed(t *testing.T, database *store.Store, what string, keys ...string) {
+	t.Helper()
+	if got := taskOwedKeys(t, database); !slices.Equal(got, keys) {
+		t.Fatalf("%s task_progress_owed owes %v, want %v", what, got, keys)
+	}
+}
+
+// taskOwedRowsOf is the id of every row of task_progress_owed that owes issue key, in id order.
+func taskOwedRowsOf(ctx context.Context, database *store.Store, key string) ([]int64, error) {
+	rows, err := database.Pool.Query(ctx, `select id from task_progress_owed where issue_key = $1 order by id`, key)
+	if err != nil {
+		return nil, fmt.Errorf("read the owed rows of %s: %w", key, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read the owed rows of %s: %w", key, err)
+	}
+	return ids, nil
+}
+
+// oweAgain appends a row to task_progress_owed that owes issue key, as an owing trigger, the
+// migration that owed the drift standing before them, or another process's step that owes the
+// stamps of another rule writes one, and answers its id.
+func oweAgain(t *testing.T, database *store.Store, key string) int64 {
+	t.Helper()
+	var id int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`insert into task_progress_owed (issue_key) values ($1) returning id`, key).Scan(&id); err != nil {
+		t.Fatalf("owe %s again: %v", key, err)
+	}
+	return id
+}
+
+// seedCountedIssues commits issues TP-1 to TP-<n> in one transaction, each with a primary document
+// whose version 1 is oneOfTwo, counted 1 of 2 at that version and stamped by this build's rule, so
+// none is drift and the commit owes none, and reads the statistics of the tables the reconciliation
+// reads, as a database that has served a while holds them. It answers the keys.
+func seedCountedIssues(t *testing.T, database *store.Store, n int) []string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	for _, step := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"create the project", `insert into projects (key, name, default_assignee) values ('TP', 'Task progress', 'alice') on conflict (key) do nothing`, nil},
+		{"create the issues", `
+			insert into issues (key, project_key, number, title, created_by, rank, tasks_done, tasks_total, tasks_version)
+			select 'TP-' || g, 'TP', g, 'Issue', '{"kind":"user","id":"alice"}', 'U', 1, 2, 1 from generate_series(1, $1::int) g`, []any{n}},
+		{"create their primary documents", `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select 'TP-' || g, 'TP', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}' from generate_series(1, $1::int) g`, []any{n}},
+		{"write version 1 of each", `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			select a.id, 1, $1, '[]' from artifacts a where a.project_key = 'TP' and a.is_primary`, []any{oneOfTwo}},
+		{"stamp each count", `
+			insert into issue_task_progress_rules (issue_key, counted_version, rule)
+			select 'TP-' || g, 1, $2 from generate_series(1, $1::int) g`, []any{n, TaskProgressRule}},
+	} {
+		if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the counted issues: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze issues, artifacts, artifact_versions, issue_task_progress_rules`); err != nil {
+		t.Fatalf("read the statistics of the counted issues: %v", err)
+	}
+	keys := make([]string, n)
+	for index := range keys {
+		keys[index] = fmt.Sprintf("TP-%d", index+1)
+	}
+	return keys
 }
 
 // rowXmin is the transaction that last wrote the row of table whose column holds key.
@@ -200,6 +312,47 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	return service, logs
+}
+
+// taskProgressWakes registers the loop's two wakes on hub, as cmd/dispatch's configureWakes
+// registers them on the process's hub before it runs.
+func taskProgressWakes(hub *hubtest.Hub) (owed, membership <-chan struct{}) {
+	return hub.Wake(TaskProgressOwedChannel), hub.Wake(processes.MembershipChannel)
+}
+
+// runServedTaskProgress starts service's loop as the server starts it
+// (RunTaskProgressReconciliation) on owed and membership, the wakes of a listener hub
+// (taskProgressWakes), and stops it when the test ends.
+func runServedTaskProgress(t *testing.T, service *Service, owed, membership <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.RunTaskProgressReconciliation(ctx, owed, membership)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		<-done
+	})
+}
+
+// loopWait is one wait of a loop (duty.WokenLoop.Waiting): the moment its timer is armed for and
+// whether it armed one, a rest where it did not, and how many rounds its worker had ended by then.
+type loopWait struct {
+	at     time.Time
+	ok     bool
+	rounds int
+}
+
+// awaitRest receives the loop's waits until one is a rest, and answers it.
+func awaitRest(t *testing.T, waits <-chan loopWait, what string) loopWait {
+	t.Helper()
+	for {
+		if wait := testwait.Receive(t, what, waits); !wait.ok {
+			return wait
+		}
+	}
 }
 
 // An issue whose count already names its spec's latest version is counted again where no stamp
@@ -308,7 +461,7 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 				t.Fatalf("write version %d of %s: %v", version, key, err)
 			}
 		}
-		if err := RecordTaskProgressMarkdown(ctx, tx, spec, markdown); err != nil {
+		if err := RecordTaskProgress(ctx, tx, spec, taskTreeOf(t, markdown)); err != nil {
 			t.Fatalf("record the count of %s: %v", key, err)
 		}
 		if err := tx.Commit(ctx); err != nil {

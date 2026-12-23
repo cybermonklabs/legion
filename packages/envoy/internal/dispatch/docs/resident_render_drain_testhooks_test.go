@@ -10,7 +10,6 @@ import (
 
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -23,8 +22,9 @@ import (
 // TestConcurrentFirstReadsOfOneVersionShareOneBuild holds the first build after it has taken its
 // snapshot and before it installs its entry until all eight readers have started or joined a build.
 // All must answer the edited version, from one build and at most one whole render.
+//
+//nolint:paralleltest // countRenders installs documentRenders.
 func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
-	// Not parallel: countRenders installs documentRenders.
 	const changed = "The edit that all eight readers see."
 	prose := residentLead + proseFixture100KiB(t)
 	service, id := newResidentReadService(t, prose)
@@ -156,8 +156,8 @@ func TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond(t *testing.T) {
 		case <-held:
 		case err := <-done:
 			t.Fatalf("%s update returned before its observer was held: %v", name, err)
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s update never reached its observer hook", name)
+		case <-testwait.Context(t).Done():
+			t.Fatalf("%s update never reached its observer hook by the test's give-up", name)
 		}
 		return done
 	}

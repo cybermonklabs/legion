@@ -9,9 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The document service's own write transactions under storetest's xid rig (INFRA-636, plan test
+// The document service's own write transactions under xidwindowtest's xid rig (INFRA-636, plan test
 // T1): settlement's version write, the edit-notice sweep and the task-progress reconciliation run
-// no HTTP route, so these tests run them directly under a marked context (storetest.MarkXid) on
+// no HTTP route, so these tests run them directly under a marked context (xidwindowtest.MarkXid) on
 // documents the size of the load harness's large specs, and judge each transaction as the API's
 // xid window tests judge a route's.
 //
@@ -25,7 +25,7 @@ import (
 //
 // This file and anchor_blocks_xid_window_test.go build without the race detector (`//go:build
 // !race`), as the API's and delivery's window tests do. Under it the rig judges no gap
-// (storetest.XidJudgesGaps) and the shape is the same rule in either build, so a race run of
+// (xidwindowtest.XidJudgesGaps) and the shape is the same rule in either build, so a race run of
 // these tests proved nothing the plain run does not: docs_alone_test (BUILD.bazel) runs them alone
 // on its runner, judging shape and gaps both.
 

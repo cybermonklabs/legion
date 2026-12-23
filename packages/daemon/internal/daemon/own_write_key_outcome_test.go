@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -588,7 +590,7 @@ func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
 			pending, mnwRoot, asks)
 	}
 	seq := d.patch(mnwRoot, map[string]any{"status": "in_progress", "labels": []string{"legion"}})
-	client := dispatch.New(server.base, dispatch.BearerTransport(server.token, nil))
+	client := dispatch.New(server.base, api.DaemonAPIVersion(), dispatch.BearerTransport(server.token, nil))
 	shown, err := client.IssueRow(context.Background(), mnwRoot)
 	if err != nil || shown.LastSeq != seq || shown.Status != "in_progress" {
 		t.Fatalf("Dispatch's %s after the person's move = %+v, %v; want in_progress at %d", mnwRoot, shown, err, seq)
@@ -598,6 +600,11 @@ func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
 			pending, mnwRoot, asks)
 	}
 
+	return newAdmittedCloseRootRig(t, d, client, seq), artifact
+}
+
+func newAdmittedCloseRootRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, seq int64) *causalRig {
+	t.Helper()
 	r := newMNWRigOn(t, isolatedOutboxPool(t), client, "")
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, r.records, mnwIssue(mnwRoot, mnwRoot, nil, phase.Admitted, "in_progress", seq), phase.Admitted); err != nil {
@@ -615,13 +622,13 @@ func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
 	}
 	seedSessionClaim(t, r.pool, string(owner), mnwToken, mnwRoot, mnwRoot, "ses-key-committed-owner")
 	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
-	machine, _, err := sup.Create(r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
+	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
 		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-key-committed-owner",
 		CapabilityHash: []byte("key-committed-owner-capability"), PluginContract: api.DaemonAPIVersion()}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &causalRig{mnwRig: r, d: d, client: client, sup: sup, grants: credential.New(nil), owner: owner, architect: machine.Claim()}, artifact
+	return &causalRig{mnwRig: r, d: d, client: client, sup: sup, grants: credential.New(nil), owner: owner, architect: machine.Claim()}
 }
 
 // keyCommittedAPI is the daemon's API over client with the real workflow as the acceptance judge,
@@ -632,6 +639,150 @@ func keyCommittedAPI(r *causalRig, client dispatch.Client) http.Handler {
 		Handlers: r.handlers, Dispatch: client, Acceptance: r.engine, AcceptanceRetryWait: time.Millisecond,
 		PrepareRepository: r.w.prepareObserved, Log: quietLogger(),
 	}).Handler
+}
+
+type lateCloseRefusal struct {
+	dispatch.Client
+	after     func(context.Context) error
+	deferUndo bool
+	closed    bool
+}
+
+func (d *lateCloseRefusal) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	issue, err := d.Client.SetAcceptanceStatus(ctx, write)
+	if err != nil {
+		return issue, err
+	}
+	d.closed = issue.Status == record.DoneStatus
+	return issue, d.after(ctx)
+}
+
+func (d *lateCloseRefusal) SetStatusAtKeyed(ctx context.Context, read dispatch.Issue, status, key string) (dispatch.Issue, error) {
+	if d.deferUndo {
+		return dispatch.Issue{}, errors.New("the direct undo did not reach Dispatch")
+	}
+	return d.Client.SetStatusAtKeyed(ctx, read, status, key)
+}
+
+// A refused close_root undoes its own Dispatch close: directly where the write back reaches
+// Dispatch, else through the queued set-back. Where a person closes the parent after the daemon's
+// close and before its undo, Dispatch keeps both closed and answers the undo with the child as it
+// stands (dispatch.StatusKept): the daemon writes nothing back, leaves no set-back queued, and
+// keeps no row of its own status write that the child's next event would take as the daemon's.
+func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		// direct has the route's write back reach Dispatch. Without it the stand-in fails that write
+		// in transport, and the outbox's queued set-back makes the undo.
+		direct bool
+		// personClosesParent has a person close the parent after the daemon's close and before its
+		// undo: Dispatch keeps both closes, and the undo writes nothing.
+		personClosesParent bool
+	}{
+		{name: "direct undo", direct: true},
+		{name: "queued set-back"},
+		{name: "person closes parent before direct undo", direct: true, personClosesParent: true},
+		{name: "person closes parent before set-back", personClosesParent: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			board := startScratchDispatchOn(t, scratchDispatchOptions{})
+			dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Refused close"}, nil)
+			dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]string{"repo": liveRepo}, nil)
+			var parent, child scratchIssue
+			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": "A Legion root"}, &child)
+			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": "A Dispatch parent"}, &parent)
+			dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"parent": parent.Key}, nil, asPerson)
+			if child.Key != mnwRoot {
+				t.Fatalf("created %s, want the test root %s", child.Key, mnwRoot)
+			}
+			opened := movedByPerson(t, board.base, child.Key, "in_progress")
+			board.stop()
+			board.env = append(board.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+mnwProject)
+			board.start()
+
+			cfg := config.Config{Project: mnwProject, DispatchURL: board.base, DispatchTokenBroker: true}
+			environ := sharedScratchBroker().withDaemonIdentity(nil)
+			transport, err := settledDispatch(t.Context(), cfg, func(name string) string {
+				value, _ := envValue(environ, name)
+				return value
+			}, quietLogger())
+			if err != nil {
+				t.Fatalf("authenticate the daemon to scratch Dispatch: %v", err)
+			}
+			client := daemonDispatchClient(cfg, transport, "", quietLogger())
+			r := newAdmittedCloseRootRig(t, &mnwDispatch{t: t, server: board, root: createdIssue{Key: child.Key, LastSeq: opened.LastSeq}}, client, opened.LastSeq)
+			running := r.issue(child.Key)
+			direct, closesParent := c.direct, c.personClosesParent
+			remote := &lateCloseRefusal{Client: client, deferUndo: !direct}
+			// The person's close before the direct undo is made in the close's own answer, before the
+			// route judges the close and writes it back; its status is checked once the route answers.
+			var parentClosed atomic.Int64
+			remote.after = func(ctx context.Context) error {
+				if closesParent && direct {
+					status, _ := dispatchAnswerAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+parent.Key, map[string]any{"status": "done"}, asPerson)
+					parentClosed.Store(int64(status))
+				}
+				return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := recordtest.SeedAt(ctx, tx, r.records, running, phase.Planning)
+					return err
+				})
+			}
+			grant, err := r.grants.Mint(r.architect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := startFenceOrderHTTP(t, keyCommittedAPI(r, remote), "/legion/v1/roots/close", map[string]any{
+				"grantId": grant.ID, "issue": child.Key, "reason": closeRootReason,
+			}).finish(t)
+			if answer.Code != http.StatusConflict || failureOf(t, answer).Code != "CLOSE_AFTER_PHASE_STARTED" || !remote.closed {
+				t.Fatalf("close_root returned %d %s, Dispatch close committed=%t; want a late refusal after the close", answer.Code, answer.Body, remote.closed)
+			}
+			if closesParent && direct && parentClosed.Load() != http.StatusOK {
+				t.Fatalf("the person's close of the parent before the direct undo answered %d, want 200", parentClosed.Load())
+			}
+			// A deferred undo's direct write back failed in transport (lateCloseRefusal), which
+			// settles nothing: its row stands, as for any write that may have landed, until the
+			// issue's next event takes it. Only a row the outbox's set-back leaves is the set-back's.
+			var unsettled []string
+			if remote.deferUndo {
+				if shown := scratchIssueOf(t, board.base, child.Key); shown.Status != "done" {
+					t.Fatalf("before the outbox runs Dispatch shows %s, want done", shown.Status)
+				}
+				if rows := statusWritesOf(t, r.mnwRig, child.Key); len(rows) != 1 || rows[0].Kind != record.ReassertStatusRow {
+					t.Fatalf("pending status writes are %+v, want one set-back", rows)
+				}
+				unsettled = ownWriteRowsIn(t, r.pool, child.Key)
+				if closesParent {
+					movedByPerson(t, board.base, parent.Key, "done")
+				}
+			}
+			if remote.deferUndo || closesParent {
+				r.at(time.Now().UTC().Add(time.Minute))
+				r.runAll()
+			}
+			shown := scratchIssueOf(t, board.base, child.Key)
+			if closesParent {
+				if ancestor := scratchIssueOf(t, board.base, parent.Key); shown.Status != "done" || ancestor.Status != "done" {
+					t.Errorf("the undo left child %s and parent %s, want the person's close kept", shown.Status, ancestor.Status)
+				}
+				if rows := statusWritesOf(t, r.mnwRig, child.Key); len(rows) != 0 {
+					t.Errorf("the kept undo left %d status writes queued, want none", len(rows))
+				}
+				for _, row := range ownWriteRowsIn(t, r.pool, child.Key) {
+					if strings.Contains(row, ",in_progress,") && !slices.Contains(unsettled, row) {
+						t.Errorf("the kept undo left the daemon's row %s of its status write, which the next event of %s would take as the daemon's own", row, child.Key)
+					}
+				}
+				return
+			}
+			held := r.issue(child.Key)
+			if shown.Status != "in_progress" || shown.Parent == nil || *shown.Parent != parent.Key || held.Phase != phase.Planning || held.Status != shown.Status {
+				t.Errorf("after refused close: Dispatch %+v, daemon phase %s status %s; want both in_progress and Dispatch parent %s",
+					shown, held.Phase, held.Status, parent.Key)
+			}
+		})
+	}
 }
 
 // The root architect's close_root of an admitted root, judged by the real workflow, over a real

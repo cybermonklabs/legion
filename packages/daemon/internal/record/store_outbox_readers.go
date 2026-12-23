@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // ControllerNoticePending reads the project's unpublished notices of this kind, narrowed to one
@@ -24,6 +24,9 @@ import (
 // them. It is the same read every way, with the issue, the role and the claim as more terms that
 // an empty string leaves out, so a project-wide wake's answer is what it always was.
 func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
 	var pending bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
 		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2
@@ -157,6 +160,9 @@ func kindNames(kinds []OutboxKind) []string {
 // one probe for each queued row, so a lane that drains its backlog one message at a time spends a
 // number of probes that grows with the square of that backlog.
 func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) ([]OutboxRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	var statement builtSQL
 	var args []any
 	switch {
@@ -286,6 +292,19 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 	return row, true, nil
 }
 
+// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue
+// whose observation is id, whatever its lease or its next_at: that read has not finished. The
+// outbox deletes a row once it finishes, so a read the fence dropped, whose row finished with no
+// answer, is not queued.
+func (s *Postgres) ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
+		and payload->>'id' = $3)`, issue, string(OutboxKindForwardMergeRead), id).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether the forward-merge read %s of %s is queued: %w", id, issue, err)
+	}
+	return queued, nil
+}
+
 // StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
 // step_stop (workflow's stopTask), queued before the row before — due, running or backing off — so
 // the process of the step a stopped task ran may not be stopped yet. A row of the lifecycle lane
@@ -330,6 +349,27 @@ func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, k
 	return row, true, nil
 }
 
+// StackedCarryReadWaiting holds the row it finds until tx ends (for update), as OutboxWaiting does:
+// a writer that finds the read waiting queues none and relies on it running after the writer's
+// change commits, so a lane's claim of it waits for that commit.
+func (s *Postgres) StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error) {
+	payload, err := json.Marshal(read)
+	if err != nil {
+		return false, fmt.Errorf("encode the stacked carry read of %s: %w", issue, err)
+	}
+	var id int64
+	err = tx.QueryRow(ctx, `select id from outbox
+		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false) and payload = $3::jsonb
+		limit 1 for update`, issue, string(OutboxKindStackedCarryRead), string(payload)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the stacked carry read of %s on %s waits to run: %w", issue, read.Base, err)
+	}
+	return true, nil
+}
+
 // UnfinishedLanes is every lane of project's issues with a row still in the outbox — due, running,
 // backing off or held — by issue then lane: the lanes the runner needs an executor for. The kinds
 // left are read and sorted into lanes here (LaneOf), rather than mapped in SQL, so laneKinds stays
@@ -338,6 +378,9 @@ func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, k
 // in the seconds before this daemon's check found that daemon holding the project — is left out:
 // this daemon has no executor for it either, and a daemon of the release that wrote it runs it.
 func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct issue, kind from outbox where project = $1`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the unfinished outbox lanes of %s: %w", project, err)
@@ -384,6 +427,9 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 // and refuses a statement with one it never uses, and the ordering rules' kinds are among the
 // parameters every fragment shares.
 func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, string(heldRowsSQL), outboxDueArgs(now, project, issue)...)
 	if err != nil {
 		return nil, fmt.Errorf("list the held outbox rows of %s: %w", project, err)
@@ -405,24 +451,25 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 }
 
 // StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
-// issue's pod was built without the slot its claim runs in or the role of its step, or, for a start
-// on a task's own branch, by a daemon whose shim cannot adopt that branch
-// (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the order of its
-// oldest row, each with the claim and slot it acts on (claim.ResolveSlot), its task branch
-// ("" for the issue's own), and when its wait began: the oldest awaits_pod_since of its rows
-// that wait. RetryOutbox writes that column, by the daemon's clock, at the first try of a row that
-// ends in the wait and keeps it at each later one, so it is the moment the wait began; a row's
-// created_at is not, since a start may begin to wait long after its row was queued. It is the
-// daemon's one read of the starts that wait: the served state names each by its claim
-// (internal/projection), and the walk and a launch ask the pod for its slot, and whether it can
-// adopt the branch (internal/daemon's startsWaitingForPod). A name no role need have
-// (`implementer-2`) is the slot of a start a second agent of a role brings up.
+// issue's pod was built without the slot its claim runs in or the role of its step
+// (pods.StartWaitsForPodSQL), one for each role and claim and in the order of its oldest row, each
+// with the claim and slot it acts on (claim.ResolveSlot) and when its wait began: the oldest
+// awaits_pod_since of its rows that wait. RetryOutbox writes that column, by the daemon's clock, at
+// the first try of a row that ends in the wait and keeps it at each later one, so it is the moment
+// the wait began; a row's created_at is not, since a start may begin to wait long after its row was
+// queued. It is the daemon's one read of the starts that wait: the served state names each by its
+// claim (internal/projection), and the walk and a launch ask the pod for its slot
+// (internal/daemon's startsWaitingForPod). A name no role need have (`implementer-2`) is the slot
+// of a start a second agent of a role brings up.
 func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), awaits_pod_since from outbox
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), awaits_pod_since from outbox
 		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
@@ -432,18 +479,18 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	for rows.Next() {
 		var issue, claimed string
 		var start WaitingStart
-		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.Since); err != nil {
+		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
 		if start.Token, start.Slot, err = claim.ResolveSlot(token, issue, start.Role, claim.Token(claimed)); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		// The rows come ordered by id; the starts that resolve to one (role, claim, branch) — an
-		// unnamed start and one naming the role's own token among them — are merged here, at the
-		// oldest row's place and the earliest wait, so this loop is the one statement of the
-		// grouping, order and earliest Since.
+		// The rows come ordered by id; the starts that resolve to one (role, claim) — an unnamed
+		// start and one naming the role's own token among them — are merged here, at the oldest
+		// row's place and the earliest wait, so this loop is the one statement of the grouping,
+		// order and earliest Since.
 		if at := slices.IndexFunc(waiting[issue], func(w WaitingStart) bool {
-			return w.Role == start.Role && w.Token == start.Token && w.Branch == start.Branch
+			return w.Role == start.Role && w.Token == start.Token
 		}); at >= 0 {
 			if start.Since.Before(waiting[issue][at].Since) {
 				waiting[issue][at].Since = start.Since
@@ -466,6 +513,9 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 // due; a row a lane leased before the pause runs to its end and is not listed. project is the
 // Dispatch key.
 func (s *Postgres) PauseHeldRows(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]PauseHeldRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return pauseHeldRows(ctx, tx, string(pauseHeldRowsSQL), project, now)
 }
 
@@ -478,6 +528,9 @@ func (s *Postgres) PauseHeldRows(ctx context.Context, tx pgx.Tx, project string,
 // until that commit, and its rule holds every such row. A restart while the project is paused
 // changes nothing of it, since the marks are written by the resume alone.
 func (s *Postgres) MarkPauseHeldRows(ctx context.Context, tx pgx.Tx, project string, pause int64, now time.Time) ([]PauseHeldRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause)
 }
 
@@ -514,19 +567,23 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 // pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
 // none (PauseHeldRow). project is the project token, role the payload's `role` and named its
 // `claim`. A start, a phase-ended message, a hook's words, an update ask and a merge forward's
-// message are for the claim they name, which their writer names wherever it is not the role's own
-// token, and otherwise for the role's own claim on the row's own issue, as the executors read it
-// (ClaimOrOwn, SuperviseRequest.ClaimOf); the merge-queue message goes to the issue's merger, whose
-// token its executor builds (the daemon's mergeQueueRemoval); a role message names the claim's
-// token itself (record.RoleMessage.Role); and a kept prompt to an agent of a task names the claim
-// it carries, the worker on that agent's step, which can be another role's claim
+// message are for the claim they name, which their writer names wherever it is not the role's
+// own token, and otherwise for the role's own claim on the row's own issue, as the executors
+// read it (claim.ResolveSlot, which SuperviseRequest.ClaimOf reads and UpdateAsk.ClaimOf reads
+// through rowClaimOf), and "" for a named claim of another project, which the outbox refuses; a
+// message for a released agent names that role too. The merge-queue message goes to the issue's
+// merger, whose token its executor builds (the daemon's mergeQueueRemoval); a role message names
+// the claim's token itself (record.RoleMessage.Role); and a kept prompt to an agent of a task
+// names the claim it carries, the worker on that agent's step, which can be another role's claim
 // (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
-		if named != "" {
-			return named
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
+		token, err := rowClaimOf(project, row.Issue, claim.Role(role), named)
+		if err != nil {
+			return ""
 		}
+		return token
 	case OutboxKindMergeQueueRemoval:
 		role = string(claim.RoleMerger)
 	case OutboxKindRoleMessage:
@@ -551,6 +608,9 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 }
 
 func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
 		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and project = $2 order by id`, now, project)
 	if err != nil {
@@ -648,6 +708,9 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 // expires and the rerun finishes it. Oldest first: the order one issue's statuses run in
 // (outboxInOrder).
 func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
 		where kind = '`+string(OutboxKindDispatchStatus)+`' and project = $1 order by id`, project)
 	if err != nil {

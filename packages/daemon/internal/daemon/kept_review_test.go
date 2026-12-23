@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // keptFactsRuntime is reviewReadRuntime with the engine wired for kept facts as the daemon's boot
@@ -41,12 +42,12 @@ func keptFactsRuntimeRenamed(pool *store.Pool, api string, renames ghrepo.Rename
 func keptFactsRuntimeLogging(pool *store.Pool, api string, renames ghrepo.Renames, log *slog.Logger) *workflowRuntime {
 	w := reviewReadRuntime(pool, api)
 	w.repositories = newRepositories("CAPTURE", renames)
-	cfg := config.Config{Project: "CAPTURE", Gates: config.Gates{Design: config.DesignGateRootIssues.Steps()}, ReviewRoundCap: 10, RepositoryRenames: renames, AdmissionCap: 1,
+	cfg := config.Config{Project: "CAPTURE", Gates: config.Gates{Design: config.DesignGateRootIssues.Steps()}, RepositoryRenames: renames, AdmissionCap: 1,
 		Projects: map[string]config.Project{"CAPTURE": {}}}
 	engineCfg := engineConfig(cfg, reviewReadApp, nil)
 	engineCfg.Repositories = testRepositories
 	w.keptFactsConfig(&engineCfg)
-	w.engine, w.admission, w.handlers = composeWorkflow(record.NewStore(), cfg, engineCfg, time.Now, log)
+	w.engine, w.admission, w.handlers = composeWorkflow(record.NewStore(), cfg, engineCfg, workflowtest.Core, time.Now, log)
 	return w
 }
 
@@ -158,7 +159,7 @@ func TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded(t *test
 		t.Fatalf("apply the opened of #86: %v", err)
 	}
 	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "CAPTURE-1's round decided approved by the kept review", func() bool {
-		decision, _ := reviewerDecision(t, pool)
+		decision := reviewerDecision(t, pool)
 		return decision == "approved"
 	})
 	if got := keptFactRows(t, pool); len(got) != 0 {
@@ -204,8 +205,9 @@ var keptStream = time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 // Control: let the recorder commit what it read before its transaction (apply a kept review its
 // reads did not resolve as it was kept, or skip it), and late-every-time records #86 on its first
 // run: the test finds the recording with no error where it wants none, or a review lost.
+//
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
-	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	for _, tc := range []struct {
 		name  string
 		every bool
@@ -269,7 +271,7 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 				if got := keptFactRows(t, pool); len(got) != 4 {
 					t.Fatalf("kept facts of #86 after the failed attempts = %v, want the four reviews still kept", got)
 				}
-				if decision, _ := reviewerDecision(t, pool); decision != "" {
+				if decision := reviewerDecision(t, pool); decision != "" {
 					t.Fatalf("the round's decision after the failed attempts = %q, want none", decision)
 				}
 				// The recorder's own retry: the consumer's redelivery, with no review coming in.
@@ -285,21 +287,9 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != last {
 				t.Fatalf("#86's newest deciding review = %+v, want review %d, the last kept in a window", pr, last)
 			}
-			if decision, _ := reviewerDecision(t, pool); decision != "approved" {
+			if decision := reviewerDecision(t, pool); decision != "approved" {
 				t.Fatalf("CAPTURE-1's round decision = %q, want approved", decision)
 			}
 		})
 	}
-}
-
-// identityLockWaiters is the count of backends waiting on a pull request's identity lock
-// (legion_take_pull_request_keys, namespace 1208005).
-func identityLockWaiters(t *testing.T, pool *store.Pool) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pg_locks where locktype = 'advisory' and classid = 1208005 and not granted
-		and database = (select oid from pg_database where datname = current_database())`).Scan(&count); err != nil {
-		t.Fatalf("read the identity lock waiters: %v", err)
-	}
-	return count
 }

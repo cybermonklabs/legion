@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,35 +35,39 @@ type natsHealth struct {
 	presence *streamPresence
 }
 
-// dispatchHandler mounts the three probes the process serves - /healthz, /livez and /metrics -
-// above every dashboard and API route, so each is answered whatever the router is doing. Go's
-// ServeMux prefers the longer pattern, so "GET /healthz", "GET /livez" and "GET /metrics" win
-// over the router's "/", which is also what keeps a scrape of /metrics from falling through to
-// the SPA shell the router answers an unknown path with. /livez answers 204 and touches nothing:
-// it says only that the process answers, for a liveness or startup probe, which must not wait on
-// or fail with Postgres, NATS or the file store. /metrics is unauthenticated like the other two,
-// so whoever reaches Dispatch's HTTP port can read it, and registry serves it.
+// dispatchHandler mounts the four probes the process serves - /healthz, /readyz, /livez and
+// /metrics - above every dashboard and API route, so each is answered whatever the router is
+// doing. Go's ServeMux prefers the longer pattern, so each probe wins over the router's "/",
+// which also keeps a scrape of /metrics from falling through to the SPA shell the router answers
+// an unknown path with. /livez answers 204 and touches nothing: it says only that the process
+// answers, for a liveness or startup probe, which must not wait on or fail with Postgres, NATS or
+// the file store. /metrics is unauthenticated like the other probes, so whoever reaches Dispatch's
+// HTTP port can read it, and registry serves it.
 //
 // d is the end of the /healthz database probe's bound, armed on clock.Real
 // (store.Pool.HealthyOnBy): main passes the zero value, which keeps store.HealthProbeTimeout, and
 // so do the tests of that bound; the other tests that probe a database pass the test's give-up
 // (clock.DeadlineAt(testwait.GiveUpAt(t))).
 //
+// release is a step-off process's readiness build, whose prerequisites /readyz reads until they are
+// all done (readyzHandler); nil where they passed before the process serves: a step-on process,
+// whose readiness gate read them, and the tests that serve no step-off boot.
+//
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mountDispatchHandlers(mux, handler, registry, database, d, nats, publisher, fileStore, commit, announcer,
+	mountDispatchHandlers(mux, handler, registry, database, release, d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads)
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
-func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) {
@@ -70,7 +75,8 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
-	livezPath.HandleFunc(mux, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	readyzPath.HandleFunc(mux, readyzHandler(database, release))
+	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
 }
@@ -112,12 +118,12 @@ func refuseContentSniffing(next http.Handler) http.Handler {
 	})
 }
 
-// issuers are the two OIDC issuers the process discovers in the background, as /healthz reports
-// them: the sign-in issuer's code flow and the service-account token verifier, each nil when boot
-// configures none.
+// issuers are the OIDC issuers the process discovers in the background, as /healthz reports them:
+// the sign-in issuer's code flow and the service-account token verifiers, each nil when boot
+// configures none. service_tokens is true once every service-token issuer is discovered.
 type issuers struct {
 	signIn        *oidc.CodeFlow
-	serviceTokens *oidc.LazyVerifier
+	serviceTokens *oidc.VerifierSet
 }
 
 // gitHubReads is what /healthz names the GitHub reads from (githubreads): which of the four this
@@ -267,12 +273,12 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // Beside those it reports what is deployed: `commit`, the legion commit this process's binary
 // was built from (null when the build did not stamp one), `fleet_commit`, the commit of the latest
 // announcement that every live server process serves one build (startup.Announcer.FleetCommit:
-// null when there is none, or before this process's announcer has first read the table, and up
-// to one announcer interval behind the table, a read the announcer makes anyway, so the probe
-// adds no statement to the database), and `schema_version`, the highest migration the database
-// has applied, read by the same probe (null when the database did not answer). A deploy check
-// compares commit and schema_version with the commit its image pin names and that commit's
-// migrations, so neither is ever filled with a guess.
+// null when there is none, or before this process's announcer has first read the table, and read
+// again at each announcement's insert, which wakes every announcer, a read the announcer makes
+// anyway, so the probe adds no statement to the database), and `schema_version`, the highest
+// migration the database has applied, read by the same probe (null when the database did not
+// answer). A deploy check compares commit and schema_version with the commit its image pin names
+// and that commit's migrations, so neither is ever filled with a guess.
 //
 // `outbox_publisher` says whether this process publishes the events outbox now: true while it
 // holds the outbox's publisher hold and the hold's deadline has not passed, false when it stands
@@ -305,6 +311,7 @@ func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, pu
 		var filesOK *bool
 		filesProbed := make(chan struct{})
 		if fileStore != nil {
+			// Request-scoped probe, joined before the response; not a process background loop.
 			go func() {
 				defer close(filesProbed)
 				reachable := true

@@ -14,7 +14,8 @@
 //     GITHUB_ENTERPRISE_ADMIN keeps its five rows as its own allow, each on api.github.com,
 //     the three ANTHROPIC_ADMIN_* profiles their three rows under the anthropic kind, and AWS_ADMIN
 //     its one row on iamcredentials.googleapis.com; the four profiles made from a source the broker
-//     also serves by its own name take the proxy string "github".
+//     also serves by its own name take the proxy string "github". It is at generation 1, a change
+//     of the file in force, which writes none and so is generation 0, as a changed file must be.
 //   - secrets-tagged.json is the store after the move's tags, as `gcloud secrets list
 //     --format='json(name,annotations)'` prints it: each own-name source tagged with its kind, the
 //     five narrowed ones tagged proxy-narrowed=true, and each source of a name behind a kind given
@@ -72,11 +73,13 @@ var anthropicProfiles = []string{"ANTHROPIC_ADMIN_HDO", "ANTHROPIC_ADMIN_HDO_V2"
 type jsonObject = map[string]any
 
 // kindsCopy is profiles-kinds.json with edit applied to it, written to a file of t's own, whose
-// path it answers: a changed copy of the moved file, as a pull request would write it.
+// path it answers: a changed copy of the moved file, as a pull request would write it, at
+// generation 2, the one after the moved file's, which edit may change.
 func kindsCopy(t *testing.T, edit func(file jsonObject)) string {
 	t.Helper()
 	var file jsonObject
 	decodeFixture(t, kindsFixture, &file)
+	file["generation"] = 2
 	edit(file)
 	return profilesFile(t, string(encodeFixture(t, file)))
 }
@@ -243,7 +246,7 @@ func TestProfilesCheckServesTheFileOfProxyBlocks(t *testing.T) {
 	if blocks != len(proxiedOnMain) {
 		t.Fatalf("the fixture holds %d proxy blocks, want the %d names proxiedOnMain lists", blocks, len(proxiedOnMain))
 	}
-	code, stdout, stderr := runCheck(t, proxyBlocksFixture, "--against", proxyBlocksFixture)
+	code, stdout, stderr := runCheck(t, append([]string{proxyBlocksFixture, "--against", proxyBlocksFixture}, configFlags(t)...)...)
 	if code != 0 || stderr != "" {
 		t.Fatalf("the file of proxy blocks against itself = exit %d with stderr %q, want exit 0 and nothing on stderr", code, stderr)
 	}
@@ -451,7 +454,8 @@ func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 	}
 	// Reading what the change does to an allow needs no store: the same widening with no
 	// --secrets-json is listed for a name whose kind is its proxy string under both files. The
-	// runs exit 3 all the same, since the other profiles' kinds are their sources' tags.
+	// runs exit 3 all the same, since the other profiles' kinds are their sources' tags. The moved
+	// file's allow restored after the narrowed copy is a change at a greater generation still.
 	widened := kindsCopy(t, func(file jsonObject) {
 		read := entryOf(t, file, "profiles", "GITHUB_READ")
 		read["allow"] = rows("", "GET", "/repos/")
@@ -459,7 +463,8 @@ func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 	if code, stdout, _ := runCheck(t, widened, "--against", kindsFixture); code != exitUnknown || linesWith(stdout, `widens "GITHUB_READ"`) != nil {
 		t.Fatalf("a narrower allow for GITHUB_READ = exit %d, widens %q; want exit %d and nothing widened", code, linesWith(stdout, `widens "GITHUB_READ"`), exitUnknown)
 	}
-	if code, stdout, _ := runCheck(t, kindsFixture, "--against", widened); code != exitUnknown || !slices.Equal(linesWith(stdout, `widens "GITHUB_READ"`), []string{`widens "GITHUB_READ": any method and path`}) {
+	restored := kindsCopy(t, func(file jsonObject) { file["generation"] = 3 })
+	if code, stdout, _ := runCheck(t, restored, "--against", widened); code != exitUnknown || !slices.Equal(linesWith(stdout, `widens "GITHUB_READ"`), []string{`widens "GITHUB_READ": any method and path`}) {
 		t.Fatalf("GITHUB_READ's allow left out against it = exit %d, widens %q; want exit %d and GITHUB_READ widened to any method and path", code, linesWith(stdout, `widens "`), exitUnknown)
 	}
 }
@@ -475,7 +480,7 @@ func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 func TestProfilesCheckComparesEachKindBothFilesDeclareWithoutTheTags(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"kinds": [{"name": "slack", "hosts": ["slack.com"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/api/"}]}], "profiles": []}`)
-	now := profilesFile(t, `{"kinds": [
+	now := profilesFile(t, `{"generation": 1, "kinds": [
   {"name": "slack", "hosts": ["slack.com", "files.slack.com"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/api/"}, {"method": "POST", "pathPrefix": "/api/chat.postMessage"}]},
   {"name": "tailscale", "hosts": ["api.tailscale.com"], "ways": ["swap"]}
 ], "profiles": []}`)
@@ -492,7 +497,7 @@ func TestProfilesCheckComparesEachKindBothFilesDeclareWithoutTheTags(t *testing.
 		t.Errorf("the report does not say how many kinds were compared on their own:\n%s", stdout)
 	}
 
-	code, stdout, stderr = runCheck(t, now, "--against", now)
+	code, stdout, stderr = runCheck(t, append([]string{now, "--against", now}, configFlags(t)...)...)
 	if code != exitUnknown || slices.Concat(linesWith(stdout, "widens kind "), linesWith(stdout, "hosts kind ")) != nil || !strings.Contains(stdout, "widens: none among what was compared\n") {
 		t.Fatalf("the new file against itself = exit %d, stderr %q; want exit %d, no kind widened and the none-among-what-was-compared line:\n%s", code, stderr, exitUnknown, stdout)
 	}
@@ -616,7 +621,7 @@ func TestProfilesCheckReadsEachChangedCopyOfTheKindsFile(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := c.file(t)
-			code, stdout, stderr := runCheck(t, path, "--against", kindsFixture, "--secrets-json", tagsFixture)
+			code, stdout, stderr := runCheck(t, append([]string{path, "--against", kindsFixture, "--secrets-json", tagsFixture}, configFlags(t)...)...)
 			if code != c.code {
 				t.Fatalf("%s = exit %d with stderr %q, want %d", c.name, code, stderr, c.code)
 			}

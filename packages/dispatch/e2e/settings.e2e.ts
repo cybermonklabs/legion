@@ -241,8 +241,7 @@ test("a default repository written -owner/name is refused at its box with no wri
 // Here the server saves this page's acme/gadgets at once, another browser sets acme/widgets again
 // (which this page hears: it reads the project list again), and only then does the first answer
 // reach the page: the page reads the project list again rather than keep acme/gadgets.
-// @pr: A two-context race: a late answer to this page's save must not undo the default another browser set since.
-test("a late answer to a default repository save does not undo a default another browser set since @pr", async ({
+test("a late answer to a default repository save does not undo a default another browser set since", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -974,12 +973,11 @@ test("a default assignee the page has not read yet is never shown as Unassigned"
   }
 });
 
-// INFRA-6244, the tester's: while a scope change of the Agent tokens list is out, its scope boxes
-// are held rather than disabled (`TokenScopeChoices`), so a press of one writes nothing. The base
-// drew them disabled, which the browser paints as boxes that cannot be pressed, and a held
-// control is painted as a disabled one is (`components/held-press.ts`, `heldPress`). Builds Job
-// infra-6244-tester2-tqsh9 read the row's other box while the first change was out: on the base
-// its picture differs from its picture at rest, and at 26160f4c it is the same picture.
+// While a scope change of an agent token is out, the scope boxes of its Edit dialog are held
+// rather than disabled (`TokenScopeChoices`), so a press of one writes nothing, and a held control
+// is painted as a disabled one is (`components/held-press.ts`, `heldPress`): the token's other
+// box looks as a box that cannot be pressed while the change is out. The change's answer closes
+// the dialog, so the picture after the answer is read in the dialog opened again.
 test("while a token's scope change is out, its other scope boxes look as boxes that cannot be pressed", async ({
   page,
 }) => {
@@ -992,10 +990,16 @@ test("while a token's scope change is out, its other scope boxes look as boxes t
     return route.fallback();
   });
   await page.goto("/settings");
-  await page.getByLabel("Token label").fill("Scoped");
   await page.getByRole("button", { name: "New token" }).click();
-  const actAsYou = page.getByRole("checkbox", { exact: true, name: "Act as you (Scoped)" });
-  const approve = page.getByRole("checkbox", {
+  const newToken = page.getByRole("dialog", { name: "New token" });
+  await newToken.getByLabel("Label", { exact: true }).fill("Scoped");
+  await newToken.getByRole("button", { name: "Create token" }).click();
+  await expect(newToken).toHaveCount(0);
+  const editScoped = page.getByRole("button", { exact: true, name: "Edit Scoped" });
+  const edit = page.getByRole("dialog", { name: "Edit Scoped" });
+  await editScoped.click();
+  const actAsYou = edit.getByRole("checkbox", { exact: true, name: "Act as you (Scoped)" });
+  const approve = edit.getByRole("checkbox", {
     exact: true,
     name: "Approve and control credentials (Scoped)",
   });
@@ -1008,6 +1012,7 @@ test("while a token's scope change is out, its other scope boxes look as boxes t
   const atRest = await actAsYou.screenshot();
 
   await approve.click();
+  await edit.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => writes.length).toBe(1);
   await page.mouse.move(0, 0);
   await expect
@@ -1017,7 +1022,10 @@ test("while a token's scope change is out, its other scope boxes look as boxes t
     .toBe(false);
 
   held.resolve();
+  await expect(edit).toHaveCount(0);
+  await editScoped.click();
   await expect(approve).not.toBeChecked();
+  await page.mouse.move(0, 0);
   await expect
     .poll(async () => (await actAsYou.screenshot()).equals(atRest), {
       message: "the scope box does not look as it did at rest once the change is answered",

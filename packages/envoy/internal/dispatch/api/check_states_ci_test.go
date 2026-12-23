@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/checks-settlement/listener-rules.json TestEachCIRecordCaseGivesItsState reads the two check names past 2,048 runes that the listener's rules key by a cut and a digest
-
 import (
 	"context"
 	"encoding/json"
@@ -25,6 +23,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -110,13 +109,15 @@ func ciRecordSHA(number int) string {
 	return fmt.Sprintf("%040d", number)
 }
 
+const ciRecordAppID = 98765
+
 // webhook records a run of pull request number of owner/repo at sha as the listener's webhook
 // route does.
 func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.t.Helper()
 	if err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
 		SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
-		Status: status, Conclusion: conclusion, ObservedAt: observedAt}); err != nil {
+		AppID: strconv.Itoa(ciRecordAppID), Status: status, Conclusion: conclusion, ObservedAt: observedAt}); err != nil {
 		r.t.Fatalf("record %s/%s#%d's run %d: %v", owner, repo, number, id, err)
 	}
 }
@@ -289,15 +290,16 @@ func fixtureCheckRuns(t *testing.T) map[uint64]map[string]any {
 // onto two pull requests at one commit with no time, completed in one and in progress in the
 // other, either way round and read in either order, is yes once; the two names of the listener's
 // rules fixture past 2,048 runes are found under the key the listener cut them to; a `ci_check`
-// padded with blanks is the run it names, and one of blanks alone is no check of CI's; and of two
+// padded with blanks is the run it names, and one of blanks alone is no check of CI's; of two
 // blocks that name one job, the one holding a recorded result is an ordinary check, decided by
-// that result, while the other is CI's.
+// that result, while the other is CI's; and a `ci_check` naming the merge bot's run or the merge
+// window's is an ordinary check, never proved by that run, beside a check of the same head that is.
 //
 // What the settle does with its marks in each case (the overflow settles them; a read that failed
 // deletes the marks it read and inserts a retry mark with failures 1, due 30 s on) is the
 // settler's, and the subtest at the test's end holds it (ciRecordCasesSettle); the rows hold the
-// answer the settle reads to choose (ciReadSettles). It fails at main, which has no
-// checkStatesCIAt.
+// answer the settle reads to choose (ciReadSettles). The settle's subtest fails at a settler that
+// appends no check.state_changed: the state it waits for never comes.
 func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 	t.Parallel()
 	r := newCIRecordRig(t)
@@ -318,8 +320,8 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		}
 		return prs
 	}
-	type expiryWant func(sha string) map[int]prExpiry
-	none := func(string) map[int]prExpiry { return map[int]prExpiry{} }
+	type expiryWant func(sha string) map[checkStatePRRow]prExpiry
+	none := func(string) map[checkStatePRRow]prExpiry { return nil }
 	type row struct {
 		name    string
 		sha     string
@@ -342,16 +344,21 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		{name: "a record that names another head", prs: current(3), write: func(sha string) {
 			r.put(owner, repo, 3, sha, `{"owner":"acme","repo":"widgets","number":"4","sha":"`+sha+`","checks":{},"suites":{}}`)
 		}, want: map[string]ciStateWant{"k3": readFailed}, failed: true, expiry: none},
-		{name: "an overflowed record", prs: current(5), write: func(sha string) { r.overflow(owner, repo, 5, sha) },
-			want: map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[int]prExpiry {
+		{name: "an overflowed record shared by a current and former head",
+			prs:   []checkStatePullRequest{{number: 5}, {number: 5, rowRepo: "upstream/widgets", isFormer: true}},
+			write: func(sha string) { r.overflow(owner, repo, 5, sha) },
+			want:  map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
 				expires := r.expiresAt(owner, repo, 5, sha)
-				return map[int]prExpiry{5: {earliest: expires, latest: expires}}
+				return map[checkStatePRRow]prExpiry{
+					{number: 5}:                           {earliest: expires, latest: expires},
+					{repo: "upstream/widgets", number: 5}: {earliest: expires, latest: expires, isFormer: true},
+				}
 			}},
 		{name: "an overflowed record beside a later success under another spelling", prs: current(6), write: func(sha string) {
 			r.overflow("Acme", "Widgets", 6, sha)
 			r.webhook(owner, repo, 6, sha, "acme-unit", 60, "completed", "success", at)
-		}, want: map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[int]prExpiry {
-			return map[int]prExpiry{6: {earliest: r.expiresAt("Acme", "Widgets", 6, sha), latest: r.expiresAt(owner, repo, 6, sha), multiKey: true}}
+		}, want: map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
+			return map[checkStatePRRow]prExpiry{{number: 6}: {earliest: r.expiresAt("Acme", "Widgets", 6, sha), latest: r.expiresAt(owner, repo, 6, sha), multiKey: true}}
 		}},
 		{name: "no record at a current head", prs: current(7), write: func(string) {},
 			want: map[string]ciStateWant{"k3": readFailed}, settles: true, expiry: none},
@@ -359,15 +366,15 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			want: map[string]ciStateWant{"k3": readFailed}, settles: true, expiry: none},
 		{name: "a success at a former head", prs: []checkStatePullRequest{{number: 9, isFormer: true}}, write: func(sha string) {
 			r.webhook(owner, repo, 9, sha, "acme-unit", 90, "completed", "success", at)
-		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[int]prExpiry {
+		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
 			expires := r.expiresAt(owner, repo, 9, sha)
-			return map[int]prExpiry{9: {earliest: expires, latest: expires, isFormer: true}}
+			return map[checkStatePRRow]prExpiry{{number: 9}: {earliest: expires, latest: expires, isFormer: true}}
 		}},
 		{name: "a record without the job's run", prs: current(10), write: func(sha string) {
 			r.webhook(owner, repo, 10, sha, "acme-lint", 100, "completed", "success", at)
-		}, want: map[string]ciStateWant{"k3": no(model.PassSubjectReasonNoResult, "absent")}, settles: true, expiry: func(sha string) map[int]prExpiry {
+		}, want: map[string]ciStateWant{"k3": no(model.PassSubjectReasonNoResult, "absent")}, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
 			expires := r.expiresAt(owner, repo, 10, sha)
-			return map[int]prExpiry{10: {earliest: expires, latest: expires}}
+			return map[checkStatePRRow]prExpiry{{number: 10}: {earliest: expires, latest: expires}}
 		}},
 		{name: "a rerun in progress after a success", prs: current(11), write: func(sha string) {
 			r.webhook(owner, repo, 11, sha, "acme-unit", 110, "completed", "success", at)
@@ -415,10 +422,10 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 					r.webhook(owner, repo, number, sha, "acme-unit", 4000, "in_progress", "", "")
 				}
 			}
-		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[int]prExpiry {
-			return map[int]prExpiry{
-				40: {earliest: r.expiresAt(owner, repo, 40, sha), latest: r.expiresAt(owner, repo, 40, sha), isFormer: true},
-				41: {earliest: r.expiresAt(owner, repo, 41, sha), latest: r.expiresAt(owner, repo, 41, sha)},
+		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
+			return map[checkStatePRRow]prExpiry{
+				{number: 40}: {earliest: r.expiresAt(owner, repo, 40, sha), latest: r.expiresAt(owner, repo, 40, sha), isFormer: true},
+				{number: 41}: {earliest: r.expiresAt(owner, repo, 41, sha), latest: r.expiresAt(owner, repo, 41, sha)},
 			}
 		}})
 	}
@@ -458,6 +465,19 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			},
 			write: func(sha string) { r.webhook(owner, repo, 52, sha, "acme-unit", 520, "completed", "success", at) },
 			want:  map[string]ciStateWant{"k-recorded": {state: model.PassStandsNo, reason: model.PassSubjectReasonFail}, "k-sibling": yes}, settles: true},
+		row{name: "a ci_check naming the merge bot's run or the window's", prs: current(53),
+			checks: []displaymodel.CheckBlock{
+				stateCheckBlock("k3", "acme-unit"),
+				stateCheckBlock("k-bot", checknames.MergeBotCheck),
+				stateCheckBlock("k-window", checknames.MergeWindowCheck),
+			},
+			write: func(sha string) {
+				r.webhook(owner, repo, 53, sha, "acme-unit", 530, "completed", "success", at)
+				r.webhook(owner, repo, 53, sha, checknames.MergeBotCheck, 531, "completed", "success", at)
+				r.webhook(owner, repo, 53, sha, checknames.MergeWindowCheck, 532, "completed", "failure", at)
+			},
+			want: map[string]ciStateWant{"k3": yes, "k-bot": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+				"k-window": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult}}, settles: true},
 	)
 	// The reader of the row whose bus does not answer is bound on a connection closed before any
 	// row runs, so every read through it fails.
@@ -489,8 +509,12 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			if !errors.As(err, &overflow) {
 				t.Fatalf("%s: the read answered %v, want a *cistore.OverflowError", row.name, err)
 			}
-			if got, want := expiry.byPR[row.prs[0].number], (prExpiry{earliest: overflow.ExpiresAt, latest: overflow.LastExpiresAt, multiKey: overflow.MultiKey}); got != want {
-				t.Fatalf("%s: the read's expiry of #%d is %+v, want the overflow's %+v", row.name, row.prs[0].number, got, want)
+			for _, pr := range row.prs {
+				key := checkStatePRRow{repo: pr.rowRepo, number: pr.number}
+				want := prExpiry{earliest: overflow.ExpiresAt, latest: overflow.LastExpiresAt, multiKey: overflow.MultiKey, isFormer: pr.isFormer}
+				if got, held := expiry.byPR[key]; !held || got != want {
+					t.Fatalf("%s: the read's expiry of %s#%d is %+v (held %t), want the overflow's %+v", row.name, pr.rowRepo, pr.number, got, held, want)
+				}
 			}
 		}
 		if row.expiry != nil {
@@ -513,14 +537,13 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 	t.Run("what a settle does with the marks it read", ciRecordCasesSettle)
 }
 
-// sameExpiry reports whether two expiries by pull request hold the same entries, each time
-// compared as an instant.
-func sameExpiry(got, want map[int]prExpiry) bool {
+// sameExpiry compares all stored row keys and compares each time as an instant.
+func sameExpiry(got, want map[checkStatePRRow]prExpiry) bool {
 	if len(got) != len(want) {
 		return false
 	}
-	for number, w := range want {
-		g, held := got[number]
+	for key, w := range want {
+		g, held := got[key]
 		if !held || !g.earliest.Equal(w.earliest) || !g.latest.Equal(w.latest) || g.multiKey != w.multiKey || g.isFormer != w.isFormer {
 			return false
 		}
@@ -544,8 +567,8 @@ func countProved(want map[string]ciStateWant) int {
 // acme/widgets, put first, and under Acme/Widgets, put later. The first settle stores the later
 // key's expiry, its put and the bucket's hour, as the pull request's ci_record_expires_at, and,
 // the head's records being under two keys, of which the first can go while the second stays,
-// leaves one mark due a second after the first key's expiry. It fails at main, which has no
-// settler.
+// leaves one mark due a second after the first key's expiry. It fails at a settler that appends no
+// check.state_changed: the states it waits for never come.
 func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
@@ -628,7 +651,8 @@ func ciRecordCasesSettle(t *testing.T) {
 // result at S, answers yes at both; with a success beside a failure both answer unknown for
 // pass_and_fail at both; with a failure beside a run in progress, the settler publishes no for
 // fail and no for not_completed, and the route no for fail at both. The settler's stand-in is asked
-// nothing. It fails at main, which has no settler.
+// nothing. It fails where no settler stores a state: it compares the states stored, not their
+// events, so a settler that appends no check.state_changed passes it.
 func TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead(t *testing.T) {
 	t.Parallel()
 	const widgets, gadgets = "acme/widgets", "acme/gadgets"
@@ -823,7 +847,7 @@ func (r *ciSettlementRig) runIntake(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.ci.uri}, bus.WithName(name))
-	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil)
+	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -967,8 +991,8 @@ func wantCISuccess(t *testing.T, what string, events []checkStatesEvent, head st
 // brings a settlement to it. The settle that follows publishes k3 at H1 yes, from ci, with the CI
 // case success, and leaves no mark; a settle whose transaction fails keeps the mark. A settlement of
 // a pull request no issue holds, or of one that is not open, leaves no mark. The server's GitHub
-// stand-in logs no request. It fails at main, which has no settler; with handleChecksEnvelope
-// marking nothing, it fails at the settlement's mark.
+// stand-in logs no request. Its cases that publish a state fail at a settler that appends no
+// check.state_changed; with handleChecksEnvelope marking nothing, it fails at the settlement's mark.
 func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T) *ciSettlementRig {
@@ -1007,24 +1031,14 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		rig := start(t)
 		settled(t, rig)
 		before := markIDs(marksHeld(t, rig.database, rig.issue))
-		after := rig.stored.mark()
+		after := lastEventID(t, rig.database)
 		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
 		defer cancel()
 		rig.settler.hooks.afterCompute = func(string) { cancel() }
 		rig.settler.pass(ctx)
 		rig.settler.hooks.afterCompute = nil
-		// What this release does with a settle: it stores the state in check_states and appends no
-		// event, so the failed settle is read there, and in the log, where it holds no event.
-		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k3"); !held || row.state != "no" || row.reason != "no_result" {
-			t.Fatalf("after a settle whose transaction failed k3 at H1 is stored %+v (held %v), want no for no_result as the settle before stored it", row, held)
-		}
-		var stateEvents int
-		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = $2`,
-			rig.issue, model.CheckStateChangedEventType).Scan(&stateEvents); err != nil {
-			t.Fatalf("count the state events of %s: %v", rig.issue, err)
-		}
-		if changes := rig.stored.after(after); len(changes) != 0 || stateEvents != 0 {
-			t.Fatalf("a settle whose transaction failed told the changes %v and the log holds %d check.state_changed events, want neither", eventLines(changes), stateEvents)
+		if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+			t.Fatalf("a settle whose transaction failed published %v, want nothing", eventLines(events))
 		}
 		if kept := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(kept, before) {
 			t.Fatalf("after a settle whose transaction failed %s holds the marks %v, want them as they were: %v", rig.issue, kept, before)
@@ -1063,7 +1077,8 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 // acknowledges the listener's settlement of #70 once the run passed, and no mark of ACME-1 is
 // left. Once it lets go, this build's intake takes the durable over, which marks ACME-1 before it
 // binds the durable (markOpenHeadsOwed), and the settle publishes k3 at H1 yes, with roles [ci]
-// and ci_case success. It fails at main, which has no settler and no such mark.
+// and ci_case success. It fails at a settler that appends no check.state_changed, and where the
+// intake makes no such mark.
 func TestASettlementTheHolderBeforeAcknowledgedIsPublishedAfterTheTakeOver(t *testing.T) {
 	t.Parallel()
 	rig := newCISettlementRig(t, checkStatesWithCI)
@@ -1095,8 +1110,8 @@ func TestASettlementTheHolderBeforeAcknowledgedIsPublishedAfterTheTakeOver(t *te
 // settle publishes k3 yes while k4 stays no for not_completed; at a former head, once
 // synchronize(before=H1, head=H2) has moved #70, A's late success at H1 beside B still running is
 // published yes at H1 the same way. No mark is made by hand, and the server's GitHub stand-in logs
-// no request. It fails at main, which has no settler; with the record watch's mark off, k3 stays
-// no in both rows.
+// no request. It fails at a settler that appends no check.state_changed; with the record watch's
+// mark off, k3 stays no in both rows.
 func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 	t.Parallel()
 	const jobB = checkStatesJobB
@@ -1310,7 +1325,7 @@ func checkRunAnswer(sha, name string, id int64, status, conclusion string) map[s
 		"id": id, "name": name, "status": status, "conclusion": conclusion, "head_sha": sha,
 		"started_at": ciRunCompletedAt, "completed_at": completed,
 		"html_url": fmt.Sprintf("https://github.com/%s/runs/%d", ciJobRepository, id),
-		"app":      map[string]any{"id": 98765}, "check_suite": map[string]any{"id": 900, "head_branch": "legion/work"},
+		"app":      map[string]any{"id": ciRecordAppID}, "check_suite": map[string]any{"id": 900, "head_branch": "legion/work"},
 	}
 }
 
@@ -1466,8 +1481,9 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 //     job B's run created after the verify read (b), k4 stays no, absent; beside the older
 //     listener, whose pass reads every open head, the pass recovers it and k4 is yes (c).
 //
-// In every case the server's stand-in logs no request. It fails at main, which has no settler; with
-// handleChecksEnvelope marking nothing, cases 2 to 4a fail at their settlement's mark.
+// In every case the server's stand-in logs no request. Its cases that publish a state fail at a
+// settler that appends no check.state_changed; with handleChecksEnvelope marking nothing, cases 2
+// to 4a fail at their settlement's mark.
 func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("1 a result the record holds before the first settle", func(t *testing.T) {
@@ -1475,7 +1491,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig := newCISettlementRig(t, checkStatesWithCI)
 		rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		after := rig.stored.mark()
+		after := lastEventID(t, rig.database)
 		passed := make(chan struct{})
 		waits := 0
 		rig.served.checkStatesHooks.waiting = func(time.Time, bool) {
@@ -1494,7 +1510,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}, nil)
 		testwait.Receive(t, "the initial background pass to end with no wake", passed)
 		stop()
-		wantCISuccess(t, "the initial background pass", eventsOfCheck(rig.stored.after(after), "k3", eachHeadH1), eachHeadH1)
+		wantCISuccess(t, "the initial background pass", eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k3", eachHeadH1), eachHeadH1)
 	})
 	t.Run("1a two keys of one head under the row's lower-cased name", func(t *testing.T) {
 		t.Parallel()
@@ -1566,7 +1582,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		if formers := rig.formerHeads(t, 70); len(formers) != 0 {
 			t.Fatalf("#70 has the former heads %v after the first start, want none: no push of this deploy named one", formers)
 		}
-		if at := eventsAt(rig.stored.after(0), ciJobRepository, formerH0); len(at) != 0 {
+		if at := eventsAt(checkStateEventsAfter(t, rig.database, 0), ciJobRepository, formerH0); len(at) != 0 {
 			t.Fatalf("the first start published %v at H0, want nothing", eventLines(at))
 		}
 		after := rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now().Add(time.Minute))
@@ -2192,8 +2208,9 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 // where the record watch alone marks, a record written while the watch's NATS connection is cut and
 // replaced still marks the issue, and the settle publishes k3 at H6 yes; the watch keeps the shared
 // hold it took once, across both connections, with no new take-over.
+//
+//nolint:paralleltest // it counts the watch's take-overs in the process's default logger (logtest.SetDefault).
 func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
-	// Not parallel: it counts the watch's take-overs in the process's default logger (logtest.SetDefault).
 	var logs logtest.Recorder
 	logtest.SetDefault(t, &logs)
 	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
@@ -2571,7 +2588,7 @@ func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func()
 			mu.Unlock()
 		}
 		return client, err
-	}, r.database.Pool, leases, nil, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil)
+	}, r.database.Pool, leases, nil, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with no GitHub App key: %v", err)
@@ -2791,8 +2808,8 @@ func wantJobBAbsent(t *testing.T, rig *ciSettlementRig) {
 //     settles it. Neither the verify pass nor the record watch marks, so ACME-1's one mark is the
 //     settlement's (handleChecksEnvelope), and the settle publishes k3 no for fail.
 //
-// The server's stand-in logs no request. It fails at main, which has no settler; with the verify
-// pass's mark of a refusal off, (a) publishes nothing.
+// The server's stand-in logs no request. It fails at a settler that appends no
+// check.state_changed; with the verify pass's mark of a refusal off, (a) publishes nothing.
 func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *testing.T) {
 	t.Parallel()
 	t.Run("(a) GitHub refuses the read for good", func(t *testing.T) {
@@ -2879,6 +2896,25 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		wantEvents(t, "the verified rerun", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
 			stateWant{"k3", eachHeadH1, "no", "fail"})
 	})
+}
+
+func TestAReadWithoutAnAppKeepsTheWebhookRunApp(t *testing.T) {
+	t.Parallel()
+	rig, standIn, reconciler := verifiedYes(t)
+	failed := checkRunAnswer(eachHeadH1, checkStatesJob, 902, "completed", "failure")
+	failed["app"] = nil // GitHub's list check runs endpoint permits a null App.
+	standIn.set(eachHeadH1, checkRunAnswer(eachHeadH1, checkStatesJob, 901, "completed", "success"), failed)
+	reads := standIn.runsRead(eachHeadH1)
+	rig.record(70, eachHeadH1, checkStatesJob, 902, "completed", "failure")
+	verifyRead(t, reconciler, standIn, eachHeadH1, reads)
+	st := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
+	if got := st.Checks[checkStatesJob]; got.CheckRunID != 902 || got.AppID != strconv.Itoa(ciRecordAppID) {
+		t.Fatalf("the verify read left check %+v, want run 902 from App %d", got, ciRecordAppID)
+	}
+	rig.awaitSettlement(t, 70, 2)
+	rig.awaitSettled(t, 70, eachHeadH1)
+	wantEvents(t, "the verified rerun", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
+		stateWant{"k3", eachHeadH1, "no", "fail"})
 }
 
 // verifiedYes is the start of TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState:
@@ -3172,5 +3208,112 @@ func (r *ciSettlementRig) wantFallbackOnly(t *testing.T, number int, sha string)
 		and ci_record_expires_at > now() from pull_request_heads where repo = $1 and number = $2 and head_sha = $3`,
 		ciJobRepository, number, sha).Scan(&onlyFallback); err != nil || !onlyFallback {
 		t.Fatalf("#%d is selectable only by the stamped-head fallback: %t, %v", number, onlyFallback, err)
+	}
+}
+
+// A parent's pull request Dispatch keeps under the parent's own repository (acme-upstream/widgets)
+// and reads as the commit of the fork it was learned through (read_via, the rig's repository) is
+// settled by the row's own key, while its CI record is the fork's, under the commit's repository:
+//
+//   - a: a head the CI reconcile gave up for good (ci_gave_up_sha): the fork's webhook success at it
+//     settles (the listener's settlement marks the issue, through read_via), the settle stores when
+//     its record expires on the parent's row (ci_record_expires_at), and schedules the mark a second
+//     after that expiry that case 4h schedules for a given-up head of the issue's own repository;
+//   - b: the former heads of an open parent pull request are read by the row's own key, and their
+//     subject is the commit of the fork, carrying the row's key beside its number.
+//
+// Mutants: the expiry's update reads the subject's repository (no deadline, no mark); the former
+// heads' statement reads the subject's repository (no subject at the former head); a former head's
+// subject counts as current (b, its current flag); the settlement's mark reads no read_via (no
+// settle).
+func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	rig := newCISettlementRig(t, checkStatesWithCI)
+	writeHead(t, rig.database, parent, 70, settledH6, "open", rig.issue)
+	rig.exec(t, `update pull_request_heads set read_via = $2, ci_gave_up_sha = $3, event_at = now() - interval '1 hour'
+		where repo = $1 and number = 70`, parent, ciJobRepository, settledH6)
+
+	t.Run("a the expiry of a given-up parent head", func(t *testing.T) {
+		rig.startIntake(t, rig.issue)
+		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
+		rig.awaitSettlement(t, 70, 1)
+
+		settleOwed(t, rig.checkStatesRig)
+
+		want := rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, settledH6)
+		var stored *time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `select ci_record_expires_at from pull_request_heads where repo = $1 and number = 70`,
+			parent).Scan(&stored); err != nil {
+			t.Fatalf("read the deadline of %s#70: %v", parent, err)
+		}
+		if stored == nil || !stored.Equal(want.Truncate(time.Microsecond)) {
+			t.Fatalf("%s#70's ci_record_expires_at = %v, want the record's expiry %s", parent, stored, want)
+		}
+		wantFutureMark(t, rig.checkStatesRig, want.Add(time.Second))
+	})
+
+	t.Run("b the former heads of an open parent pull request", func(t *testing.T) {
+		const formerH5 = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
+
+		subjects, err := rig.settler.subjectsOf(t.Context(), []delivery.AttributedHead{{
+			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: settledH6, Open: true,
+		}})
+		if err != nil {
+			t.Fatalf("read the subjects of %s#70: %v", parent, err)
+		}
+		// Each wanted subject, by its head: the one pull request it holds, and whether an open pull
+		// request is at it now (current).
+		want := map[string]struct {
+			pull    checkStatePullRequest
+			current bool
+		}{
+			formerH5:  {checkStatePullRequest{number: 70, isFormer: true, rowRepo: parent}, false},
+			settledH6: {checkStatePullRequest{number: 70, isFormer: false, rowRepo: parent}, true},
+		}
+		seen := map[string]bool{}
+		for _, subject := range subjects {
+			wanted, held := want[subject.head]
+			if !held || seen[subject.head] || subject.repo != ciJobRepository || subject.current != wanted.current ||
+				len(subject.pullRequests) != 1 || subject.pullRequests[0] != wanted.pull {
+				t.Errorf("a subject of %s#70 = %+v, want one subject at each of %s (current) and %s (former), the commit of %s holding %+v, current %v",
+					parent, subject, settledH6, formerH5, ciJobRepository, wanted.pull, wanted.current)
+			}
+			seen[subject.head] = true
+		}
+		if len(seen) != len(want) {
+			t.Errorf("the subjects of %s#70 = %+v, want one at its head %s and one at its former head %s", parent, subjects, settledH6, formerH5)
+		}
+	})
+}
+
+func TestTheSettlerReadsSharedCIOnceAndStoresExpiryOnBothPullRequestRows(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	rig := newCheckStatesRig(t, checkStatesWithCI)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	writeHead(t, rig.database, parent, 70, eachHeadH1, "open", rig.issue)
+	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
+
+	owner, name, _ := strings.Cut(ciJobRepository, "/")
+	rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+	want := rig.ci.expiresAt(owner, name, 70, eachHeadH1).Truncate(time.Microsecond)
+	counting := &countingCIRecords{records: rig.ci.reader}
+	rig.settler.ciRecords = counting
+	settleOwed(t, rig)
+
+	if reads := counting.reads.Load(); reads != 1 {
+		t.Errorf("settling the shared head read %d CI records, want 1", reads)
+	}
+	for _, repo := range []string{parent, ciJobRepository} {
+		var stored *time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `select ci_record_expires_at from pull_request_heads
+			where repo = $1 and number = 70 and head_sha = $2`, repo, eachHeadH1).Scan(&stored); err != nil {
+			t.Fatalf("read the deadline of %s#70: %v", repo, err)
+		}
+		if stored == nil || !stored.Equal(want) {
+			t.Errorf("%s#70's ci_record_expires_at = %v, want the shared record's expiry %s", repo, stored, want)
+		}
 	}
 }

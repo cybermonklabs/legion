@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -66,13 +67,16 @@ func (a *armedAtCall) lastDecision() []time.Time {
 // broker is a stub token endpoint that mints tok-N for each trade, bound to the key the trade's
 // DPoP proof embeds, for the session the trade names: the binding the auth service's Introspect
 // reads back, which expires an hour past now's present. It records what fake held armed at each
-// introspection (armedAtCall).
+// introspection (armedAtCall), and the error of each trade's form it could not read (formErr),
+// which the test asserts on its own goroutine once the server has closed: a failure on the
+// handler's goroutine cannot stop the test.
 type broker struct {
 	armedAtCall
-	mu     sync.Mutex
-	bound  map[string]oauthwire.Introspection
-	server *httptest.Server
-	now    clock.Clock
+	mu      sync.Mutex
+	bound   map[string]oauthwire.Introspection
+	formErr error
+	server  *httptest.Server
+	now     clock.Clock
 }
 
 // newBroker is a broker stamping on now, recording fake's armed moments where fake is not nil.
@@ -98,7 +102,13 @@ func newBroker(t *testing.T, now clock.Clock, fake *clocktest.Fake) *broker {
 			http.Error(w, "no thumbprint", http.StatusBadRequest)
 			return
 		}
-		require.NoError(t, r.ParseForm())
+		if err := r.ParseForm(); err != nil {
+			b.mu.Lock()
+			b.formErr = errors.Join(b.formErr, err)
+			b.mu.Unlock()
+			http.Error(w, "no form", http.StatusBadRequest)
+			return
+		}
 		b.mu.Lock()
 		token := fmt.Sprintf("tok-%d", len(b.bound)+1)
 		b.bound[token] = oauthwire.Introspection{
@@ -110,6 +120,11 @@ func newBroker(t *testing.T, now clock.Clock, fake *clocktest.Fake) *broker {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": token, "token_type": "DPoP", "expires_in": 3600})
 	}))
+	t.Cleanup(func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		assert.NoError(t, b.formErr, "the stub broker could not read a trade's form")
+	})
 	t.Cleanup(b.server.Close)
 	return b
 }

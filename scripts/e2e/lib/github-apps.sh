@@ -123,7 +123,7 @@ if app_token_flag_taken stdbuf -o0 head -c 1; then
 fi
 
 # The defaults, which a run that sets no input takes: the App ids of the legion-implementer and
-# legion-reviewer Apps, and the name of the secrets broker github-app secret the implement App's
+# legion-reviewer Apps and the name of the secrets broker github-app secret the implement App's
 # tokens come from, which is agent tier. The review App has no default credential, since the only
 # credential it takes is a key (see the header). A deployment with Apps of its own passes them
 # through the inputs; no other deployment's ids or names belong here.
@@ -273,21 +273,27 @@ require_app_inputs() {
     fi
   done
   github_apps_read=("${roles_read[@]}")
-  app_key_unsets=()
-  # The implement App's profile names are the only names in the list below that depend on the
-  # role that was read, since its releases are the only credential of a run that comes from the
-  # broker: the names after them are stripped whatever roles this call read, and no variable of
-  # the caller's shell is read for any of them.
+  # The implement App's profile names are the only names in the list that depend on the role that
+  # was read, since its releases are the only credential of a run that comes from the broker.
   if [[ " ${roles_read[*]} " == *" implement "* ]]; then
-    app_key_unsets+=(-u "$implement_app_secret" -u "${implement_app_secret}_READ")
+    app_credential_unsets "$implement_app_secret"
+  else
+    app_credential_unsets
   fi
-  # The implement default's two profiles; LEGION_REVIEW_APP, the broker secret that released the
-  # review App's tokens before its key replaced them; GH_REVIEW_APP_PRIVATE_KEY_B64, the variable
-  # an older recipe's private_key_command read that key out of; and the review role's own key
-  # command. A stale export of any of the first four must not reach a process the run starts, and
-  # neither must the fifth: the refusals above turn back the common pastes of a key, but a value
-  # that holds one and still runs — a one-line `printf` of a PEM — is taken, so that input may be
-  # a key itself, and this lib is the only thing that reads it.
+}
+
+# app_credential_unsets [SECRET...] sets app_key_unsets: `-u NAME` for each broker secret SECRET
+# the caller's role Apps take tokens from and its read profile SECRET_READ, then for the implement
+# default's two, LEGION_REVIEW_APP, GH_REVIEW_APP_PRIVATE_KEY_B64, LEGION_E2E_REVIEW_APP_KEY_COMMAND
+# and every exported variable whose name holds PRIVATE_KEY (require_app_inputs says why each), so
+# no process the run starts inherits an App credential. No variable of the caller's shell is read
+# for a name; a rig whose review App is a broker secret too names both.
+app_credential_unsets() {
+  local name
+  app_key_unsets=()
+  for name in "$@"; do
+    app_key_unsets+=(-u "$name" -u "${name}_READ")
+  done
   for name in "$default_implement_app_secret" "${default_implement_app_secret}_READ" LEGION_REVIEW_APP \
     GH_REVIEW_APP_PRIVATE_KEY_B64 LEGION_E2E_REVIEW_APP_KEY_COMMAND; do
     app_key_unsets+=(-u "$name")
@@ -345,19 +351,28 @@ app_proxy_reason() {
 # nothing. The daemon reads a release (internal/appauth, parseRelease) for an installation id that
 # is a positive number, a token that is not empty, whatever its form, and an expires_at after now.
 # In token mode the id only counts rate use and finds a stale lease, so a fixed 1 serves, and the
-# App's JWT route to the real one answers 401 through the proxy. The nested grant lasts an hour and
-# the release says it ends in 50 minutes, so the daemon, which renews a lease once fewer than 20
-# minutes remain on it, renews it 30 minutes in, while its grant still holds. A placeholder of a run
-# nested inside the daemon's own proxy run works through that outer run's proxy, also once the
-# nested run has ended, so the daemon runs inside one (the caller's start of it). jq prints the
-# release and reads the placeholder from its own environment, so the placeholder is in no argv, and
-# a run that set none fails naming the profile rather than print a release with no token. The
-# owner and the repository are a GitHub login and a repository name (write_github_apps --proxy
-# holds them to that), so each is one single-quoted word of the command.
+# App's JWT route to the real one answers 401 through the proxy.
+# The broker hands a nested run back the live grant of the session's last run of the same profile,
+# target and lifetime, with that grant's own end, so a run's placeholder can be almost as old as
+# the lifetime, and the airlock refuses every call of a lease that outlives its grant until the
+# daemon renews it. So the lifetime is one of four, a little under an hour, by the half hour the
+# run falls in: a grant the run is handed was made in this half hour, since one of the same
+# lifetime made four half hours before has ended, and none of the lib's hour-long proxy runs shares
+# it. The release's expires_at is a minute before the earliest end of such a grant, the half hour's
+# start plus the lifetime, both read on the box's clock, so at least 28 minutes ahead; the daemon
+# reuses a cached lease only while more than 20 minutes remain on it and mints a new one at its
+# next use after that, and each lease ends at least a minute before its grant does, so no lease it
+# serves outlives its grant.
+# A placeholder of a run nested inside the daemon's own proxy run works through that outer run's
+# proxy, also once the nested run has ended, so the daemon runs inside one (the caller's start of
+# it). jq prints the release and reads the placeholder from its own environment, so the placeholder
+# is in no argv, and a run that set none fails naming the profile rather than print a release with
+# no token. The owner and the repository are a GitHub login and a repository name
+# (write_github_apps --proxy holds them to that), so each is one single-quoted word of the command.
 app_proxy_token_command() {
   local owner=${1%%/*}
   # shellcheck disable=SC2016 # the expansions are the token command's own, run by its sh
-  printf 'owner=$(printf %%s "$LEGION_GITHUB_OWNER" | tr "[:upper:]" "[:lower:]"); case $owner in "" | %s) ;; *) echo '\''{"installations":{}}'\''; exit 0 ;; esac; P=%s; [ -z "$LEGION_GITHUB_READ_ONLY" ] || P=%s; exec agent-secrets "$P" --target '\''%s'\'' --ttl 1h --reason '\''%s'\'' -- jq -cn --arg owner '\''%s'\'' --arg p "$P" '\''{installations: {($owner): {installation_id: 1, token: ($ENV[$p] // error("agent-secrets set no " + $p)), expires_at: (now + 3000 | floor | todate)}}}'\''\n' \
+  printf 'owner=$(printf %%s "$LEGION_GITHUB_OWNER" | tr "[:upper:]" "[:lower:]"); case $owner in "" | %s) ;; *) echo '\''{"installations":{}}'\''; exit 0 ;; esac; P=%s; [ -z "$LEGION_GITHUB_READ_ONLY" ] || P=%s; half=$(($(date +%%s) / 1800)); ttl=$((3540 + half %% 4)); exec agent-secrets "$P" --target '\''%s'\'' --ttl "${ttl}s" --reason '\''%s'\'' -- jq -cn --arg owner '\''%s'\'' --arg p "$P" --argjson end "$((half * 1800 + ttl - 60))" '\''{installations: {($owner): {installation_id: 1, token: ($ENV[$p] // error("agent-secrets set no " + $p)), expires_at: ($end | todate)}}}'\''\n' \
     "${owner,,}" "$app_proxy_write_profile" "$app_proxy_read_profile" "$1" "$(app_proxy_reason "$1")" "$owner"
 }
 
@@ -571,6 +586,9 @@ app_token_mint_key() {
 # one_app_for_both_roles: true, the daemon's setting that gives the review role that App
 # (stage3.go, readGitHubApps), and resolves no review key.
 # The block names commands, never a token and never a key.
+# github_apps_client_preamble, when the caller sets it, is shell text each token_command runs before
+# its agent-secrets: a caller whose daemon trades at a fake broker (lib/dispatch-broker.sh's
+# dispatch_broker_client_preamble) gives that agent-secrets the caller's own broker back with it.
 write_github_apps() {
   local LC_ALL=C
   local role id_var key_dir='' proxy='' one_app='' field command block="github_apps:"$'\n'
@@ -626,6 +644,7 @@ write_github_apps() {
       field=token_command
       command=$(app_token_command "$implement_app_secret")
     fi
+    [ "$field" != token_command ] || command=${github_apps_client_preamble:-}$command
     # jq quotes the command as a JSON string, which YAML reads as a double-quoted scalar.
     block+=$(printf '  %s:\n    app_id: "%s"\n    %s: %s' "$role" "${!id_var}" "$field" \
       "$(printf '%s' "$command" | jq -Rs .)")$'\n'

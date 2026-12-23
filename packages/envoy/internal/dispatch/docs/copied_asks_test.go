@@ -333,19 +333,24 @@ func TestCopiedAskSourcesAreTheDocumentOwnersOwn(t *testing.T) {
 // (pmdoc.TypedBlockIDAttribute), an id written `id="…"` included: a document of the same owner
 // whose latest version holds the block is a copy, and one holding another block is not. Nor is one
 // holding a plan task under the ask's block id, whose opener, `:::plan_task{…}`, holds `ask{` and
-// the id but not askOpenerMark.
+// the id but none of pmdoc.WaitingOpeners. An id holding LIKE's wildcards matches them as written:
+// a block under an id that `%` or `_` would match unescaped is no copy.
 func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
 	ask := func(id string) string {
 		return ":::ask{" + pmdoc.TypedBlockIDAttribute(id) + " urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	}
-	for _, id := range []string{"plain", "a b", `a"b`, "100%_done"} {
+	decoys := map[string]string{"100%_done": "100-done", "q_1": "qx1"}
+	for _, id := range []string{"plain", "a b", `a"b`, "100%_done", "q_1"} {
 		t.Run(id, func(t *testing.T) {
 			source := createIssueDocument(t, service.store, 1, "Context\n\n"+ask(id))
 			copied := createIssueDocument(t, service.store, 1, "Copy\n\n"+ask(id))
 			createIssueDocument(t, service.store, 1, "Other\n\n"+ask(id+"-other"))
 			createIssueDocument(t, service.store, 1, "Plan\n\n:::plan_task{"+pmdoc.TypedBlockIDAttribute(id)+"}\nRead the version.\n:::\n")
+			if decoy, ok := decoys[id]; ok {
+				createIssueDocument(t, service.store, 1, "Decoy\n\n"+ask(decoy))
+			}
 			ctx := context.Background()
 			tx, err := service.store.Pool.Begin(ctx)
 			if err != nil {

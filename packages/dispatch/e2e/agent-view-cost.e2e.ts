@@ -2,6 +2,7 @@
  *  gap row turns on the relay itself: a frame published while a viewer is subscribed reaches the
  *  page, and one published to a sleeping view reaches nobody and is kept nowhere */
 import { publishAgentStreamFrame } from "./api";
+import { chromiumLaunch } from "./chromium-network";
 import {
   COST_RIG_IDS,
   COST_RIG_TURNS,
@@ -17,6 +18,7 @@ import {
   readLiveViews,
 } from "./live-views";
 import { openAgentFromRail } from "./rail";
+import { armTurnRenders, readTurnRenders, watchTurnRenders } from "./react-renders";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -48,8 +50,10 @@ import { asUser } from "./users";
 // `performance.memory` is a quantised constant in a Chromium launched without this switch: a
 // page read the same 131,000,000 bytes with no view open and with eight, which is no reading of
 // what a view costs. With it, the same page read 13.5 MB before any view and 213.6 MB with
-// eight open. The row that reads the heap asks for the switch itself, as `heapBytes` says.
-test.use({ launchOptions: { args: ["--enable-precise-memory-info"] } });
+// eight open. The row that reads the heap asks for the switch itself, as `heapBytes` says, through
+// `chromiumLaunch`, since a file's own launch options replace its project's
+// (e2e/chromium-network.ts).
+test.use({ launchOptions: chromiumLaunch({ args: ["--enable-precise-memory-info"] }) });
 
 /** One turn a session publishes to whoever is subscribed to it now, past the end of the replay
  *  it answers a new viewer with. */
@@ -213,6 +217,45 @@ test("a sleeping view leaves no session publishing", async ({ browser }) => {
     await expectConversationInFront(page, COST_RIG_IDS[0]);
     await expect(page.getByText("Published while nobody watched.")).toHaveCount(0);
     await expect(page.getByText("Published while a viewer watched.")).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// The view a press puts behind another keeps what it drew: React renders none of its turns
+// again and mounts none anew. Every render of a live view's thread used to convert and render its
+// whole transcript again (`keepMessage` in `web/src/features/agent-view/AgentRuntimeThread.tsx`),
+// and the press that opens a second view renders the first twice as it goes behind, so that press
+// re-rendered two hundred turns twice in a view nobody sees. A remount of the view's thread would
+// draw them all again into new elements: the count takes a turn element that was not there at the
+// commit before as a render, and every element it armed on must still be a turn after the press.
+// Both readings of the view behind must find all of its turns, so a count that saw no turn fails
+// the row rather than passing it on zero.
+// SLOW(>=2s): two live views, each a two-hundred-turn transcript at the stream's limit.
+test("the view a press puts behind renders none of its turns again", async ({ browser }) => {
+  test.setTimeout(120_000);
+  await seedPinnedRigsAtLimit();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await watchTurnRenders(page);
+    await page.goto("/");
+    const [behind, front] = COST_RIG_IDS;
+    await openAgentFromRail(page, behind);
+    await expectConversationInFront(page, behind);
+    expect(await armTurnRenders(page, behind)).toBe(COST_RIG_TURNS);
+
+    await openAgentFromRail(page, front);
+    await expectConversationInFront(page, front);
+    const renders = await readTurnRenders(page);
+    expect(renders.commits, "no commit of the press found the view behind").toBeGreaterThan(0);
+    expect(renders, "turns of the view behind rendered or mounted again by the press").toEqual({
+      commits: renders.commits,
+      renders: 0,
+      turnsArmed: COST_RIG_TURNS,
+      turnsKept: COST_RIG_TURNS,
+      turnsLast: COST_RIG_TURNS,
+    });
   } finally {
     await context.close();
   }

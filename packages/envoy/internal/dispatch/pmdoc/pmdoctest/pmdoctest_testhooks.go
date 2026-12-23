@@ -25,3 +25,21 @@ func UseBlockSchema(t testing.TB, schema pmdoc.BlockSchema) {
 	}
 	t.Cleanup(restore)
 }
+
+// WaitingCopySchema is pmdoc.WaitingCopySchemaForTest(name), panicking on its error.
+func WaitingCopySchema(name string) pmdoc.BlockSchema {
+	schema, err := pmdoc.WaitingCopySchemaForTest(name)
+	if err != nil {
+		panic("pmdoctest: " + err.Error())
+	}
+	return schema
+}
+
+// BothWaitingSchema is pmdoc.BothWaitingSchemaForTest(name), panicking on its error.
+func BothWaitingSchema(name string) pmdoc.BlockSchema {
+	schema, err := pmdoc.BothWaitingSchemaForTest(name)
+	if err != nil {
+		panic("pmdoctest: " + err.Error())
+	}
+	return schema
+}

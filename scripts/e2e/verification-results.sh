@@ -99,11 +99,15 @@
 # fails `live-subject` at its step 2, the `dispatch artifact` whose write the server refuses as
 # one it cannot write yet.
 #
-# The ports are VERIFICATION_RESULTS_E2E_DISPATCH_PORT (19061), VERIFICATION_RESULTS_E2E_ENVOY_PORT
-# (19063) and VERIFICATION_RESULTS_E2E_GITHUB_PORT (19065), each refused when something already
-# answers on it; natsd listens on a port the kernel picks, on a loopback address of its own
-# (127.0.0.1 off Linux). The work directory, under TMPDIR, holds the binaries and every process's
-# log: removed when the run passes, kept and printed when it fails.
+# The server serves on a socket lib/held-port.py opened on a port the kernel chose
+# (DISPATCH_LISTEN_FD), and the fake Envoy and the fake GitHub bind port 0 and report their own, so no
+# fixed port can be held by a client socket of the run. VERIFICATION_RESULTS_E2E_DISPATCH_PORT,
+# VERIFICATION_RESULTS_E2E_ENVOY_PORT and VERIFICATION_RESULTS_E2E_GITHUB_PORT, when set, give ports
+# to use as given, each refused when something already answers on it or when it lies inside the
+# machine's ephemeral port range (lib/port-range.sh; a gVisor pod's is 16000-65535). natsd listens on
+# a port the kernel picks, on a loopback address of its own (127.0.0.1 off Linux). The work
+# directory, under TMPDIR, holds the binaries and every process's log: removed when the run passes,
+# kept and printed when it fails.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -128,6 +132,8 @@ timeout_hook=''
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/port-range.sh
+. "$root/scripts/e2e/lib/port-range.sh"
 
 # DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable.
 # VERIFICATION_RESULTS_E2E_DISPATCH_CLI and VERIFICATION_RESULTS_E2E_CASES, its other inputs, are
@@ -136,9 +142,9 @@ dispatch_bin=${DISPATCH_BIN:-}
 dispatch_cli=${VERIFICATION_RESULTS_E2E_DISPATCH_CLI:-}
 cases=${VERIFICATION_RESULTS_E2E_CASES:-}
 database_url=${DATABASE_URL:-}
-dispatch_port=${VERIFICATION_RESULTS_E2E_DISPATCH_PORT:-19061}
-envoy_port=${VERIFICATION_RESULTS_E2E_ENVOY_PORT:-19063}
-github_port=${VERIFICATION_RESULTS_E2E_GITHUB_PORT:-19065}
+dispatch_port=${VERIFICATION_RESULTS_E2E_DISPATCH_PORT:-}
+envoy_port=${VERIFICATION_RESULTS_E2E_ENVOY_PORT:-}
+github_port=${VERIFICATION_RESULTS_E2E_GITHUB_PORT:-}
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
@@ -206,14 +212,9 @@ if [ -n "$dispatch_cli" ]; then
   fi
   dispatch_cli=$(cd "$(dirname "$dispatch_cli")" && pwd)/$(basename "$dispatch_cli")
 fi
-for port in "$dispatch_port" "$envoy_port" "$github_port"; do
-  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
-    fail "'$port' is not a port"
-  fi
-  port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
-done
-[ "$(printf '%s\n' "$dispatch_port" "$envoy_port" "$github_port" | sort -u | wc -l)" -eq 3 ] ||
-  fail "the Dispatch, fake Envoy and fake GitHub ports are not three different ports"
+# An empty port is one the run holds once it starts; a set one is used as given.
+port_problem=$(given_ports_problem "verification results" "$dispatch_port" "$envoy_port" "$github_port") ||
+  fail "$port_problem; leave a port unset so the run holds one"
 note "database host $db_host (URL not printed)"
 pass
 
@@ -253,7 +254,14 @@ note "JetStream on $nats_url"
 pass
 
 begin fake-envoy
+# With envoy_port empty the fake binds port 0 (packages/dispatch/e2e/harness-ports.ts reads an empty
+# FAKE_ENVOY_PORT as port 0) and its own line names the port the kernel chose; so does the fake
+# GitHub with FAKE_GITHUB_PORT.
 FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
+if [ -z "$envoy_port" ]; then
+  await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \
+    reported_port "$work/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:' envoy_port
+fi
 await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
   curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
 note "fake Envoy listener on http://127.0.0.1:$envoy_port"
@@ -261,6 +269,10 @@ pass
 
 begin fake-github
 FAKE_GITHUB_PORT=$github_port start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
+if [ -z "$github_port" ]; then
+  await_start fake_github "$fake_github_pid" 60 "the fake GitHub to report its port" \
+    reported_port "$work/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:' github_port
+fi
 await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /healthz" \
   curl -fsS --max-time 2 "http://127.0.0.1:$github_port/healthz"
 github_url=http://127.0.0.1:$github_port
@@ -285,36 +297,44 @@ begin dispatch
 test_hooks_env=(DISPATCH_TEST_HOOKS=1)
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
-dispatch_url=http://127.0.0.1:$dispatch_port
 # Its settings are this shell's and reach the server through the environment
-# (start_with_settings), so the database password, the agent token and the throwaway App key are
-# in no process's arguments, which every user of the machine reads while it runs.
-start_with_settings dispatch \
-  PATH="$PATH" \
-  TMPDIR="$work" \
-  HOME=/nonexistent \
-  XDG_CACHE_HOME=/nonexistent \
-  XDG_CONFIG_HOME=/nonexistent \
-  XDG_DATA_HOME=/nonexistent \
-  DATABASE_URL="$database_url" \
-  DISPATCH_AGENT_TOKEN="$agent_token" \
-  DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
-  DISPATCH_APP_PEM_B64="$app_pem" \
-  DISPATCH_DEV_SIGNIN=1 \
-  DISPATCH_GITHUB_API_BASE="$github_url" \
-  DISPATCH_IDENTITY=cookie \
-  DISPATCH_INSECURE_COOKIE=1 \
-  DISPATCH_LISTEN_HOST=127.0.0.1 \
-  DISPATCH_PORT="$dispatch_port" \
-  DISPATCH_SERVER_URL="$dispatch_url" \
-  DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s \
-  "${test_hooks_env[@]}" \
-  DISPATCH_TEST_RECONCILE_AT_START=1 \
-  DISPATCH_WEB_DIST="$work/web-dist" \
-  ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
-  ENVOY_URL="http://127.0.0.1:$envoy_port" \
-  NATS_URLS="$nats_url" \
-  -- "$dispatch_bin"
+# (start_with_settings, start_held), so the database password, the agent token and the throwaway
+# App key are in no process's arguments, which every user of the machine reads while it runs.
+verification_settings=(
+  PATH="$PATH"
+  TMPDIR="$work"
+  HOME=/nonexistent
+  XDG_CACHE_HOME=/nonexistent
+  XDG_CONFIG_HOME=/nonexistent
+  XDG_DATA_HOME=/nonexistent
+  DATABASE_URL="$database_url"
+  DISPATCH_AGENT_TOKEN="$agent_token"
+  DISPATCH_APP_CLIENT_ID=Iv1.e2efake
+  DISPATCH_APP_PEM_B64="$app_pem"
+  DISPATCH_DEV_SIGNIN=1
+  DISPATCH_GITHUB_API_BASE="$github_url"
+  DISPATCH_IDENTITY=cookie
+  DISPATCH_INSECURE_COOKIE=1
+  DISPATCH_LISTEN_HOST=127.0.0.1
+  DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s
+  "${test_hooks_env[@]}"
+  DISPATCH_TEST_RECONCILE_AT_START=1
+  DISPATCH_WEB_DIST="$work/web-dist"
+  ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
+  ENVOY_URL="http://127.0.0.1:$envoy_port"
+  NATS_URLS="$nats_url"
+)
+if [ -z "$dispatch_port" ]; then
+  # The server serves on the socket held-port.py opened on 127.0.0.1:0 (DISPATCH_LISTEN_FD) and
+  # binds nothing; {port} is that socket's port, which DISPATCH_PORT and the server URL name.
+  setting_flags "${verification_settings[@]}"
+  start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
+else
+  start_with_settings dispatch "${verification_settings[@]}" \
+    DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port" -- "$dispatch_bin"
+fi
+dispatch_url=http://127.0.0.1:$dispatch_port
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
 note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 2s"

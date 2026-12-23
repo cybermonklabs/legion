@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -27,19 +28,6 @@ type neededSet struct {
 type neededBase struct {
 	Base      string               `json:"Base"`
 	Questions []conflicts.Question `json:"Questions"`
-}
-
-func isFullSHA(s string) bool {
-	if len(s) != 40 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
 }
 
 // loadQuestions reads a plain or gzipped JSON file in replay.Needed shape and
@@ -95,18 +83,18 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	}
 
 	for i, b := range needed.Bases {
-		if !isFullSHA(b.Base) {
-			return neededSet{}, 0, fmt.Errorf("bases[%d].base is not a 40-char lowercase hex commit SHA", i)
+		if !commitid.Valid(b.Base) {
+			return neededSet{}, 0, fmt.Errorf("bases[%d].base is not a whole commit id", i)
 		}
 		for j, q := range b.Questions {
-			if !isFullSHA(q.Head) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].head is not a 40-char lowercase hex commit SHA", i, j)
+			if !commitid.Valid(q.Head) {
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].head is not a whole commit id", i, j)
 			}
-			if !isFullSHA(q.Protected) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].protected is not a 40-char lowercase hex commit SHA", i, j)
+			if !commitid.Valid(q.Protected) {
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].protected is not a whole commit id", i, j)
 			}
-			if q.Below != "" && !isFullSHA(q.Below) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].below is not a 40-char lowercase hex commit SHA", i, j)
+			if q.Below != "" && !commitid.Valid(q.Below) {
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].below is not a whole commit id", i, j)
 			}
 		}
 	}

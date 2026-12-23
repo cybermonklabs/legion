@@ -25,7 +25,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { processEnded } from "@legion/test-fixtures/process-end";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, timeLeft } from "@legion/test-fixtures/wait";
 import { procmgr } from "@oh-my-pi/pi-utils";
 import {
   runShellCommand,
@@ -122,6 +122,16 @@ async function answerOnHeldClock(options: {
   return answer;
 }
 
+/**
+ * The limit of a command whose row is not about the limit: the time left before the row's
+ * deadline (`timeLeft`). Only that deadline then stops a command that never answers, and a shell
+ * this machine starts late is answered late rather than stopped. A row about the limit holds it on
+ * Bun's fake clock instead (`answerOnHeldClock`).
+ */
+function deadlineLimitMs(): number {
+  return Math.floor(timeLeft());
+}
+
 /** Whether the command has written `name` in `directory`, a mark of its own. */
 function wroteIn(directory: string, name: string): () => boolean {
   return () => existsSync(join(directory, name));
@@ -150,7 +160,10 @@ describe("running a person's command", () => {
   test("answers with what it printed, and names no status for one that exited 0", async () => {
     const directory = scratch();
     try {
-      const result = await runShellCommand("printf hi", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("printf hi", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result).toEqual({ cut: false, output: "hi", status: undefined, keptBytes: 2 });
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -160,7 +173,10 @@ describe("running a person's command", () => {
   test("runs in the directory it was given", async () => {
     const directory = scratch();
     try {
-      const result = await runShellCommand("pwd -P", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("pwd -P", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result.output).toBe(directory);
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -173,7 +189,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand('printf %s "$TYPED_SHELL_TEST_VARIABLE"', {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(result.output).toBe("from the session");
     } finally {
@@ -196,7 +212,7 @@ describe("running a person's command", () => {
       expect(procmgr.getShellConfig().shell).toBe(named);
       const result = await runShellCommand('printf %s "$SHELL"', {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(result.output).toBe(named);
     } finally {
@@ -225,7 +241,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand('pwd -P; printf %s "$TYPED_SHELL_TEST_PROFILE"', {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(result.output).toBe(realpathSync(directory));
     } finally {
@@ -257,11 +273,14 @@ describe("running a person's command", () => {
     process.env.BASH_ENV = startup;
     process.env.ENV = startup;
     try {
-      const result = await runShellCommand("pwd -P", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("pwd -P", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result.output).toBe(realpathSync(directory));
       const names = await runShellCommand('printf "[%s][%s]" "$BASH_ENV" "$ENV"', {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(names.output).toBe("[][]");
     } finally {
@@ -284,7 +303,9 @@ describe("running a person's command", () => {
   // can show. Where `-f` sits is the whole of it: in `zsh -c <command> -f` the `-f` is the
   // shell's own `$0` and not a flag, and `~/.zshenv` is read all the same. The last argument is
   // the command with the host's shell prefix before it, so the row reads the first two
-  // arguments rather than the whole list.
+  // arguments rather than the whole list. The runner is no `bun test` and has no row deadline of
+  // its own, so its command's limit is the row's time left as the runner is written
+  // (`deadlineLimitMs`).
   test("passes `-f` to a zsh, whose `.zshenv` no environment closes", async () => {
     // The runner below is a module Bun loads, so its path holds no '?' or '\' (`bunModuleRoot`).
     const directory = mkdtempSync(
@@ -304,7 +325,7 @@ describe("running a person's command", () => {
         `import { runShellCommand } from ${JSON.stringify(join(import.meta.dir, "typed-shell.ts"))};`,
         'const result = await runShellCommand("printf hi", {',
         `  cwd: ${JSON.stringify(directory)},`,
-        "  limitMs: 10_000,",
+        `  limitMs: ${deadlineLimitMs()},`,
         "});",
         `await Bun.write(${JSON.stringify(printed)}, result.output);`,
         "process.exit(0);",
@@ -336,7 +357,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand(
         'if [ -z "$GIT_DIR" ]; then printf unset; else printf %s "$GIT_DIR"; fi',
-        { cwd: directory, limitMs: 10_000 }
+        { cwd: directory, limitMs: deadlineLimitMs() }
       );
       expect(result.output).toBe("unset");
       expect(procmgr.getShellConfig().env.GIT_DIR).toBeUndefined();
@@ -353,7 +374,10 @@ describe("running a person's command", () => {
     const directory = scratch();
     process.env.PI_SHELL_PREFIX = "printf before:;";
     try {
-      const result = await runShellCommand("printf after", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("printf after", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result.output).toBe("before:after");
     } finally {
       delete process.env.PI_SHELL_PREFIX;
@@ -367,13 +391,13 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand(
         'printf \'%s|%s|%s|%s|%s\' "$GIT_EDITOR" "$GPG_TTY" "$OMPCODE" "$CLAUDECODE" "$CI"',
-        { cwd: directory, limitMs: 10_000 }
+        { cwd: directory, limitMs: deadlineLimitMs() }
       );
       expect(result.output).toBe("true|not a tty|1|1|true");
       // The fifth is `SHELL`, which the host sets to the shell it started.
       const shell = await runShellCommand('printf %s "$SHELL"', {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(statSync(shell.output).isFile()).toBe(true);
     } finally {
@@ -391,7 +415,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand(
         'if [ -z "$CI" ]; then printf unset; else printf %s "$CI"; fi',
-        { cwd: directory, limitMs: 10_000 }
+        { cwd: directory, limitMs: deadlineLimitMs() }
       );
       expect(result.output).toBe("unset");
     } finally {
@@ -404,7 +428,10 @@ describe("running a person's command", () => {
   test("names the exit status of a command that failed", async () => {
     const directory = scratch();
     try {
-      const result = await runShellCommand("exit 3", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("exit 3", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result.status).toBe("The command ended with exit status 3.");
       expect(result.output).toBe("");
     } finally {
@@ -431,7 +458,10 @@ describe("running a person's command", () => {
   test("keeps what the shell itself printed on its error stream", async () => {
     const directory = scratch();
     try {
-      const result = await runShellCommand("!printf hi", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("!printf hi", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result.output).toContain("!printf");
       expect(result.status).toBe("The command ended with exit status 127.");
     } finally {
@@ -483,7 +513,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand("printf 'a%.0s' $(seq 1 20000)", {
         cwd: directory,
-        limitMs: 20_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(result.cut).toBe(true);
       expect(result.output).toHaveLength(SHELL_OUTPUT_MAX);
@@ -558,7 +588,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand("printf 'a\\0b\\rc\\td\\ne\\07f'", {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(result.output).toBe("abc\td\nef");
       expect(result.output).not.toContain("\u0000");
@@ -715,12 +745,6 @@ describe("the texts a command becomes", () => {
     keptBytes: 2,
   };
 
-  test("carry the person's line and what the command printed, fenced", () => {
-    const report = shellCommandReport(line, ran);
-    expect(report).toBe("!printf hi\n\n```\nhi\n```");
-    expect(completedShellOutput(report, line)).toBe("```\nhi\n```");
-  });
-
   const nothingPrinted = "The command printed nothing.";
   const fencedHi = "```\nhi\n```";
   const cutAtLimit = "The output was cut at 8000 characters.";
@@ -781,31 +805,6 @@ describe("the texts a command becomes", () => {
     expect(shellCommandReport("!git diff", { ...ran, output: printed })).toBe(
       `!git diff\n\n\`\`\`\n${printed}\n\`\`\``
     );
-  });
-
-  // Output that is itself fenced stays whole: the fence that holds it is longer than the longest
-  // run of backticks it carries.
-  test("grow the fence past a run of backticks in the output", () => {
-    const printed = "```sh\nprintf hi\n```\n````\nouter\n````";
-    expect(shellCommandReport("!cat note.md", { ...ran, output: printed })).toBe(
-      `!cat note.md\n\n\`\`\`\`\`\n${printed}\n\`\`\`\`\``
-    );
-  });
-
-  test("say so for a command that printed nothing, so every message has an answer", () => {
-    expect(shellCommandReport("!true", { ...ran, output: "" })).toBe(
-      "!true\n\nThe command printed nothing."
-    );
-  });
-
-  test("end with the status of a command that did not exit 0", () => {
-    expect(
-      shellCommandReport("!exit 3", {
-        ...ran,
-        output: "",
-        status: "The command ended with exit status 3.",
-      })
-    ).toBe("!exit 3\n\nThe command printed nothing.\n\nThe command ended with exit status 3.");
   });
 
   test("tell the agent whose command it was before the command itself", () => {

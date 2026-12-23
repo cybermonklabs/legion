@@ -117,7 +117,7 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	t.Logf("the registration sent after the drop answered 200 in %s", time.Since(sent))
 
 	// The relay restarts on the new connection: a message stored now reaches the session.
-	js, err := testnats.Connect(t, url).JetStream()
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnectio
 	if !ok {
 		t.Fatalf("%s names no session consumer", sessionID)
 	}
-	js, err := testnats.Connect(t, url).JetStream()
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
@@ -215,8 +215,9 @@ const refusalWindow = 4 * time.Second
 // round trips of a registration, 2.5 s in all. The first 200 came 123 ms to 246 ms after the admit
 // in every run measured, at 5-minute loads of 500 to 950 on a 288-CPU box, so the bound stands ten
 // times over the slowest. Every other wait of the row is bounded by the test's deadline alone.
+//
+//nolint:paralleltest // the first registration must answer 200 within 2.5 s of the admit.
 func TestARegistrationAfterARefusalWindowAnswersWithinAReconnectWaitOfTheAdmit(t *testing.T) {
-	// Not parallel: the first registration must answer 200 within 2.5 s of the admit.
 	url := testnats.URL(t)
 	proxy := testnats.StartProxy(t, url)
 	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))

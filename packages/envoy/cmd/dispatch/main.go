@@ -1,5 +1,13 @@
 package main
 
+// Background work is classified at each start in this command. Woken loops run on a wake,
+// retry or due time and may also run at startup. Boot passes and fills start at boot and may
+// retry unfinished work without becoming recurring passes. Timers that stay check for work on a recurring
+// schedule even without a notification. Held duties keep a renewable hold across passes or
+// deliveries. Per-process workers serve one process's own connections or memory. The one-shot
+// boot repairs (boot_repairs.go) are boot passes with retries: each runs under a lease of its own
+// once the registry of live servers admits the process (a step-on process: once its readiness
+// gate opens), until a pass of it reports that it needs no more attempts on this process.
 func main() {
 	runDispatch(prepareStartup())
 }
@@ -9,6 +17,7 @@ func main() {
 // (iap_fixture_entry_test.go), which hands it a startup whose boot reads IAP's keys from a
 // loopback key set, the one bootConfig.IAPKeySetURL injection no setting makes.
 func runDispatch(startup *startupState) {
+	defer startup.stopSignals()
 	defer startup.cancel()
 	// Defer the watch end and both NATS closes here so a boot return also cleans up what it
 	// opened. End the watch while its publisher can still delete the consumer, then close the
@@ -16,11 +25,14 @@ func runDispatch(startup *startupState) {
 	closeStream, closeNATS := startup.connectMessageBus()
 	defer closeNATS()
 	defer closeStream()
+	// After the publisher's bounded stream check, a step-on process (DISPATCH_MIGRATE_STEP=on)
+	// listens and answers its probes while it waits for release prerequisites. A stop before
+	// its gate opens drains that server.
+	startup.listenWhileStarting()
+	defer startup.stopEarlyHTTP()
 	startup.openDatabase()
 	startup.prepareServices()
-	restoreDecidedWordings(startup.ctx, startup.documentService, decidedWordingRestoreTimeout)
-	fillReviewContentHashes(startup.ctx, startup.database.Pool, reviewContentHashFillTimeout)
-	startup.startServiceTokens()
+	startup.prepareServiceTokens()
 	startup.configureRuntime()
 	// Deferred before the later cleanup defers so the close runs after them, on every return
 	// including a boot return before the server starts. Dispatch's GitHub loops are not waited
@@ -34,9 +46,15 @@ func runDispatch(startup *startupState) {
 		return
 	}
 	defer closeWatch()
+	if !startup.registerBeforeLoops() {
+		return
+	}
+	startup.startIssuers()
 	startup.startOutbox()
 	startup.configureWakes()
 	startup.startStoreLoops()
+	closePrivateProjects := startup.startPrivateProjects()
+	defer closePrivateProjects()
 	startup.startGitHubLoops()
 	waitIntakes := startup.startDelivery()
 	if startup.natsClient != nil {

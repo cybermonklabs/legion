@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // excerptVersionOf is the excerpt_version of the mention document writes, or nil while it is owed.
@@ -118,6 +119,22 @@ func (s unreadableDocumentStore) DocumentStamp(ctx context.Context, room string)
 		return DocumentStamp{}, errors.New("injected: the store cannot read this document")
 	}
 	return s.VersionedStore.DocumentStamp(ctx, room)
+}
+
+// DocumentStamps reads the rooms in order, as PgVersioned.DocumentStamps answers them: the
+// stamps before the first unreadable room, and that room's injected failure.
+func (s unreadableDocumentStore) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
+	for index, room := range rooms {
+		if s.unreadable[room] {
+			stamps, err := s.VersionedStore.DocumentStamps(ctx, rooms[:index])
+			if err != nil {
+				return stamps, err
+			}
+			s.reads.record(room)
+			return stamps, errors.New("injected: the store cannot read this document")
+		}
+	}
+	return s.VersionedStore.DocumentStamps(ctx, rooms)
 }
 
 func (s unreadableDocumentStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -247,8 +264,8 @@ func newExcerptServiceTo(t *testing.T, database *store.Store, persistence Versio
 	return service
 }
 
-// runExcerpts runs the reconciliation loop run until the test ends, and fails the test if it does
-// not return promptly once its context ends.
+// runExcerpts runs the reconciliation loop until the test ends, then waits for it to return once
+// its context has ended.
 func runExcerpts(t *testing.T, run func(ctx context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -259,11 +276,7 @@ func runExcerpts(t *testing.T, run func(ctx context.Context)) {
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Error("the reconciliation did not return within 10s of its context ending")
-		}
+		testwait.Receive(t, "the reconciliation to return once its context ended", done)
 	})
 }
 
@@ -386,10 +399,9 @@ func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *
 // A document that keeps failing is tried again when its retry falls due, each wait twice the one
 // before - not on every pass, which here may run every 50 ms - and the pass that defers it
 // returns that due time as the loop's one timer.
+//
+//nolint:paralleltest // it holds each retry to its 400 ms base doubled, no more than 20 ms early and a fifth plus a second late, and among the package's parallel tests the first retry came 4.42 s after the attempt (envoy-go-docs-finalizers job 137379091221).
 func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
-	// Not parallel: it holds each retry to its 400 ms base doubled, no more than 20 ms early and a
-	// fifth plus a second late, and among the package's parallel tests the first retry came 4.42 s
-	// after the attempt (envoy-go-docs-finalizers job 137379091221).
 	database := storetest.Open(t)
 	failing := owedDocuments(t, database, 1)[0]
 	persistence := newUnreadableDocumentStore(database, failing)
@@ -472,10 +484,9 @@ func TestTheExcerptReconciliationMakesNoStatementOnceDrained(t *testing.T) {
 // real pglisten.Hub, and its excerpt is stored within 3 seconds: one ClearExcerpts leaves, and
 // one an old-style direct update leaves, as the previous release's code and rebuild-refs write
 // them, with no call in Go to announce them.
+//
+//nolint:paralleltest // it holds the excerpt each owed mention leaves to being stored within 3 s of the wake, and among the package's parallel tests it was not (envoy-go-docs-finalizers job 137379091221).
 func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
-	// Not parallel: it holds the excerpt each owed mention leaves to being stored within 3 s of the
-	// wake, and among the package's parallel tests it was not (envoy-go-docs-finalizers job
-	// 137379091221).
 	database := storetest.Open(t)
 	document := owedDocuments(t, database, 1)[0]
 	hub := &pglisten.Hub{Owner: "reference excerpts test", Dial: database.Pool.Listener}
@@ -498,11 +509,7 @@ func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
 	leases := excerptLeases(t, counted)
 	started := time.Now()
 	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, wake) })
-	select {
-	case <-connected:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the hub did not connect within 10s")
-	}
+	testwait.Receive(t, "the hub to connect", connected)
 	waitFor(t, 10*time.Second, "the boot pass to store the excerpt", func() bool { return !isOwed(t, database, document) })
 	// The hub's signal after its LISTEN earns one more pass, no sooner than the gap after the
 	// boot pass began; after it the loop is idle.

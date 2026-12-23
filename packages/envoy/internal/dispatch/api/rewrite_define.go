@@ -4,7 +4,9 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/agentloop"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -15,11 +17,10 @@ import (
 // text_rewrites.go. Both are on whenever their model group is set, because a person chooses to
 // use them; with it unset their routes answer 503.
 
-// sideQuestionWait is how long a rewrite waits for the asking session's answer to its side
-// question, and how long a definition takes the session's answer. It is a
-// variable so that a test can shorten the wait; a run reads it as it starts (askRewriteSideQuestion)
-// and a read of a run's state reads it too (askRewriteBound), so a test that shortens it lets every
-// run it started end before it puts the wait back.
+// sideQuestionWait is how long a rewrite takes the asking session's answer to its side question
+// for its refine, and how long a definition takes the session's answer. It is a variable so that
+// a test can shorten the wait; a run reads it as it starts (runAskRewrite), so a test that
+// shortens it lets every run it started end before it puts the wait back.
 var sideQuestionWait = 60 * time.Second
 
 // RewriteDefineConfig is Rewrite and Define as cmd/dispatch configured them.
@@ -43,21 +44,46 @@ func NewRewriteDefine(cfg RewriteDefineConfig) *RewriteDefine {
 }
 
 // sideQuestionSession answers whether writer, the session that asked a question, takes a side
-// question now: Envoy holds its record, it has not gone, and its host advertises btw. live asks,
-// as a definition does, for a session Envoy reads live; a rewrite also asks an unresponsive one,
-// whose delivery path still accepts a side question.
-func (s *server) sideQuestionSession(ctx context.Context, writer string, live bool) bool {
+// question now: Envoy reads it live and its host advertises btw.
+func (s *server) sideQuestionSession(ctx context.Context, writer string) bool {
 	if writer == "" || s.deps.Envoy == nil {
 		return false
 	}
 	// A session the listener holds no record of, or a listener that does not answer, takes no
 	// side question: the rewrite or the definition reads the record alone.
 	session, err := s.deps.Envoy.Session(ctx, writer)
-	switch {
-	case err != nil, session.State == dispatchenvoy.StateGone:
-		return false
-	case live && session.State != dispatchenvoy.StateLive:
+	if err != nil || session.State != dispatchenvoy.StateLive {
 		return false
 	}
 	return hasCapability(session.Capabilities, "btw")
+}
+
+// modelAidRecord records the build, start, queue time, first piece, and token usage of an aid run.
+// The first-piece time is zero if no piece arrived. The caller sets the outcome and storage times.
+func (s *server) modelAidRecord(aid, run string, started time.Time, calls []reviewer.Call) modelrun.Record {
+	record := modelrun.Record{Aid: aid, Run: run, Build: s.deps.BuildCommit, Started: started}
+	var queued, firstPiece time.Duration
+	var used agentloop.Usage
+	for _, call := range calls {
+		queued += call.Queued
+		used = agentloop.SumUsage(used, call.Usage)
+		// The first call that got a piece is the one the person waited on; a later call of the
+		// same run, a refine, comes once the page already shows the words.
+		if firstPiece == 0 && call.FirstPiece.After(started) {
+			firstPiece = call.FirstPiece.Sub(started)
+		}
+	}
+	record.Queued, record.FirstPiece = &queued, &firstPiece
+	return withUsage(record, used)
+}
+
+// withUsage is record with the token counts of used, what a run's model calls used summed
+// (agentloop.SumUsage): the thinking tokens only where a call's provider reported them.
+func withUsage(record modelrun.Record, used agentloop.Usage) modelrun.Record {
+	record.InputTokens, record.OutputTokens = used.Input, used.Output
+	record.CacheWriteTokens, record.CacheReadTokens = used.CacheWrite, used.CacheRead
+	if used.ReasoningReported {
+		record.ThinkingTokens = &used.Reasoning
+	}
+	return record
 }

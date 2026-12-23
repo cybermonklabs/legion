@@ -13,6 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// waitForNatsStatus waits until nats.go's own status of conn satisfies want, reading it as any
+// caller does, under nats.go's lock.
+func waitForNatsStatus(t *testing.T, conn *nats.Conn, what string, want func(nats.Status) bool) {
+	t.Helper()
+	testwait.Until(t, "nats.go's status of the connection to be "+what, func() (nats.Status, bool) {
+		status := conn.Status()
+		return status, want(status)
+	})
+}
+
 // A request that a forced reconnect cut off is lost however late its answer is read. The keeper of
 // a service's token reconnects with ForceReconnect to present a new token (natscred), which answers
 // every pending request nats.ErrConnectionClosed and reconnects in place; a request whose answer is
@@ -49,14 +59,4 @@ func TestARequestAForcedReconnectCutOffIsLostOnceTheConnectionIsBack(t *testing.
 	if !errors.Is(got, ErrRequestLostWithConnection) {
 		t.Fatalf("a request a forced reconnect answered %v, read once the connection was connected again and before its life ended, answered %v, want ErrRequestLostWithConnection", natsgoClosedAnswer, got)
 	}
-}
-
-// waitForNatsStatus waits until nats.go's own status of conn satisfies want, reading it as any
-// caller does, under nats.go's lock.
-func waitForNatsStatus(t *testing.T, conn *nats.Conn, what string, want func(nats.Status) bool) {
-	t.Helper()
-	testwait.Until(t, "nats.go's status of the connection to be "+what, func() (nats.Status, bool) {
-		status := conn.Status()
-		return status, want(status)
-	})
 }

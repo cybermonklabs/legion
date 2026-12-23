@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 // The ask repair (RepairIssueAsks, repairIssueAsksOf) is a background writer rather than a
@@ -23,9 +24,10 @@ import (
 // TestXidWindowIssueAskRepairWithdrawal measures the repair of an issue a release older than the
 // withdrawal closed while it held a decision block's ask and a plain ask: the repair withdraws
 // both in its latest closer's name and gives the spec the close's final sweep.
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process.
 func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process.
-	tracer := storetest.NewXidTracer()
+	tracer := xidwindowtest.NewXidTracer()
 	f := newRepairFixtureOn(t, 20*time.Millisecond, tracer)
 	spec, _ := xidSpec(1)
 	issue := createInteractionIssue(t, f.handler, xidProject, "Closed by an older release", spec+"\n"+closeDecision)
@@ -40,15 +42,16 @@ func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
 	awaitQuietDatabase(t, f.database, false)
 
 	report := measureIssueAskRepair(t, f, tracer, func(repair IssueAskRepair) bool { return repair.Withdrawn == len(asks) })
-	storetest.AssertXidWindows(t, report, storetest.XidBatchedWindow)
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidBatchedWindow)
 }
 
 // TestXidWindowIssueAskRepairRestoration measures the repair of an issue whose close withdrew a
 // decision block's ask and a plain ask and which a release older than the restoration reopened:
 // the repair restores both in its reopener's name and writes the block open into the spec.
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process.
 func TestXidWindowIssueAskRepairRestoration(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process.
-	tracer := storetest.NewXidTracer()
+	tracer := xidwindowtest.NewXidTracer()
 	f := newRepairFixtureOn(t, 20*time.Millisecond, tracer)
 	spec, _ := xidSpec(1)
 	issue := createInteractionIssue(t, f.handler, xidProject, "Reopened by an older release", spec+"\n"+closeDecision)
@@ -74,17 +77,17 @@ func TestXidWindowIssueAskRepairRestoration(t *testing.T) {
 	awaitQuietDatabase(t, f.database, false)
 
 	report := measureIssueAskRepair(t, f, tracer, func(repair IssueAskRepair) bool { return repair.Restored == len(asks) })
-	storetest.AssertXidWindows(t, report, storetest.XidBatchedWindow)
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidBatchedWindow)
 }
 
 // measureIssueAskRepair runs one repair pass under a marked context and measures it, failing as a
 // rig problem unless the pass made the repair repaired says it means.
-func measureIssueAskRepair(t *testing.T, f repairFixture, tracer *storetest.XidTracer, repaired func(IssueAskRepair) bool) *storetest.XidReport {
+func measureIssueAskRepair(t *testing.T, f repairFixture, tracer *xidwindowtest.XidTracer, repaired func(IssueAskRepair) bool) *xidwindowtest.XidReport {
 	t.Helper()
 	var repair IssueAskRepair
 	var err error
 	report := tracer.Measure(t, f.database.Pool, func() {
-		repair, err = RepairIssueAsks(storetest.MarkXid(context.Background()), f.deps, nil)
+		repair, err = RepairIssueAsks(xidwindowtest.MarkXid(context.Background()), f.deps, nil)
 	})
 	if err != nil || !repaired(repair) {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the measured repair = %+v, %v", repair, err)

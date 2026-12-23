@@ -20,7 +20,8 @@ import (
 )
 
 // podKind is which of the runtime's two pods a Sandbox runs: an issue pod (issuePod), which runs
-// every role of the runtime's issue pods (Legion's six, then each role the deployment defines) on
+// every role of the runtime's issue pods (Legion's six) and each slot of an agent of the issue's
+// plan (issueSlots) on
 // a disk its own pod owns, or its Sandbox owns where the pod keeps its volume (keptVolume), and
 // provisions the issue's workspace, or the project controller's pod (controllerPod, `controller:
 // daemon`), which runs the controller alone on the volume its Sandbox owns and provisions
@@ -162,13 +163,13 @@ func storedOwnsKeptVolume(u *unstructured.Unstructured) bool {
 	return false
 }
 
-// issuePod is an issue's pod: every role of the runtime's issue roles (Legion's six, then each role
-// the deployment defines, Runtime.issueRoles), working in the issue's workspace on the issue's
-// disk (disk), in one container whose PID 1 is one `legion launcher` holding a connection of each
-// role's own (launcherContainer). The disk is the pod's own generic ephemeral volume, created with
-// the pod and deleted with it, or, where the pod keeps its volume (keptVolume), a claim that the
-// issue's Sandbox owns, which outlives the pod. Its one init container provisions that workspace
-// directly from the repository cache and GitHub.
+// issuePod is an issue's pod: every role of the runtime's issue roles (Runtime.issueRoles,
+// Legion's six) and each slot of an agent of the issue's plan, working in the issue's workspace on
+// the issue's disk (disk), in one container whose PID 1 is one `legion launcher` holding a
+// connection of each role's own (launcherContainer). The disk is the pod's own generic ephemeral
+// volume, created with the pod and deleted with it, or, where the pod keeps its volume
+// (keptVolume), a claim that the issue's Sandbox owns, which outlives the pod. Its one init
+// container provisions that workspace directly from the repository cache and GitHub.
 type issuePod struct{}
 
 func (issuePod) roles(issue []claim.Role) []claim.Role { return issue }
@@ -270,7 +271,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 		l.agentRoles[agent] = agents[agent]
 	}
 	// l's own slot, only where its launch's role names an App on the issue: a claim of a role that
-	// neither the deployment nor the issue's plan defines builds no slot of its own, so its mint
+	// neither Legion nor the issue's plan defines builds no slot of its own, so its mint
 	// does not fail the pod its other roles keep, and its launch waits for a launcher the pod lacks.
 	// A read of the plan that fails keeps the slot: the build's mint of it fails the launch, which
 	// is retried, rather than leave the launch waiting for a launcher.
@@ -530,7 +531,7 @@ func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar
 			[]string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
 		Env:             resolved,
 		WorkingDir:      l.workspace,
-		VolumeMounts:    homeMountsView(slices.Concat(shared, own, extra, r.podTokenMounts(k), providersMounts, r.pod.VolumeMounts)),
+		VolumeMounts:    homeMountsView(slices.Concat(shared, own, extra, r.podTokenMounts(), providersMounts, r.pod.VolumeMounts)),
 		Resources:       k.resources(r),
 		SecurityContext: restrictedContainer(),
 	}
@@ -614,9 +615,9 @@ func builtRoles(spec corev1.PodSpec) []claim.Role {
 
 // sandboxRoles are every role whose launcher token and role Secret the Sandbox read as s may hold:
 // the roles a pod of its kind is built with now (podKind.roles over the runtime's issue roles),
-// then every other slot its stored template names (templateRoles), whatever added it: a role the
-// deployment dropped since the pod was built, an agent of the issue's plan whose name is no role of
-// the kind, or the launching claim's own slot where no plan named it.
+// then every other slot its stored template names (templateRoles), whatever added it: an agent of
+// the issue's plan whose name is no role of the kind, which the plan may no longer name, or the
+// launching claim's own slot where no plan named it.
 // A Sandbox of no kind this runtime knows holds its template's roles alone. A launcher's hello is
 // accepted for these roles (LauncherResolver), and the release of a kept volume and the forget of a
 // deleted Sandbox's credentials cover them (deleteIssueSecrets, forgetLauncherCredentials).
@@ -690,7 +691,7 @@ func roleHomesVolumes() []corev1.Volume {
 // is told and starts in, internal/launcher's roleWorkspace), the issue key it stamps into its
 // commits where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that
 // stamps none), and, to a review role (launch.reviewRole: the reviewer, or a role of type review
-// the deployment or the issue's plan defines) the daemon gives a recorded head, that head and the
+// the issue's plan defines) the daemon gives a recorded head, that head and the
 // pull request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv), by which its
 // role-init knows to prepare them (internal/launcher's roleWorkspace); then where its gh reads its
 // credentials, and uv's directories on the issue's volume.
@@ -902,7 +903,7 @@ func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1
 		Command:         slices.Concat(command, []string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
 		Env:             resolved,
 		WorkingDir:      l.workspace,
-		VolumeMounts:    slices.Concat(mounts, providersMounts, agentSecretsMounts(r.agentSecrets, role, r.exchangeIn(k)), r.pod.VolumeMounts),
+		VolumeMounts:    slices.Concat(mounts, providersMounts, agentSecretsMounts(r.agentSecrets, role, r.exchangeIn()), r.pod.VolumeMounts),
 		Resources:       k.resources(r),
 		SecurityContext: restrictedContainer(),
 	}

@@ -1,0 +1,12 @@
+kind: Changed
+body: >-
+  The controller records a person's request on one issue of its project. A request about existing
+  work, such as to resume, finish, restart or reprioritize it, goes on the issue where the person
+  wrote it, else the one it names, else the project's report issue, and the controller files no
+  issue for it. It files a new issue only for new work that no open issue holds, after a search,
+  as `dispatch-first` says, finds no open issue that holds it. It closes a record on an existing
+  issue by posting the outcome there and
+  taking the `person-request` label off, and never closes the existing issue for it.
+time: 2026-12-18T15:58:34Z
+custom:
+    Issue: controller-request-records

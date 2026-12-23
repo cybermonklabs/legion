@@ -173,11 +173,14 @@ root=$(git_fixture -C "$origin" rev-list --max-parents=0 "$main_tip")
 queue_ref="gh-readonly-queue/main/pr-7-$feature"
 queue2_ref="gh-readonly-queue/main/pr-8-$entry"
 queue3_ref="gh-readonly-queue/main/pr-9-$entry2"
+staging_ref="automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
+runner_staging_ref="automation/merge-bot-run/019404f0-0000-7000-8000-000000000002/1"
 unrelated=${shas[$unrelated_mark]}
 {
   printf 'update refs/heads/%s %s\n' main "$main_tip" feature "$feature" merged "$merged" \
     no-ff "$no_ff" two-paths "$two_paths" "$queue_ref" "$entry" "$queue2_ref" "$entry2" \
-    "$queue3_ref" "$entry3" unrelated "$unrelated" force-march/batch "$batch" root "$root"
+    "$queue3_ref" "$entry3" "$staging_ref" "$entry2" "$runner_staging_ref" "$entry2" unrelated "$unrelated" \
+    force-march/batch "$batch" root "$root"
   printf 'delete refs/fixture/commits\n'
 } > "$work/refs"
 git_fixture -C "$origin" update-ref --stdin < "$work/refs"
@@ -381,35 +384,30 @@ check "it names the base and why" \
 check "both queue entries are in the checked history" \
   "$(is "$(git -C "$dir" rev-list --first-parent --count "$out..HEAD")" 2)"
 
-echo "case: a dispatch of a stacked merge group must check from main, not from the preceding group"
-for ancestor_flag in '' --require-ancestor; do
-  # A narrower base: group 1's head, or the head itself. Neither is an ancestor of main's tip.
-  for wrong in "$entry" "$entry2"; do
-    dir=$(checkout "$queue2_ref")
-    if [ -n "$ancestor_flag" ]; then
-      pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$wrong" "$ancestor_flag"
-    else
-      pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$wrong"
-    fi
-    check "a narrower migration-base is refused" "$(is "$status" 2)"
-    check "a refused base emits no base" "$(is "$out" "")"
-    check "the refusal names the merge-group base it would narrow" \
-      "$(contains "$err" "^::error::migration-base $wrong is not an ancestor of the merge-group base $main_tip, so the run would skip entries the group lands\$")"
-  done
-  # The merge base itself, and an older commit of main under it: both check every entry.
-  for supplied in "$main_tip" "$early"; do
-    dir=$(checkout "$queue2_ref")
-    if [ -n "$ancestor_flag" ]; then
-      pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$supplied" "$ancestor_flag"
-    else
-      pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$supplied"
-    fi
-    check "the merge base or an older commit of main is accepted" "$(is "$status" 0)"
-    check "the base is main's merge base, not the supplied one" "$(is "$out" "$main_tip")"
-    check "both queue entries are in the checked history" \
-      "$(is "$(git -C "$dir" rev-list --first-parent --count "$out..HEAD")" 2)"
-  done
-done
+# A chained staging is built on the staged commit of the group ahead, E1; its push must check E1's
+# change too, from main, as a merge group behind another does. A push of any other branch keeps
+# the first parent.
+echo "case: the merge bot's staging push of a chained group checks from main, not from the group ahead"
+dir=$(checkout "$staging_ref")
+pick "$dir" push "refs/heads/$staging_ref" "$entry2" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is main's tip, not the group ahead's head" "$(is "$out" "$main_tip")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $main_tip, the merge base of HEAD $entry2 with main $main_tip: a staging is a merge group of the bot's: ")"
+check "both chained entries are in the checked history" \
+  "$(is "$(git -C "$dir" rev-list --first-parent --count "$out..HEAD")" 2)"
+# A staging that the merge bot's runner tests is pushed under automation/merge-bot-run/, and its
+# base is a staging's base too.
+echo "case: the merge bot's runner staging push of a chained group checks from main, not from the group ahead"
+dir=$(checkout "$runner_staging_ref")
+pick "$dir" push "refs/heads/$runner_staging_ref" "$entry2" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is main's tip, not the group ahead's head" "$(is "$out" "$main_tip")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $main_tip, the merge base of HEAD $entry2 with main $main_tip: a staging is a merge group of the bot's: ")"
+dir=$(checkout "$queue2_ref")
+pick "$dir" push "refs/heads/$queue2_ref" "$entry2" ''
+check "a push of another branch compares with its first parent" "$(is "$out" "$entry")"
 
 # Main moves to E1 for these two runs alone and back after them: every case below reads main at
 # main's tip.
@@ -425,18 +423,6 @@ dir=$(checkout "$queue3_ref")
 pick "$dir" merge_group "refs/heads/$queue3_ref" "$entry3" ''
 check "a group two entries behind the merged one: it answers" "$(is "$status" 0)"
 check "  and its base is E1 too, not E2, the head of the group ahead of it" "$(is "$out" "$entry")"
-# The bot read main's tip as the base; then main moved onto E1 before CI ran. The base the run
-# was given is older than the merge base now, which still checks every entry left to land.
-for supplied in "$entry" "$main_tip" "$early"; do
-  dir=$(checkout "$queue2_ref")
-  pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$supplied" --require-ancestor
-  check "after main moved, the dispatch accepts the base it was given" "$(is "$status" 0)"
-  check "  and checks from main's new merge base" "$(is "$out" "$entry")"
-done
-dir=$(checkout "$queue2_ref")
-pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$entry2" --require-ancestor
-check "after main moved, the head itself is still refused" "$(is "$status" 2)"
-check "  and prints nothing" "$(is "$out" "")"
 git_fixture -C "$origin" update-ref refs/heads/main "$main_tip" "$entry"
 
 echo "control: a workflow_dispatch on main that names no migration-base still exits 2"

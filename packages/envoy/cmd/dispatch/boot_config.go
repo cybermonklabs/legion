@@ -1,22 +1,28 @@
 package main
 
 import (
+	"log/slog"
 	"net/netip"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 )
 
 type bootConfig struct {
 	DatabaseURL string
+	// MigrateStep makes the server wait for release work instead of running it at boot.
+	MigrateStep bool
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one. Nil when the setting is unset or empty: the API then
 	// accepts no shared agent token.
@@ -25,10 +31,22 @@ type bootConfig struct {
 	// the boot makes the owner of every project with no owner (projectowners.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
-	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
-	// parent's status out of line with its children's. Unset or off is false.
-	ParentStatusRule bool
+	// Admins is DISPATCH_ADMINS: the lowercase emails of the people who list the deployment's
+	// members and set a member's kind (api.Deps.Admins), and who read and change every project's
+	// access record, though not its content. Empty names nobody, and the member routes then admit
+	// no caller.
+	Admins []string
+	// AccessAccounts is DISPATCH_ACCESS_ACCOUNTS, its comma-separated entries, each a subject bound
+	// to one of OIDCIssuers (serviceSubjects): the verified service-account tokens that read the
+	// project and person access answers (api.Deps.AccessAccounts). Empty names none, and those
+	// routes then admit no caller.
+	AccessAccounts []api.ServiceSubject
+	// ParentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the keys of the projects
+	// the parent-status rule holds in (parentStatusRuleProjects). main makes the rule from them
+	// (api.NewParentStatusRule), which refuses a key that no project has, and builds the server with
+	// it; its repair (api.RunParentStatusRepairAtBoot) runs before a release serves and once a
+	// step-on process is ready. Empty is the rule off.
+	ParentStatusRuleProjects []string
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
 	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
 	// words carries, and the session that issue is routed to and its first message is sent to.
@@ -77,22 +95,28 @@ type bootConfig struct {
 	MergeBotModes mergebot.Modes
 	// MergeBotGroupSizes is the configured maximum N for each enabled repository.
 	MergeBotGroupSizes mergebot.GroupSizes
-	MergeBotCI         string
+	// MergeBotStacks is DISPATCH_MERGE_BOT_STACKS, the repositories whose stack route is proven
+	// (mergeBotStacks); land mode leaves every layer of a GitHub stack out elsewhere.
+	MergeBotStacks mergebot.Stacks
 	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
 	MergeBotRetryRecord string
-	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
-	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
-	// in a repository whose rules require it, as the window's evaluator judges
-	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
-	MergeWindowApprovalCheck mergewindow.ApprovalCheck
+	// MergeBotBroker is DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE
+	// (mergeBotBroker): the broker the merge bot's GitHub writes take their profiles from, zero for
+	// none.
+	MergeBotBroker brokertokens.Config
 	// MergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS, the repositories and workflow files the
 	// merge-group cancel acts on (mergeGroupCancels); empty turns the cancel off, and builds no
 	// cancel App client (mergeGroupCancelClient). It is apart from MergeWindowRepos.
 	MergeGroupCancels []mergecancel.Entry
 	// CancelApp is the merge-group cancel's own App, the DISPATCH_CANCEL_APP_* settings
 	// (cancelApp): set whenever MergeGroupCancels names an entry, and nil where no such setting is.
-	CancelApp      *auth.AppConfig
-	IdentityHeader string
+	CancelApp *auth.AppConfig
+	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
+	// in a repository whose rules require it, as the window's evaluator judges
+	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
+	MergeWindowApprovalCheck mergewindow.ApprovalCheck
+	IdentityHeader           string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
@@ -122,10 +146,19 @@ type bootConfig struct {
 	// expires it, zero for the document service's own minute; only
 	// DISPATCH_TEST_UNRECORDED_MARK_TTL, in dispatchd-test, sets it.
 	UnrecordedMarkTTL time.Duration
+	// RoomQueryDeadline replaces the room queries' latency budget, on the queries this process asks
+	// and on the flushes it answers, with a test's give-up moment (docs.Deps.RoomQueryDeadline). Its
+	// zero value keeps the budget. Only DISPATCH_TEST_ROOM_QUERY_DEADLINE, in dispatchd-test, sets
+	// it.
+	RoomQueryDeadline clock.Deadline
 	// RouteRosterTTL is how long a stored listener answer serves issue reads' route_status, zero
 	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, in dispatchd-test,
 	// sets it.
 	RouteRosterTTL time.Duration
+	// CredentialCheck is how often a document socket and a live socket resolve their caller
+	// again, zero for the server's own one second; only DISPATCH_TEST_CREDENTIAL_CHECK, in
+	// dispatchd-test, sets it, so a test can show what a longer check leaves open.
+	CredentialCheck time.Duration
 	// ListenerTakeoverWindow is how long a sender keeps trying a listener that is being replaced,
 	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, in
 	// dispatchd-test, sets it.
@@ -134,6 +167,9 @@ type bootConfig struct {
 	// (api.DefineBound); only DISPATCH_TEST_DEFINE_BOUND, in dispatchd-test, sets it, and only
 	// shorter.
 	DefineBound time.Duration
+	// GoingFrozenSearch is the card's frozen seeding search (api.Deps.GoingFrozenSearch), nil for
+	// none; only DISPATCH_TEST_GOING_FROZEN_SEARCH, in dispatchd-test, sets it.
+	GoingFrozenSearch *api.GoingFrozenSearch
 	// HorizonStallAfter is how long a pending event-horizon observation waits before the process
 	// logs its stall warning, and HorizonWarnEvery how often every event-horizon warning repeats
 	// - that stall warning, the failed-observation warning and the failed-persist warning - both
@@ -158,6 +194,12 @@ type bootConfig struct {
 	// Only DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, in dispatchd-test, sets it.
 	// The loop's period stays CIReconcileInterval, even when a test allows a longer pass.
 	CIReconcilePassDeadline clock.Deadline
+	// IntakeTakeDeadline replaces the bounds of each try the delivery and Legion state intakes make
+	// to take their durables, the hold's read and take (intakeHoldRenew) and the step before a
+	// take-over (takeOverCallTimeout), each from the try's start, with a test's give-up moment
+	// (delivery.WithTakeDeadline). Its zero value keeps production's bounds. Only
+	// DISPATCH_TEST_INTAKE_TAKE_DEADLINE, in dispatchd-test, sets it.
+	IntakeTakeDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, in
 	// dispatchd-test, sets it, since no process-level test can wait two minutes for a sweep.
@@ -166,12 +208,21 @@ type bootConfig struct {
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
 	// in dispatchd-test, sets it, since no end-to-end test can wait five minutes for a pass.
 	DeliveryReconcileInterval time.Duration
+	// ParentPullRequestReadEvery is how long the delivery reconcile leaves an open pull request of
+	// a fork's parent after its last read, zero for delivery.ParentPullRequestReadEvery's hour; only
+	// DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY, in dispatchd-test, sets it, since no
+	// end-to-end test can wait an hour for a read.
+	ParentPullRequestReadEvery time.Duration
 	// MaintenanceSweepInterval is how often the maintenance sweep runs - the Idempotency-Keys and
 	// spent DPoP proofs past their windows, and the deliveries a process that died left owed -
 	// zero for api.MaintenanceSweepInterval's minute; only
 	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, in dispatchd-test, sets it, since no
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
+	// HNSWFreezeThreshold and HNSWFreezeInterval are absolute age and cadence overrides
+	// for process proofs in dispatchd-test. Zero keeps the production policy.
+	HNSWFreezeThreshold int64
+	HNSWFreezeInterval  time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, in dispatchd-test, sets it, and processes.LiveWindow
@@ -209,14 +260,17 @@ type bootConfig struct {
 	// boot meets a locked or a slow table waits each bound out; dispatchd-test refuses one below a
 	// millisecond.
 	SearchFillLockTimeout time.Duration
+	// BootRepairRetry overrides the wait between boot repair attempts only in dispatchd-test.
+	BootRepairRetry time.Duration
 	// SearchFillStandbyRetry replaces the keyword fill's interval between tries for its hold.
 	// Zero keeps the default of 10 s. Only DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, in
 	// dispatchd-test, sets it, so an end-to-end test can watch for an unexpected fill over several retries.
 	SearchFillStandbyRetry time.Duration
-	// SearchIndexBackground has the boot read search_items as larger than searchIndexSyncLimit,
-	// whatever its size, so it leaves the search indexes to the background task
-	// (buildSearchIndexesAtBoot). Only DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1, under the test
-	// hooks, sets it, since no test can afford a table of that size.
+	// SearchIndexBackground has a step-off boot and envoy-dispatch migrate read search_items as
+	// larger than searchIndexSyncLimit, whatever its size, so they leave the search indexes to the
+	// serving process's background task (buildSearchIndexesWhereSmall). Only
+	// DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1, under the test hooks, sets it, since no test can
+	// afford a table of that size.
 	SearchIndexBackground bool
 	// SearchIndexRetry replaces the background build's interval between tries
 	// (api.SearchIndexBuildRetry, a minute), zero for that. Only DISPATCH_TEST_SEARCH_INDEX_RETRY,
@@ -293,14 +347,17 @@ type bootConfig struct {
 	// MergeBotFast gives the merge bot mergebot.FastIntervals in place of a deployment's pauses;
 	// only DISPATCH_TEST_MERGE_BOT_FAST=1, in dispatchd-test, sets it.
 	MergeBotFast bool
-	// OIDCIssuer and OIDCAudience configure verification of projected
-	// service-account tokens. Both set or neither; empty means no verifier.
-	OIDCIssuer   string
+	// OIDCIssuers and OIDCAudience configure verification of projected service-account tokens:
+	// DISPATCH_OIDC_ISSUER's issuers (oidc.ParseNamedIssuers), one with no name for a bare issuer
+	// URL, and DISPATCH_OIDC_AUDIENCE. Both set or neither; none means no verifier.
+	OIDCIssuers  []oidc.NamedIssuer
 	OIDCAudience string
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS, its whitespace-separated
-	// subjects: the verified service-account tokens that read a project's repositories
-	// (api.Deps.ProjectRepositoryReaders). Nil, unset or blank, admits none.
-	ProjectRepositoryReaders []string
+	// entries, each a subject bound to one of OIDCIssuers (serviceSubjects): the verified
+	// service-account tokens that read a project's repositories (api.Deps.ProjectRepositoryReaders).
+	// Nil, unset or blank, admits none.
+	ProjectRepositoryReaders []api.ServiceSubject
+	ExclusionRosterReaders   map[string]string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
@@ -326,7 +383,7 @@ type bootConfig struct {
 	ProofOrigins []string
 	// ServedOrigins is DISPATCH_SERVED_ORIGINS, the other addresses the server serves beside the
 	// canonical origin, and FormerOrigins is DISPATCH_FORMER_ORIGINS, the addresses it served
-	// before, each entry as weborigin.Parse returns it; nil for none (parseAddressLists,
+	// before, each entry as weborigin.Parse returns it; nil for none (parseOriginList,
 	// checkServedOrigins). The router answers by both (routes.AppContextOptions), every reader of a
 	// dashboard link reads a link at either as a reference (text.ServerOrigins: the document
 	// service, the API, the form of The Spec, rebuild-refs and the backfill commands), and the
@@ -350,6 +407,10 @@ type bootConfig struct {
 	// gs://<bucket> for Cloud Storage or an S3 bucket's name (files.Open). Empty keeps them in
 	// Postgres.
 	FileStoreBucket string
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE: where the deployment keeps a file larger
+	// than an upload may be, which the refusal of such an upload names (api.Deps.LargeFileStorage).
+	// Empty names none.
+	LargeFileStorage string
 	// ListenAddr is the address the server serves on: the inherited socket's own address with
 	// DISPATCH_LISTEN_FD, else the one main binds, from DISPATCH_LISTEN_HOST and DISPATCH_PORT
 	// (listenAddress). The dev sign-in fence checks this value, so what it checks is what serves.
@@ -397,6 +458,10 @@ type bootConfig struct {
 	// every listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); the listener's
 	// ENVOY_OIDC_GOOGLE_AUDIENCE. At most one of it and EnvoyAccountTokenFile is set.
 	EnvoyGoogleAudience string
+	// EnvoyCallDeadline ends every listener call at a test's give-up moment in place of
+	// envoy.CallWindow after the call began (envoy.WithCallDeadline). Its zero value keeps the
+	// window. Only DISPATCH_TEST_ENVOY_CALL_DEADLINE, in dispatchd-test, sets it.
+	EnvoyCallDeadline clock.Deadline
 	// RoleHolderWindows are the session windows a role route's holder is judged by
 	// (ENVOY_SESSION_LIVE_WINDOW and ENVOY_SESSION_GONE_HORIZON, roleHolderWindows): what the
 	// outbox's reader of the role and session buckets carries (roles.NewBuckets).
@@ -419,14 +484,15 @@ type bootConfig struct {
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
-	// Answerer is where the server generates text (DISPATCH_ANSWERER, and the DISPATCH_AZURE_CHAT_*
-	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
-	// model configured, which the server says at boot rather than refusing to start.
-	Answerer answererConfig
 	// Writing is Rewrite and Define (DISPATCH_REVIEWER_RULES, the DISPATCH_REWRITE_DEFINE_MODEL_*
-	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS) and a test process's stand-in model and test
-	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.
+	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS), the command bar's model group
+	// (DISPATCH_COMMAND_BAR_MODEL_*), and a test process's stand-in model and test models
+	// (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole; a command bar group left
+	// unset is no model configured, which the server says at boot rather than refusing to start.
 	Writing writingSettings
+	// ClickHouse is the event store's ClickHouse (DISPATCH_CLICKHOUSE_*, clickHouseConfig): no URL
+	// for none, and otherwise the login its migrations run as.
+	ClickHouse telemetry.Config
 }
 
 // resolveBootConfig is the server's configuration from what the settings table read (env),
@@ -438,17 +504,33 @@ type bootConfig struct {
 // so, in the production build, does a setting only dispatchd-test takes (refuseTestSettings). A
 // retired setting warns without refusing the start (retiredSettings).
 //
-// It reads in three stages, in this order, and answers the first refusal: resolveBootCore, then
-// resolveTestSettings, dispatchd-test's own settings (settings_testhooks.go), which the production
-// build's twin reads none of, then resolveBootFeatures, which reads the core's listen, database,
-// signing-key, NATS and sign-in settings.
+// It reads in three stages, in this order, collecting each refusal in problems: collectBootCore,
+// then collectBootTestSettings, dispatchd-test's own settings (settings_testhooks.go), which the
+// production build's twin reads none of, then collectBootFeatures, which reads the core's listen,
+// database, signing-key, NATS and sign-in settings.
+// With problems.firstOnly, as the boot reads it, collectBootConfig stops at the first refusal;
+// config check reads every one.
 func resolveBootConfig(env settingValues) (bootConfig, error) {
-	boot, err := resolveBootCore(env)
-	if err != nil {
+	if err := refuseRemovedSettings(env); err != nil {
 		return bootConfig{}, err
 	}
-	if err := resolveTestSettings(env, &boot); err != nil {
+	warnRetiredSettings(env)
+	problems := settingProblems{logger: slog.Default(), firstOnly: true}
+	boot := collectBootConfig(env, &problems)
+	if err := problems.first(); err != nil {
 		return bootConfig{}, err
 	}
-	return resolveBootFeatures(env, boot)
+	return boot, nil
+}
+
+func collectBootConfig(env settingValues, problems *settingProblems) bootConfig {
+	boot := collectBootCore(env, problems)
+	if problems.stop() {
+		return boot
+	}
+	boot = collectBootTestSettings(env, boot, problems)
+	if problems.stop() {
+		return boot
+	}
+	return collectBootFeatures(env, boot, problems)
 }

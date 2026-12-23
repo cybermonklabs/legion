@@ -468,11 +468,6 @@ func (v *validator) check(rel, sha string, size int64, symlink string) error {
 	return nil
 }
 
-func sha256Hex(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
 // FileDigest is the lower-case hex SHA-256 of the file at path, and its length.
 func FileDigest(path string) (string, int64, error) {
 	f, err := os.Open(path)
@@ -615,4 +610,13 @@ func sourcePath(uri string) (string, error) {
 		return "", fmt.Errorf("the reference %s is no file:// URI of a local path: run Bazel with --nobuild_event_json_file_path_conversion", uri)
 	}
 	return filepath.FromSlash(path.Clean(u.Path)), nil
+}
+
+// LocalPath is the local path a file:// reference names, or why the reference names no file on the
+// runner (another URI, inline contents or a symlink's target).
+func (f File) LocalPath() (string, error) {
+	if f.Kind != FileURI {
+		return "", fmt.Errorf("the reference %q holds no URI", f.Name)
+	}
+	return sourcePath(f.URI)
 }

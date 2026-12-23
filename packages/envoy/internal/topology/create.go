@@ -2,10 +2,43 @@ package topology
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
+
+// UnansweredCreate is CreateOnly's error for a create that may have reached JetStream's meta leader
+// and drew no answer from it: no answer, one that could not be decoded, or "temporarily
+// unavailable". The leader may have carried the create out, so a later read can find what Change
+// names on the hub.
+type UnansweredCreate struct {
+	Change Change
+	err    error
+}
+
+func (e *UnansweredCreate) Error() string { return e.err.Error() }
+
+func (e *UnansweredCreate) Unwrap() error { return e.err }
+
+// unanswered is err, the failure of change's create, as an UnansweredCreate unless the create
+// cannot have reached JetStream (a request the bus never sent, bus.RequestUnsent; a publish the
+// grant denied, bus.ErrPublishDenied; or one no responder received, nats.ErrNoResponders), or the
+// server answered it with an error answer other than "temporarily unavailable". nats-server's
+// create handlers give that answer (ErrCodeTemporarilyUnavailable) at once from each member that
+// sees no meta leader, and only the leader carries a create out, so a member whose view of the
+// leader is stale answers first while a leader it cannot see makes the store.
+func unanswered(change Change, err error) error {
+	var answer *APIError
+	if errors.As(err, &answer) && answer.ErrCode != ErrCodeTemporarilyUnavailable ||
+		bus.RequestUnsent(err) || errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, nats.ErrNoResponders) {
+		return err
+	}
+	return &UnansweredCreate{Change: change, err: err}
+}
 
 // CreateOnly makes, through conn, store's stream when the hub lacks it, and each consumer the row
 // declares that the hub lacks under its declared name, each with exactly its row's configuration,
@@ -13,7 +46,11 @@ import (
 // with its row as Check does, returns the differences, and leaves as it is: it sends no update and
 // no delete, so a store some operator changed keeps that change. It sends the info request of each,
 // and the create of each it found missing; a request the server refuses, or answers with an error,
-// ends it with that error and the changes it made so far.
+// ends it with that error and the changes it made so far, and a create that may have reached
+// JetStream's meta leader with no answer from it ends it with an *UnansweredCreate (unanswered
+// says which). It takes no consumer-name mode, so a row whose consumer its creator names afresh
+// (topology.Consumer.FreshlyNamed) must not be given to it: it would make that consumer under its
+// declared name, which that creator never uses.
 //
 // A "not found" answer is not taken as final: a member that has not applied the store's create
 // gives it for a store the hub holds (nats-server answers a create of a stream or a consumer that
@@ -37,7 +74,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 				return nil, nil, err
 			}
 		default:
-			return nil, nil, err
+			return nil, nil, unanswered(Change{Stream: name}, err)
 		}
 	}
 	var differences []Difference
@@ -68,7 +105,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 					return changes, differences, err
 				}
 			default:
-				return changes, differences, err
+				return changes, differences, unanswered(Change{Stream: name, Consumer: durable}, err)
 			}
 		}
 		compared, err := compareConsumer(consumer, held, replicas)

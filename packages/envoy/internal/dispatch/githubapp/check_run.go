@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // CheckRun is one check run as GitHub names it: its id, name, commit and creating App's id.
@@ -54,7 +56,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return CheckRun{}, fmt.Errorf("decode check run %d of %s: %w", id, repoFull, err)
 	}
-	if answer.ID != id || answer.Name == "" || !commitSHA.MatchString(answer.HeadSHA) {
+	if answer.ID != id || answer.Name == "" || !commitid.Valid(answer.HeadSHA) {
 		return CheckRun{}, fmt.Errorf("check run %d of %s: GitHub answered the run %d named %q at %q, not the run asked for with a name and a whole commit",
 			id, repoFull, answer.ID, answer.Name, answer.HeadSHA)
 	}
@@ -225,47 +227,4 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 		return nil, fmt.Errorf("incomplete check-run listing at %s", sha)
 	}
 	return runs, nil
-}
-
-// DispatchWorkflow starts the required CI workflow with its durable merge-bot intent.
-func (c *Client) DispatchWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) error {
-	if c == nil {
-		return ErrNoAppKey
-	}
-	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusNoContent,
-		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-intent": intent}})
-	return err
-}
-func (c *Client) DispatchStagingWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) (int64, error) {
-	if c == nil {
-		return 0, ErrNoAppKey
-	}
-	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusOK,
-		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-staging": "true", "merge-bot-intent": intent}, "return_run_details": true})
-	if err != nil {
-		return 0, err
-	}
-	var result struct {
-		RunID int64 `json:"workflow_run_id"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return 0, fmt.Errorf("decode staging workflow dispatch: %w", err)
-	}
-	if result.RunID <= 0 {
-		return 0, errors.New("staging workflow dispatch returned no run ID")
-	}
-	return result.RunID, nil
-}
-
-// CancelWorkflowRun stops an extra run of a durable CI intent. An already-ended run is harmless.
-func (c *Client) CancelWorkflowRun(ctx context.Context, token, owner, repo string, run int64) error {
-	if c == nil {
-		return ErrNoAppKey
-	}
-	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(run, 10)+"/cancel", http.StatusAccepted, nil)
-	var status *StatusError
-	if errors.As(err, &status) && status.Status == http.StatusConflict {
-		return nil
-	}
-	return err
 }

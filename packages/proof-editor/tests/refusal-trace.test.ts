@@ -2,8 +2,7 @@
  * The pending-edit store's sync (`../src/pending-sync.ts`) and the transport's refusal-message
  * parser (`refusalSeed`, `../src/transport.ts`), driven with the frames Dispatch's real server
  * wrote when it refused a page's edit: `edit-refused.trace` and `step2-refused.trace` under
- * `packages/envoy/cmd/dispatch/testdata/status-frames/`, captured by
- * `TestCaptureTheStatusFrameFixtures` (`packages/envoy/internal/dispatch/docs/status_frames_capture_test.go`).
+ * `packages/envoy/cmd/dispatch/testdata/status-frames/`.
  *
  * Each trace holds, one item per line: comments starting with `#` (the trace's name first, then
  * its capture commit and ygo version); `sent <hex>` and `read <hex>` lines for every binary
@@ -165,9 +164,7 @@ function readTrace(name: string): RefusalTrace {
   try {
     text = readFileSync(path, "utf8");
   } catch (error) {
-    throw new Error(
-      `could not read captured trace ${path} (run TestCaptureTheStatusFrameFixtures in packages/envoy/internal/dispatch/docs): ${String(error)}`
-    );
+    throw new Error(`could not read captured trace ${path}: ${String(error)}`);
   }
   const lines = text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n");
   const items: TraceItem[] = [];
@@ -529,7 +526,7 @@ async function playRefusalFromTrace(
 async function expectSceneParked(scene: TraceScene, answered: RefusalOutcome): Promise<void> {
   const { artifact, client, keys, replaced } = scene;
   const recovery = newFormKey(artifact, client, 4);
-  expect(answered).toEqual({ changed: true, dropped: 3, kept: 3 });
+  expect(answered).toEqual({ changed: true, dropped: 3, kept: 3, keptInTab: 0 });
   expect(replaced).toHaveLength(1);
   expect(sortedKeys(replaced[0]?.park ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
   expect(replaced[0]?.add.map((row) => row.kind)).toEqual(["recovery"]);

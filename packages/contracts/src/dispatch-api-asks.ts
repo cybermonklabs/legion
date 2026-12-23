@@ -5,6 +5,7 @@ import type {
   AskEditWithTrees,
   AskResolution,
   AskWithTrees,
+  TextRewrite,
 } from "./dispatch-api.generated";
 import { ASK_TURNS } from "./dispatch-api-constants";
 import {
@@ -22,7 +23,7 @@ import {
 } from "./dispatch-api-documents";
 import { type IssueRouteReach, issueFields } from "./dispatch-api-issues";
 import { referenceChangesFields, threadLoginsFields } from "./dispatch-api-refs";
-import { ASK_URGENCIES } from "./dispatch-tools";
+import { ASK_URGENCIES } from "./dispatch-tools-constants";
 
 /**
  * The ask: the row every ask read answers with, the lists it appears in, and the payloads of
@@ -275,10 +276,14 @@ export const AskSchema = z.strictObject(askFields).readonly();
  *  (`AskWithTrees`) with each shaped field back to the shape the bus payload carries. One family,
  *  so an `Ask` is an `AskWithTrees` wherever one is wanted and the zod schemas above stay the
  *  reading of a frame rather than a second spelling of the row. */
-export type Ask = Omit<AskWithTrees, "question_tree" | "options" | "answer" | "resolution"> & {
+export type Ask = Omit<
+  AskWithTrees,
+  "question_tree" | "options" | "answer" | "resolution" | "rewrite"
+> & {
   readonly options: AskOption[] | null;
   readonly answer: AskAnswer | null;
   readonly resolution?: AskResolution;
+  readonly rewrite?: TextRewrite;
 };
 
 /** Whom besides the followers a person's answer and replies on an ask reach, as every ask read
@@ -401,8 +406,11 @@ export const WrittenAskEditEventPayloadSchema = z
      *  person's Rewrite), who asked for it and why, whether it read the asking session's answer to
      *  Dispatch's side question (`agent_answer`), and the message that keeps that question and its
      *  answer on the session's own conversation (`question_message`, absent where none was sent).
-     *  `previous` holds the original wording; the edit is Dispatch's own. Absent on every other
-     *  edit. This key replaces the read-only `rewrite` of the ask row, which no payload carries. */
+     *  `previous` holds the wording the edit replaced; the edit is Dispatch's own. On a refine, the
+     *  edit that writes a rewrite that read the agent's answer over the run's first rewrite,
+     *  `original` holds the wording before that first rewrite, the agent's own. Absent on every
+     *  other edit. This key replaces the read-only `rewrite` of the ask row, which no payload
+     *  carries. */
     rewrite: z
       .strictObject({
         by: z.enum(TEXT_REWRITE_BY),
@@ -410,6 +418,7 @@ export const WrittenAskEditEventPayloadSchema = z
         reason: z.string(),
         agent_answer: z.boolean().optional(),
         question_message: z.string().optional(),
+        original: TextWordingSchema.optional(),
       })
       .optional(),
   })

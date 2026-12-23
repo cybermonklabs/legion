@@ -58,6 +58,11 @@ type serverResultsState struct {
 	resultsReadingThrough func(ctx context.Context, repo, sha string)
 	resultsClaiming       func(ctx context.Context, repo, sha string)
 	resultsClaimed        func(ctx context.Context, repo, sha string)
+	// resultsStored is called by a writer's results read once StoreCommitPulls succeeded and
+	// before it completes the claim and records the shared answer, with the read's own context,
+	// repository and commit. It is nil in every server the deployment builds. Only a test sets it,
+	// to end the request between the completed store and its shared record.
+	resultsStored func(ctx context.Context, repo, sha string)
 	// storedHeadsReadContext is the context a results read reads the stored pull request heads of
 	// one repository at one commit on, before it asks GitHub about that commit
 	// (storedHeadsReadOn: comparisonReader.headStoredAt and prefetchCommitPulls), given the read's
@@ -76,7 +81,10 @@ type serverResultsState struct {
 	// (delivery.CommitPullReads, comparisonReader.readThroughHead). Claim grants one writer
 	// permission to ask GitHub and apply its answer, and holds later reads for
 	// CommitPullReadStaleAfter, in flight until the writer completes, fails or releases it.
-	// Settle extends that hold to CommitPullSettledFor when GitHub puts the head elsewhere.
+	// Settle extends that hold to CommitPullSettledFor when GitHub puts the head elsewhere and
+	// Dispatch may hear of no event that moves it. A held answer, one Dispatch holds until a head
+	// is written at the commit, completes with the claim's span here: its shared hold is the
+	// pair's commit_pull_reads row (delivery.CommitPullHeldUntil, comparisonReader.storeClaimed).
 	// Speculative reads planned before a claim can each fetch the pair from GitHub.
 	// A read-only caller takes no claim and stores no answer. It reads what holds the pair
 	// (Held, Refuses), so its request leaves this process's claims unchanged.

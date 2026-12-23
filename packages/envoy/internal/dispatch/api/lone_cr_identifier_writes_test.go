@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -119,8 +120,9 @@ func identifierWrite(t *testing.T, logs *logtest.Buffer, route, field, sent stri
 
 // Labels keep their trim and case-folded keys. URLs keep their stored bytes, but the existing URL
 // parser still refuses an interior CR. A fix_check keeps its exact bytes and set-once rule.
+//
+//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
 	handler, database := newTestHandlerWithStore(t)
 	handler = eachIdentifierCaller(handler)
@@ -185,11 +187,11 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 						return dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 					})
 					wantStatus(t, "list by label", response, http.StatusOK)
-					var rows []model.IssueSummary
+					var rows []displaymodel.IssueSummary
 					if prefix == "/api/v1" {
-						rows = decodeBody[[]model.IssueSummary](t, response)
+						rows = decodeBody[[]displaymodel.IssueSummary](t, response)
 					} else {
-						rows = decodeBody[page[model.IssueSummary]](t, response).Items
+						rows = decodeBody[page[displaymodel.IssueSummary]](t, response).Items
 					}
 					if len(rows) != 1 || rows[0].Key != key || !slices.Equal(issueLabels(t, database, key), []string{strings.TrimSpace(sent)}) {
 						t.Fatalf("label filter %q returned %+v or changed its stored label", sent, rows)
@@ -249,10 +251,12 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	}
 }
 
-// Uploads and session groups keep their trims; deploys, markers and broadcast recovery points
-// keep their stored bytes. Delivery settings retain each field's existing trim or lack of one.
+// Uploads, session groups and broadcast recovery points keep their trims, and a broadcast refuses a
+// session id outside a session route's grammar; deploys and markers keep their stored bytes.
+// Delivery settings retain each field's existing trim or lack of one.
+//
+//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
 	live := true
 	sends := []map[string]any{}
@@ -459,9 +463,17 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			t.Run("broadcast session_ids", func(t *testing.T) {
 				for index, sent := range identifierForms("gone-session") {
 					key := uuid.NewString()
+					before := countRows(t, database, `select count(*) from broadcasts`)
 					response := identifierWrite(t, logs, "POST "+prefix+"/broadcasts", "session_ids", sent, func() *httptest.ResponseRecorder {
 						return keyedRequest(t, handler, http.MethodPost, prefix+"/broadcasts", map[string]any{"body": fmt.Sprintf("Ship it, %d.", index), "delivery": "btw", "session_ids": []string{"s1", sent}}, "alice", key)
 					})
+					if _, err := model.ParseRoute("session:" + strings.TrimSpace(sent)); err != nil {
+						expectRefusal(t, "the session route grammar", response, http.StatusBadRequest, "BROADCAST_INPUT")
+						if countRows(t, database, `select count(*) from broadcasts`) != before {
+							t.Fatal("a refused broadcast was stored")
+						}
+						continue
+					}
 					id := idOf(t, wantStatus(t, "broadcast", response, http.StatusCreated))
 					awaitBroadcastDeliveries(t, handler, id)
 					if got := stored(t, "the recovery point", `select recovery->'excluded'->0->>'session_id' from request_keys where idempotency_key = $1`, key); got != strings.TrimSpace(sent) {
@@ -498,8 +510,9 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 }
 
 // One server limits every route and field together on its own clock, not the wall clock.
+//
+//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestIdentifierWarningsAreLimitedAcrossRoutesAndFieldsForTenMinutes(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
 	held := clocktest.New(time.Now())
 	handler, database, _ := newTestServer(t, testServerOptions{clock: held})

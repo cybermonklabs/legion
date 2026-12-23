@@ -174,13 +174,16 @@ function collectRows(suite: ListingSuite, titles: readonly string[], rows: Liste
       });
     }
   }
+  // A `describe` with no title is no part of a row's title, as in Playwright's own title path
+  // (`Suite.titlePath`, playwright/lib/common/index.js:2617-2622 at 1.64.1).
   for (const child of suite.suites ?? []) {
-    collectRows(child, [...titles, child.title ?? ""], rows);
+    collectRows(child, child.title ? [...titles, child.title] : titles, rows);
   }
 }
 
 /** Every row the listing names, one per project a spec runs in. A top-level suite is a file and
- *  its title is that file's path, so a row's title starts at the `describe` blocks below it. */
+ *  its title is that file's path, so a row's title starts at the titled `describe` blocks below
+ *  it. */
 export function rowsOfListing(listing: Listing): ListedRow[] {
   const rows: ListedRow[] = [];
   for (const file of listing.suites ?? []) collectRows(file, [], rows);
@@ -211,9 +214,9 @@ export function duplicateRows<Row extends ListedRow>(
 }
 
 /** The projects of the stubbed layer, which run a real browser against a recording of the API
- *  (`e2e/stub/`). They are named here rather than in the config so that the config, a bun test
- *  and a tool all read one list: a project added to the layer and missed in the budget test
- *  would leave that test measuring a lane the shard job does not run. */
+ *  (`e2e/stub/`). They are named here rather than in the config so that the config, the harness
+ *  and a tool all read one list: a project added to the layer and missed in one of them would
+ *  leave that one reading a layer the config does not run. */
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone", "stub-layout"];
 
 /** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
@@ -243,35 +246,27 @@ export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
 /** The specs of the verified OIDC two-process profile beside `e2e/signin.multiprocess.e2e.ts`,
  *  each by the part of its file name that is its own: the GitHub line snippets' access and
- *  display rows, the account-link rows and the shared-cache rows. Each needs a verified issuer
- *  and subject, two Dispatch processes behind the round-robin proxy and the fake GitHub's OAuth,
- *  so it runs only under `DISPATCH_E2E_SIGNIN=oidc` with `DISPATCH_E2E_PROCESSES=2`
- *  (e2e/harness-signin.ts), and every other project ignores it: the one-process projects, which
- *  would otherwise see the snippet spec, and the dev-sign-in two-process project, which would see
- *  the other two. A row then runs in one profile, never in two. */
+ *  display rows, the account-link rows, the shared-cache rows and the GitHub-body rows of the real
+ *  webhook listener. Each needs a verified issuer and subject, two Dispatch processes behind the
+ *  round-robin proxy and the fake GitHub's OAuth or the real listener, so it runs only under
+ *  `DISPATCH_E2E_SIGNIN=oidc` with `DISPATCH_E2E_PROCESSES=2` (e2e/harness-signin.ts), and every
+ *  other project ignores it: the one-process projects, which would otherwise see the snippet
+ *  spec, and the dev-sign-in two-process project, which would see the other three. A row then
+ *  runs in one profile, never in two. */
 export const verifiedGithubSpecNames: readonly string[] = [
   "github-line-snippets",
   "github-account-link.multiprocess",
   "github-snippet-cache.multiprocess",
+  "github-bodies.multiprocess",
 ];
 
 export const verifiedGithubSpecs = new RegExp(
   `/(${verifiedGithubSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
 
-/** The projects the pull-request lane runs, which is what
- *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these five and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue and on the nightly. */
-export const pullRequestLaneProjects: readonly string[] = [
-  "chromium",
-  "iphone",
-  ...stubProjectNames,
-];
-
-/** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`, `@pr`. The pattern is
+/** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`. The pattern is
  *  anchored so a tag matches only as a whole whitespace-separated token, never inside a longer
- *  one such as `@phones`, `x@phone` or `@pr-only`. */
+ *  one such as `@phones`, `x@phone` or `@phone-only`. */
 export function tagged(tag: string): RegExp {
   return new RegExp(`(^|\\s)@${tag}(\\s|$)`);
 }
@@ -358,6 +353,7 @@ export const clockSpecNames: readonly string[] = [
   "nested-directive",
   "priority-page-lab",
   "selection-in-view-cost",
+  "textarea-list-newline-timing",
 ];
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in
@@ -366,13 +362,13 @@ export const clockSpecNames: readonly string[] = [
  *  `clockSpecNames` rather than written a second time, so the two cannot drift apart. The
  *  `.e2e.ts` suffix is part of it, since `heavy-bodies.ts` and `heavy-bodies-page.ts` are
  *  modules those specs import and no project may select them as test files. */
-export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
+export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts$`);
 
 /** View-switch measurements run on demand, never in the CI wall-clock lane. */
 export const viewAckTimingProjectNames: readonly string[] = ["chromium-view-ack-timing"];
 export const viewAckTimingSpecNames: readonly string[] = ["issue-page-view-ack"];
 export const viewAckTimingSpecPattern = new RegExp(
-  `(${viewAckTimingSpecNames.join("|")})\\.e2e\\.ts`
+  `(${viewAckTimingSpecNames.join("|")})\\.e2e\\.ts$`
 );
 const viewAckTimingStemPattern = new RegExp(`(?:${viewAckTimingSpecNames.join("|")})(?=\\.|:|$)`);
 
@@ -416,8 +412,21 @@ const busSpecNames: readonly string[] = ["answer-parties.bus"];
  *  row of such a file on a stack with no bus reads the fake listener's 409 and fails, so a default
  *  project that took one would fail it rather than skip it. */
 export const busSpecPattern = new RegExp(
-  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
+  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
+
+/** The nesting-layout specs, which only `chromium-layout` runs, split over the layout targets.
+ *  This is that project's `testMatch` in `e2e/playwright.config.ts` and the `testIgnore`
+ *  of `chromium`, `iphone`, `webkit` and `firefox`, so the files the one takes are the files the
+ *  others drop. The tests that check that ownership read a listed row's file with this one value.
+ *  The pattern matches a whole file name, after a `/` or at the start of the path. */
+export const nestingLayoutSpecs =
+  /(?:^|\/)(?:deep-layout|margin-ask-layout|shallow-layout)\.e2e\.ts$/;
+
+/** The one project of `nestingLayoutSpecs`: the name `e2e/playwright.config.ts` gives it, the
+ *  project the layout targets run, and one of the projects `e2e/harness-real-broker.ts` knows
+ *  select no row of its spec. */
+export const nestingLayoutProjectName = "chromium-layout";
 
 /** Whether a run of `projects` - the names of Playwright's `config.filteredProjects`, the
  *  projects the run selected - is a bus run: true when every one of them is a bus project

@@ -13,7 +13,8 @@ import {
 } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-
+import { until } from "@legion/test-fixtures/wait";
+import { olderEvents } from "../test/slow-events";
 import {
   type AgentStreamContextTiming,
   type AgentStreamEvent,
@@ -3142,6 +3143,39 @@ describe("a row's place in the conversation", () => {
     expect(draft[1]?.seq).toBeGreaterThan(draft[0]?.seq ?? Number.POSITIVE_INFINITY);
   });
 
+  test.each([
+    ["a read that ends in the call", 500, 0],
+    ["a read in slices", 20_000, 5],
+  ])(
+    "a draft a viewer has read that its host commits once a restore's read began stands after the rows the read places at its place, and a row the journal places after the arm after it (%s)",
+    async (_read, count, micros) => {
+      // Events behind the restored tail, each read taking `micros` µs.
+      const older = olderEvents(count, micros);
+      const { publisher } = journalHarness();
+      publisher.attachHistory("s1", { read: () => undefined }, () => true);
+      publisher.noteViewer();
+      const reply = assistant(100, [{ text: "A reply.", type: "text" }]);
+      const request = user(100, "A request.");
+      const restored = {
+        id: "restored",
+        origin: "Oh My Pi background result",
+        role: "event",
+        timestamp: 100,
+      };
+      publisher.record(SUBJECT, request, false, undefined, "journal");
+      publisher.record(SUBJECT, reply, false);
+      publisher.restore([restored], undefined, () => [...older, request, restored]);
+      publisher.record(SUBJECT, reply, false, undefined, "journal");
+      await until("the read arms the ring", () => publisher.watched);
+
+      publisher.record(SUBJECT, user(200, "A later Send."), false, undefined, "journal");
+      const rows = placed(publisher.replay("s1").frames).slice(-3);
+      expect(rows.map(([id]) => id)).toEqual(["e:restored", "a100", "u200"]);
+      expect(rows[1]?.[1]).toBe((rows[0]?.[1] ?? Number.NaN) + 1);
+      expect(rows[2]?.[1]).toBeGreaterThan(rows[1]?.[1] ?? Number.POSITIVE_INFINITY);
+    }
+  );
+
   test.each(["placed by its host", "moved by its host"])(
     "a draft its host places moves past a row the journal then places at its place (%s)",
     (how) => {
@@ -3245,5 +3279,65 @@ describe("a row's place in the conversation", () => {
       ["u:prompt", 53],
       ["a:reply", 54],
     ]);
+  });
+
+  test("a message that supersedes a copy names it on its frames and the ring keeps it alone", () => {
+    const { published, publisher } = harness();
+    publisher.attachHistory("s1", { read: () => undefined });
+    publisher.noteViewer();
+    const text = [{ text: "An answer.", type: "text" }];
+    const earlier = {
+      content: text,
+      role: "assistant",
+      streamId: "a:native:msg_old",
+      timestamp: 20,
+    };
+    const copy = { content: text, role: "assistant", streamId: "a:native:msg_row", timestamp: 51 };
+    const step = { content: text, role: "assistant", streamId: "a:turn:0", timestamp: 50 };
+    publisher.record(SUBJECT, earlier, false);
+    publisher.record(SUBJECT, copy, false);
+    publisher.record(SUBJECT, step, false);
+    const before = published.length;
+    // Nothing changes for a copy the ring does not hold, or a key that names itself.
+    publisher.supersede(SUBJECT, "m:a:turn:0", "m:a:native:msg_none");
+    publisher.supersede(SUBJECT, "m:a:turn:0", "m:a:turn:0");
+    expect(published.length).toBe(before);
+
+    publisher.supersede(SUBJECT, "m:a:turn:0", "m:a:native:msg_row");
+    const named = published.slice(before);
+    expect(named).toHaveLength(1);
+    expect(named[0]).toMatchObject({
+      message: { id: "a:turn:0" },
+      supersedes: ["a:native:msg_row"],
+    });
+    expect(named[0]?.seq).toBeGreaterThan(published[before - 1]?.seq ?? Number.POSITIVE_INFINITY);
+    // A later snapshot of the step keeps the field; the replay holds no copy.
+    publisher.record(
+      SUBJECT,
+      { ...step, content: [{ text: "An answer, revised.", type: "text" }] },
+      false
+    );
+    expect(published.at(-1)).toMatchObject({ supersedes: ["a:native:msg_row"] });
+    const replay = publisher.replay("s1").frames;
+    expect(replay.flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []))).toEqual(
+      ["a:native:msg_old", "a:turn:0"]
+    );
+    expect(
+      replay.find((frame) => frame.kind === "message" && frame.message.id === "a:native:msg_old")
+    ).not.toHaveProperty("supersedes");
+  });
+
+  test("a row a live frame carried gets no second frame when a catch-up reads it again", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const dated = {
+      id: "dated",
+      origin: "Claude Code date context",
+      role: "event",
+      timestamp: 50,
+    } satisfies AgentStreamEvent;
+    publisher.record(SUBJECT, dated, false, undefined, { at: 50 });
+    publisher.backfill(SUBJECT, [{ event: dated, position: { at: 50 } }]);
+    expect(placed(published)).toEqual([["e:dated", 50]]);
   });
 });

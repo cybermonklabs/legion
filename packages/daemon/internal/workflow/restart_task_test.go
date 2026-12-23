@@ -281,7 +281,7 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 }
 
 // A todo on a root held for its stopped task starts the task again at its first step whatever role
-// that step names, a role the deployment defines among them: of the plan `critic implementer`, the
+// that step names, a role the plan defines among them: of the plan `critic implementer`, the
 // critic's step runs as step, the gate's opening starts the critic there, the owner stops task a at
 // it, and the person's todo restarts a at step 1, starting the critic again with the restart's
 // reason. The gate's start of the critic was never sent, so the restart's start takes its place in
@@ -293,13 +293,11 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 // role (its control: startAtFirstStep reading the role of the phase alone, recordtest.LineRole(first),
 // which is none at step, so the restart starts nothing, the one start of the critic is the gate's,
 // at entry 1 with no restart reason, and the test fails).
-func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing.T) {
+func TestATodoOnATaskStoppedAtAPlanRolesFirstStepStartsThatRole(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")
 	pool := migratedPool(t)
 	engine := returnEngine()
-	// The deployment defines the critic, so its step is no step of a role the deployment lost.
-	engine.cfg.Deployment = checkerAndCriticDeployment()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, string(critic), "implementer")
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
@@ -824,10 +822,14 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 					}
 					if !tc.first {
 						// This is the row an older release left: an admitted origin and saved work,
-						// with neither a selection snapshot nor explicit first-start provenance.
+						// with neither a selection snapshot nor explicit first-start provenance. It
+						// keeps the mark of the workflow core's wait the row holds in the agent case:
+						// a wait for an agent and its mark are written together, and a
+						// row of no mark is a wait the core does not own, which its loader skips.
+						mark := tasksOf(t, pool, engine, root.Key)["y"].AgentWaitEffect
 						seedRecord(t, pool, func(tx pgx.Tx) error {
 							return record.NewStore().KeepWaitedStart(t.Context(), tx, root.Key, root.Generation, "y",
-								record.WaitedStart{StepWaitFrom: phase.Admitted, StartTask: legacyTask})
+								record.WaitedStart{StepWaitFrom: phase.Admitted, StartTask: legacyTask, AgentWaitEffect: mark})
 						})
 					}
 					tasks = tasksOf(t, pool, engine, root.Key)

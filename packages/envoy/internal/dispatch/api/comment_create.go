@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -102,19 +104,11 @@ func askReplyTurn(actor model.Actor, requested *string) string {
 	return "human"
 }
 
-// commentParties is who one comment names: the delivering parties, each once and in the order
-// the request's array and then the body name them, the login of each person the body names,
-// each once and in the order it names them, and whether it names any party at all. It is the
-// set every mention rule is keyed on and the set the deliveries are resolved from.
-//
-// A person is in people and never in targets: a person reads the record, receives no delivery
-// and does not count toward the cap. Either a target or a person makes named true, which is what
-// makes a typed /btw the command it looks like (validateCommentMentions). An answer's text is read
-// into the same set (answerPartiesOf), of which an answer delivers to the targets alone.
 type commentParties struct {
-	targets []string
-	people  []string
-	named   bool
+	targets  []string
+	people   []string
+	explicit []string
+	named    bool
 }
 
 // partyTarget is the delivery route a party reference names - `session:<id>` for an agent,
@@ -130,13 +124,12 @@ func partyTarget(ref text.Ref) string {
 	return ""
 }
 
-// checkMentionRoute refuses a target that model.ParseRoute cannot read, with the same code and
-// reason for the body and the mentions array. The reference grammar can name sessions whose IDs
-// have dots or colons, but those IDs cannot be used as delivery routes.
-// A route of a valid form is accepted here even if nobody is available to receive it.
 func checkMentionRoute(target string) error {
+	if login, person := strings.CutPrefix(target, "person:"); person && text.IsPersonLogin(login) {
+		return nil
+	}
 	if _, err := model.ParseRoute(target); err != nil {
-		return errorf(apicode.MentionInput, "mention target must be role:<name> or session:<id>")
+		return errorf(apicode.MentionInput, "mention target must be role:<name>, session:<id>, or person:<login>")
 	}
 	return nil
 }
@@ -158,10 +151,14 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 			return commentParties{}, errorf(apicode.MentionInput, "mentions must not repeat a target")
 		}
 		seen[mention.Target] = struct{}{}
-		parties.targets = append(parties.targets, mention.Target)
+		if login, person := strings.CutPrefix(mention.Target, "person:"); person {
+			parties.people = append(parties.people, login)
+			parties.explicit = append(parties.explicit, login)
+		} else {
+			parties.targets = append(parties.targets, mention.Target)
+		}
 	}
-	parties.named = len(parties.targets) > 0
-	// A party other than a person must name a route, not just a valid reference address.
+	parties.named = len(input.Mentions) > 0
 	if firstUnroutable, unroutable := readBodyParties(&parties, seen, body); unroutable {
 		return commentParties{}, checkMentionRoute(firstUnroutable)
 	}
@@ -169,7 +166,7 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 }
 
 // readBodyParties adds to parties the parties body names, by the rules every party read of a body
-// follows, a comment's (commentPartiesOf) and an answer's (answerPartiesOf) alike, and answers
+// follows, including comments (commentPartiesOf) and answers (recordAnswer), and answers
 // whether the body names a route that model.ParseRoute cannot read (unroutable) and the first such
 // route (firstUnroutable), adding no such route anywhere: what such a route costs is the caller's,
 // a comment's refusal or an answer's nobody. The route may be "", the route of a party kind
@@ -182,20 +179,17 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 // naming its party, which is how every renderer of the record draws it, so the party is not
 // delivered to, not listed and not counted toward a comment's cap. It is still a reference the
 // graph indexes. The same party the body also names outside code is named by that occurrence, and
-// a mention's address is no code context at all: the mention is `[@Name](address)`
-// (`[@Planner](dispatch://agent/...)`), and only its address is read here, never its words.
+// a mention's address is no code context at all.
 func readBodyParties(parties *commentParties, seen map[string]struct{}, body []text.Located) (firstUnroutable string, unroutable bool) {
 	for _, located := range body {
 		if located.InCode || !located.IsParty() {
 			continue
 		}
 		parties.named = true
-		// A person is named by being one, not by being the party left over when no route is
-		// written: a person reads the record and is never delivered to (R5).
 		if located.Kind == "person" {
-			// The same person named twice is one person, as a repeated target is one party. The
-			// repeat is found in the set the targets are, under a `person:` key no route is
-			// written as, since a body may name any number of people.
+			if !located.PersonMention {
+				continue
+			}
 			key := "person:" + located.ID
 			if _, repeated := seen[key]; !repeated {
 				seen[key] = struct{}{}
@@ -224,28 +218,28 @@ func readBodyParties(parties *commentParties, seen map[string]struct{}, body []t
 // delivery mode with no party named anywhere, more delivering parties than the cap, a mode
 // outside the three, a target of no known form, and an array that repeats a target. Each
 // answers 400 MENTION_INPUT, as it always has for the array.
-func validateCommentMentions(input commentInput, body []text.Located) (string, []string, error) {
+func validateCommentMentions(input commentInput, body []text.Located) (string, commentParties, error) {
 	parties, err := commentPartiesOf(input, body)
 	if err != nil {
-		return "", nil, err
+		return "", commentParties{}, err
 	}
 	if !parties.named {
 		if input.Delivery != nil {
-			return "", nil, errorf(apicode.MentionInput, "delivery requires mentions")
+			return "", commentParties{}, errorf(apicode.MentionInput, "delivery requires mentions")
 		}
-		return "", nil, nil
+		return "", commentParties{}, nil
 	}
 	if len(parties.targets) > contracts.MaxCommentMentions {
-		return "", nil, errorf(apicode.MentionInput, "mentions allow at most %d targets", contracts.MaxCommentMentions)
+		return "", commentParties{}, errorf(apicode.MentionInput, "mentions allow at most %d targets", contracts.MaxCommentMentions)
 	}
 	delivery := "steer"
 	if input.Delivery != nil {
 		delivery = *input.Delivery
 		if !validDelivery(delivery) {
-			return "", nil, errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
+			return "", commentParties{}, errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		}
 	}
-	return delivery, parties.targets, nil
+	return delivery, parties, nil
 }
 
 type commentThreadTarget struct {
@@ -574,7 +568,7 @@ func (s *server) describeAsk(
 ) (commentThreadTarget, error) {
 	target := commentThreadTarget{AskID: askID}
 	err := tx.QueryRow(ctx, `
-		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+approvalMoved+`,
+		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+inboxsql.ApprovalMoved+`,
 		       case when a.author->>'kind' = 'session' then a.author->>'id' end
 		from asks a
 		where a.id = $1
@@ -914,19 +908,20 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	// A mention is a reference, so who this comment names is in its body (R4): the parties are
-	// read beside any the request's own array carries. The grammar alone answers them
-	// (text.ExtractAt, the reading mentions.Mentions itself begins with), so this costs no query:
+	// read beside any the request's own array carries. The grammar and the body's display
+	// reader answer them without a query:
 	// a resolver can only add the issue a bare key names and the ask a `#id` names, and rewrite
 	// an ask, comment, message or block id written short, and none of those is a party. A bare
 	// key and a short id do change what a resolving read answers - a `#id` would not, the
 	// comment having no id yet, so the document its `#id`s resolve against is nothing - but
 	// none of them changes who the body names, which is all this read is for.
-	bodyParties := text.ExtractAt(input.Body, s.deps.Origins)
-	delivery, mentionTargets, err := validateCommentMentions(input, bodyParties)
+	bodyParties := pmdoc.ReadBodyReferences(input.Body, s.deps.Origins)
+	delivery, parties, err := validateCommentMentions(input, bodyParties)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	mentionTargets := parties.targets
 
 	// Every Envoy listener lookup this comment needs happens here, with no transaction and no
 	// pooled connection held (resolveCommentDeliveries). beginCommentWrite re-reads the issue's
@@ -1002,15 +997,21 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if input.Suggestion != nil {
 		markKind = docs.MarkSuggestion
 	}
-	// Everything up to Commit is the read phase (Docs.Join): the document operations and this
-	// route queue their writes on the ledger, in the order made, and Commit sends them as one
-	// batch. Write advice is read here, before the first write is queued, so its queries hold no
-	// transaction id, and counts the comment.created this comment appends (writeAdvice).
+	// Advice is read before the queued event exists, so ordinary comments count the event the
+	// write will append. A record line is for a program, not a person, and has no cadence advice.
 	var advice *writeAdvice
 	if owner.IssueKey != nil && status != nil {
+		appending := "comment.created"
+		record := isCadenceRecord(input.Body)
+		if record {
+			appending = ""
+		}
 		advice = s.writeAdvice(
-			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, "comment.created", false,
+			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, appending, false,
 		)
+		if record && advice != nil {
+			advice.SessionWritesSinceHuman = nil
+		}
 	}
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
 	if err != nil {
@@ -1077,6 +1078,18 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	var reopenedRoot *model.Comment
 	var reopenedArtifactName string
+	var people []string
+	kind := "comment"
+	if comment.AskID != nil {
+		kind = "ask"
+	}
+	if err := queuePersonMentions(ledger, inbox.MentionWrite{
+		ThreadID: commentThread(comment), Kind: kind, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
+		ID: comment.ID, At: comment.CreatedAt, Author: actor,
+	}, parties.people, parties.explicit, &people); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if replyRoot != nil {
 		root := *replyRoot
 		// A reply reopens a resolved root, except a decided suggestion's: accepting or rejecting
@@ -1159,7 +1172,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			b.Queue("", `
 				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
 				values ($1, $2, 1, $3, $4, $5, 'pending', now())
-				returning `+commentDeliveryColumns+`, claimed_at`,
+				returning `+inboxsql.CommentDeliveryColumns+`, claimed_at`,
 				comment.ID, mention.Target, mention.Delivery, mention.SessionID, resolveError,
 			).QueryRow(func(row pgx.Row) error {
 				attempt, err := scanCommentDelivery(row, &claims[index])
@@ -1253,7 +1266,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// The answer carries each attempt as it committed, pending: the mention sender settles it
 	// after this response, and its comment.delivery receipt says how it ended.
 	comment.Deliveries = attempts
-	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
+	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{
+		shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn, People: people,
+	}, advice))
 }
 
 // issueComment is a comment that a write in this process leaves on an issue, in the write's own
@@ -1342,10 +1357,8 @@ type commentReads struct {
 // (asks.QueueFollowers).
 //
 // Its caller holds the owner's lock that every comment insert takes (lockCommentOwner, or the
-// issue write's lockIssueOwners) and sends this batch once that lock is taken, never in the batch
-// that takes it: beside an earlier build in the fleet, store.LockOwnerAndRead drops the answer of
-// the read it guards and runs that read again behind the owner's row, so a clock read in that batch
-// would run before the row is locked. Sent after it, the clock runs under the lock and the row.
+// issue write's lockIssueOwners) and sends this batch once that lock is taken, so the clock runs
+// under the lock.
 //
 // The comment's row is only queued, so its block index and its references hold nothing yet, and
 // both reads answer as much. The index's blocks and their mentions are read after the batch, and

@@ -11,7 +11,7 @@ type askRepairHookAnswer struct {
 }
 
 // repairIssueAsksHook answers POST /api/v1/issues/{key}/_test/ask-repair: it runs the ask repair
-// for the issue the path names (repairIssueAsksOf), as the boot's pass and each interval's pass
+// for the issue the path names (repairIssueAsksOf), as the startup pass and each interval's pass
 // run it for every candidate issue, and answers the asks it opened again. Test-only: mounted by
 // routes() only when Deps.TestHooks.Enabled is set, so a driver can hold the repair to its rules
 // for an issue it set up, which no route starts otherwise (RunIssueAskRepair). It runs in this

@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
-# The row whose bound is on time, which runs alone (exclusive) so nothing else loads its machine.
+# gazelle:build_tags memory
+
+# The row whose bound is on time, which runs alone (exclusive-if-local) so nothing else loads its machine.
 # keep
 ALONE = ["TestADeletedBucketFailsAWriteWithinTheBudget"]
 
@@ -23,6 +25,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cistore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
@@ -41,6 +44,7 @@ go_test(
     srcs = [
         "burst_test.go",
         "callers_loss_recovery_test.go",
+        "ci_ok_end_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
         "e2e_test.go",
@@ -50,13 +54,18 @@ go_test(
         "grant_test.go",
         "heap_bound_test.go",
         "held_head_test.go",
+        "held_record_test.go",
+        "held_refusals_test.go",
+        "held_route_test.go",
         "jetstream_twins_test.go",
         "legacy_test.go",
         "loop_test.go",
         "marks_test.go",
         "merge_window_test.go",
         "read_requests_test.go",
+        "reader_request_bound_test.go",
         "reader_test.go",
+        "record_apps_test.go",
         "record_bound_test.go",
         "record_fields_test.go",
         "record_runs_test.go",
@@ -98,6 +107,8 @@ go_test(
     ],
     embed = [":cistore"],
     deps = [
+        "//packages/envoy/checknames",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock",
@@ -109,6 +120,7 @@ go_test(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
@@ -139,5 +151,8 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )

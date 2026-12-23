@@ -146,6 +146,7 @@ type Registry struct {
 	roleKV                bus.KeyValue
 	log                   *slog.Logger
 	now                   func() time.Time
+	epochNow              func() time.Time
 	openedAt              time.Time
 	restoredRoleRevisions map[string]uint64
 	mu                    sync.RWMutex
@@ -205,6 +206,7 @@ type OpenOption func(*openOpts)
 type openOpts struct {
 	replicas       int
 	now            func() time.Time
+	epochNow       func() time.Time
 	timers         clock.Clock
 	log            *slog.Logger
 	roleWatch      []kvwatch.Option
@@ -220,6 +222,16 @@ type openOpts struct {
 	// requestWait is the JetStream MaxWait of the registry's handles, registryRequestWait unless a
 	// test sets it (WithRequestWait).
 	requestWait time.Duration
+}
+
+// newOpenOpts is options applied in order over the registry's defaults: one copy, the wall clock,
+// slog.Default() and registryRequestWait.
+func newOpenOpts(options []OpenOption) openOpts {
+	opts := openOpts{replicas: 1, now: time.Now, epochNow: time.Now, log: slog.Default(), requestWait: registryRequestWait}
+	for _, o := range options {
+		o(&opts)
+	}
+	return opts
 }
 
 // WithLogger sets the logger the registry and its cache watcher write through. The listener passes
@@ -248,6 +260,15 @@ func WithReplicas(n int) OpenOption {
 // move it to end a window without waiting for it.
 func WithClock(now func() time.Time) OpenOption {
 	return func(o *openOpts) { o.now = now }
+}
+
+// WithEpochClock sets the clock a raise of a role's holder epoch reads (raiseHolderEpoch): the
+// raise waits for it to pass the epoch of the record it replaces. It is a test seam apart from
+// WithClock, which stamps and judges claims: a test whose registry stands still for those can still
+// give each change of holder an epoch above the last, and a test of the epoch steers this one. The
+// listener passes none, so both are the wall clock.
+func WithEpochClock(now func() time.Time) OpenOption {
+	return func(o *openOpts) { o.epochNow = now }
 }
 
 // WithTimerClock sets the clock the registry's own timers run on: a claim's tries
@@ -349,10 +370,7 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 // only the scan's idle bound (kvwatch.ScanIdleTimeout), however long it lasts. A scan that keeps no
 // run fails Open with an error that names the role claim scan, which fails the listener's start.
 func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
-	opts := openOpts{replicas: 1, now: time.Now, log: slog.Default(), requestWait: registryRequestWait}
-	for _, o := range options {
-		o(&opts)
-	}
+	opts := newOpenOpts(options)
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(opts.requestWait))
 	if err != nil {
 		return nil, err
@@ -379,6 +397,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		log:                   opts.log,
 		index:                 newSubjectIndex(),
 		now:                   opts.now,
+		epochNow:              opts.epochNow,
 		timers:                opts.timers,
 		openedAt:              opts.now(),
 		restoredRoleRevisions: restoredRoleRevisions,

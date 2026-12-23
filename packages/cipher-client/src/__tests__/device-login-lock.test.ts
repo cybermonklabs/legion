@@ -8,7 +8,7 @@
 // timer callback by hand, so no row is decided by a clock.
 
 import { expect, spyOn, test } from "bun:test";
-import { constants } from "node:fs";
+import { closeSync, constants, ftruncateSync, futimesSync, mkdirSync, openSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { chmod, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -398,6 +398,36 @@ test("whether a process holds the lock is read as every caller reads it: no lock
   const elsewhere = join(dirname(path), "elsewhere.lock");
   await writeFile(elsewhere, `${process.pid} ${crypto.randomUUID()}\n`);
   await fs.symlink(elsewhere, lock);
+  expect(loginLockHeldBy(path, process.pid)).toBe(false);
+});
+
+test("this process holds the lock from before its pid is in the lock file, so an exit decided on the read never leaves it empty", async () => {
+  // The lock is created, then its pid written one step later (`createOwn`): a read between the
+  // two, by a process that exits on a "no", would leave an empty lock that every other process
+  // waits out as stale. The read here is made in that step, once the lock exists and is empty.
+  const path = loginPath();
+  await writeDeviceLoginFile(path, "http://127.0.0.1:1");
+  const lock = `${path}.lock`;
+  let created: { value: string; held: boolean } | undefined;
+  const realOpen = fs.open;
+  const opens = spyOn(fs, "open").mockImplementation((async (
+    ...args: Parameters<typeof fs.open>
+  ) => {
+    const handle = await realOpen(...args);
+    if (String(args[0]) === lock && args[1] === "wx") {
+      created = {
+        value: await fs.readFile(lock, "utf8"),
+        held: loginLockHeldBy(path, process.pid),
+      };
+    }
+    return handle;
+  }) as typeof fs.open);
+  try {
+    await withDeviceLoginLock(path, async () => {});
+  } finally {
+    opens.mockRestore();
+  }
+  expect(created).toEqual({ value: "", held: true });
   expect(loginLockHeldBy(path, process.pid)).toBe(false);
 });
 
@@ -847,11 +877,17 @@ test("a link to nothing at the lock's path is waited for while fresh, and taken 
 
 test("a lock over 64 KiB is taken over as stale without being read whole", async () => {
   const path = loginPath();
-  await writeDeviceLoginFile(path, "http://127.0.0.1:1");
+  // Only the lock is read. Build a sparse fixture without preparing a login or writing its contents.
+  mkdirSync(dirname(path), { mode: 0o700 });
   const lock = `${path}.lock`;
-  await writeFile(lock, "x".repeat(1024 * 1024));
-  const old = staleTime();
-  await utimes(lock, old, old);
+  const fd = openSync(lock, "wx", 0o600);
+  try {
+    ftruncateSync(fd, 64 * 1024 + 1);
+    const old = staleTime();
+    futimesSync(fd, old, old);
+  } finally {
+    closeSync(fd);
+  }
   // The longest read of the lock, by its path or moved aside.
   let longest = 0;
   const realOpen = fs.open;
@@ -870,12 +906,16 @@ test("a lock over 64 KiB is taken over as stale without being read whole", async
     return handle;
   }) as typeof fs.open);
   try {
-    await withDeviceLoginLock(path, async () => {});
+    await withDeviceLoginLock(path, async () => {}, {
+      sleep: async () => {
+        throw new Error("the stale lock was not taken over");
+      },
+    });
   } finally {
     opens.mockRestore();
   }
   // Its own lock is read as it lets go, so a read was seen; none was of the stale one.
   expect(longest).toBeGreaterThan(0);
   expect(longest).toBeLessThanOrEqual(64 * 1024);
-  expect(await readdir(dirname(path))).toEqual(["device-login.json"]);
+  expect(await readdir(dirname(path))).toEqual([]);
 });

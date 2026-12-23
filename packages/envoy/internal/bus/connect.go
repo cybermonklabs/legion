@@ -203,9 +203,12 @@ func connectInBackground(lines *callbackLines, name string, urls []string, refus
 
 // reportRefusalsUntilConnected logs each refusal of the credential while nc makes its first
 // connection, at ERROR and on refusals' throttle, and returns once nc has connected or closed.
-// nats.go tells no callback of a refusal before a connection has first connected (it reports only
-// a dial that failed, through ReconnectErrCB), but keeps it as the connection's last error until
-// its next attempt, a reconnect wait later, so a read each second sees every run of refusals.
+// nats.go v1.55.0 told no callback of a refusal before a connection had first connected (it
+// reported only a dial that failed, through ReconnectErrCB); since v1.56.0 it hands the refusal to
+// ReconnectErrCB too (doReconnect, nats-io/nats.go#2229), which logs a failed reconnect attempt at
+// WARN by its class, not a refusal of the credential. nats.go keeps the refusal as the
+// connection's last error until its next attempt, a reconnect wait later, so a read each second
+// sees every run of refusals.
 func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name string, urls []string, refusals *reconnectErrThrottle) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -465,10 +468,12 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		throttle.reset()
 		// ConnectedUrl is the server's URL.String(), userinfo and all, and a server nats.go
 		// discovered inherits the configured URL's (nats.go v1.55.0 ConnectedUrl), so the line names
-		// the server by its position alone (natsconn.ServerPosition). It is read before the event
-		// is reported, since ConnectedUrl is empty once the connection is not connected: the line
-		// names the server this reconnect reached even when the connection drops again before the
-		// line is written.
+		// the server by its position alone (natsconn.ServerPosition). It is read first, before the
+		// event is reported, since ConnectedUrl is empty once the connection is not connected: a drop
+		// while the event is reported leaves the line naming the server this reconnect reached.
+		// nats.go runs this callback after the reconnect, on its callback goroutine, so a connection
+		// that dropped before then reads empty here and the line says the server is unknown, and one
+		// that dropped and reconnected before then names the server it reached the second time.
 		server := natsconn.ServerPosition(urls, nc.ConnectedUrl())
 		if callbacks.reconnected != nil {
 			callbacks.reconnected(nc)
@@ -496,10 +501,11 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// A reconnect's CONNECT and PING handshake whose reply the client cannot read - a
 			// server that closes the connection (a server restarting, or one that accepted the dial
 			// as it shut down), resets it, or does not answer within the handshake's deadline -
-			// makes nats.go's sendConnect report the read's error here, and nowhere else: the
-			// reconnect loop then tries again without calling ReconnectErrCB (nats.go v1.55.0
-			// sendConnect, processConnectInit and doReconnect). It is a failed reconnect attempt,
-			// so it is logged as one, on the same throttle. Only that report is: the connection is
+			// makes nats.go's sendConnect report the read's error here, and since v1.56.0 the
+			// reconnect loop reports the same failure to ReconnectErrCB too (doReconnect,
+			// nats-io/nats.go#2229; v1.55.0 did not). It is a failed reconnect attempt, so it is
+			// logged as one, on the same throttle, which lets the second report of one attempt
+			// through only when a minute has passed. Only that report is: the connection is
 			// still in that handshake (CONNECTING) or waiting for the next attempt (RECONNECTING)
 			// when the callback runs, and every other async error, the same read error on a
 			// connected connection included, stays an ERROR, but for a write the peer's close

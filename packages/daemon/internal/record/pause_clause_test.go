@@ -61,6 +61,8 @@ var pauseQueue = []pauseQueued{
 	// the held row names the claim the prompt is published to, not the implementer's token.
 	{name: "the review round cap's prompt", issue: "LEGION-316", held: true, claim: "legion-legion-legion-316-planner",
 		payload: CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-316-planner", Body: "Agree on one list."}},
+	{name: "a message for a released agent", issue: "LEGION-317", held: true, claim: "legion-legion-legion-317-implementer",
+		payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in a Dispatch message on LEGION-317:\nThanks."}},
 	{name: "the controller's notice", issue: "LEGION", payload: ControllerNotice{Kind: TickNotice}},
 	{name: "a suspend", issue: "LEGION-311",
 		payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-311", Role: claim.RoleImplementer, Generation: 1, Reason: "parked"}},
@@ -254,4 +256,76 @@ func TestThePauseActorsOfTheStoreAndTheNoticeAreOneVocabulary(t *testing.T) {
 		t.Fatalf("the store's actors %q and %q, the notice's %q and %q: want the same two words",
 			store.PauseByController, store.PauseByOperator, PauseByController, PauseByOperator)
 	}
+}
+
+// PauseHeldRows and MarkPauseHeldRows read a row's named claim (`payload->>'claim'`) when set on
+// an update_ask or supervise start row, and fall back to the role's own token when absent.
+func TestPauseHeldRowsNamesAKeyedClaim(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
+	st := migratedStore(t)
+	records := NewStore()
+	const (
+		keyedAsk   = claim.Token("legion-legion-legion-401-implementer-2")
+		keyedStart = claim.Token("legion-legion-legion-402-worker-a")
+		ownAsk     = claim.Token("legion-legion-legion-403-implementer")
+	)
+	cases := []struct {
+		name    string
+		issue   string
+		payload OutboxPayload
+		want    claim.Token
+	}{
+		{name: "keyed update_ask", issue: "LEGION-401", want: keyedAsk,
+			payload: UpdateAsk{Role: claim.RoleImplementer, Claim: keyedAsk, Round: "release:1", Pod: "uid-401", Text: "Push your work."}},
+		{name: "keyed supervise start", issue: "LEGION-402", want: keyedStart,
+			payload: ReleaseStoppedStart("LEGION-402", claim.RoleTester, keyedStart, 1)},
+		{name: "unkeyed update_ask", issue: "LEGION-403", want: ownAsk,
+			payload: UpdateAsk{Role: claim.RoleImplementer, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "Push your work."}},
+	}
+	ids := make([]int64, len(cases))
+	inTx(t, st, func(tx pgx.Tx) {
+		for i, tc := range cases {
+			row, err := NewOutboxRow(tc.issue, tc.payload, now)
+			must(t, err)
+			ids[i], err = records.EnqueueID(ctx, tx, row)
+			must(t, err)
+		}
+	})
+	_, _, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator},
+		Reason: "outage", At: now,
+		StopRow: func(store.Pause, store.PauseStopClaim) (store.PauseRow, error) {
+			return store.PauseRow{}, errors.New("no claim to stop")
+		}})
+	must(t, err)
+
+	check := func(label string, rows []PauseHeldRow) {
+		t.Helper()
+		byID := make(map[int64]claim.Token, len(rows))
+		for _, row := range rows {
+			byID[row.ID] = row.Claim
+		}
+		for i, tc := range cases {
+			if got := byID[ids[i]]; got != tc.want {
+				t.Errorf("%s for %s = %q, want %q", label, tc.name, got, tc.want)
+			}
+		}
+	}
+
+	var listed []PauseHeldRow
+	inTx(t, st, func(tx pgx.Tx) {
+		listed, err = records.PauseHeldRows(ctx, tx, "LEGION", now)
+		must(t, err)
+	})
+	check("PauseHeldRows", listed)
+
+	var marked []PauseHeldRow
+	_, err = st.Resume(ctx, store.ResumeRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator}, At: now,
+		MarkHeld: func(ctx context.Context, tx pgx.Tx, held store.Pause) error {
+			var err error
+			marked, err = records.MarkPauseHeldRows(ctx, tx, "LEGION", held.ID, now)
+			return err
+		}})
+	must(t, err)
+	check("MarkPauseHeldRows", marked)
 }

@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -498,14 +498,14 @@ func TestASecondAnswerNamingTheSameMessageWritesNothingMore(t *testing.T) {
 func TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	trace := storetest.NewXidTracer()
+	trace := xidwindowtest.NewXidTracer()
 	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t), tracer: trace})
 	issue := createInteractionIssue(t, handler, "STOP", "Test issue withdrawal", "Spec")
 	onIssue := sendWithdrawalMessage(t, handler, issue.Key, interruptTestSession)
 	direct := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	setStopped(t, stream, interruptTestSession, direct.ID, onIssue.ID)
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+		handler.ServeHTTP(w, r.WithContext(xidwindowtest.MarkXid(r.Context())))
 	})
 	transactions := trace.Record(t, func() {
 		expectInterrupt(t, postInterrupt(t, marked, "both"), "both", agentstream.Stopped, []string{direct.ID, onIssue.ID}, "")
@@ -643,8 +643,8 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	fake := clocktest.New(time.Now())
 	stream := agentstream.NewMemory()
 	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {

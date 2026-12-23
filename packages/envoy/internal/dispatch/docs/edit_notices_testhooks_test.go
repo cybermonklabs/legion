@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -146,9 +149,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	if !slices.Equal(edits[0].payload.Editors, []string{alice.ID, bob.ID}) || !edits[0].actor.SameAs(bob) {
 		t.Errorf("the notice names %v, by %+v; want alice and bob, by bob", edits[0].payload.Editors, edits[0].actor)
 	}
-	for _, failure := range []string{"40P01", "deadlock detected"} {
-		if strings.Contains(logs.String(), failure) {
-			t.Fatalf("the settlement and the sweep logged %q:\n%s", failure, logs.String())
-		}
+	if logged := logs.String(); store.TextNamesSQLState(logged, pgerrcode.DeadlockDetected) || strings.Contains(logged, "deadlock detected") {
+		t.Fatalf("the settlement and the sweep logged a deadlock:\n%s", logged)
 	}
 }

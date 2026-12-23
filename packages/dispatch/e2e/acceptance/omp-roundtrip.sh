@@ -142,7 +142,7 @@ await_new_ask() {
   while ((SECONDS < deadline)); do
     while IFS= read -r candidate; do
       [[ -n "$candidate" ]] || continue
-      if ! printf '%s\n' "$previous_ids" | grep -Fqx -- "$candidate"; then
+      if ! grep -Fqx -- "$candidate" <<<"$previous_ids"; then
         printf '%s\n' "$candidate"
         return 0
       fi
@@ -159,7 +159,7 @@ await_role_claim() {
   local deadline=$((SECONDS + 30))
   local holder
   while ((SECONDS < deadline)); do
-    holder="$(curl --silent --show-error --fail "$ENVOY_URL/v1/roles/$role" 2>/dev/null | jq -r '.session_id // empty' || true)"
+    holder="$(curl --silent --show-error --fail "$ENVOY_URL/v1/roles/$role" 2>/dev/null | jq -r '.holder // empty' || true)"
     if [[ "$holder" == "$session_id" ]]; then
       return 0
     fi

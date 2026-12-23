@@ -17,6 +17,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
+func TestRunPullRequestOfUsesTheSavedSelectionWithoutAnOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	run := Run{Mark: RunEnded, Entry: RunEntry{GivenPull: PullRequestSnapshot{Known: true, Repo: "acme/widgets", Number: 42}}}
+	want := StepPullRequest{Repo: "acme/widgets", Number: 42}
+	if got := RunPullRequestOf(run); got == nil || *got != want {
+		t.Fatalf("the saved selection is %+v, want %+v", got, want)
+	}
+	run.Entry.GivenPull.Known = false
+	if got := RunPullRequestOf(run); got != nil {
+		t.Fatalf("an unknown selection gives %+v, want no pull request", got)
+	}
+}
+
 // runStart is the start of a run of place by agent at at, raising no entry, whose record names
 // the run's count of starts as its id.
 func runStart(place StepPlace, agent claim.Token, at time.Time) RunStart {
@@ -512,6 +525,20 @@ func TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration(t *testing.T
 				t.Errorf("%s: CheckWorker(%+v) = %s, %v; want %s", tc.name, tc.check, got, err, tc.want)
 			}
 		}
+		check := ProductionCheck{Role: claim.RoleTester, Generation: 1, Task: "a"}
+		for _, tc := range []struct {
+			role claim.Role
+			want claim.Token
+		}{{claim.RoleTester, second}, {claim.RoleReviewer, own}} {
+			_, err := tx.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ($1, 'legion', 'LEGION-1', 'LEGION-1', $2, 1, 'numbered-session', '/sessions/numbered-session.jsonl', 'ready', 0, 0, 0, 0)
+				on conflict (token) do update set role = excluded.role`, second, tc.role)
+			must(t, err)
+			if got, err := CheckWorker(t.Context(), records, tx, "LEGION-1", "LEGION", check); err != nil || got != tc.want {
+				t.Errorf("the historical claim's role is %s: CheckWorker = %s, %v; want %s", tc.role, got, err, tc.want)
+			}
+		}
 		if got, err := CheckWorker(t.Context(), records, tx, "LEGION", "LEGION", ProductionCheck{Role: claim.RoleTester, Generation: 1}); err != nil || got != "" {
 			t.Errorf("CheckWorker of a key that records no steps = %s, %v; want none", got, err)
 		}
@@ -763,7 +790,7 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 // The SQL map of a role to the phase its step runs as (stepRolePhasesSQL), which the issue's read
 // takes for the role of a plan step (standsAtStepSQL) as for the role of a run (stepRoleSQL,
 // stepStandsFence), answers in the database what plan.RunsAs answers in Go for each of Legion's roles
-// of a step and for a role the deployment defines. The empty role is left out: no plan step holds
+// of a step and for a role the issue's plan defines. The empty role is left out: no plan step holds
 // it (plan.ParseSteps), and the map reads it as the role of a run no plan step named, which runs as
 // no phase (pods.RunPhase). So is architect, the role of the owner's acceptance run, which the map
 // reads as accepting: plan.Validate refuses it as the role of a plan step.
@@ -856,8 +883,8 @@ func TestAClearedGenerationKeepsTheRuns(t *testing.T) {
 						t.Fatalf("record %s: %v", issue.key, err)
 					}
 					// A handoff commit each clear empties, which shows the clear reached the issue.
-					if _, err := tx.Exec(t.Context(), `insert into phases (issue, role, claim, handoff_commit, rounds, verdict)
-						values ($1, 'tester', '', 'head', 0, '')`, issue.key); err != nil {
+					if _, err := tx.Exec(t.Context(), `insert into phases (issue, role, claim, handoff_commit, verdict)
+						values ($1, 'tester', '', 'head', '')`, issue.key); err != nil {
 						t.Fatalf("record the tester's row of %s: %v", issue.key, err)
 					}
 				}
@@ -1124,7 +1151,7 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 				return err
 			}},
 			{"MarkSignedOff", func(tx pgx.Tx) error {
-				return store.MarkSignedOff(t.Context(), tx, TaskID{}, place)
+				return store.MarkSignedOff(t.Context(), tx, TaskID{}, place, time.Time{})
 			}},
 			{"TakeSignOff", func(tx pgx.Tx) error {
 				_, err := store.TakeSignOff(t.Context(), tx, TaskID{}, place)

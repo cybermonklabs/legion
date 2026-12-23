@@ -15,6 +15,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -22,8 +23,7 @@ import (
 // and steer what one process's rooms do: which rooms it holds, how often a room failed, compacted
 // waiting for the document lock or was closed by the service, what another process's
 // notifications carried to its rooms, when the settlement resumption armed a document's
-// settlement, a room's persistence held back, an agent's open write parked at a named point, and
-// a pass of the schema-admission re-check run now.
+// settlement, a room's persistence held back, and an agent's open write parked at a named point.
 // A service built without Deps.TestHooks.Enabled holds none of this: s.hooks is nil, every seam
 // below is a nil check, and every exported hook answers ErrTestHooksOff. The production build
 // (no testhooks tag) declares none of it: its testHooks is empty and every seam does nothing.
@@ -123,6 +123,10 @@ type RoomCounters struct {
 	// is what maxAwarenessClientsPerRoom bounds. It is 0 when no room of the document is
 	// resident here. Unlike the counters above it is a gauge, read as the hook answers.
 	AwarenessClients int `json:"awareness_clients"`
+	// FlushReleasedHolds counts the holds of the document's appends that another process's flush
+	// query ended before their duration ran out (HoldRoomPersistenceUntilFlush): each such query
+	// read the room's not-yet-stored updates while the hold still kept them unstored.
+	FlushReleasedHolds int64 `json:"flush_released_holds"`
 }
 
 type RelayedAwarenessChanges struct {
@@ -159,8 +163,11 @@ type testHooks struct {
 	// catch-up they asked for carries the change to the next room.
 	forLoads map[string]keptForLoad
 	// holds is, per document, the time until which its rooms' appends of browser updates wait.
-	holds  map[string]time.Time
-	pauses map[livePauseKey]*livePause
+	holds map[string]time.Time
+	// flushHolds is, per document whose hold another process's flush query ends
+	// (HoldRoomPersistenceUntilFlush), the channel that query closes (releaseFlushHold).
+	flushHolds map[string]chan struct{}
+	pauses     map[livePauseKey]*livePause
 	// taskProgress is the task progress worker's state (testhooks_task_progress.go).
 	taskProgress *taskProgressWorker
 }
@@ -196,6 +203,7 @@ func newTestHooks(switched TestHooks) *testHooks {
 		catchUpCauses: make(map[string]catchUpCause),
 		forLoads:      make(map[string]keptForLoad),
 		holds:         make(map[string]time.Time),
+		flushHolds:    make(map[string]chan struct{}),
 		pauses:        make(map[livePauseKey]*livePause),
 		taskProgress:  newTaskProgressWorker(),
 	}
@@ -206,6 +214,14 @@ func (s *Service) ResidentRooms() []string {
 	rooms := s.srv.Rooms()
 	slices.Sort(rooms)
 	return rooms
+}
+
+// ConnectedActors is each distinct actor this process's room of artifactID registered a connection
+// as (connectedActors), in actor-key order: the actor authorize registered for each document
+// socket (SocketCaller.Actor), as the room's readers of its connections read it. None where the
+// process holds no state of the room.
+func (s *Service) ConnectedActors(artifactID string) []model.Actor {
+	return s.connectedActors(artifactID)
 }
 
 // AskBlockAttributes is, for each ask block of the live document artifactID, by block id, every
@@ -292,21 +308,46 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.holds[artifactID] = time.Now().Add(duration)
+	delete(h.flushHolds, artifactID)
 	return nil
 }
 
-// RecheckSchemaAdmission runs one pass of RunSchemaAdmission now, on the caller's goroutine, and
-// answers how many writable document sockets it closed (recheckSchemaAdmissions). It is the pass
-// the ticker makes every live window of the registry, which reports nowhere: without it a test
-// that needs a pass to have run waits a whole window and cannot tell that the pass ended. A pass
-// the ticker runs meanwhile closes no socket this one closed (schemaAdmissions.revokeUnless). A
-// socket this pass closed is still closing when it returns: its close frame and its provider's
-// reconnect follow.
-func (s *Service) RecheckSchemaAdmission(ctx context.Context) (int, error) {
-	if s.hooks == nil {
-		return 0, ErrTestHooksOff
+// HoldRoomPersistenceUntilFlush is HoldRoomPersistence whose hold also ends as a flush query for
+// artifactID from another process reaches this process, once that query has read the room's
+// not-yet-stored updates for its answer (releaseFlushHold): a test that needs an update still
+// unstored when the other process asks for it holds it until that ask, not for a span it guesses.
+// duration bounds the hold where no such query comes.
+func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
 	}
-	return s.recheckSchemaAdmissions(ctx)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.holds[artifactID] = time.Now().Add(duration)
+	h.flushHolds[artifactID] = make(chan struct{})
+	return nil
+}
+
+// releaseFlushHold ends the hold HoldRoomPersistenceUntilFlush put on artifactID's appends, for
+// the flush query from another process that has just read the room's not-yet-stored updates, and
+// counts it (RoomCounters.FlushReleasedHolds) where the hold's duration had not run out first.
+func (h *testHooks) releaseFlushHold(artifactID string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	flushed := h.flushHolds[artifactID]
+	if flushed == nil {
+		return
+	}
+	if time.Now().Before(h.holds[artifactID]) {
+		h.countersLocked(artifactID).FlushReleasedHolds++
+	}
+	delete(h.flushHolds, artifactID)
+	delete(h.holds, artifactID)
+	close(flushed)
 }
 
 // ArmLiveWritePause makes the next live write of artifactID to reach point park there until
@@ -565,14 +606,15 @@ func (h *testHooks) countersLocked(artifactID string) *RoomCounters {
 	return counters
 }
 
-// awaitPersistenceHold waits out a hold HoldRoomPersistence put on artifactID's appends, or
-// until ctx ends.
+// awaitPersistenceHold waits out a hold HoldRoomPersistence or HoldRoomPersistenceUntilFlush put
+// on artifactID's appends, until the flush query that ends the latter, or until ctx ends.
 func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
 	until := h.holds[artifactID]
+	flushed := h.flushHolds[artifactID]
 	h.mu.Unlock()
 	wait := time.Until(until)
 	if wait <= 0 {
@@ -582,6 +624,7 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
+	case <-flushed:
 	case <-ctx.Done():
 	}
 }

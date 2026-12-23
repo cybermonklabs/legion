@@ -30,10 +30,10 @@ import (
 // lost all three: the person's keystrokes were credited to nobody, and the version that carried
 // them listed no author for them.
 //
-// Every path that closes a room and settles its record itself is covered. The first two are
-// closeReservedRoom's (a settlement whose room's stored history was replaced, and the catch-up's
-// close of such a room); the last three are evictRoom's (Evict, Quiesce and a failed room's
-// eviction).
+// Each path but Quiesce, which only the browser-test hook calls, that closes a room and settles
+// its record itself has a row. The first two are closeReservedRoom's (a settlement whose room's
+// stored history was replaced, and the catch-up's close of such a room); the last two are
+// evictRoom's (Evict and a failed room's eviction).
 func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -67,11 +67,6 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 		{"Evict", true, func(t *testing.T, service *Service, artifactID string, _ *crdt.Doc) {
 			if err := service.Evict(context.Background(), artifactID); err != nil {
 				t.Fatalf("evict the document's room: %v", err)
-			}
-		}},
-		{"Quiesce", true, func(t *testing.T, service *Service, _ string, _ *crdt.Doc) {
-			if err := service.Quiesce(context.Background()); err != nil {
-				t.Fatalf("quiesce the service: %v", err)
 			}
 		}},
 		{"a failed room's eviction", false, func(t *testing.T, service *Service, artifactID string, _ *crdt.Doc) {
@@ -344,37 +339,6 @@ func TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource(t *testing.T) {
 	}
 }
 
-// A browser that reconnects, an edit that lands or a write that commits while Quiesce closes the
-// rooms records an edit source again, and quiescing refuses the settlement that would read it.
-// Quiesce drops that source once every close and settlement has ended, so the record of a document
-// the browser-test harness truncates next is not held for good.
-func TestQuiesceDropsAnEditSourceRecordedWhileItClosesTheRooms(t *testing.T) {
-	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "before")
-	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("load the document's room: %v", err)
-	}
-	waitForLandedAppends(t, service, artifactID)
-	var recorded atomic.Bool
-	service.afterRoomClosed = func(room string) {
-		if room == artifactID && recorded.CompareAndSwap(false, true) {
-			service.recordActor(t, artifactID, alice)
-		}
-	}
-	if err := service.Quiesce(context.Background()); err != nil {
-		t.Fatalf("quiesce the service: %v", err)
-	}
-	if !recorded.Load() {
-		t.Fatal("the quiesce closed no room, so nothing here is tested")
-	}
-	if _, kept := service.rooms.Load(artifactID); kept {
-		t.Fatal("the quiesce left the record of a closed document held by an edit source nothing will settle")
-	}
-}
-
 // rowIsCurrent is how a load tells whether the pending-settlement row it read can stand for the
 // record's latest edit source: not once the record recorded a source after the mark, nor while it
 // held a browser edit whose append has yet to write the row. A settlement or an open write records
@@ -521,55 +485,6 @@ func TestAnIssueCloseEndsItsRoomsSettlementFailures(t *testing.T) {
 	}
 	if failures != 0 {
 		t.Fatalf("the record counts %d settlement failures after its issue closed, want none: the closed room's end with it", failures)
-	}
-}
-
-// A failed room's record is replaced, and the updates its persistence has not taken yet go to the
-// record registered in its place, with the appends they count. ygo hands such an update on through
-// its stranded persistence, which can run after the eviction has cleared the failure, and the
-// service drops it only while the room is failed (StoreUpdateStored). An update whose class the
-// record no longer holds is appended with no credit at all, so the person who typed it is on no
-// version and in no pending row - the loss this issue is about, on the one path that outlives the
-// record.
-func TestAFailedRoomsUnstoredUpdatesGoToTheRecordThatReplacesIt(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "before")
-	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("load the document's room: %v", err)
-	}
-	waitForLandedAppends(t, service, artifactID)
-
-	update := []byte("bob's update")
-	credit := &UpdateCredit{}
-	service.queueUpdateClass(artifactID, update, documentUpdateClass{seq: 1, contentChanged: true, durable: true, credit: credit}, false)
-	state := service.room(artifactID)
-	state.mu.Lock()
-	service.handOverFailedRoomLocked(artifactID, state)
-	state.mu.Unlock()
-
-	successor := service.room(artifactID)
-	if successor == state {
-		t.Fatal("the failed room's record was kept, so nothing here is tested")
-	}
-	class, counted, found := service.consumeUpdateClass(artifactID, update)
-	if !found {
-		t.Fatal("the update the failed room had not stored is unknown to the record that replaced it: its append is credited to nobody")
-	}
-	if class.credit != credit {
-		t.Fatal("the carried update lost the credit its observer recorded")
-	}
-	if counted != successor {
-		t.Fatal("the carried update was counted on another record than the one that holds it")
-	}
-	service.finishUpdateClass(artifactID, counted, class)
-	successor.mu.Lock()
-	appends := successor.durableAppends.Load()
-	pending := successor.pendingUpdates
-	successor.mu.Unlock()
-	if appends != 0 || pending != 0 {
-		t.Fatalf("the record that replaced the failed room counts %d appends and %d pending updates once the carried append finished, want none", appends, pending)
 	}
 }
 

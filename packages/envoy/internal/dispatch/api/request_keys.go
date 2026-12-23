@@ -221,9 +221,7 @@ type keyedRoute struct {
 // can read; and the status change, whose steps a repeat finishes.
 // Each key names a registered route (TestEveryKeyedRouteTableNamesARoute).
 func (s *server) keyedReplays() map[string]keyedRoute {
-	upload := replayKeptOrRecovered(s, s.replayUpload(func(_ context.Context, _ *http.Request, a model.Artifact, v model.Version) (any, error) {
-		return uploadBodyV1(a, v), nil
-	}))
+	upload := replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 	return map[string]keyedRoute{
 		http.MethodPost + " /api/v1/agents/{session_id}/messages":  {replay: replayRecovered(s, s.replayAgentMessage)},
 		http.MethodPost + " /api/v1/broadcasts":                    {replay: replayRecovered(s, s.replayBroadcast)},
@@ -306,10 +304,10 @@ func keyedAnswerPost(stored []byte) string {
 // replayKeptMembers are the members of a write's first answer a replay keeps beside the resource
 // as it stands now: what the write's answer carried that a read of the resource does not - a
 // write's advice, a reply's ask_waiting_on, whether an accept's text was already gone from the
-// live document (lost), and whether a reply route posted nothing (duplicate). A recovery replay
+// live document (lost), whether a reply route posted nothing (duplicate), and which people the write reached. A recovery replay
 // keeps none of them from an answer a delete ended (answerHeldKey); a reread keeps them
 // from any, as none of a reread route's holds the text of a post.
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"}
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
 
 // writeRefreshed answers a keyed replay with fresh, the resource as it stands now, in the first
 // answer's shape: the replayKeptMembers stored holds and fresh does not kept, and nothing else of
@@ -357,11 +355,10 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 
 // keyedMethod reports whether register keys route. A route declared with NoRequestKey is never
 // keyed, whatever its method or version. Of the rest, register keys every write method of a route
-// the rules of /api/v2 bind (dispatch://INFRA-4071/spec R8), a POST, a PATCH, a PUT and a DELETE,
-// and a POST or a PATCH of every other route. On /api/v1 a PUT and a DELETE are idempotent already
-// and stay unkeyed, so no /api/v1 answer changes (R3); so do a test hook's and a row of the
-// INFRA-979 tree's at either version, which no rule of /api/v2 binds (apiRoute.v2Bound). A GET
-// writes nothing.
+// the rules of /api/v2 bind, a POST, a PATCH, a PUT and a DELETE, and a POST or a PATCH of every
+// other route. On /api/v1 a PUT and a DELETE are idempotent already and stay unkeyed, so no /api/v1
+// answer changes; so do a test hook's and a row marked OfINFRA979 at either version, which no rule
+// of /api/v2 binds (apiRoute.v2Bound). A GET writes nothing.
 //
 // The idempotency fingerprint holds the route's whole pattern (writeRequestFields), so one key sent
 // to a /api/v1 route and then to its /api/v2 route is two requests under one key, 422 KEY_REUSED.
@@ -379,9 +376,10 @@ func keyedMethod(route apiRoute) bool {
 }
 
 // answerHoldsSecret is every route whose answer carries a credential, by method and pattern. A key
-// never keeps such an answer: request_keys would hold the plaintext for a day where the route's own
-// table holds only its hash. The request is released as a 5xx's is, so a write it committed answers
-// a repeat with 409 KEY_COMMITTED - made, and not shown again - and one it did not runs again.
+// never keeps such an answer: request_keys would hold the plaintext for contracts.IdempotencyKeyTTL
+// where the route's own table holds only its hash. The request is released as a 5xx's is, so a
+// write it committed answers a repeat with 409 KEY_COMMITTED - made, and not shown again - and one
+// it did not runs again.
 var answerHoldsSecret = map[string]bool{
 	http.MethodPost + " /api/v1/me/agent-tokens": true,
 }
@@ -747,6 +745,8 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	switch {
 	case human:
 		return model.CanonicalLogin(actor.ID)
+	case actor.Credential != nil && actor.Credential.Delegated:
+		return "delegation:" + strconv.Quote(actor.Credential.Session) + ":" + strconv.Quote(actor.Credential.ActingSession)
 	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
 		return "ci-run:" + actor.Credential.CI.Repository + "#" + strconv.FormatInt(actor.Credential.CI.CheckRun, 10)
 	case actor.Owner != nil:
@@ -1589,7 +1589,7 @@ const answerEndedQuery = `
 // writes nothing to any key. It is ended when it holds:
 //
 //   - an object whose own id is a comment or a message that is deleted: the post itself, or a
-//     related-item check's hit standing for it with its snippet (model.WriteSuggestion), in a
+//     related-item check's hit standing for it with its snippet (displaymodel.WriteSuggestion), in a
 //     check of its own or in a write's advice;
 //   - a version, listed in its document's versions, that a delete renamed
 //     (artifact_versions.renamed_by_delete, renameAcceptedVersion): an accept named it after the
@@ -1823,7 +1823,7 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 //
 // Only a transaction the pool opens takes the step: a write a handler makes as a bare pool
 // statement commits on its own and marks nothing, so a keyed route writes inside s.begin, which
-// TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks holds every POST and PATCH route to.
+// the code-rule analyzer keyedwrite (internal/lint/keyedwrite) holds every keyed route to.
 func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if !running.Load() {
@@ -1886,7 +1886,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 // the point finished in the transaction that ends it, with the comment on the named issue where it
 // owes one (statusChangeRun.finish, markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the

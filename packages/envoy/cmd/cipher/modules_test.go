@@ -150,6 +150,8 @@ var brokerModules = []string{
 	"cloud.google.com/go/auth/oauth2adapt",
 	"cloud.google.com/go/compute/metadata",
 	"cloud.google.com/go/iam",
+	"cloud.google.com/go/kms",
+	"cloud.google.com/go/longrunning",
 	"cloud.google.com/go/secretmanager",
 	"github.com/1password/onepassword-sdk-go",
 	"github.com/anthropics/anthropic-sdk-go",

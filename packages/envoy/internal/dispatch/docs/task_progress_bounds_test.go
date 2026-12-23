@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -11,23 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// pgErrorCode is the SQLSTATE of the PostgreSQL error err wraps, or "" where it wraps none.
-func pgErrorCode(err error) string {
-	var failure *pgconn.PgError
-	if errors.As(err, &failure) {
-		return failure.Code
-	}
-	return ""
-}
 
 // requireNoLockWait fails if any transaction of the worker's that the sampler saw waited for a
 // lock; requireEndedInTime has stopped the sampler.
@@ -52,8 +42,8 @@ func requireLockTimeoutEndedThePublish(t *testing.T, records []*taskProgressTran
 		if record.phase != "publish" {
 			continue
 		}
-		if code := pgErrorCode(record.err); code != "55P03" {
-			t.Errorf("the first publish ended with %v (SQLSTATE %q), want the lock timeout's 55P03", record.err, code)
+		if !store.ReadSQLState(record.err).Is(pgerrcode.LockNotAvailable) {
+			t.Errorf("the first publish ended with %v, want the lock timeout's SQLSTATE %s", record.err, pgerrcode.LockNotAvailable)
 		}
 		return
 	}
@@ -74,8 +64,8 @@ func requireEndedByTheServer(t *testing.T, records []*taskProgressTransaction, p
 	if parked.err == nil {
 		t.Fatal("the parked publish succeeded, want a failure")
 	}
-	if code := pgErrorCode(parked.err); code != "" && code != want {
-		t.Errorf("the parked publish ended with %v (SQLSTATE %q), want %s", parked.err, code, want)
+	if state := store.ReadSQLState(parked.err); state.PgError() != nil && !state.Is(want) {
+		t.Errorf("the parked publish ended with %v, want SQLSTATE %s", parked.err, want)
 	}
 	return parked
 }

@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "websearch",
+    srcs = ["websearch.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/websearch",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/store",
+    ],
+)
+
+go_test(
+    name = "websearch_test",
+    srcs = ["websearch_test.go"],
+    embed = [":websearch"],
+    deps = [
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/store",
+    ],
+)

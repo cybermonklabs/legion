@@ -66,22 +66,43 @@ Board and its components; a linked GitHub issue or pull request can be taken off
 
 Legion, when it works an issue, moves that issue's status itself.
 
-Dispatch keeps a parent's status in line with its children's. A parent is done only when each child
-is done. While a child is in work (Todo, In progress, Testing, Needs review or Retro), its parent is
-in work too. Before the page changes the status of an issue that has a parent or an open child, it
-asks Dispatch what the change would do. When the change needs no question, the page saves it, even
-if you leave the page before Dispatch answers. When the change would break this rule, a dialog
-names the issues that stop it and offers a choice:
+In a project where Dispatch keeps the parent-status rule, a closed issue has no open issue below
+it, at any depth and in any project. The deployment lists those projects
+(`DISPATCH_PARENT_STATUS_RULE_PROJECTS`). Under the rule:
 
-- **Move them with it**: each open issue under it whose status is in another group takes the new
-  status too. The groups are not started (Triage, Icebox, Backlog), in work and done. So a child in
-  Icebox stays there when its parent moves to Backlog.
-- **Unlink them**: each open child stops being a child of this issue and keeps its status.
-- **Move the parents into work too**: each parent that is not in work moves to In progress.
+- Dispatch refuses to close an issue while an issue below it is open, including in Backlog.
+- Dispatch refuses to put an open issue under a closed parent if the parent or a closed ancestor
+  belongs to a listed project. Reopen the parent first, choose an open parent, or leave the issue
+  without a parent.
+- A person or the child's project controller can request new work by reopening a closed child in or below a listed project.
+  The controller's broker credential must prove its registered session; it does not need `controller_p0` for this write.
+  Reopening it also moves each closed ancestor in a listed project to In progress.
+  If Legion rolls back its own acceptance close, Dispatch lets that project's daemon restore only the status it closed from.
+
+A parent can stay in Triage, Icebox or Backlog while its children are in work.
+
+In a listed project, a child runs in Legion if it or a same-project ancestor carries the `legion` label.
+The managing architect can move an unstarted, unpaused child from Triage to Todo using the broker credential for its current session.
+Repeating Todo on a child already in Todo does not start another run.
+Dispatch refuses other agent moves, whether they target one child or include children in a cascade.
+Only a person or the project's controller can park a Legion child, or move a Legion root to Backlog.
+The controller can do this without permission to set priority P0.
+The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
+Removing the `legion` label from any issue also needs a person or the project's controller.
+To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
+When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
+
+Before the page closes an issue with an open child, it asks Dispatch what the close would do,
+even in a project that does not enforce the rule. If the close needs no confirmation, the page
+saves it even if you leave before Dispatch answers. When an open issue blocks the close, the
+dialog distinguishes direct children from open issues below a closed child. It offers:
+
+- **Move them with it**: each open issue below it closes too.
+- **Unlink them**: each open child stops being a child of this issue and keeps its status. The
+  page offers it only when each issue that stops the close is a child.
 - **Keep as it is** or **Cancel**: nothing changes. Escape does the same, and so does leaving the
   page while the dialog is open: a question nobody answers changes nothing.
 
-The page offers the first two when a child stops the change, and the third when a parent stops it.
 Each choice lists the changes it makes before you choose it. Dispatch leaves a comment on each
 other issue a choice changes. When a choice changed at least one other issue, the issue you moved
 gets one more comment that lists those changes.
@@ -125,12 +146,11 @@ An epic group's **Epic actions** can rename it, merge its open work into another
 Merge moves open direct children and open descendants reached through only closed intermediates. It posts the reason and closes the source only after every move succeeds; otherwise the source stays open and the notice identifies the failed moves.
 Closed issues keep their original parent and history.
 Move, Take out and New epic skip selected closed issues and report how many were skipped; New epic requires at least one open selection.
-Move, New epic and Merge keep a parent's status in line with its children's.
-When an issue you move is in work and the epic is not, the table asks first. **Move into work too** moves the epic, and each parent above it that is not in work, to In progress, and then makes the move.
-When the epic is done, the table asks to reopen it into In progress the same way (**Reopen it too**).
-The question lists each change it makes. **Cancel** changes nothing.
-**Finish** of an interrupted New epic or Merge asks the same question before it moves the epic, and refuses to move issues under an epic that has closed since.
-A new epic is not in work, so New epic asks before it makes the epic.
+Move and Merge put no open issue under a closed epic.
+When the epic is done, the table asks first. **Reopen it too** moves the epic to In progress, and Dispatch moves each closed issue above it in a listed project to In progress too; then the table makes the move.
+The question lists each change it makes, and says of each issue above the epic that it stands above it, since the table may not show that issue. **Cancel** changes nothing.
+The table does not ask to reopen an open epic or an epic it has just created.
+**Finish** of an interrupted New epic or Merge refuses to move issues under an epic that has closed since.
 Naming and renaming an epic happen in a dialog in the page, like creating an issue.
 If a new epic may duplicate another issue, **Create anyway** is an explicit choice.
 If Dispatch created the epic but lost its answer, the table says so and leaves the selected issues in place rather than guessing the new epic's key.
@@ -139,7 +159,13 @@ Reload restores requests already registered. New epic registers its parent chang
 
 Changes made in another tab or by another person appear live without reloading.
 Selection and the row being read stay in place when a live update inserts rows above it.
-The Board keeps its own rank order within each status; sorting the table does not reorder the Board.
+The Board keeps the board order within each status; sorting the table does not reorder the Board.
+
+The board order is one order across every project: rank, then creation time, then key.
+Each project's Board shows its own issues in that order.
+A move can place an issue between issues of any project you may see, with
+`dispatch issue-update --issue <KEY> --after <KEY> --before <KEY>` or the API's `rank: {after, before}`.
+`GET /api/v1/issues?order=rank` and `GET /api/v2/issues?sort=rank` list every project's issues in that order.
 
 ![The Board, with a column per status and cards showing priority, labels, and open asks](/legion/media/dispatch/board.png)
 
@@ -155,21 +181,21 @@ The Board has a column per status. Drag a card to reorder it or to change its st
 
 Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 
-Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox & Done**
+Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox and Done**
 opens them in full, and Dispatch remembers that choice.
 
-A card with a parent or an open child stays where it is while Dispatch checks the move. When the
-move would break the parent-status rule, the Board asks the same question as the issue page (see
-[Statuses](#statuses)). The card moves only after you confirm a choice. A card with no parent and
-no open child that you drop while Dispatch checks another move, before that move's question opens,
-moves at once, but Dispatch saves its move only after the other move ends.
+A card with an open child stays in place while Dispatch checks a drop into Done. When an open
+issue blocks the close, the Board asks the same question as the issue page (see
+[Statuses](#statuses)). If Dispatch refuses a drop because of an open issue the Board could not
+see below a closed child, the Board puts the card back before it asks. Other drops made while the
+check is pending appear at once, but Dispatch saves them only after the checked move ends.
 
 If someone else moved cards while you were dragging, the move fails with "The board changed while
 you were moving this card - refreshed, try again." The Board shows the fresh order.
 
 ### Lanes
 
-**Show lanes**, beside **Show Icebox & Done**, splits the Board into horizontal bands, one per
+**Show lanes**, beside **Show Icebox and Done**, splits the Board into horizontal bands, one per
 priority: P0 down to P3, then a band for issues with no priority. Cards keep their rank order
 within each band. The choice persists per signed-in user, not in the page address, so it survives
 a reload.
@@ -213,7 +239,7 @@ These writes can make work P0:
 - Create a child with no priority of its own under a P0 parent.
 
 The controller can make all four writes in its own project with a broker credential that proves its registered session.
-Its Legion daemon registers that session in Dispatch only where the deployment's `legion.yaml` sets `controller_p0: true`.
+The daemon grants that exception only when `legion.yaml` sets `controller_p0: true`.
 A shared token does not prove the session.
 The parent's architect can also create a child with no priority of its own under a P0 parent under the existing architect rule.
 If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` and makes no change.
@@ -247,9 +273,10 @@ Each option count applies the search and every other column's filter, not its ow
 The **Search issues** box matches every word across keys, titles, epics, assignees, creators, claim holders and labels.
 A word of five or more characters can be one edit away.
 
-The Board keeps the **Filters** strip: Labels requires every selected label, and Search matches keys and titles.
+The Board keeps the **Filter** strip: Labels requires every selected label, and Search matches keys and titles.
 The List and Board share **Needs you** (open asks) and **Unread** (unseen activity).
 The List folds unclaimed work into its **Claimed by** column: its **Nobody or lapsed** value lists the issues nobody holds plus those whose claim the server would hand over. The Board keeps its **Unclaimed** chip, and both read the same `unclaimed=1` address parameter.
+The Board's **Roots only** chip, held in the address as `roots=1`, shows only issues with no parent; a card you move while it is on lands between the cards shown, and the issues it hides keep their order.
 The Board's active-filter chips remove individual picks.
 Filters, table sort, grouping, search and page live in the address, so a reload or shared link restores them.
 
@@ -371,10 +398,12 @@ ignored.
 Now and then Dispatch makes a change but its answer is lost on the way back. The change is made;
 the page says so (for example **The issue “…” was made, but Dispatch lost its answer, so it may
 take a moment to appear.**) and clears the form, so pressing again makes nothing twice. A new agent
-token made that way has lost its value with the answer. The page looks for the tokens of that
-label made since you pressed **New token** and offers to revoke it and mint another in its place;
-if it finds more than one, you pick which, and every revoke asks you to confirm first, since
-agents using it stop working at once.
+token made that way has lost its value with the answer: the **New token** dialog closes, and opens
+again on an empty label. The page looks for the live tokens of that label made since you pressed
+**Create token** and offers to revoke the one it finds and mint another in its place, with the same
+scopes and the same expiry; if it finds more than one, you pick which, and if it finds none, it
+says so and revokes nothing. Every revoke asks you to confirm first, since agents using the token
+stop working at once.
 
 ### The tabs
 
@@ -387,12 +416,52 @@ agents using it stop working at once.
 - **Verification** is the issue's Verification document and, under it, each check the document
   marks, with every result recorded against that check, newest first. Each check says whether a
   pass stands and from which roles, and names what Dispatch compared the results with: each head
-  of the issue's pull requests for a before-merge check, the branches for the other two kinds,
-  or the reason there is nothing to compare with, which is that the issue has no pull request
-  and no branch, or that Dispatch could not read the repository. Each result carries the whole
-  commit, the reading its role recorded, whether that commit is one of the compared commits, and
-  whether the check's words moved after the result was recorded. A retracted result shows as
-  retracted with its reason, and counts as no evidence.
+  of the pull requests a before-merge check applies to, the branches for the other two kinds,
+  or the reason there is nothing to compare with, which is one of five: the issue has no pull
+  request and no branch; no open or merged pull request of the issue is one the check applies to,
+  where the check names branches or the issue has other pull requests (a check that names a
+  repository in `ci_repo` gives this reason only where the issue has a pull request in that
+  repository, and one of the others where it has none); Dispatch could not read the repository; a
+  read Dispatch made did not answer; or, for an after-merge check, Dispatch holds no merge of the
+  issue's work yet. Each result carries the whole commit, the reading its role recorded, whether
+  that commit is one of the compared commits, and whether the check's words moved after the result
+  was recorded. Adding, changing or removing only the check's `branches` does not move its words.
+  A retracted result shows as retracted with its reason, and counts as no evidence.
+
+  The results routes and the check-state settler compare the check's words in the same way. If
+  neither the result's digest nor its version matches and Dispatch has no record of the earlier
+  words, the result cannot supply a standing pass. A database error fails the results request.
+  The settler keeps its published states until it can retry.
+
+  For a check that names no branch, `no_pull_request_on_branches` means no pull request of the
+  issue is on a branch the check applies to. It is a comparison reason, not a separate check
+  state.
+
+  The results route, the check-state settler and the merge bot's gate decide which `before_merge`
+  checks apply to a pull request by one rule (`checkapply.ChecksForPR`):
+
+  - A check that names branches applies to a pull request on one of them; a check that names no
+    branch applies to each pull request on a branch no check of the issue names.
+  - Dispatch uses the claim's record to decide whether the head comes from a fork.
+    If there is no claim record, it uses the merge window's record.
+    If neither supplies a fact, the stored branch stays eligible.
+    A known fork has no branch for this rule, so only checks that name no branch apply to it,
+    except for the unreadable `ci_repo` case below.
+  - A check names its branches whatever its `when`, so a branch an `after_merge` check names is
+    named for the checks that name no branch too.
+  - A branch is named in a repository: a check whose `ci_repo` names a valid repository names its
+    unqualified entries in that repository alone, and an `owner/repo:branch` entry of it only where
+    `owner/repo` is that repository, naming nothing otherwise; a check with a blank or unreadable
+    `ci_repo` names an `owner/repo:branch` entry in that repository alone and an unqualified entry
+    in every repository.
+  - An entry Dispatch cannot read as a branch names nothing, so a check whose every entry is
+    unreadable applies to no pull request, unless its `ci_repo` is unreadable too.
+  - A check whose `ci_repo` names a valid repository applies only to that repository's pull
+    requests.
+  - A check whose `ci_repo` Dispatch cannot read as `owner/repo` applies to every pull request,
+    whatever branches it names, and none of its results stands in the results route, the stored
+    check states or the merge bot's gate, so it holds every pull request until its `ci_repo` is
+    fixed.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
   document marks, with the requirements that task serves and the tasks it needs.
 - **Steps** lists each task of the issue: first the tasks of the issue's newest plan, in the plan's
@@ -465,12 +534,15 @@ mention picked there is addressed to the role, and the comment is posted on the 
 delivery fails while nobody holds that role, since there is no session to take it. The thread
 shows that failed attempt with **Retry** beside it, which sends to whoever holds the role at the
 time; that Retry is offered for three days, after which a fresh comment is the way to reach the
-role. Start the comment with `/btw ` or `/aside ` to choose how a mentioned agent receives it.
+role. Start the comment with `/btw` or `/aside` followed by a space to choose how a mentioned agent
+receives it.
 [Agents](/legion/dispatch/agents/#sending-to-one-agent) explains the delivery modes.
 
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
 For a message, the box at the foot of the tab then replies to that message.
+
+Paste or drop a picture into the box to show it inline, or any other file to attach it.
 
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send. `Enter` alone starts a new line.
 

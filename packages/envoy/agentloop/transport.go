@@ -32,18 +32,20 @@ import (
 // body back in the order its caller wrote it (inFinalOrder); and makes the run's one retry: at
 // once with the token read again after a 401, and on an outage status (a 408, a 429, a 5xx) or a
 // transport error within the run's time. It logs each 429 at WARN, once for the attempt it
-// answered (rateLimited), which is the one place a caller's 429 is logged: the agent's runs and
-// the server's short answers each make their calls here; and it tells the run's OnWait of each
-// wait on a 429 it waits out before the retry (pause). It keeps the status of the last response
-// it handed back, which is how a provider error is given the HTTP status the provider answered
-// with and the wait an outage's response named, whether that response's body names the
-// provider's content filter and what the body says of the refusal; and it cuts a response past
-// streamLimit bytes.
+// answered (rateLimited), which is the one place a caller's 429 is logged; and it tells the run's
+// OnWait of each wait on a 429 it waits out before the retry (pause). It keeps the status of the
+// last response it handed back, which is how a provider error is given the HTTP status the
+// provider answered with and the wait an outage's response named, whether that response's body
+// names the provider's content filter and what the body says of the refusal; it cuts a response
+// past streamLimit bytes; and it fails an Anthropic stream that ends before its message_stop
+// (stopCheckedBody).
 type modelTransport struct {
 	base  http.RoundTripper
 	kind  Kind
 	token func(context.Context) (string, error)
 	query url.Values
+	// session is the run's Request.Session, sent as the x-litellm-session-id header where set.
+	session string
 	// endpoint is the configured base URL, and posted the URL of the last request the
 	// transport carried, as the SDK or Decide built it: a model call's failure is printed
 	// over both (failure).
@@ -300,6 +302,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				r.Header.Set("Authorization", "Bearer "+key)
 			}
 		}
+		if t.session != "" {
+			r.Header.Set("X-Litellm-Session-Id", t.session)
+		}
 		if len(t.query) > 0 {
 			q := r.URL.Query()
 			for name, values := range t.query {
@@ -354,7 +359,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if t.streamLimit > 0 {
 			resp.Body = &limitedBody{ReadCloser: resp.Body, left: t.streamLimit, over: &t.tooLarge}
 		}
-		if anthropicKind(t.kind) && resp.StatusCode/100 == 2 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		// Every 2xx answer a run gets on these protocols is a stream: Decide, the one request
+		// that is not, runs on SystemOne alone.
+		if anthropicKind(t.kind) && resp.StatusCode/100 == 2 {
 			resp.Body = &stopCheckedBody{ReadCloser: resp.Body}
 		}
 		return resp, nil
@@ -552,17 +559,20 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 }
 
 // stopCheckedBody is an Anthropic Messages stream that fails with io.ErrUnexpectedEOF where it
-// ends before its message_stop event. The provider finishes a step only on message_stop, and the
-// SDK takes a body that ends cleanly before it, as a proxy ends one when its upstream breaks, as a
-// finished step: its tools run and its text is the answer. The error makes the provider end the
-// step in an error before any of that.
+// ends before its message_stop event is whole: a line that names message_stop, by its event field
+// or the type its data carries, then the blank line that ends the event, where the decoder hands
+// the event on. The provider finishes a step only on message_stop, and the SDK takes a body that
+// ends cleanly before it, as a proxy ends one when its upstream breaks, as a finished step: its
+// tools run and its text is the answer. The error makes the provider end the step in an error
+// before any of that.
 type stopCheckedBody struct {
 	io.ReadCloser
 	// line is the start of the line being read, up to stopLineMax bytes; long says the line ran
-	// past them, so it is no stop line.
-	line    []byte
-	long    bool
-	stopped bool
+	// past them, so it is no stop line. stopping says a line of the event being read named
+	// message_stop, and stopped that such an event ended.
+	line              []byte
+	long              bool
+	stopping, stopped bool
 }
 
 // stopLineMax is longer than any line that says message_stop: "event: message_stop" and
@@ -580,12 +590,18 @@ func (b *stopCheckedBody) Read(p []byte) (int, error) {
 			}
 			continue
 		}
-		if !b.long && isStopLine(bytes.TrimSpace(b.line)) {
-			b.stopped = true
+		line := bytes.TrimSpace(b.line)
+		switch {
+		case b.long:
+		case len(line) == 0:
+			b.stopped = b.stopped || b.stopping
+			b.stopping = false
+		case isStopLine(line):
+			b.stopping = true
 		}
 		b.line, b.long = b.line[:0], false
 	}
-	if err == io.EOF && !b.stopped && !(!b.long && isStopLine(bytes.TrimSpace(b.line))) {
+	if err == io.EOF && !b.stopped {
 		return n, io.ErrUnexpectedEOF
 	}
 	return n, err

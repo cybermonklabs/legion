@@ -1,6 +1,7 @@
-// issue_as_of_test.go holds two parts of the issue read and the issue listing at a cut that the
-// shadows do not give (issue_as_of.go): whether a priority was live at the cut, and the members
-// of a component attachment, which keep no history.
+// issue_as_of_test.go holds three parts of the issue read and the issue listing at a cut that the
+// shadows do not give (issue_as_of.go): whether a priority was live at the cut, the members of a
+// component attachment, which keep no history, and the task count, which the read at a cut counts
+// again where no stamp of this build's rule vouches for the stored one.
 package api
 
 import (
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -50,10 +52,10 @@ func advanceIDs(advances []model.IssueAdvance) []string {
 }
 
 // listedRow is the listing row of key, and false when the listing holds none.
-func listedRow(rows []model.IssueSummary, key string) (model.IssueSummary, bool) {
-	index := slices.IndexFunc(rows, func(row model.IssueSummary) bool { return row.Key == key })
+func listedRow(rows []displaymodel.IssueSummary, key string) (displaymodel.IssueSummary, bool) {
+	index := slices.IndexFunc(rows, func(row displaymodel.IssueSummary) bool { return row.Key == key })
 	if index < 0 {
-		return model.IssueSummary{}, false
+		return displaymodel.IssueSummary{}, false
 	}
 	return rows[index], true
 }
@@ -88,19 +90,19 @@ func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 		t.Errorf("the issue read at the cut advances %v, want [%s]: the priority was live at the cut", advanceIDs(read.Advances), priority)
 	}
 
-	present, _ := readAsAlice[[]model.IssueSummary](t, handler, listTarget)
+	present, _ := readAsAlice[[]displaymodel.IssueSummary](t, handler, listTarget)
 	if row, listed := listedRow(present, issue.Key); !listed || len(row.Advances) != 0 {
 		t.Fatalf("the present listing row of %s is %+v (listed %t), want it with no advance", issue.Key, row, listed)
 	}
-	atCut, _ := readAsAlice[[]model.IssueSummary](t, handler, withAsOf(t, listTarget, cut))
+	atCut, _ := readAsAlice[[]displaymodel.IssueSummary](t, handler, withAsOf(t, listTarget, cut))
 	if row, listed := listedRow(atCut, issue.Key); !listed || !slices.Equal(advanceIDs(row.Advances), []string{priority}) {
 		t.Errorf("the listing row of %s at the cut advances %v (listed %t), want [%s]", issue.Key, advanceIDs(row.Advances), listed, priority)
 	}
 
-	if present, _ := readAsAlice[[]model.IssueSummary](t, handler, filterTarget); len(present) != 0 {
+	if present, _ := readAsAlice[[]displaymodel.IssueSummary](t, handler, filterTarget); len(present) != 0 {
 		t.Fatalf("the present listing of the work that advances %s lists %d issues, want none: the priority is gone", priority, len(present))
 	}
-	filtered, _ := readAsAlice[[]model.IssueSummary](t, handler, withAsOf(t, filterTarget, cut))
+	filtered, _ := readAsAlice[[]displaymodel.IssueSummary](t, handler, withAsOf(t, filterTarget, cut))
 	if _, listed := listedRow(filtered, issue.Key); !listed {
 		t.Errorf("the listing at the cut of the work that advances %s lists %d issues without %s: the issue advanced the live priority then", priority, len(filtered), issue.Key)
 	}

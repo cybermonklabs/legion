@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The switches that run TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce as its
@@ -369,7 +370,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 			var nodes int
 			var lexemes bool
 			if err := w.database.Pool.QueryRow(ctx,
-				"select numnode(websearch_to_tsquery('english', $1)), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
+				"select numnode(websearch_to_tsquery('english', "+searchWebsearchText+")), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
 				text, parameters.queryReading().words).Scan(&nodes, &lexemes); err != nil {
 				t.Fatalf("read the nodes of %q: %v", text, err)
 			}
@@ -646,18 +647,24 @@ func r3Dump(t *testing.T, tools r3RestoreTools, database *store.Store, name stri
 }
 
 // r3Restore restores dump into a new database of the test's own (storetest.Empty: a file copy with
-// JIT off, dropped when the test ends) with tools' pg_restore, and opens a store on it whose
-// keyword table computes its reach with asOfReachMargin. what names the database in a failure.
+// JIT off, dropped when the test ends) with tools' pg_restore, and answers its connection string.
 //
 // The restore stops at its first error, writes no owner, and writes no comment: the new database
 // is a copy of template1, which on a server can hold already an extension the dump creates, owned
 // by another role, as the issue pods' test server holds vector, so the dump's COMMENT ON EXTENSION
 // is refused to the role that restores it. No read reads a comment.
-func r3Restore(t *testing.T, tools r3RestoreTools, dump, what string) *store.Store {
+func r3Restore(t *testing.T, tools r3RestoreTools, dump string) string {
 	t.Helper()
 	target := storetest.Empty(t)
 	r3RunTool(t, tools.restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
-	database, err := store.Open(t.Context(), target)
+	return target
+}
+
+// r3Open opens a store on databaseURL, a database r3Restore made or a copy of one, whose keyword
+// table computes its reach with asOfReachMargin. what names the database in a failure.
+func r3Open(t *testing.T, databaseURL, what string) *store.Store {
+	t.Helper()
+	database, err := store.Open(t.Context(), databaseURL)
 	if err != nil {
 		t.Fatalf("open the restored database %s: %v", what, err)
 	}
@@ -689,4 +696,14 @@ func r3RunTool(t *testing.T, tool, databaseURL string, arguments ...string) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("%s of the database %s: %v\n%s", tool, strings.TrimPrefix(parsed.Path, "/"), err, output)
 	}
+}
+
+// awaitDocumentSettled waits until artifactID owes no settlement: its pending-settlement row is
+// gone (documentOwesSettlement). Its one bound is the test binary's deadline (testwait.Until).
+func awaitDocumentSettled(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	testwait.Until(t, "the pending settlement of "+artifactID+" to be gone (owed at the last read)", func() (bool, bool) {
+		owed := documentOwesSettlement(t, database, artifactID)
+		return owed, !owed
+	})
 }

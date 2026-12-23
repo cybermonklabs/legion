@@ -5,6 +5,7 @@ package texttreefill
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -47,7 +48,7 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 }
 
 // The bound never rises above the version this build runs at, even when newer trees exist.
-func TestTheRetentionNeverDeletesTheVersionThisBuildRunsAt(t *testing.T) {
+func TestTheRetentionNeverDropsTheVersionThisBuildRunsAt(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
 	now := pmdoc.DisplayTreeVersionNow()
@@ -60,14 +61,14 @@ func TestTheRetentionNeverDeletesTheVersionThisBuildRunsAt(t *testing.T) {
 		restore()
 	}
 
-	done, err := retain(ctx, fill, now, "current", unpaced())
+	done, err := retain(ctx, fill, now, "current")
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
-	if done.trees != 0 {
-		t.Errorf("the retention deleted %d rows, want none: the two newest versions are above this build's", done.trees)
+	if done.keptFrom != now || !slices.Equal(done.dropped, []string{"text_trees_legacy"}) {
+		t.Errorf("the retention kept from %d and dropped %v, want %d and the empty legacy partition alone: the two newest versions are above this build's", done.keptFrom, done.dropped, now)
 	}
-	if counts := versionCounts(t, database); counts[now] != 1 {
-		t.Errorf("the table holds %v, want the row at this build's version %d", counts, now)
+	if counts := versionCounts(t, database); counts[now] != 1 || counts[now+1] != 1 || counts[now+2] != 1 {
+		t.Errorf("the table holds %v, want a row at each of %d, %d and %d", counts, now, now+1, now+2)
 	}
 }

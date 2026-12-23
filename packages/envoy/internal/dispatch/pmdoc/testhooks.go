@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync/atomic"
 )
@@ -76,6 +77,10 @@ func ManifestAsOfForTest(version int) ([]byte, error) {
 			attr.Choices = slices.DeleteFunc(slices.Clone(attr.Choices), func(choice string) bool {
 				return later(attr.ChoiceVersions[choice].Since)
 			})
+			attr.ChoiceVersions = maps.Clone(attr.ChoiceVersions)
+			maps.DeleteFunc(attr.ChoiceVersions, func(choice string, _ BlockElementVersions) bool {
+				return !slices.Contains(attr.Choices, choice)
+			})
 		}
 	}
 	encoded, err := json.Marshal(value)
@@ -83,6 +88,55 @@ func ManifestAsOfForTest(version int) ([]byte, error) {
 		return nil, fmt.Errorf("encode the manifest as of version %d: %w", version, err)
 	}
 	return encoded, nil
+}
+
+// WaitingCopySchemaForTest is the manifest SchemaJSON serves with a type named name, a copy of the
+// one type the installed manifest makes wait on a person (WaitingTypes: ask, in the shipped one),
+// waiting on a person in its place and a parent of reading where the manifest declares reading,
+// and the copied type waiting on nobody. A code path that finds the blocks that wait on a person by
+// a type name it holds, rather than through the installed manifest (WaitingTypes,
+// TypeWaitsOnPerson), finds the wrong block under it. After UseManifestForTest the two manifests
+// differ, since SchemaJSON still serves the one before it, and a waiting type the served manifest
+// does not declare is an error. It takes the waiting type from WaitingTypes and writes
+// WaitsOnPerson without reading it, so compileManifest stays the one place that reads the
+// property. It lives here, and not in pmdoctest, for the reason ManifestAsOfForTest does.
+func WaitingCopySchemaForTest(name string) (BlockSchema, error) {
+	var value BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+		return BlockSchema{}, fmt.Errorf("decode the manifest SchemaJSON serves: %w", err)
+	}
+	waiting := WaitingTypes()
+	if len(waiting) != 1 {
+		return BlockSchema{}, fmt.Errorf("the installed manifest makes %d types wait on a person, want exactly one", len(waiting))
+	}
+	at := slices.IndexFunc(value.Types, func(typ BlockTypeSchema) bool { return typ.Name == waiting[0] })
+	if at < 0 {
+		return BlockSchema{}, fmt.Errorf("the manifest SchemaJSON serves declares no type %q, which the installed manifest makes wait on a person", waiting[0])
+	}
+	copied := value.Types[at]
+	copied.Name, copied.WaitsOnPerson = name, true
+	value.Types[at].WaitsOnPerson = false
+	for index := range value.Types {
+		if value.Types[index].Name == readingType {
+			value.Types[index].Parents = append(value.Types[index].Parents, name)
+		}
+	}
+	value.Types = append(value.Types, copied)
+	return value, nil
+}
+
+// BothWaitingSchemaForTest is WaitingCopySchemaForTest(name) with the copied type waiting on a
+// person too, so the installed manifest's waiting type and its copy name both wait, in that order:
+// a reader of the waiting types that reads only the first or only the last of them misses one.
+func BothWaitingSchemaForTest(name string) (BlockSchema, error) {
+	waiting := WaitingTypes()
+	value, err := WaitingCopySchemaForTest(name)
+	if err != nil {
+		return BlockSchema{}, err
+	}
+	at := slices.IndexFunc(value.Types, func(typ BlockTypeSchema) bool { return typ.Name == waiting[0] })
+	value.Types[at].WaitsOnPerson = true
+	return value, nil
 }
 
 func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {

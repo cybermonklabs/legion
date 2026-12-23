@@ -9,12 +9,12 @@ import (
 	"net/url"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -29,7 +29,9 @@ func init() { addTourSteps("steps", stepsTourSteps) }
 // to an id no record has. It holds the plans too: the plan of a run, whose write makes the plan
 // whatever id it names, so its {id} names no missing object, and the read of a project's finished
 // issues, one closed with its plan. And it holds the read of an issue's tasks with their needs: a
-// plan of two tasks, b needing a, a run of a, and b unrun.
+// plan of two tasks, b needing a, a run of a, and b unrun. Last, an issue's attestations: the
+// daemon's write of one, which makes it whatever key it names, so only its {key} names a missing
+// object, and the read of an issue's attestations, one written.
 func stepsTourSteps() []tourStep {
 	issueMissing := tourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
 	return []tourStep{
@@ -108,6 +110,25 @@ func stepsTourSteps() []tourStep {
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return attestationWriteOf(tour.issue(t))
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"})
+				if written := tour.send(t, route, attestationWriteOf(issue), ""); written.Code != http.StatusOK {
+					t.Fatalf("write an attestation of %s: %d %s", issue.Key, written.Code, written.Body.String())
+				}
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: tourPerson("alice")}
+			},
+			Missing: []tourMissing{issueMissing},
+		},
 	}
 }
 
@@ -168,14 +189,48 @@ func refusalStepOfAnotherIssue(t *testing.T, tour *routeTour, request tourReques
 	return request
 }
 
+// answeredWhileTheRowIsHeld serves the equal write sending, which name names, on a backend of its
+// own (oneConnectionHandler) while another transaction holds the workflow row of kind and id, and
+// answers the write's answer. An equal write takes no lock of that row, so its backend queued
+// behind the hold is a write that took it: the test then fails at once, where the shared wait
+// would fail only at its bound. It watches that one backend, since another session queued on the
+// same row would say nothing of this write. The hold ends before it returns.
+func (tour *routeTour) answeredWhileTheRowIsHeld(t *testing.T, kind, id string, sending *http.Request, name string) *httptest.ResponseRecorder {
+	t.Helper()
+	handler, pid := oneConnectionHandler(t, tour.served.deps)
+	holding, err := tour.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the %s row %s: %v", kind, id, err)
+	}
+	defer func() {
+		if err := holding.Rollback(t.Context()); err != nil {
+			t.Errorf("release the %s row %s: %v", kind, id, err)
+		}
+	}()
+	if _, err := holding.Exec(t.Context(), `select id from workflow_nodes where kind = $1 and id = $2 for update`, kind, id); err != nil {
+		t.Fatalf("lock the %s row %s: %v", kind, id, err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, sending)
+		answered <- response
+	}()
+	response, early := storetest.WaitForQueuedBehind(t, holding, pid, answered)
+	if !early {
+		t.Fatalf("%s waited on the lock of the record's row: it wrote, where an equal write writes nothing", name)
+	}
+	return response
+}
+
 // TestV2StepWriteOfWhatTheRecordHoldsWritesNothing: a write of a run every field of which the
 // record already holds as sent is the no-op PUT of decision 8. It answers the record as it stands
 // and makes no write: it answers while another transaction holds the run's row, which a write's
 // lock would wait on. An end the record does not hold yet is a change, and is stored. Sent again
 // beside that end once the record holds it, answers that break a rule of a step record's answers
 // (a model with 0 calls) are refused 400 STEP_INPUT, and a set model, then answers, that the record
-// does not hold yet are each a change, and stored (#6006). The list reads the run as the writes
-// answered it.
+// does not hold yet are each a change, and stored. The list reads the run as the writes answered
+// it.
 func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -184,34 +239,14 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	run := uuid.NewString()
 	started := tour.writeStep(t, issue, run, tourStepStart())
 
-	holding, err := tour.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the run: %v", err)
-	}
-	defer holding.Rollback(t.Context())
-	if _, err := holding.Exec(t.Context(), `select id from workflow_nodes where kind = $1 and id = $2 for update`,
-		workflowstore.KindStep, run); err != nil {
-		t.Fatalf("lock the run's row: %v", err)
-	}
-	answered := make(chan *httptest.ResponseRecorder, 1)
 	again := tour.request(t, route, stepWriteOf(issue, run, tourStepStart()), "")
-	go func() { answered <- tour.serve(again) }()
-	select {
-	case response := <-answered:
-		if response.Code != http.StatusOK {
-			t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
-		}
-		if answer := decodeBody[model.StepRecord](t, response); answer.ID != started.ID || answer.Result != "" ||
-			answer.StartedAt == nil || !answer.StartedAt.Equal(*started.StartedAt) {
-			t.Fatalf("the start again answered %+v, want the record as it was started, %+v", answer, started)
-		}
-	case <-time.After(10 * time.Second):
-		_ = holding.Rollback(t.Context())
-		<-answered
-		t.Fatal("the start again waited on the lock of the run's row: it wrote, where an equal write writes nothing")
+	response := tour.answeredWhileTheRowIsHeld(t, workflowstore.KindStep, run, again, "the start again")
+	if response.Code != http.StatusOK {
+		t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
 	}
-	if err := holding.Rollback(t.Context()); err != nil {
-		t.Fatalf("release the run's row: %v", err)
+	if answer := decodeBody[model.StepRecord](t, response); answer.ID != started.ID || answer.Result != "" ||
+		answer.StartedAt == nil || !answer.StartedAt.Equal(*started.StartedAt) {
+		t.Fatalf("the start again answered %+v, want the record as it was started, %+v", answer, started)
 	}
 
 	ended := tour.writeStep(t, issue, run, tourStepEnd())
@@ -287,20 +322,10 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 			}},
 	} {
 		t.Run(again.name, func(t *testing.T) {
-			release := holdLock(t, tour.database, `select id from workflow_nodes where kind = $1 and id = $2 for update`,
-				again.kind, again.id)
-			answered := make(chan *httptest.ResponseRecorder, 1)
 			sending := tour.request(t, again.route, stepWriteOf(issue, again.id, again.body), "")
-			go func() { answered <- tour.serve(sending) }()
-			select {
-			case response := <-answered:
-				if response.Code != http.StatusOK || !again.stands(t, response) {
-					t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())
-				}
-			case <-time.After(10 * time.Second):
-				release()
-				<-answered
-				t.Fatalf("%s waited on the lock of the record's row: it wrote, where an equal write writes nothing", again.name)
+			response := tour.answeredWhileTheRowIsHeld(t, again.kind, again.id, sending, again.name)
+			if response.Code != http.StatusOK || !again.stands(t, response) {
+				t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())
 			}
 		})
 	}

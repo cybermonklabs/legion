@@ -3,18 +3,10 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lint/threadwrites"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -94,7 +87,7 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, parentStatusRule: true,
+		envoyURL: listener.URL, parentStatusRuleProjects: []string{"OWND"},
 	})
 	issue := createInteractionIssue(t, handler, "OWND", "Own answers and replies", "A spec")
 	assignIssue(t, handler, issue.Key, "bob")
@@ -133,7 +126,7 @@ type ownDismissRow struct {
 
 const (
 	answerSite         = "api/ask_transitions.go#answerTransition asks.Answered"
-	settleSite         = "asks/settle.go#Queue update asks.answer"
+	settleSite         = "asks/settle.go#Queue set asks.answer"
 	closeSite          = "api/ask_transitions.go#closeAsk closeAskTx"
 	reviewSite         = "api/reviews.go#recordReview closeAskTx"
 	commentSite        = "api/comment_create.go#writeComment queueCommentRow"
@@ -334,7 +327,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			}},
 		{name: "system message", site: systemMessageSite, route: "no HTTP route",
 			reason: "the internal system-message publisher starts a thread as a system actor"},
-		{name: "rewrite's side question", site: "api/ask_rewrite.go#askRewriteSideQuestion createStoredMessage",
+		{name: "rewrite's side question", site: "api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
 			route:  "POST /api/v1/asks/{id}/rewrites and POST /api/v2/asks/{id}/rewrites, in the background run the route starts",
 			reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
 		{name: "ask catch-up", site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", route: "no HTTP route",
@@ -351,6 +344,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{"seed's answer facts", "cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts"},
 		{"seed's comment", "cmd/dispatch-seed/write_items.go#writeComments insert comments"},
 		{"seed's message", "cmd/dispatch-seed/write_items.go#writeMessages insert messages"},
+		{"seed's inbox reader conversation", "cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert messages"},
 	} {
 		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (dispatch-seed)",
 			reason: "the seed inserts generated history, not a person's own write"})
@@ -651,51 +645,13 @@ func projectedDismissal(t *testing.T, database *store.Store, written ownWrite) *
 	return at
 }
 
-var (
-	threadInsertSQL = regexp.MustCompile(`(?i)\binsert\s+into\s+(comments|messages|asks)\b`)
-	askAnswerSQL    = regexp.MustCompile(`(?is)\bupdate\s+asks\s+set\b[^;]*?\banswer\s*=`)
-)
-
-// requireEveryWriteIntoAThreadIsListed is the source anchor: look for each comment or message
-// insert and ask answer write, not only for calls to the code that will implement dismissal.
-// Include the shared paths that otherwise hide a system writer behind the same SQL as a person.
+// requireEveryWriteIntoAThreadIsListed holds the rows to threadwrites.Sites, the census of every
+// comment, message and ask insert and every ask answer write under internal/dispatch and
+// cmd/dispatch-seed, which the code-rule analyzer threadwrites holds to the source: the shared
+// paths that otherwise hide a system writer behind the same SQL as a person's are sites of it too.
+// Each site has a row naming its route and whether it dismisses, and each row names a site.
 func requireEveryWriteIntoAThreadIsListed(t *testing.T, rows []ownDismissRow) {
 	t.Helper()
-	found := map[string][]string{}
-	for _, root := range []struct{ path, prefix string }{{"..", ""}, {"../../../cmd/dispatch-seed", "cmd/dispatch-seed/"}} {
-		err := filepath.WalkDir(root.path, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return err
-			}
-			relative, err := filepath.Rel(root.path, path)
-			if err != nil {
-				return err
-			}
-			name := root.prefix + filepath.ToSlash(relative)
-			files := token.NewFileSet()
-			file, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
-			if err != nil {
-				return err
-			}
-			for _, decl := range file.Decls {
-				function := "(package level)"
-				if fn, ok := decl.(*ast.FuncDecl); ok {
-					function = fn.Name.Name
-				}
-				ast.Inspect(decl, func(node ast.Node) bool {
-					for _, write := range threadWritesAt(node) {
-						site := name + "#" + function + " " + write
-						found[site] = append(found[site], fmt.Sprintf("%s:%d", name, files.Position(node.Pos()).Line))
-					}
-					return true
-				})
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("read write sites under %s: %v", root.path, err)
-		}
-	}
 	listed := map[string][]string{}
 	for _, row := range rows {
 		if row.route == "" {
@@ -703,58 +659,16 @@ func requireEveryWriteIntoAThreadIsListed(t *testing.T, rows []ownDismissRow) {
 		}
 		listed[row.site] = append(listed[row.site], row.name)
 	}
-	for _, site := range slices.Sorted(maps.Keys(found)) {
-		locations := found[site]
-		if len(locations) != 1 {
-			t.Errorf("%s groups multiple writes (%s); list each write separately", site, strings.Join(locations, ", "))
-		}
+	for _, site := range threadwrites.Sites {
 		if len(listed[site]) == 0 {
-			t.Errorf("%s (%s) has no I1 row naming its route and whether it dismisses", site, strings.Join(locations, ", "))
+			t.Errorf("%s has no I1 row naming its route and whether it dismisses", site)
 		}
 	}
 	for _, site := range slices.Sorted(maps.Keys(listed)) {
-		if len(found[site]) == 0 {
-			t.Errorf("I1 lists %s (%s) but the source has no write there", site, strings.Join(listed[site], "; "))
+		if !slices.Contains(threadwrites.Sites, site) {
+			t.Errorf("I1 lists %s (%s), which threadwrites.Sites does not name: the analyzer threadwrites sees no such write in the source", site, strings.Join(listed[site], "; "))
 		}
 	}
-}
-
-func threadWritesAt(node ast.Node) []string {
-	switch value := node.(type) {
-	case *ast.BasicLit:
-		if value.Kind != token.STRING {
-			return nil
-		}
-		sql, err := strconv.Unquote(value.Value)
-		if err != nil {
-			return nil
-		}
-		var writes []string
-		for _, match := range threadInsertSQL.FindAllStringSubmatch(sql, -1) {
-			writes = append(writes, "insert "+strings.ToLower(match[1]))
-		}
-		if askAnswerSQL.MatchString(sql) {
-			writes = append(writes, "update asks.answer")
-		}
-		return writes
-	case *ast.CallExpr:
-		switch called := value.Fun.(type) {
-		case *ast.Ident:
-			if called.Name == "queueCommentRow" {
-				return []string{called.Name}
-			}
-		case *ast.SelectorExpr:
-			switch called.Sel.Name {
-			case "closeAskTx", "createStoredMessage":
-				return []string{called.Sel.Name}
-			case "Answered", "Restored", "Recorded", "Resolved", "Reopened", "AnswerFacts":
-				if pkg, ok := called.X.(*ast.Ident); ok && pkg.Name == "asks" {
-					return []string{"asks." + called.Sel.Name}
-				}
-			}
-		}
-	}
-	return nil
 }
 
 func requireOwnAgentReplyReadMarks(t *testing.T, f *ownDismissFixture) {

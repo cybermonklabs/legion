@@ -31,16 +31,19 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-// notOnMainVersions is every migration a database main migrated before the step runs merged never
-// ran, in the order the upgrade applies them: this one; 20261210084214_legacy_reviewer_runs, which
-// reads the rows this one makes; and 20261215102522_plan_run_generation_bounds, which replaces the
-// generation check this one writes on step_starts, so it cannot apply before this one. A test of
-// that main's order migrates every other embedded migration first, and the upgrade then applies
-// these, as the daemon that merges them does.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion}
+// notOnMainVersions is every migration a database main migrated never ran, in the order the upgrade
+// applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
+// 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
+// on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
+// adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
+// drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
+// either; 20261221115720_experiment_owner_plan_selections, whose backfill reads the generation and
+// plan version the step runs add; the tree fence, which protects sign-offs and selections; and
+// 20261222161319_blocker_merge_reads, whose acceptances' triggers call the fence's function.
+// A test of main's order migrates every other embedded migration first, then applies these.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, treeFenceVersion, blockerMergeReadsVersion}
 
-// notOnMain says whether migration is one a database main migrated before the step runs merged
-// never ran (notOnMainVersions).
+// notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
 	return slices.Contains(notOnMainVersions, migration.Version)
 }
@@ -194,7 +197,7 @@ func stepRunsMigrated(t *testing.T, seeds ...string) *Store {
 	return store
 }
 
-// migrateStepRuns is Migrate over the embedded migrations through this one alone (Store.migrate),
+// migrateStepRuns is Migrate over the embedded migrations through this one alone (pg.Pool.Migrate),
 // the set the release that ships it deploys, and answers how many it applied. A migration a later
 // release adds is never applied here, so each count this file checks is of this migration alone,
 // whatever lands above it.
@@ -471,8 +474,6 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 			if _, err := store.migrate(ctx, mains); err != nil {
 				t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
 			}
-			// This one, the legacy reviewer runs, which read its rows, and the generation bounds,
-			// which replace its check (notOnMainVersions).
 			return len(notOnMainVersions)
 		}},
 	} {

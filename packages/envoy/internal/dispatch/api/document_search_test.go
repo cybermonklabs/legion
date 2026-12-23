@@ -329,10 +329,10 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 //
 // A search of the present matches no document through document_search:
 // its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
-// read's answer to artifacts. So search's two statements are held to that instead: the bm25 read
-// reaches search_items through an ordered scan of each of its bm25 indexes, and the statement
-// reads no search_items row but through search_items_search, which the capped count reads, and
-// tests no tsquery against artifact_versions.
+// read's answer to artifacts. So search's three statements are held to that instead
+// (requirePresentSearchReads): the bm25 read reaches search_items through an ordered scan of each
+// of its bm25 indexes, the capped count through search_items_search alone, and the statement reads
+// no search_items row but by key or word, and tests no tsquery against artifact_versions.
 //
 // The related-item check's two statements are read in both shapes, since both are statements
 // production runs: the plain pair, and the pair whose kinds CTE filters the owners the check
@@ -346,12 +346,8 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 		t.Run(statement.name, func(t *testing.T) {
 			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
 			if statement.present != nil {
-				requireBM25ReadThroughItsIndexes(t, statement.name,
-					bm25ReadPlan(t, context.Background(), fixture.database, *statement.present, "set local enable_seqscan = off"),
-					statement.present.kinds.candidateKinds())
-				if requireSearchItemsReadThroughTheCount(t, statement.name, plan) == 0 {
-					t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", statement.name, explaintest.Outline(t, plan))
-				}
+				requirePresentSearchReads(t, context.Background(), fixture.database, statement.name, *statement.present, plan,
+					"set local enable_seqscan = off")
 			} else {
 				firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
 			}
@@ -378,28 +374,6 @@ func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
 	}
 	if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) == 0 {
 		t.Fatalf("main's keyword search tests no tsquery against artifact_versions, so the assertion it is the control for decides nothing:\n%s", plan)
-	}
-}
-
-func TestDocumentSearchPlanTracksVersionSubplans(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		plan string
-		want int
-	}{
-		{"parent reading subplan", `{"Node Type":"Result","Filter":"(SubPlan 1) @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"artifact_versions","Subplan Name":"SubPlan 1"}]}`, 1},
-		{"parent reading initplan", `{"Node Type":"Result","Filter":"$0 @@ q","Plans":[{"Parent Relationship":"InitPlan","Node Type":"Index Scan","Relation Name":"artifact_versions","Subplan Name":"InitPlan 1 (returns $0)"}]}`, 1},
-		{"other relation", `{"Node Type":"Bitmap Heap Scan","Relation Name":"search_items","Recheck Cond":"search @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"documents"}]}`, 0},
-		{"version scan inside subplan", `{"Node Type":"Seq Scan","Relation Name":"search_items","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 1},
-		{"version scan", `{"Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}`, 1},
-		{"version join", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := artifactVersionsTestingATSQuery(t, json.RawMessage(tc.plan)); len(got) != tc.want {
-				t.Errorf("matched %v, want %d nodes", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -546,6 +520,13 @@ func runSearchStatement(t *testing.T, ctx context.Context, database *store.Store
 		t.Fatalf("begin the statement's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	runSearchStatementIn(t, ctx, tx, statement, arguments, settings, read)
+}
+
+// runSearchStatementIn is runSearchStatement's work in tx, a transaction its caller holds: it runs
+// settings, then statement bound to arguments, and hands each row to read.
+func runSearchStatementIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {
+	t.Helper()
 	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)

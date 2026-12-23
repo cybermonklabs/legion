@@ -25,6 +25,12 @@ type TestHooks struct {
 	Models map[string]reviewer.Model
 }
 
+// everyRouteDeps is the Deps of a server whose table is every route this build declares, the test
+// hooks included, for a reader that walks the whole table (routes()): DeclaredRoutes, and the tests
+// that read every route. The production build's twin answers Deps{}, whose table is every route that
+// build declares.
+func everyRouteDeps() Deps { return Deps{TestHooks: TestHooks{Enabled: true}} }
+
 // serverHooks is the test hooks' state on one server (server.hooks). The production build's is
 // empty.
 type serverHooks struct {

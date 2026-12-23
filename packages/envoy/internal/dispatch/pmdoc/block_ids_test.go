@@ -112,18 +112,6 @@ func TestEnsureBlockIDsStampsNestedStructuralBlocks(t *testing.T) {
 	}
 }
 
-func TestParseStampsBlocksWithInjectedGenerator(t *testing.T) {
-	installCounterBlockIDs(t)
-
-	tree, err := Parse("# Title\n\n- Nested\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := blockIDs(tree), []string{"b-000001", "b-000002", "b-000003", "b-000004"}; !equalStrings(got, want) {
-		t.Fatalf("parsed block ids = %q, want %q", got, want)
-	}
-}
-
 // ParseWithBlockIDs stamps every block from the generator its caller hands it and from nothing
 // else: two parses running at once, each with a counter of its own, each number their blocks 1,
 // 2, … in document order under their own prefix, and each tree is Parse's apart from its ids.

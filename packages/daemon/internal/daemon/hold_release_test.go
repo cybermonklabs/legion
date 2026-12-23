@@ -29,7 +29,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // shelvedEvents is the event feed of a fake Dispatch that a row fills before it publishes: its
@@ -96,7 +98,7 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -128,7 +130,7 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 
 	testwait.Eventually(t, "the held root releases on the quiet stream's idle ticker", func() bool { return !admission.Held() })
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
 
 // A Dispatch event whose handling fails every time pins the Dispatch consumer's ack floor below
@@ -161,7 +163,7 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "LEGION", log)
 	// The engine, but for the pinned event, whose every handling fails as a defect's would.
 	const pinned = "LEGION-301"
@@ -208,8 +210,8 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	go func() { w.pollHoldRelease(run); close(polled) }()
 	t.Cleanup(func() {
 		cancel()
-		<-polled
-		if err := <-consumed; err != nil {
+		testwait.Receive(t, "the hold-release poll to return after its cancel", polled)
+		if err := testwait.Receive(t, "the consumers' run to return after its cancel", consumed); err != nil {
 			t.Errorf("Run: %v", err)
 		}
 	})
@@ -238,7 +240,7 @@ func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -268,7 +270,7 @@ func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 
 	testwait.Eventually(t, "the poll retries the failed read and eventually releases", func() bool { return !admission.Held() })
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 
 	reader.mu.Lock()
 	calls := reader.calls
@@ -288,7 +290,7 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -319,7 +321,7 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 
 	testwait.Eventually(t, "the poll retries the failed apply of an unchanged position and eventually releases", func() bool { return !admission.Held() })
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
 
 // A hold's poll applies no position short of the hold's target, however often the consumer's ack
@@ -331,7 +333,7 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -385,7 +387,7 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 
 	testwait.Eventually(t, "the poll releases the hold once the floor reaches the target", func() bool { return !admission.Held() })
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	// The poll's closing pass applies an empty position once the hold clears, but only when a tick
 	// comes before cancel. Apply that position here, so the counter must omit it on every run.
 	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-position:control:released",
@@ -555,7 +557,7 @@ func (d *pilotDispatch) ProjectEvent(_ context.Context, project string, id int64
 func (d *pilotDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *pilotDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *pilotDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *pilotDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
@@ -578,7 +580,7 @@ func (d *pilotDispatch) PutStepExperiment(context.Context, string, string, dispa
 func (d *pilotDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *pilotDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *pilotDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -649,7 +651,7 @@ func (d *filteringDispatch) ProjectEvent(_ context.Context, project string, id i
 func (d *filteringDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *filteringDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *filteringDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *filteringDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -676,7 +678,7 @@ func (d *filteringDispatch) PutStepExperiment(context.Context, string, string, d
 func (d *filteringDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *filteringDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *filteringDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -713,7 +715,7 @@ func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *te
 		t.Fatalf("publish LEGION-EDGE's own pending event: %v", err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	w := &workflowRuntime{
 		pool: pool, records: record.NewStore(), admission: admission, engine: engine, handlers: []intake.Handler{engine, admission}, repositories: newRepositories("CAPTURE", ghrepo.Renames{}),
@@ -773,7 +775,7 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	w := &workflowRuntime{
 		pool: pool, records: record.NewStore(), admission: admission, engine: engine, handlers: []intake.Handler{engine, admission}, repositories: newRepositories("CAPTURE", ghrepo.Renames{}),
@@ -805,7 +807,7 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 	})
 	elapsed := time.Since(started)
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	if elapsed > time.Second {
 		t.Fatalf("admission took %s, want it quick", elapsed)
 	}
@@ -848,7 +850,7 @@ func TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	var logBuf syncBuffer
 	log := slog.New(slog.NewTextHandler(&logBuf, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -883,7 +885,7 @@ func TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound(t *testing.T) {
 		return strings.Contains(logBuf.String(), "admission: a hold has not released")
 	})
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 
 	msg := logBuf.String()
 	if !strings.Contains(msg, "target=5") || !strings.Contains(msg, "ack_floor=0") {
@@ -906,7 +908,7 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
@@ -975,7 +977,7 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	// The poll alone notices the hold cleared and asks for rank for the newly recorded root.
 	waitPollClosingPass(t, pool)
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
 	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-RACE"}) {
 		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-RACE alone", holders)
@@ -991,7 +993,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
@@ -1043,7 +1045,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	// answers rank. A decision from an earlier pass cannot prove the poll retried.
 	waitPollClosingPass(t, pool)
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
 	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-RACE"}) {
 		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-RACE alone", holders)
@@ -1064,15 +1066,15 @@ func waitPollClosingPass(t *testing.T, pool *store.Pool) {
 }
 
 // reconcileAdmission runs admission's boot reconcile as the workflow runtime does (reconcile): in
-// its own transaction (store.Transact), settling the runs its writes end before it commits, and
-// running the commit hooks it registered once that commits.
+// its own transaction, opened as the runtime's is (store.TransactScoped), settling the runs its
+// writes end before it commits, and running the commit hooks it registered once that commits.
 func reconcileAdmission(t *testing.T, pool *store.Pool, admission *admit.Admission, summaries []dispatch.IssueSummary, target int64, position intake.DispatchConsumerPosition) {
 	t.Helper()
 	listed := make([]intake.DispatchIssue, len(summaries))
 	for i, summary := range summaries {
 		listed[i] = intake.ListedIssue(summary)
 	}
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), pool, "the boot's reconcile", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, err := admission.Reconcile(ctx, tx, listed, target, position); err != nil {
 			return err
@@ -1115,7 +1117,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}} {
@@ -1172,7 +1174,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	// store when the reply is lost, so once done closes, the slot the release took has its line in
 	// the log.
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 
 	text := logged.String()
 	var releaseLine string

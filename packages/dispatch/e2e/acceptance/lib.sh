@@ -425,10 +425,15 @@ hold_roles() {
   pass "$section" "gave the roles of $issue: $*"
 }
 
-# The looks at production, priorities-production.sh, priority-list-production.sh and
-# priority-page-production.sh, share what follows: each reads Dispatch's access log in
-# production's container logs, and only once production's fleet serves a commit that carries
-# MERGE_SHA. A look that cannot measure prints why on stderr and exits 2, as a refusal above does;
+# The looks at production, priorities-production.sh, priority-list-production.sh,
+# priority-page-production.sh, writes-production.sh, near-copy-production.sh and
+# model-aid-timing.sh, share what follows. The first four read Dispatch's access log in
+# production's container logs: the three priority looks, and writes-production.sh under MERGE_SHA,
+# only once production's fleet serves a commit that carries MERGE_SHA. near-copy-production.sh
+# reads the near-copy gate's own records. model-aid-timing.sh takes only `stamp` and, in its mode
+# `server`, `container_log`, and prints its own UNKNOWN where that read fails.
+# A look that cannot measure
+# prints why on stderr and exits 2, as a refusal above does;
 # a look that waits prints its line on stdout and exits 3. `fetch` reads the caller's `max_time_s`
 # and `work`, `fleet_commit` its `base` and `work`, `carries` its `merge` (MERGE_SHA, checked) and
 # `work`, `container_log`, through which `access_log` reads, its `work` and LOGGING_PROJECT,
@@ -540,9 +545,9 @@ carries() {
 }
 
 # container_log [FLAG...] TERM...: the entries of production's container logs in Dispatch's
-# namespace that each TERM of a Logging filter matches as well, from `gcloud logging read` with each
-# FLAG (each starts with `--`, as `--format=...`) into $work/log. A read that fails ends the look,
-# which cannot measure.
+# namespace, LOGGING_NAMESPACE or else `dispatch`, that each TERM of a Logging filter matches as
+# well, from `gcloud logging read` with each FLAG (each starts with `--`, as `--format=...`) into
+# $work/log. A read that fails ends the look, which cannot measure.
 container_log() {
   local filter
   local -a flags=()
@@ -551,7 +556,7 @@ container_log() {
     shift
   done
   printf -v filter '%s AND ' 'resource.type="k8s_container"' \
-    'resource.labels.namespace_name="dispatch"' "$@"
+    "resource.labels.namespace_name=\"${LOGGING_NAMESPACE:-dispatch}\"" "$@"
   gcloud logging read "${filter% AND }" --project "$LOGGING_PROJECT" "${flags[@]}" \
     >"$work/log" 2>"$work/gcloud" </dev/null ||
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"

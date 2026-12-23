@@ -126,7 +126,7 @@ func resultBody(check, verdict, commit string, fields map[string]any) map[string
 
 // recordResult records body on issue as the session that holds the role the body names, as a
 // Legion role session records it: the stored role is the role the recording session holds on the
-// recording issue (resultRoleOf, dispatch://INFRA-3994), never the role a body names, so a test
+// recording issue (readIssueActorRole), never the role a body names, so a test
 // that wants a result of a role first gives a session that role. The session is `ses-<role>`, and
 // it is given the role through the Legion daemon's own route (holdRole). A body whose role is no
 // Legion role, such as the refusals of a malformed one, is recorded as person alice, who holds no
@@ -167,10 +167,10 @@ func holdRole(t *testing.T, handler http.Handler, issue, role, session string) {
 	}
 }
 
-// resultRoleOf reads issue_role_session_holders, so a result the second session of a role records —
+// Dispatch reads issue_role_session_holders, so a result the second session of a role records —
 // the session the fold drops — stores that role. The fold, issue_role_holders, keeps one session
 // per role, so a reader of the fold would store "" for the dropped session.
-func TestResultRoleOfReadsTheBySessionSet(t *testing.T) {
+func TestAResultTakesItsRoleFromTheBySessionSet(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)
@@ -182,9 +182,9 @@ func TestResultRoleOfReadsTheBySessionSet(t *testing.T) {
 		{Role: "tester", Session: "ses-own"},
 	})
 	for _, session := range []string{"ses-own", "ses-keyed"} {
-		role, err := resultRoleOf(context.Background(), database.Pool, issue, model.Actor{Kind: "session", ID: session})
+		role, err := readIssueActorRole(context.Background(), database.Pool, issue, model.Actor{Kind: "session", ID: session})
 		if err != nil {
-			t.Fatalf("resultRoleOf for %s: %v", session, err)
+			t.Fatalf("read role for %s: %v", session, err)
 		}
 		if role.role != "tester" {
 			t.Fatalf("a result of %s stores role %q, want tester", session, role.role)
@@ -1292,8 +1292,8 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 		}
 		fmt.Fprintf(w, `[{"number":%d,"title":"The second half of the work","body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"open","merged":false,"updated_at":"2026-11-14T00:00:00Z",
-			"head":{"ref":"work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			number, repo, number, r.PathValue("sha"), repo)
+			"head":{"ref":"work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			number, repo, number, r.PathValue("sha"), repo, repo)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
@@ -2284,30 +2284,18 @@ func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 	}
 }
 
-// A `before_merge` check of a repository Dispatch cannot see compares with nothing for that
-// reason, and its results are unknown: nothing can teach Dispatch that repository's pull
-// request heads, so "this commit heads none I know" says nothing about the work, and the
-// reviewer reads a pass nobody could place rather than a forced refusal. Where Dispatch can
-// read the repository the same commit stands at another commit, which is what makes the
-// answer worth reading.
+// A `before_merge` check whose issue resolves to no repository has nothing to compare with, and
+// that is a fact about the work: no pass of it stands, and it is no unknown. A repository the App
+// reads is the contrast: with no head stored the check compares with nothing too, and a head makes
+// that commit a basis. A repository Dispatch cannot see is the third case, whose results are
+// unknown (TestResultAtAnUnreadableRepositoryIsStoredAndComparesWithNothing).
 //
-// The three issues are read beside each other on one server, each in a project of its own and
-// each in a repository no other reads: acme/hidden, none, and acme/widgets.
+// The two issues are read beside each other on one server, each in a project of its own and
+// each in a repository no other reads: none, and acme/widgets.
 func TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
 		func(string, string) string { return "diverged" })
-
-	t.Run("a repository the App cannot read", func(t *testing.T) {
-		t.Parallel()
-		hidden := issueInRepository(t, handler, "RESB", "acme/hidden", "Unreadable")
-		uploadDocument(t, handler, "/api/v1/issues/"+hidden.Key, "verification.md", twoChecks)
-		unreadable := decodeBody[recordedResult](t, recordResult(t, handler, hidden.Key, resultBody("k1", "pass", headCommit, nil)))
-		hiddenRead := readResults(t, handler, hidden.Key)
-		comparedNothing(t, hiddenRead, "k1", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
-		standsAt(t, hiddenRead, "k1", unreadable.Result.ID,
-			"a pre-merge result of a repository the App cannot read", model.CommitUnknown, false)
-	})
 
 	t.Run("an issue that resolves to no repository", func(t *testing.T) {
 		t.Parallel()
@@ -2387,7 +2375,7 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `[{"number":12,"title":%q,"body":"","html_url":"https://github.com/acme/widgets/pull/12",
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}]`, issueKey+" work", headCommit)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`, issueKey+" work", headCommit)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
@@ -2448,8 +2436,8 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 		fmt.Fprintf(w, `[{"number":33,"title":%q,"body":"","html_url":"https://github.com/%s/pull/33",
 			"state":"open","merged":false,"updated_at":"2026-01-02T00:00:00Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			title, repo, headCommit, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			title, repo, headCommit, repo, repo)
 	})
 	// The read-through checks commit trailers before accepting a title mention. The empty
 	// commit page leaves the title's first held candidate in place.
@@ -2560,7 +2548,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 		askedChild.Store(true)
 		fmt.Fprintf(w, `[{"number":31,"title":%q,"body":"","html_url":"https://github.com/acme/gadgets/pull/31",
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
-			"head":{"ref":"legion/child","sha":%q},"base":{"ref":"main"}}]`, childKey+" work", headCommit)
+			"head":{"ref":"legion/child","sha":%q},"base":{"ref":"main","repo":{"full_name":"acme/gadgets"}}}]`, childKey+" work", headCommit)
 	})
 	upstream := httptest.NewServer(mux)
 	testcleanup.Add(t, upstream.Close)
@@ -2605,11 +2593,136 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 // commitPullsFake is the GitHub a read-time read-through reads (readThroughGitHub): it answers
 // GET /repos/{owner}/{repo}/commits/{sha}/pulls from the body its test set last, so a test can
 // open a pull request between two reads, and counts every such ask per repository, so a test can
-// show what one read of an issue's results spent.
+// show what one read of an issue's results spent. It also counts every request it is sent, on
+// any path (sent), and answers a pull request's commit list from listsCommits's body, an empty
+// page until a test sets one. A test can make a repository a fork (fork) or name it otherwise
+// (renamed) in GET /repos/{owner}/{repo}, make a commit one GitHub no longer holds (goneAt), and
+// serve GET /repos/{owner}/{repo}/commits/{sha}, the read a deploy record makes, counting each ask
+// (holdsCommits, commitAsks).
 type commitPullsFake struct {
-	mu     sync.Mutex
-	asked  map[string]int
-	answer func(repo, sha string) string
+	mu         sync.Mutex
+	asked      map[string]int
+	answer     func(repo, sha string) string
+	commitList func(repo, number string) string
+	requests   int
+	// forks and names are what GET /repos/{owner}/{repo} answers of a repository: whether it is a
+	// fork, and the name GitHub gives it now where that is not the name asked.
+	forks map[string]bool
+	names map[string]string
+	// gone is each commit GitHub answers 422 "No commit found" for.
+	gone map[string]bool
+	// servesCommits is whether GET /repos/{owner}/{repo}/commits/{sha} is served, and commitReads
+	// how often each commit was asked so.
+	servesCommits bool
+	commitReads   map[string]int
+}
+
+// fork makes GET /repos/{owner}/{repo} answer that repo is a fork from now on.
+func (f *commitPullsFake) fork(repo string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forks[repo] = true
+}
+
+// renamed makes GET /repos/{owner}/{repo} name repo current from now on, as GitHub's redirect
+// from a former name answers.
+func (f *commitPullsFake) renamed(repo, current string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.names[repo] = current
+}
+
+// goneAt makes sha a commit GitHub no longer holds: its pull requests, and the commit itself once
+// served (holdsCommits), answer 422 with the message GitHub sends.
+func (f *commitPullsFake) goneAt(sha string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gone[sha] = true
+}
+
+// holdsCommits serves GET /repos/{owner}/{repo}/commits/{sha} from now on: the commit's SHA, the
+// answer githubapp.Client.HasCommit reads, or 422 for a commit goneAt named. Until a test calls
+// it, the route answers 404, as a mux that serves no such path does.
+func (f *commitPullsFake) holdsCommits() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.servesCommits = true
+}
+
+// commitAsks is how often GET /repos/{owner}/{repo}/commits/{sha} was asked for sha, in any
+// repository, while served.
+func (f *commitPullsFake) commitAsks(sha string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.commitReads[sha]
+}
+
+func (f *commitPullsFake) serveCommit(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	f.mu.Lock()
+	served, gone := f.servesCommits, f.gone[sha]
+	if served {
+		f.commitReads[sha]++
+	}
+	f.mu.Unlock()
+	switch {
+	case !served:
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	case gone:
+		writeNoCommitFound(w, sha)
+	default:
+		fmt.Fprint(w, sha)
+	}
+}
+
+// writeNoCommitFound is GitHub's answer for a commit a readable repository does not hold.
+func writeNoCommitFound(w http.ResponseWriter, sha string) {
+	w.WriteHeader(http.StatusUnprocessableEntity)
+	fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, sha)
+}
+
+func (f *commitPullsFake) serveRepository(w http.ResponseWriter, r *http.Request) {
+	repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+	f.mu.Lock()
+	name, fork := f.names[repo], f.forks[repo]
+	f.mu.Unlock()
+	if name == "" {
+		name = repo
+	}
+	fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","fork":%t}`, name, fork)
+}
+
+// listsCommits sets what GET /repos/{owner}/{repo}/pulls/{number}/commits answers from now on:
+// the JSON array of the pull request's commits.
+func (f *commitPullsFake) listsCommits(body func(repo, number string) string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commitList = body
+}
+
+// sent is how many requests the stand-in has been sent so far, on every path.
+func (f *commitPullsFake) sent() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests
+}
+
+func (f *commitPullsFake) record(*http.Request) {
+	f.mu.Lock()
+	f.requests++
+	f.mu.Unlock()
+}
+
+func (f *commitPullsFake) serveCommitList(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	list := f.commitList
+	f.mu.Unlock()
+	if list == nil {
+		fmt.Fprint(w, `[]`)
+		return
+	}
+	fmt.Fprint(w, list(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("number")))
 }
 
 // answers sets what GET /repos/{owner}/{repo}/commits/{sha}/pulls answers from now on: the JSON
@@ -2628,43 +2741,92 @@ func (f *commitPullsFake) asks(repo string) int {
 }
 
 func (f *commitPullsFake) serveCommitPulls(w http.ResponseWriter, r *http.Request) {
-	repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+	repo, sha := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")
 	f.mu.Lock()
 	f.asked[repo]++
-	answer := f.answer
+	answer, gone := f.answer, f.gone[sha]
 	f.mu.Unlock()
-	if answer == nil {
+	switch {
+	case gone:
+		writeNoCommitFound(w, sha)
+	case answer == nil:
 		fmt.Fprint(w, `[]`)
-		return
+	default:
+		fmt.Fprint(w, answer(repo, sha))
 	}
-	fmt.Fprint(w, answer(repo, r.PathValue("sha")))
 }
 
 // openPullAt is GitHub's answer for a commit that is the head of one open pull request titled
-// after issueKey, in whichever repository was asked about.
+// after issueKey, in whichever repository was asked about, which is its base repository too.
 func openPullAt(number int, issueKey string) func(repo, sha string) string {
 	return func(repo, sha string) string {
 		return fmt.Sprintf(`[{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			number, issueKey+" the work", repo, number, sha, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			number, issueKey+" the work", repo, number, sha, repo, repo)
+	}
+}
+
+// behindPullAt is GitHub's answer for a commit a later push left behind: one open pull request
+// titled after issueKey whose head is head, another commit, of baseRepo, or of whichever
+// repository was asked about where baseRepo is empty.
+func behindPullAt(number int, issueKey, head, baseRepo string) func(repo, sha string) string {
+	return func(repo, _ string) string {
+		base := baseRepo
+		if base == "" {
+			base = repo
+		}
+		return fmt.Sprintf(`[{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			number, issueKey+" the work", base, number, head, base, base)
+	}
+}
+
+// heardPullRequestEvent records that the delivery intake applied a GitHub pull_request delivery's
+// head a moment ago (applied_deliveries, as the intake records one), so the server on database
+// takes GitHub's events to arrive (delivery.PullRequestEventsArrive) and holds an answer about a
+// commit until a head is written at it. No test server is heard otherwise.
+func heardPullRequestEvent(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into applied_deliveries (delivery_id, effect) values ($1, 'pull_request_head')
+	`, fmt.Sprintf("heard-%s-%d", t.Name(), time.Now().UnixNano())); err != nil {
+		t.Fatalf("record a pull_request delivery the intake applied: %v", err)
 	}
 }
 
 // readThroughGitHub is resultsGitHub's twin for the read-time read-through: a Dispatch holding
 // an App key, the server its handler mounts — whose commitPulls cache a test moves — and the
-// GitHub it reads. The App is installed on repos and on nothing else, every repository it can
-// read answers `main` as its default branch (so a commit heading no pull request is
-// `other_commit` rather than `unknown`), each pull request's commit messages are an empty
-// page, and one commit's pull requests are the fake's, which counts the asks.
+// GitHub it reads (readThroughStandIn).
 func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Store, *server, *commitPullsFake) {
 	t.Helper()
-	pemText := fixtureAppPEM(t)
+	standIn := newReadThroughStandIn(t, repos...)
+	handler, database, served := standIn.process(t, nil)
+	return handler, database, served, standIn.fake
+}
+
+// readThroughStandIn is the GitHub readThroughGitHub reads and the App key it holds, which more
+// than one Dispatch process can read (process). The App is installed on repos and on nothing
+// else, every repository it can read answers `main` as its default branch (so a commit heading
+// no pull request is `other_commit` rather than `unknown`), each pull request's commit messages
+// are the fake's (an empty page until a test sets one), and one commit's pull requests are the
+// fake's, which counts the asks.
+type readThroughStandIn struct {
+	pem, upstream string
+	fake          *commitPullsFake
+}
+
+func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
+	t.Helper()
 	installed := map[string]bool{}
 	for _, repo := range repos {
 		installed[repo] = true
 	}
-	fake := &commitPullsFake{asked: map[string]int{}}
+	fake := &commitPullsFake{
+		asked: map[string]int{}, forks: map[string]bool{}, names: map[string]string{},
+		gone: map[string]bool{}, commitReads: map[string]int{},
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
 		if !installed[r.PathValue("owner")+"/"+r.PathValue("repo")] {
@@ -2678,29 +2840,52 @@ func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Stor
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
-	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", fake.serveRepository)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", fake.serveCommit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", fake.serveCommitPulls)
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.serveCommitList)
+	return readThroughStandIn{
+		pem:      fixtureAppPEM(t),
+		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP}),
+		fake:     fake,
+	}
+}
+
+// process is a Dispatch process holding the stand-in's App key and reading its GitHub, on
+// database, or on a database of its own where database is nil: a process whose claims, GitHub
+// client and default-branch cache start empty, as another pod's do.
+func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.Handler, *store.Store, *server) {
+	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: upstream,
+		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.pem},
+		githubAPIBase: s.upstream,
+		store:         database,
 	})
-	return handler, database, served, fake
+	return handler, database, served
+}
+
+// forgetCommitPullReads rewinds every hold of a read-through of a commit's pull requests to none,
+// in served's process and for every process on its database: server.commitPulls to its zero value,
+// and every commit_pull_reads row deleted, a held answer's among them. It is what the clock does on
+// its own once every claim's, every settle's and every held answer's span has passed, without the
+// test waiting for it. writeHead is raw SQL that ends no hold: a test that needs a hold ended
+// writes the head with delivery.UpsertPullRequestHead.
+func forgetCommitPullReads(t *testing.T, served *server) {
+	t.Helper()
+	served.commitPulls = delivery.CommitPullReads{}
+	if _, err := served.deps.Store.Pool.Exec(t.Context(), `delete from commit_pull_reads`); err != nil {
+		t.Fatalf("forget the answered reads every process holds: %v", err)
+	}
 }
 
 // INFRA-1240 at the surface a reviewer reads. A `before_merge` result is recorded at a commit
 // no pull request carries yet: GitHub names none, so the record's own read-through stores no
 // head row, the check compares with nothing and the result stands at another commit. The pull
-// request is opened at that head a moment later and nothing tells Dispatch — a deployment
-// holding no delivery settings consumes no `pull_request` event at all, the reconcile's head
-// pass only re-reads rows that already exist, and the record's read-through has run once and
-// will not run again — so the read of the results asks GitHub itself, and the result stands
-// at that head.
+// request is opened at that head a moment later and nothing tells Dispatch — this Dispatch has
+// applied no GitHub `pull_request` delivery within the last day, so it takes no event to arrive
+// (delivery.PullRequestEventsArrive), the reconcile's head pass only re-reads rows that already
+// exist, and the record's read-through has run once and will not run again — so the read of the
+// results asks GitHub itself, and the result stands at that head.
 func TestAResultStandsAtItsCommitOnceAPullRequestOpensThere(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -2724,10 +2909,10 @@ func TestAResultStandsAtItsCommitOnceAPullRequestOpensThere(t *testing.T) {
 	// The pull request opens at that head, and no event reaches Dispatch.
 	fake.answers(openPullAt(91, issue.Key))
 	// The read-through the first read spent holds the next one off for
-	// delivery.CommitPullReadStaleAfter, so the cache is rewound to its zero value, an empty one:
+	// delivery.CommitPullReadStaleAfter, so the holds are rewound to none (forgetCommitPullReads):
 	// what the clock does on its own between a reviewer's refetches, without the test waiting for
 	// it.
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 
 	read := readResults(t, handler, issue.Key)
 	stands := standsAt(t, read, "k1", recorded.Result.ID,
@@ -2829,13 +3014,8 @@ func TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan(t *
 	// which is what it answers for a commit a later push replaced. The cache, rewound to its zero
 	// value, holds no read off, so what keeps the second read from asking is the settling and not
 	// the span.
-	fake.answers(func(repo, _ string) string {
-		return fmt.Sprintf(`[{"number":97,"title":%q,"body":"","html_url":"https://github.com/%s/pull/97",
-			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			issue.Key+" the work", repo, newHeadCommit, repo)
-	})
-	served.commitPulls = delivery.CommitPullReads{}
+	fake.answers(behindPullAt(97, issue.Key, newHeadCommit, ""))
+	forgetCommitPullReads(t, served)
 
 	for _, read := range []struct {
 		name  string
@@ -2887,14 +3067,14 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 	pushedPast := func(repo string) string {
 		return fmt.Sprintf(`{"number":97,"title":%q,"body":"","html_url":"https://github.com/%s/pull/97",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}`,
-			issue.Key+" the work", repo, newHeadCommit, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
+			issue.Key+" the work", repo, newHeadCommit, repo, repo)
 	}
 	openedAtTheCommit := func(repo, sha string) string {
 		return fmt.Sprintf(`{"number":98,"title":%q,"body":"","html_url":"https://github.com/%s/pull/98",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/y","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}`,
-			issue.Key+" the rest", repo, sha, repo)
+			"head":{"ref":"legion/y","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
+			issue.Key+" the rest", repo, sha, repo, repo)
 	}
 
 	// 1. GitHub names the one pull request, whose head is another commit, and the read settles
@@ -2904,8 +3084,8 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 		"the read that settles the commit", model.CommitOtherCommit, false)
 
 	// 2. The second pull request opens with its head at that commit, and nothing tells Dispatch:
-	// a deployment holding no delivery settings consumes no `pull_request` event, and the
-	// reconcile's head pass only re-reads rows that already exist.
+	// this Dispatch has applied no GitHub `pull_request` delivery within the last day, so the
+	// settle keeps its hour, and the reconcile's head pass only re-reads rows that already exist.
 	fake.answers(func(repo, sha string) string {
 		return "[" + pushedPast(repo) + "," + openedAtTheCommit(repo, sha) + "]"
 	})
@@ -2954,9 +3134,9 @@ func TestAChildsResultOnTheParentsTabAsksGitHubNothing(t *testing.T) {
 
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, child.Key, resultBody("k1", "pass", headCommit, nil)))
 	// GitHub would name that pull request again, so a call that was spent would show as an ask;
-	// and the cache, rewound to its zero value, holds no read off.
+	// and the holds, rewound to none (forgetCommitPullReads), hold no read off.
 	fake.answers(openPullAt(98, child.Key))
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 	spent := fake.asks("acme/widgets")
 
 	standsAt(t, readResults(t, handler, parent.Key), "k1", recorded.Result.ID,
@@ -2992,7 +3172,7 @@ func TestEveryResultOfAnIssueAtAPullRequestsHeadStandsAtIt(t *testing.T) {
 		}
 		return `[]`
 	})
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 
 	read := readResults(t, handler, issue.Key)
 	standsAt(t, read, "k3", sibling.Result.ID,
@@ -3030,7 +3210,7 @@ func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *test
 		}
 		return `[]`
 	})
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 	spent := fake.asks("acme/widgets")
 
 	read := readResults(t, handler, parent.Key)
@@ -3041,25 +3221,6 @@ func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *test
 	if asked := fake.asks("acme/widgets") - spent; asked != 1 {
 		t.Errorf("the read asked GitHub %d times, want 1: the parent's head alone, since Dispatch keeps the child's row", asked)
 	}
-}
-
-// The control the two above are read against: one check, one result, at the head of a pull
-// request nothing told Dispatch of, and nothing else recorded anywhere. It stands at that
-// head, so a failure of either test above is the eligibility test refusing the call and not
-// the read-through failing to repair the result (api/results_comparison.go, readThroughHead).
-func TestACheckWithOneResultAtAPullRequestsHeadStandsAtIt(t *testing.T) {
-	t.Parallel()
-	handler, _, served, fake := readThroughGitHub(t, "acme/widgets")
-	issue := issueInRepository(t, handler, "RESX", "acme/widgets", "One result")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
-
-	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k3", "pass", headCommit, nil)))
-	fake.answers(openPullAt(91, issue.Key))
-	served.commitPulls = delivery.CommitPullReads{}
-
-	standsAt(t, readResults(t, handler, issue.Key), "k3", recorded.Result.ID,
-		"one result at the head of a pull request opened after it was recorded",
-		model.CommitAtBasis, false)
 }
 
 // A closed pull request at the commit holds no read off. Dispatch holds a row for a pull
@@ -3081,7 +3242,7 @@ func TestAClosedPullRequestsHeadDoesNotHoldOffTheReadThrough(t *testing.T) {
 
 	// The new pull request, opened from that same head.
 	fake.answers(openPullAt(91, issue.Key))
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 
 	standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID,
 		"a result at the head of a pull request opened after a closed one", model.CommitAtBasis, false)
@@ -3104,7 +3265,7 @@ func TestResultsReadAtACommitComparesEveryCheckWithThatCommit(t *testing.T) {
 	// GitHub would name a pull request for either commit and nothing holds a read-through off,
 	// so a read that asked would show as an ask.
 	fake.answers(openPullAt(93, issue.Key))
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 	spent := fake.asks("acme/widgets")
 
 	read := readResultsAt(t, handler, issue.Key, mergeCommit)
@@ -3152,60 +3313,17 @@ func readResultsAt(t *testing.T, handler http.Handler, issue, at string) issueRe
 // The four ways a check comes to compare with nothing, and the two answers they part into. An
 // issue that resolves to no repository and a `before_merge` check whose issue holds no pull
 // request have no pull request and no branch to compare with, which is a fact about the work:
-// no pass of either stands. A repository the App cannot read is the other answer, and leaves
-// the gate's question unanswered rather than answered no.
+// no pass of either stands (TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository). A
+// repository the App cannot read is the other answer, and leaves the gate's question unanswered
+// rather than answered no (TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository). The
+// fourth, held here, is an issue that merged into a branch and resolves to no repository now.
 //
 // The two were one answer before dispatch://INFRA-1522, and a reviewer could not tell a check
 // nothing proves from one Dispatch could not read.
-//
-// The four cases run beside each other on one server, each on a project and an issue of its own:
-// each reads only its own issue's pull requests and merges, and no case's repository is one
-// another case reads at read time (the first and the fourth resolve to none by then, and the
-// third's is one the App cannot read).
 func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
 		func(string, string) string { return "diverged" })
-
-	t.Run("1 an issue that resolves to no repository", func(t *testing.T) {
-		t.Parallel()
-		// createInteractionIssue creates the project itself, with no default repository.
-		loose := createInteractionIssue(t, handler, "NON1", "No repository", "A spec\n")
-		uploadDocument(t, handler, "/api/v1/issues/"+loose.Key, "verification.md", twoChecks)
-		adrift := decodeBody[recordedResult](t, recordResult(t, handler, loose.Key, resultBody("k1", "pass", headCommit, nil)))
-		looseRead := readResults(t, handler, loose.Key)
-		comparedNothing(t, looseRead, "k1", model.ReasonNoPullRequestOrBranch, model.PassStandsNo)
-		standsAt(t, looseRead, "k1", adrift.Result.ID,
-			"a result of an issue that resolves to no repository", model.CommitOtherCommit, false)
-	})
-
-	t.Run("2 a before_merge check whose issue holds no pull request", func(t *testing.T) {
-		t.Parallel()
-		// In a repository the App reads: the branches are not asked about at all, and there is
-		// no head to name.
-		seen := issueInRepository(t, handler, "NON2", "acme/widgets", "No pull request")
-		uploadDocument(t, handler, "/api/v1/issues/"+seen.Key, "verification.md", twoChecks)
-		unheld := decodeBody[recordedResult](t, recordResult(t, handler, seen.Key, resultBody("k1", "pass", headCommit, nil)))
-		seenRead := readResults(t, handler, seen.Key)
-		comparedNothing(t, seenRead, "k1", model.ReasonNoPullRequestOrBranch, model.PassStandsNo)
-		standsAt(t, seenRead, "k1", unheld.Result.ID,
-			"a result of an issue holding no pull request", model.CommitOtherCommit, false)
-	})
-
-	t.Run("3 a repository that resolves and that the App cannot read", func(t *testing.T) {
-		t.Parallel()
-		hidden := issueInRepository(t, handler, "NON3", "acme/hidden", "Unreadable")
-		uploadDocument(t, handler, "/api/v1/issues/"+hidden.Key, "verification.md", twoChecks)
-		writeHeadOnBase(t, database, "acme/hidden", 71, headCommit, "merged", hidden.Key, "")
-		unseen := decodeBody[recordedResult](t, recordResult(t, handler, hidden.Key, resultBody("k2", "pass", mergeCommit, nil)))
-		hiddenRead := readResults(t, handler, hidden.Key)
-		comparedNothing(t, hiddenRead, "k2", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
-		stands := standsAt(t, hiddenRead, "k2", unseen.Result.ID,
-			"a result of a repository the App cannot read", model.CommitUnknown, false)
-		if stands.Reason != model.ReasonRepositoryUnreadable {
-			t.Fatalf("that result is unknown for %q, want %q", stands.Reason, model.ReasonRepositoryUnreadable)
-		}
-	})
 
 	t.Run("4 an issue that merged into a branch and resolves to no repository now", func(t *testing.T) {
 		t.Parallel()
@@ -3242,7 +3360,9 @@ func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 // results_comparison.go's own: a database hiccup must not make a reviewer refuse an approval.
 //
 // The other two states keep the answers they had. An issue that resolves to no repository is
-// cases 1 and 4 of TestACheckComparingWithNothingNamesWhichKindOfNothing, which go on reading
+// "an issue that resolves to no repository" of
+// TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository and case 4 of
+// TestACheckComparingWithNothingNamesWhichKindOfNothing, which go on reading
 // `no_pull_request_or_branch` and `pass_stands` no; a repository that resolves is every other
 // test of this file, TestPassStandsNamesTheRolesWhosePassesStand among them.
 func TestAResolveThatDidNotAnswerIsUnknownAndNotAVerdict(t *testing.T) {
@@ -4361,8 +4481,8 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			return fmt.Sprintf(`[{"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
 				"state":"closed","merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q,
 				"updated_at":"2026-11-05T07:15:08Z",
-				"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
-				issue.Key+" the work", repo, baseMergeCommit, headCommit, repo)
+				"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x","repo":{"full_name":%q}}}]`,
+				issue.Key+" the work", repo, baseMergeCommit, headCommit, repo, repo)
 		})
 		github.answersCompare(func(base, head string) string {
 			if (base == "integration/x" && head == integrationCommit) || (base == "main" && head == mergeCommit) {

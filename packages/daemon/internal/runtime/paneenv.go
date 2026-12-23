@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
@@ -12,8 +13,8 @@ import (
 
 // SessionPlacingNames are the variables that decide where Oh My Pi keeps the session a resume
 // reads: its config root and agent directory, under which a file session lives (PI_CONFIG_DIR,
-// PI_CODING_AGENT_DIR, and OMP_CONFIG_ROOT, which from the pinned Oh My Pi on replaces the config
-// root the agent directory and file sessions live under), its session store (OMP_SESSION_STORAGE),
+// PI_CODING_AGENT_DIR, and OMP_CONFIG_ROOT, which replaces the config root the agent directory and
+// file sessions live under), its session store (OMP_SESSION_STORAGE),
 // and the session database's URL, by pointer or by value (OMP_SESSION_SQL_DSN_FILE,
 // OMP_SESSION_SQL_DSN). The Sandbox runtime refuses the same names in an operator's pod, from
 // ompdirs', ompsessions' and podsafety's constants (sandbox.CheckPod), and
@@ -48,10 +49,8 @@ var SessionIdentityNames = []string{
 	"PI_SESSION_FILE", "PI_SESSION_ID",
 }
 
-// GitConfigurationNames are the variables that carry git configuration in the environment, which
-// outranks every file a repository holds and can name a credential helper. A pane inherits
-// neither them nor a name of GitConfigurationPrefixes (tmux.PaneEnvironment), for the reason
-// provisioning strips the same names from the git commands it runs (workspace's config.go).
+// The host's environment must not choose credential helpers for a pane or for host provisioning.
+// Kubernetes provisioning takes its numbered Git configuration from the pod instead.
 var GitConfigurationNames = []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
 
 // GitConfigurationPrefixes begin the numbered keys and values GIT_CONFIG_COUNT counts
@@ -71,8 +70,8 @@ const ClaudeConfigDirVariable = "CLAUDE_CONFIG_DIR"
 var ClaudeDisabledFeatures = []string{"CLAUDE_CODE_DISABLE_CRON"}
 
 // SessionExclusiveVariable is the variable that holds a resumed Oh My Pi to the session it was
-// told to resume. From the pinned Oh My Pi on, a session another live process still holds moves
-// the resuming process onto a new session id, which the daemon never recorded: under the SQL
+// told to resume. A session another live process still holds moves the resuming process onto a new
+// session id, which the daemon never recorded: under the SQL
 // store, which holds a lease per session, the resume first waits up to 35 s for the holder's lease;
 // under the file store a tmux pane keeps, it moves at its first write. Set to
 // SessionExclusiveValue, nothing moves: that resume ends the process non-zero, and so do a lease
@@ -177,7 +176,8 @@ func urlPassword(value string) bool {
 // not configured with. A value that is a URL carrying a password, in its userinfo or in its query,
 // is refused too: a pane variable is a value on tmux's command line, which every process on the
 // host can read, and a secret reaches a pane as a file. The reason names the variable's role and
-// never the value.
+// never the value. The secrets broker's airlock proxy is no exception: its password is the grant
+// `agent-secrets` opened, and a pane's agent is given it as a file (AirlockProxy).
 func PaneVariableRefusal(name, value string) string {
 	switch {
 	case slices.Contains(SessionPlacingNames, name):
@@ -186,6 +186,8 @@ func PaneVariableRefusal(name, value string) string {
 		return "the runtime sets it on every Claude Code pane itself, after the operator's variables"
 	case name == SessionExclusiveVariable:
 		return "the runtime sets it on every resumed Oh My Pi pane itself, after the operator's variables"
+	case name == SystemPromptArmsVariable:
+		return "the runtime points it at the launch's own system prompt arm manifest"
 	case name == RoleIdentitiesVariable:
 		return "every launch sets it (the identities of the issue's roles, which the push step reads)"
 	case name == RoleProfileVariable:
@@ -202,6 +204,38 @@ func PaneVariableRefusal(name, value string) string {
 		return "its value is a URL carrying a password: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line"
 	}
 	return ""
+}
+
+// airlockProxyNames are the proxy variables `agent-secrets NAME -- command` sets to the airlock's
+// URL (AirlockProxy).
+var airlockProxyNames = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"}
+
+// AirlockProxy is each proxy variable of environ, a daemon's own environment, that names the
+// secrets broker's airlock (airlockProxyNames, cipheraddr.NamesAirlockProxy), by name, the last
+// assignment winning; nil where none does. A daemon started inside `agent-secrets NAME -- legion
+// start` holds it, and a pane's git and gh need it, since only the airlock swaps the placeholder
+// they carry for the real token (a placeholder sent past it is a token GitHub refuses 401). Its
+// URL's password is the grant, so no pane inherits it (PaneVariableRefusal): the daemon writes it
+// beside the provider keys (config.MaterializeProviderKeys), and each pane's shim exports it into
+// the agent's environment alone. `legion gh` keeps the same proxy for the same reason
+// (leakguard.TokenChildKeeps).
+func AirlockProxy(environ []string) map[string]string {
+	var proxy map[string]string
+	for _, entry := range environ {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok || !slices.Contains(airlockProxyNames, name) {
+			continue
+		}
+		if !cipheraddr.NamesAirlockProxy(value) {
+			delete(proxy, name)
+			continue
+		}
+		if proxy == nil {
+			proxy = map[string]string{}
+		}
+		proxy[name] = value
+	}
+	return proxy
 }
 
 // UnderPaneData is whether file stands below one of dirs, the directories a pane keeps its own

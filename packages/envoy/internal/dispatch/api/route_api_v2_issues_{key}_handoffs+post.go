@@ -12,6 +12,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Auth: authBearer, Versions: onlyV2,
+		Sight: sightPath,
 		Description: fmt.Sprintf("Record a session's handoff for one phase of an issue, under a "+
 			"bearer credential (a cookie caller is 403 HANDOFF_FORBIDDEN): the session names itself in actor where its "+
 			"credential proves none (400 ACTOR_KIND otherwise), and a credential that proves a session may leave actor "+
@@ -28,8 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"closed issue is 409 ISSUE_CLOSED. No phase waits for the check states its issue's results changed, as "+
 			"POST /api/v1/issues/{key}/handoffs/{phase} does not, and this build never answers 503 "+
 			"CHECK_STATES_UNSETTLED, the refusal of a release whose test handoff waits for them. No handoff stores "+
-			"or answers check_states_serial: Dispatch stores each check state and appends no check.state_changed "+
-			"for a serial to count. Answers 201 "+
+			"or answers check_states_serial. Answers 201 "+
 			"and appends handoff.recorded, "+
 			"which never carries the body. 404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax),
 		Handler:  s.createIssueHandoffV2,

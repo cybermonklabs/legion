@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -59,7 +61,7 @@ func runLanes(t *testing.T, runner *outbox, clock *heldClock, releases ...func()
 				release()
 			}
 			cancel()
-			<-done
+			testwait.Receive(t, "the outbox's Run to return", done)
 		})
 	}
 	t.Cleanup(stop)
@@ -212,7 +214,7 @@ func (d *postingDispatch) ProjectEvent(_ context.Context, project string, id int
 func (d *postingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *postingDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *postingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *postingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -239,7 +241,7 @@ func (d *postingDispatch) PutStepExperiment(context.Context, string, string, dis
 func (d *postingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -317,7 +319,7 @@ func (d *laneBoard) ProjectEvent(_ context.Context, project string, id int64) (j
 func (d *laneBoard) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *laneBoard) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *laneBoard) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *laneBoard) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
@@ -336,7 +338,7 @@ func (d *laneBoard) PutStepExperiment(context.Context, string, string, dispatch.
 	return nil
 }
 func (d *laneBoard) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
-func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -495,6 +497,8 @@ func startLaneTree(t *testing.T, log *slog.Logger) *laneTree {
 				return workspace.Workspace{}, nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	tree.records = wakingRecords(tree.runner)
 	runLanes(t, tree.runner, tree.clock, tree.spawn.gate.open)
@@ -540,7 +544,7 @@ func TestACommittedRowRunsOnItsLaneWithoutASweep(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &postingDispatch{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 
 	// The unwoken row goes first, so the woken row's post is the lanes running while it waited.
@@ -586,7 +590,7 @@ func TestARowWrittenWithItsIDRunsOnItsLaneWithoutASweep(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &postingDispatch{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 
 	row := mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "committed with its id"}, clock.Now())
@@ -658,7 +662,7 @@ func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &postingDispatch{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 
 	commitRows(t, pool, wakingRecords(runner), "later", mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "due in an hour"}, clock.Now().Add(time.Hour)))
@@ -707,8 +711,8 @@ func TestAHeldCloseReadStaysUnleasedAndAReadAskKeepsItsRow(t *testing.T) {
 	handler := &outboxFactHandler{}
 	board := &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board,
-		handlers: []intake.Handler{handler}, log: quietLogger()}
-	engine := workflow.New(wakingRecords(runner), workflow.Config{Project: "LEGION", Clock: clock.Now}, quietLogger())
+		handlers: []intake.Handler{handler}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	engine := workflow.New(wakingRecords(runner), workflow.Config{Project: "LEGION", Clock: clock.Now}, quietLogger(), workflowtest.Core)
 	type observation struct {
 		row    record.OutboxRow
 		state  rowState
@@ -793,12 +797,12 @@ func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 	architect := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	clock := microClock()
 	publisher := &holderPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion"}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.records = wakingRecords(runner)
 	runLanes(t, runner, clock)
 
 	commitRows(t, pool, runner.records, "held-notice", mustOutboxRow(t, "LEGION-2",
-		record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, clock.Now().Add(time.Hour)))
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, clock.Now().Add(time.Hour)))
 	testwait.Eventually(t, "the lane armed its wait for the hour", func() bool {
 		live, _ := clock.armed(time.Hour)
 		return live == 1
@@ -816,8 +820,8 @@ func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 		return len(delivered) == 1 && outboxRows(t, pool) == 0 && live == 0
 	})
 	_, delivered := publisher.snapshot()
-	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[pr-blocked to LEGION-1]" {
-		t.Fatalf("delivered %v, want the held pr-blocked at the root architect", got)
+	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[pull-request-missing to LEGION-1]" {
+		t.Fatalf("delivered %v, want the held pull-request-missing at the root architect", got)
 	}
 	_, hours := clock.armed(time.Hour)
 	_, sweeps := clock.armed(outboxLease)
@@ -885,10 +889,10 @@ func TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer(t *testing.T
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	records := wakingRecords(runner)
 	runner.records = records
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	admission.UseClock(clock.Now)
 	runLanes(t, runner, clock)
@@ -1033,7 +1037,7 @@ func TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("needs_review", "testing", ""), now))
 	board := &laneBoard{status: "in_progress", failures: 1}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 
 	backoff := fault.Backoff(0)
@@ -1067,11 +1071,11 @@ func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	clock := microClock()
 	publisher := &gatedPublisher{holderPublisher: &holderPublisher{}, gate: newGate()}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion"}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.records = wakingRecords(runner)
 	runLanes(t, runner, clock, publisher.gate.open)
 
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	commitRows(t, pool, runner.records, "older", mustOutboxRow(t, "LEGION-2", notice, clock.Now()))
 	testwait.Eventually(t, "the older notice reached the publisher", func() bool { return publisher.gate.entries() == 1 })
 	commitRows(t, pool, runner.records, "newer", mustOutboxRow(t, "LEGION-3", notice, clock.Now()))
@@ -1162,10 +1166,10 @@ func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 	var released sync.Once
 	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}, entered: entered, release: release}
 	logs := &testlog.Buffer{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil))}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil)), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
 	runLanes(t, runner, clock, func() { released.Do(func() { close(release) }) })
-	<-entered
+	testwait.Receive(t, "the lane's status write", entered)
 
 	id := outboxIDs(t, pool)[0]
 	claimed := rowStateOf(t, pool, id)
@@ -1217,7 +1221,7 @@ func TestTheSweepAfterALeasesLapseStartsItsLaneAgainWithoutARestart(t *testing.T
 	records := record.NewStore()
 	clock := microClock()
 	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
@@ -1249,7 +1253,7 @@ func TestRunSweepsAtTheOutboxsOwnInterval(t *testing.T) {
 	records := record.NewStore()
 	clock := microClock()
 	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), sweepEvery: every}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), sweepEvery: every, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 	if _, armed := clock.armed(outboxLease); armed != 0 {
 		t.Fatalf("sweep timers armed for outboxLease = %d, want none: the outbox names an interval of its own", armed)
@@ -1280,7 +1284,7 @@ func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.
 	entered, release := make(chan struct{}), make(chan struct{})
 	var released sync.Once
 	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}, entered: entered, release: release, fail: errors.New("dispatch: context canceled")}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: clock.Now, clock: clock, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: clock.Now, clock: clock, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -1291,9 +1295,9 @@ func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.
 	defer func() {
 		released.Do(func() { close(release) })
 		cancel()
-		<-done
+		testwait.Receive(t, "Run to return", done)
 	}()
-	<-entered
+	testwait.Receive(t, "the lane's status write", entered)
 	id := outboxIDs(t, pool)[0]
 
 	cancel()
@@ -1307,7 +1311,7 @@ func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.
 	}
 
 	released.Do(func() { close(release) })
-	<-done
+	testwait.Receive(t, "Run to return after the block lifted", done)
 	retried := rowStateOf(t, pool, id)
 	if retried.leaseToken != "" || retried.attempts != 1 || !retried.nextAt.Equal(clock.Now().Add(fault.Backoff(0))) {
 		t.Fatalf("after Run returned the row is leased %q with %d attempts, due %v; want it retried unleased on its first backoff, due %v",
@@ -1401,5 +1405,63 @@ func TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong(t *testi
 			tree.spawn.gate.open()
 			testwait.Eventually(t, "both starts ran", func() bool { return outboxRows(t, tree.pool) == 0 })
 		})
+	}
+}
+
+// The daemon's outbox (workflowRuntime.newOutbox) lists the core-point lane on the daemon's one
+// clock and every other lane on the wall clock, which the store writes those rows due by: a
+// pause's stops and releases are due at the database's now() (store's insertOutboxRow). The
+// daemon's clock here stands an hour behind the wall, as a test's clock that stands still falls
+// behind it. A notice written due at the database's now() is due on its lane at once; on the
+// core-point lane a point due on the daemon's clock is due, and one due on the wall clock is not.
+// Each lane's moment is the one its drain lists at (outbox.drain), read on an issue with no rows,
+// so nothing runs.
+func TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWallClock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const issue, empty = "LEGION-208", "LEGION-209"
+	behind := time.Now().Add(-time.Hour).UTC().Truncate(time.Millisecond)
+	w := &workflowRuntime{pool: pool, records: records, projectID: "legion", dispatchProject: "LEGION", stateDir: t.TempDir(),
+		log: quietLogger(), now: func() time.Time { return behind }}
+	out := w.newOutbox(nil, nil, nil, nil, false)
+
+	notice := mustOutboxRow(t, issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, behind)
+	var noticeID int64
+	if err := pool.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ($1, $2, $3, 0, now(), '', '') returning id`, string(notice.Kind), issue, string(notice.Payload)).Scan(&noticeID); err != nil {
+		t.Fatalf("write the notice due at the database's now(): %v", err)
+	}
+	point := func(id int64, due time.Time) record.OutboxRow {
+		return mustOutboxRow(t, issue, record.CorePoint{Core: workflowcore.Name, Project: "LEGION", ID: id, Due: due.UnixMilli(),
+			Obligation: record.ObligationRef{Kind: "step", Subject: issue + "/default/1/implementer/1", Episode: 1}, Point: "work"}, due)
+	}
+	enqueueOutbox(t, pool, records, point(1, behind.Add(-time.Minute)))
+	enqueueOutbox(t, pool, records, point(2, time.Now().UTC()))
+
+	due := func(lane record.OutboxLane) []record.OutboxRow {
+		t.Helper()
+		kinds := record.LaneKinds(lane)
+		drained, at := out.drain(ctx, empty, kinds)
+		if !drained {
+			t.Fatalf("the %s lane of %s, which has no rows, did not drain", lane, empty)
+		}
+		rows, err := out.listDue(ctx, issue, kinds, at)
+		if err != nil {
+			t.Fatalf("list the %s lane of %s at %s: %v", lane, issue, at, err)
+		}
+		return rows
+	}
+	if rows := due(record.LaneOf(record.OutboxKindNotice)); len(rows) != 1 || rows[0].ID != noticeID {
+		t.Fatalf("the notice lane lists %+v, want the notice %d written due at the database's now(): the lane reads the wall clock", rows, noticeID)
+	}
+	rows := due(record.LaneCorePoint)
+	if len(rows) != 1 {
+		t.Fatalf("the core-point lane lists %+v, want the one point due on the daemon's clock: the lane reads the daemon's clock", rows)
+	}
+	decoded, err := record.DecodeOutboxPayload(rows[0])
+	if p, ok := decoded.(record.CorePoint); err != nil || !ok || p.ID != 1 {
+		t.Fatalf("the core-point lane lists %+v (%v), want point 1, due on the daemon's clock, and not point 2, due on the wall clock", decoded, err)
 	}
 }

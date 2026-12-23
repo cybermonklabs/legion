@@ -26,16 +26,18 @@
 # script builds ./cmd/dispatch from this checkout. The negative control names here the build of the
 # commit before INFRA-5491 that scripts/e2e/docs/dispatch-served-addresses.md names.
 # BASE_BIN names the base commit's envoy-dispatch, the build c-l-served (6) holds this build's
-# answers with no list equal to; unset, the script builds it from BASE_COMMIT, whose tree it takes
-# with `git archive` into its work directory, so the checkout is never touched and its history must
-# hold that commit.
-# BASE_COMMIT defaults to the commit of main that the branch's latest merge of main took (the
-# default below): c-l-served (6) holds this build's answers with no list equal to that build's, so
-# the default answers what main answers, the code ORIGIN_REFUSED among them. It already serves the
-# address lists, so the negative control builds the earlier commit that scripts/e2e/docs/dispatch-served-addresses.md
-# names. A later merge of main into the branch moves the base: set the default below to the main
-# commit that merge took (the merge commit's second parent, `git rev-parse <merge>^2`);
-# scripts/e2e/docs/dispatch-served-addresses.md and .github/e2e-scripts.json name the default and repeat no commit.
+# answers with no list equal to; unset, the script builds it from the base commit, whose tree it
+# takes with `git archive` into its work directory, so the checkout is never touched.
+# BASE_COMMIT names that commit, which must be in this checkout's history. Unset, it is the merge
+# base of main and the checkout's commit, the main commit the branch's latest merge of main took:
+# lib/merge-base.sh reads it from origin, and the script fetches it into the checkout's repository
+# where it lacks it. c-l-served (6) then holds this build's
+# answers with no list equal to those of that main commit, the code ORIGIN_REFUSED
+# among them. A fixed commit would fall behind: once main edits a migration that commit's build
+# applied as another text, that build refuses the database this build migrates. A checkout whose
+# commit is not on origin, or that is its own merge base with main, is refused: set BASE_COMMIT
+# or BASE_BIN there. main already serves the address lists, so the negative control builds the
+# earlier commit that scripts/e2e/docs/dispatch-served-addresses.md names.
 # ISSUER_BIN names dev-oidc-issuer; unset, the script builds ./cmd/dev-oidc-issuer.
 # DISPATCH_CLI names the bin/dispatch.ts c-l-cli runs, in a tree whose Bun dependencies are
 # installed; unset, it is this checkout's packages/envoy-client/bin/dispatch.ts. The command's
@@ -74,11 +76,13 @@ fail() {
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 
 # The script's inputs, read before the sweep below drops every DISPATCH_* variable.
 dispatch_bin=${DISPATCH_BIN:-}
 base_bin=${BASE_BIN:-}
-base_commit=${BASE_COMMIT:-0efdc26b5f217c6b1f0ffd29f46bc5181f6f24b1}
+base_commit=${BASE_COMMIT:-}
 issuer_bin=${ISSUER_BIN:-}
 dispatch_cli=${DISPATCH_CLI:-}
 
@@ -145,11 +149,6 @@ if [ -n "$dispatch_cli" ]; then
   [ -r "$dispatch_cli" ] || fail "DISPATCH_CLI=$dispatch_cli is not a readable file"
   dispatch_cli=$(cd "$(dirname "$dispatch_cli")" && pwd)/$(basename "$dispatch_cli")
 fi
-if [ -z "$base_bin" ]; then
-  base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
-    fail "BASE_COMMIT '$base_commit' names no commit of this repository"
-  note "base commit $base_sha"
-fi
 note "database host $db_host (URL not printed)"
 pass
 
@@ -157,6 +156,20 @@ begin build
 work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-served-addresses.XXXXXXXX")
 note "work directory $work"
 mkdir -p "$work/bin" "$work/tmp"
+if [ -z "$base_bin" ]; then
+  if [ -z "$base_commit" ]; then
+    head=$(git -C "$root" rev-parse HEAD) || fail 'could not read HEAD'
+    base_sha=$(merge_base_with_main "$root" "$head" "$work") ||
+      fail "git could not read the merge base of main and $head from origin; set BASE_COMMIT or BASE_BIN for a head that is not on origin"
+    [ "$base_sha" != "$head" ] || fail "$head is its own merge base with main; use a branch head or set BASE_COMMIT or BASE_BIN"
+    fetch_base_commit "$root" "$base_sha" || fail "could not fetch $base_sha from origin"
+    note "base commit $base_sha, the merge base of main and $head"
+  else
+    base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
+      fail "BASE_COMMIT '$base_commit' names no commit of this repository"
+    note "base commit $base_sha"
+  fi
+fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
   go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"

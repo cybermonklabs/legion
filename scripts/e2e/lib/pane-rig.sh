@@ -160,8 +160,8 @@ pane_rig_flood_mark='pane-rig flood line'
 pane_rig_long_version_bytes=$((1 << 20))
 pane_rig_long_version_mark='pane-rig long version'
 
-# The nats-server the run builds when the box has none: the version packages/envoy/go.mod pins, as
-# lib/live-daemon-proof.sh builds it.
+# The nats-server the run builds: the version packages/envoy/go.mod requires, built from the module
+# its go.mod links for it, the nats-server fork's release, as lib/live-daemon-proof.sh builds it.
 pane_rig_nats_version=v2.15.4
 
 # lib/run-verdict.sh holds the end mark the entry script sets (run_end) and the last line
@@ -210,6 +210,8 @@ fail() {
 # lib/process-tree.sh with them.
 # shellcheck source-path=SCRIPTDIR source=rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
 
 # pane_rig_setup LABEL SLUG EVIDENCE makes the run's directories, lays out what the daemon and
 # its panes read, starts the transcript and takes the EXIT trap. LABEL begins the run's last
@@ -250,6 +252,12 @@ pane_rig_setup() {
   project_token=${project_token//[^a-z0-9]/}
   daemon_socket=legion-$project_token
   outer_socket=$project_token-outer
+  # The daemon, the outer tmux server and the panes run under the run's own HOME, and the outer
+  # pane starts python3 by name, as the daemon runs the tmux LEGION_TMUX_PATH names (below,
+  # `command -v tmux`); so the real python3 and tmux go first on PATH, each by its own path
+  # (lib/host-tools.sh), before the two PATHs below are made from it.
+  PATH=$(host_tools "$work/host-bin" python3 tmux):$PATH ||
+    fail "python3 or tmux has no path of its own; host_tool said why above"
   # The two PATHs: the daemon's own and the one `pane_env` gives every pane, each led by the
   # launcher directory (legion_path, lib/rig.sh), and no two of them the same string.
   daemon_path=$(legion_path "$state_dir")
@@ -327,7 +335,7 @@ pane_rig_teardown() {
 
 # pane_rig_prerequisites reads what the run needs before it builds or starts anything: the tools,
 # jq among them for scripts/daemon-contract.sh, the PostgreSQL server the caller named and the tmux
-# the daemon runs its panes under; the nats-server is pane_rig_services' to find or build. Every
+# the daemon runs its panes under; the nats-server is pane_rig_services' to build. Every
 # input of the caller's that the run refuses, it refuses here (exit 2).
 pane_rig_prerequisites() {
   local tool pg_host
@@ -373,17 +381,13 @@ pane_rig_build() {
 pane_rig_services() {
   local nats_bin nats_port
   begin services
-  # The box's own nats-server where there is one, as this pod and the worker image carry; else the
-  # one built at packages/envoy's pin.
-  if [ -x /usr/local/bin/nats-server ]; then
-    nats_bin=/usr/local/bin/nats-server
-    note "nats-server $("$nats_bin" --version) at $nats_bin"
-  else
-    nats_bin=$work/bin/nats-server
-    note "this box has no /usr/local/bin/nats-server, so the run builds $pane_rig_nats_version, the version packages/envoy pins"
-    build_nats_server "$root/packages/envoy" "$pane_rig_nats_version" "$nats_bin" ||
-      fail "nats-server $pane_rig_nats_version, the version packages/envoy pins, did not build"
-  fi
+  # The nats-server packages/envoy links, built every run: a box's own nats-server may be the
+  # stock release, which neither its version string nor its path tells apart from the fork's.
+  nats_bin=$work/bin/nats-server
+  note "building nats-server $pane_rig_nats_version, the module packages/envoy/go.mod links, into $work/bin"
+  build_nats_server "$root/packages/envoy" "$pane_rig_nats_version" "$nats_bin" ||
+    fail "nats-server $pane_rig_nats_version, the module packages/envoy/go.mod links, did not build"
+  note "$("$nats_bin" --version)"
   mkdir -p "$work/nats-store"
   # The port is the kernel's own pick (`-p -1`), read back from the line the server logs once it
   # listens: the server binds the port before anything else can take it.
@@ -519,7 +523,7 @@ pane_rig_launch_daemon() {
   local command
   pane_rig_daemon_environment
   command="exec python3 $(printf '%q' "$root/scripts/e2e/lib/held-port.py") exec"
-  command+=" --from $(printf '%q' "$work/daemon_keeper.sock") --fd-env LEGION_LISTEN_FD"
+  command+=" --from $(printf '%q' "${rig_keeper_socket[daemon_keeper]}") --fd-env LEGION_LISTEN_FD"
   command+=" --env TMUX_TMPDIR=$(printf '%q' "$tmux_tmpdir") --"
   command+=" $(printf '%q' "$legion") start --config $(printf '%q' "$work/legion.yaml")"
   command+=" >>$(printf '%q' "$evidence/logs/daemon.log") 2>&1"

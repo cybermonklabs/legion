@@ -451,8 +451,9 @@ func TestARelayDropEndsTheSubscriptionAsDropped(t *testing.T) {
 // that is not JSON is skipped, as a replay that is not is, rather than closing the page's socket
 // (the writer closes a socket with 1011 for a frame it cannot encode). The subscription counts what
 // it skipped in one WARN when it ends, the count alone and never the bytes.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAFrameThatIsNotJSONIsSkipped(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	source := agentstream.NewMemory()

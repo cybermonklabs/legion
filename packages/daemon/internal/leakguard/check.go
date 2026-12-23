@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
@@ -39,8 +40,10 @@ const (
 	checkWantsStdin    = 4 // the gh call reads standard input; buffer it and ask again
 )
 
-// whyNoCheck is the setup failure of a call that found no shared check at all.
-const whyNoCheck = "the shared public leak check could not be found"
+// WhyNoCheck is the setup failure of a call that found no shared check at all. It is exported
+// so that a caller that resolves the machine's check itself, and finds none, refuses the call
+// with the same words before the guard is handed any check.
+const WhyNoCheck = "the shared public leak check could not be found"
 
 // whyOtherCheck is the setup failure of a call whose check is found and is not the deployment's
 // (CheckerVar): its manifest digest (Manifest) is another one, or cannot be read.
@@ -126,10 +129,11 @@ func (g *Guard) Resolve() (string, error) {
 }
 
 // unusableOnPath is the first file of the check's name on an entry of searchPath that lookpath.On
-// passed over — a dangling link, a file with no execute bit, a directory — or "" where no entry
-// holds anything of that name. lookpath.On reads the entries it searches, absolute and non-empty,
-// so this reads the same ones. Such a file is somebody's install of the check that does not run,
-// which is a broken setup and not a check named nowhere.
+// passed over — a dangling link, a file with no execute bit, a directory, any other file that is
+// no regular one — or "" where no entry holds anything of that name. lookpath.On reads the
+// entries it searches, absolute and non-empty, so this reads the same ones. Such a file is
+// somebody's install of the check that does not run, which is a broken setup and not a check
+// named nowhere.
 func unusableOnPath(searchPath string) string {
 	for _, dir := range filepath.SplitList(searchPath) {
 		if dir == "" || !filepath.IsAbs(dir) {
@@ -213,7 +217,7 @@ func (r sharedRun) remove() {
 // deployment that runs no shared leak check of its own (Setting.Configured) refuses no write for
 // the check's absence, and the write gets the rest of the guard, the visibility read and the
 // private-name pass. Under a deployment that names one, and wherever a check is named but cannot
-// be resolved, the answer is the setup failure whyNoCheck, which refuses the write.
+// be resolved, the answer is the setup failure WhyNoCheck, which refuses the write.
 //
 // Under a deployment's manifest digest the check found must be that check too: the manifest digest
 // of its four files (readHeldCheck: the launcher script, the program, the must-pass lines and the
@@ -247,7 +251,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 		if NoneNamed(err) && checker == "" {
 			return sharedRun{}, nil
 		}
-		return sharedRun{}, &SetupFailure{What: what, Why: whyNoCheck, Err: err}
+		return sharedRun{}, &SetupFailure{What: what, Why: WhyNoCheck, Err: err}
 	}
 	if checker == "" {
 		return sharedRun{path: check}, nil
@@ -553,8 +557,25 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 		}
 		cmd.Stderr = through
 	}
+	// Under a watch (watchProgress) each write of the child's standard output is progress, and so
+	// is its exit. A standard output and error that share one writer still share it.
+	if w := watchOf(ctx); w != nil {
+		stdout := w.writer(cmd.Stdout)
+		if c.stderr == nil && c.stdout == nil {
+			cmd.Stderr = stdout
+		}
+		cmd.Stdout = stdout
+	}
 	started := time.Now()
-	err := procgroup.Err(cmd.Run())
+	// Under a watch, the git's process group is the read's while it runs (joined).
+	err := cmd.Start()
+	if err == nil {
+		left := joined(ctx, cmd.Process.Pid)
+		err = cmd.Wait()
+		left()
+	}
+	err = procgroup.Err(err)
+	progressed(ctx)
 	end(procgroup.ExitStatus(cmd.ProcessState))
 	switch {
 	case killed():
@@ -607,12 +628,21 @@ func stopped(ctx context.Context, c child, started time.Time) *stoppedError {
 	if deadline, ok := ctx.Deadline(); ok {
 		stop.bound = deadline.Sub(started)
 	}
+	// A stall's sentence names the git command that went unanswered, and the object it reads where
+	// its last argument is one: the read a person looks at.
+	if stop.stalled = stalledBy(ctx); stop.stalled > 0 && stop.program == "git" {
+		stop.program += " " + gitCommand(c.argv[1:])
+		if last := c.argv[len(c.argv)-1]; commitid.Valid(last) {
+			stop.program += " " + short(last)
+		}
+	}
 	return stop
 }
 
 // stoppedError is a child that the end of the caller's context stopped before it exited: its
-// bound ran out, or the caller cancelled it. It carries how long the child ran and how long its
-// bound gave it, because "it did not finish" alone does not tell a person reading the line
+// bound ran out, the caller cancelled it, or the read it was a git of made no progress for the
+// bound of the watch over that read (watchProgress). It carries how long the child ran and how
+// long its bound gave it, because "it did not finish" alone does not tell a person reading the line
 // whether the child was given too little time or hung.
 type stoppedError struct {
 	// program is the program argv[0] names, without its directory: bash, gh or git.
@@ -624,6 +654,9 @@ type stoppedError struct {
 	bound time.Duration
 	// cancelled is whether a cancel stopped the child rather than its deadline.
 	cancelled bool
+	// stalled is the bound of the watch whose cancel stopped the child, and zero where no watch
+	// did: how long the read went with no answer from it.
+	stalled time.Duration
 }
 
 func (s *stoppedError) Error() string {
@@ -633,9 +666,12 @@ func (s *stoppedError) Error() string {
 // said is the stop as one sentence about name: what ran, for how long, and the bound or the
 // cancel that stopped it, each time as spoken says it. It is the one place the wording lives, so
 // the error of a child and the setup failure of the shared check say the same thing. A context
-// with no deadline can end only by a cancel, so it is said as one.
+// with no deadline can end only by a cancel, so it is said as one, unless a watch made the cancel.
 func (s *stoppedError) said(name string) string {
-	if s.cancelled || s.bound == 0 {
+	switch {
+	case s.stalled > 0:
+		return fmt.Sprintf("%s ran %s and was stopped after %s with no answer", name, spoken(s.ran), spoken(s.stalled))
+	case s.cancelled || s.bound == 0:
 		return fmt.Sprintf("%s ran %s and was stopped by a cancel", name, spoken(s.ran))
 	}
 	return fmt.Sprintf("%s ran %s and was stopped by its bound of %s", name, spoken(s.ran), spoken(s.bound))

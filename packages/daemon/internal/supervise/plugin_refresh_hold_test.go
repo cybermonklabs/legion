@@ -21,10 +21,7 @@ package supervise
 // staleRefusesClaim (its NoPluginInstall branch, its PluginRelaunchable term), which holds a
 // task that must go now.
 
-import (
-	"context"
-	"testing"
-)
+import "testing"
 
 // A stale claim with no wake parked over it yet — the gate has admitted it nothing, which at a
 // fleet's worth of claims is most of them for most of a wave — holds the task it is handed, and
@@ -37,7 +34,6 @@ import (
 // (launchWaits): the claim records its process, is idle, and holds a wake of no kind, so the
 // only thing standing between the task and the prompt is the contract.
 func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContract(t *testing.T) {
-	t.Parallel()
 	const next = "review the pull request"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateIdle)
@@ -97,26 +93,15 @@ func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContrac
 // the contract it records for the same reason. Held here, its task would wait for a replacement
 // process the daemon is never going to start, for the rest of the deployment's life.
 func TestAClaudeCodeRolesClaimInAPodIsSentItsTaskOnAnEarlierContract(t *testing.T) {
-	t.Parallel()
 	const next = "review the pull request"
 	h := newHarness(t)
 	h.reach(StateIdle)
 	sent := len(h.prompts())
 	h.m.deps.PluginContract = refreshContract
 	h.m.deps.PluginRelaunchable = true
-	var read context.Context
-	h.m.deps.NoPluginInstall = func(ctx context.Context, _ Claim) (bool, error) {
-		read = ctx
-		if _, bounded := ctx.Deadline(); !bounded {
-			t.Error("the task's database-backed install read has no deadline")
-		}
-		return true, nil
-	}
+	h.m.deps.NoPluginInstall = func(Claim) bool { return true }
 
 	h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
-	if read == nil || read.Err() != context.Canceled {
-		t.Fatalf("the task's install read kept its bound after returning: %v", read)
-	}
 
 	if got := h.wantPrompts(sent + 1)[sent]; got.Message != next {
 		t.Fatalf("the prompt to the claim no install reaches is %+v, want the task %q at once: nothing will ever relaunch it",
@@ -134,7 +119,6 @@ func TestAClaudeCodeRolesClaimInAPodIsSentItsTaskOnAnEarlierContract(t *testing.
 // refusing them would stall agents that work today. The same reading holds the task: there is no
 // replacement process to wait for.
 func TestAStaleClaimOnADaemonThatCanRelaunchOntoNoPluginIsSentItsTask(t *testing.T) {
-	t.Parallel()
 	const next = "review the pull request"
 	h := newHarness(t)
 	h.reach(StateIdle)

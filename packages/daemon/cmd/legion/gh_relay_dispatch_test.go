@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ghRelayDispatchPath is the dispatch route of the workflow the dispatch tests send: by its id, as
@@ -270,14 +272,15 @@ func TestADispatchLookCutShortLeavesItsAttemptOpen(t *testing.T) {
 	}
 	id := ghRelayDispatchInputs(t, sent[0])["request_id"]
 
-	// The lost send is past the bound of the look, so the cut run reads once, and GitHub answers
-	// that read after gh's own 20 s wait: gh goes away while the relay reads.
+	// The lost send is past the bound of the look, so the cut run reads once, and gh goes away
+	// once GitHub has that read, whose answer comes only after: gh goes away while the relay reads.
 	ghRelayAgeJournal(t, env, ghKeyedLag+5*time.Second)
 	named := fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":901,"display_title":"E2E proofs · %s",`+
 		`"url":"https://api.github.com/repos/acme/widgets/actions/runs/901","html_url":"https://github.com/acme/widgets/actions/runs/901"}]}`, id)
+	looking, held := make(chan struct{}, 1), make(chan struct{})
 	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/actions/workflows/4242/runs?*",
-		ghRelayReply{Status: 200, Body: `{"total_count":0,"workflow_runs":[]}`, Delay: 25 * time.Second}, ghRelayReply{Status: 200, Body: named})
-	cut := ghRelayRun(t, env, args...)
+		ghRelayReply{Status: 200, Body: `{"total_count":0,"workflow_runs":[]}`, Arrived: looking, After: held}, ghRelayReply{Status: 200, Body: named})
+	cut := ghRelayRunLeftWhileTheRelayReads(t, env, looking, held, args...)
 
 	if posts := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath); len(posts) != 0 || cut.code == 0 {
 		t.Fatalf("the cut run dispatched %d times and exited %d, want no dispatch and a failure: gh went away before any answer", len(posts), cut.code)
@@ -457,7 +460,7 @@ func TestTwoIdenticalDispatchesAtOnceStartTwoRuns(t *testing.T) {
 	case <-time.After(10 * time.Second):
 	}
 	close(release)
-	a, b := <-runs, <-runs
+	a, b := testwait.Receive(t, "the first dispatch's run", runs), testwait.Receive(t, "the second dispatch's run", runs)
 
 	if !arrived {
 		t.Fatalf("the second dispatch did not reach GitHub while the first's answer was pending: the second run = exit %d, stderr %q",
@@ -522,11 +525,18 @@ func TestARetriedDispatchLooksAgainBeforeItAnswers(t *testing.T) {
 func TestAKeyedDispatchGitHubRefusesIsSentAgainWithoutTheKey(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
-	ghRelayWorkflowAt(proxy, true, false)
+	const token = "ghs_quota_fixture_dispatch"
+	writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", token, token)
+	reset := time.Now().Add(time.Hour).Unix()
+	ghRelayWorkflowAt(proxy, true)
+	declared := ghRelayFileReply(ghRelayWorkflowText(true))
+	removed := ghRelayFileReply(ghRelayWorkflowText(false))
+	removed.Headers = quotaFixtureHeaders(71, 29, reset)
+	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/contents/.github/workflows/e2e.yaml?*", declared, removed)
 	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"},"return_run_details":true}`})
 	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath,
-		ghRelayReply{Status: 422, Body: `{"message":"Unexpected inputs provided: [\"request_id\"]"}`},
-		ghRelayReply{Status: 200, Body: `{"workflow_run_id":903}`})
+		ghRelayReply{Status: 422, Headers: quotaFixtureHeaders(70, 30, reset), Body: `{"message":"Unexpected inputs provided: [\"request_id\"]"}`},
+		ghRelayReply{Status: 200, Headers: quotaFixtureHeaders(72, 28, reset), Body: `{"workflow_run_id":903}`})
 
 	run := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:])
 	refused := ghRelayJournalAttempt(t, env)
@@ -545,6 +555,13 @@ func TestAKeyedDispatchGitHubRefusesIsSentAgainWithoutTheKey(t *testing.T) {
 	if reads := len(ghRelayPosts(first, "GET", "/repos/acme/widgets/contents/.github/workflows/e2e.yaml")); reads != 2 {
 		t.Fatalf("the dispatch read the workflow's file %d times, want twice: before the keyed send and after its refusal", reads)
 	}
+	receipts := ghQuotaFixtureLines(t, run)
+	if len(receipts) != 3 {
+		t.Fatalf("got %d receipts; want the actual 422, the recovery read and the unkeyed resend", len(receipts))
+	}
+	wantQuotaReceipt(t, receipts[0], ghQuotaFixtureSample("101", 422, 70, 30, reset))
+	wantQuotaReceipt(t, receipts[1], ghQuotaFixtureSample("101", 200, 71, 29, reset))
+	wantQuotaReceipt(t, receipts[2], ghQuotaFixtureSample("101", 200, 72, 28, reset))
 	if run.code != 0 || !strings.Contains(run.stdout, `"workflow_run_id":903`) {
 		t.Fatalf("the dispatch = exit %d, stdout %q, stderr %q; want exit 0 and GitHub's answer to the unkeyed send", run.code, run.stdout, run.stderr)
 	}
@@ -810,7 +827,7 @@ func TestADispatchDuringAnUnkeyedResendIsJournaledAsNoKeyedAttempt(t *testing.T)
 	}
 	ghRelayRun(t, env, args...)
 	close(release)
-	if run := <-first; run.code != 0 || !strings.Contains(run.stdout, `"workflow_run_id":914`) {
+	if run := testwait.Receive(t, "the refused dispatch's run", first); run.code != 0 || !strings.Contains(run.stdout, `"workflow_run_id":914`) {
 		t.Fatalf("the refused dispatch = exit %d, stdout %q; want GitHub's answer to its unkeyed resend, run 914", run.code, run.stdout)
 	}
 	attempts := ghRelayJournalAttempts(t, env)

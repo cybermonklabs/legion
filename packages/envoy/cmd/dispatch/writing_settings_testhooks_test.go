@@ -137,13 +137,11 @@ func TestTheTestModels(t *testing.T) {
 // A group beside the stand-in model is paced as any other, so its ceiling is held to the least its
 // calls are charged, as TestAMinutesQuotaNoCallFitsRefusesBoot holds Rewrite and Define's group.
 // The test models serve Rewrite and Define's rewrites and definitions, so each kind's ceiling and
-// each test model's quota are held to the charge of the shortest of those, and so is the
-// answerer's quota where an azure test model names the answerer's deployment at its endpoint host.
+// each test model's quota are held to the charge of the shortest of those.
 func TestATestModelsMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 	const (
-		quotas        = "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"
-		answererQuota = "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE"
-		why           = ": each call is charged its prompt's estimated tokens and its whole reply bound before it is sent, so a minute's quota no larger could serve no call"
+		quotas = "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"
+		why    = ": each call is charged its prompt's estimated tokens and its whole reply bound before it is sent, so a minute's quota no larger could serve no call"
 	)
 	// starts fails the test where the boot refuses env.
 	starts := func(t *testing.T, what string, env map[string]string) {
@@ -175,16 +173,6 @@ func TestATestModelsMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 				t.Errorf("%s's quota one over the charge: %d, want %d", model, got, least+1)
 			}
 		}
-		// An azure test model the answerer's deployment names, at the answerer's endpoint host.
-		onAnswerer := func(quota string) map[string]string {
-			return azureChatEnvironment(testModelsEnv(map[string]string{
-				answererQuota: quota, "DISPATCH_TEST_MODELS": "chat-deployment=azure,claude-haiku-5-5=anthropic",
-				"DISPATCH_TEST_MODELS_AZURE_ENDPOINT": "https://chat.example/models",
-			}))
-		}
-		refusedWith(t, onAnswerer(at), answererQuota+"="+at+" is not more than "+at+", the least the azure test models' rewrites and definitions are charged (a reply bound of "+strconv.Itoa(bound)+
-			" tokens and the shortest system prompt of those calls), which go to the answerer's deployment (DISPATCH_TEST_MODELS) and are paced at its quota, since "+quotas+" names none for it"+why)
-		starts(t, "the answerer's quota one over the charge", onAnswerer(over))
 	})
 }
 

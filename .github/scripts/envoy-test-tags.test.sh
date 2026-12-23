@@ -15,7 +15,9 @@
 # the array; a command that expands an array holding a go test reads as a call of it, and another
 # assignment of such an array is read where it is made; arrays that expand one another in a cycle
 # are solved once; the committed exception list parses; fixture copies of five fixes of the tree
-# pass with each fix and fail, named at the reverted line, without it; and --base, over a fixture
+# pass with each fix and fail, named at the reverted line, without it; a coverage binary's gotags
+# are its go test -c tags, a rule's doc string is not read, and the Envoy module's vets without
+# go_vet_linux_testhooks fail, naming it missing; and --base, over a fixture
 # git repository of a base commit and a head commit, fails on a command, of the Envoy module or of
 # none it can read, that lost a feature tag it had at the base, and on no other.
 #
@@ -198,9 +200,11 @@ check "a Go exec.Command whose Dir names packages/envoy" "$(contains "$out" '^FA
 check "a Python argv list whose cwd names packages/envoy" "$(contains "$out" '^FAIL scripts/run.py:5: go test ./...: ')"
 check "a Bazel macro's args, with their own tags" "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:7: go vet -tags e2e ./...: tags e2e: lacks testhooks$')"
 check "a Bazel string command, at its go line" "$(contains "$out" '^FAIL bazel/defs.bzl:8: ')"
-check "each of the 15 commands, and no other, fails" "$(is "$(grep -c '^FAIL' <<<"$out")" 15)"
+check "the envoy vets lack the testhooks vet, which fails as missing" \
+  "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:0: go vet go_vet_linux_testhooks: missing: ')"
+check "each of the 15 commands and the missing vet, and no other, fail" "$(is "$(grep -c '^FAIL' <<<"$out")" 16)"
 check "the summary counts them, the 12 whose module is envoy among them" \
-  "$(contains "$out" '^envoy_test_tags: 15 commands read, 12 envoy commands, 0 of 0 exceptions used, 15 failures$')"
+  "$(contains "$out" '^envoy_test_tags: 15 commands read, 12 envoy commands, 0 of 0 exceptions used, 16 failures$')"
 
 echo "case: messages, comments, heredocs, other modules, tagged commands and an exception pass"
 root=$(tree leaves)
@@ -923,7 +927,63 @@ check "an import path that is a flag's value is no package argument" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/coverpkg.sh:2: go test -coverpkg github.com/sjawhar/envoy/infra/... ./...: tags none: lacks testhooks$')"
 check "a with_tools_test's args read the same" \
   "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:3: go vet ./... github.com/sjawhar/envoy/infra/...: tags none: lacks testhooks$')"
-check "those 11 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 11)"
+check "the one envoy vet is not the testhooks vet, which fails as missing" \
+  "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:0: go vet go_vet_linux_testhooks: missing: ')"
+check "those 11 and the missing vet fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 12)"
+
+echo "case: a coverage binary's gotags are its go test -c tags, and the testhooks vet must be there"
+root=$(tree coverage)
+put "$root/packages/envoy/BUILD.bazel" <<'BZL'
+with_tools_test(
+    name = "go_vet_linux_testhooks",
+    args = ["--in", "packages/envoy", "--", "go", "vet", "-tags", "testhooks", "./..."],
+)
+
+go_coverage_test_binary(
+    name = "tagged_binary",
+    srcs = [":srcs"],
+    coverpkg = ["slices"],
+    gotags = ["testhooks"],
+)
+
+go_coverage_test_binary(
+    name = "untagged_binary",
+    srcs = [":srcs"],
+    coverpkg = ["slices"],
+)
+
+go_coverage_test_binary(
+    name = "e2e_binary",
+    srcs = [":srcs"],
+    coverpkg = ["slices"],
+    gotags = ["e2e"],
+)
+BZL
+put "$root/bazel/go/coverage.bzl" <<'BZL'
+go_coverage_test_binary = rule(
+    implementation = _impl,
+    doc = "The test binary of the package this target is in, built by go test -c.",
+)
+BZL
+run_check "$root"
+check "a coverage binary without gotags fails, named by its target" \
+  "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:13: go_coverage_test_binary untagged_binary gotags none: tags none: lacks testhooks$')"
+check "a coverage binary whose gotags lack testhooks fails at its gotags line" \
+  "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:23: go_coverage_test_binary e2e_binary gotags \["e2e"\]: tags e2e: lacks testhooks$')"
+check "a coverage binary whose gotags hold testhooks passes" "$(is "$(grep -c 'tagged_binary gotags \["testhooks"\]' <<<"$out" || true)" 0)"
+check "a rule's doc string is prose, which the check does not read" "$(is "$(grep -c '^FAIL bazel/go/coverage.bzl' <<<"$out" || true)" 0)"
+check "with the testhooks vet there, those 2 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 2)"
+grep -v 'go_vet_linux_testhooks\|"testhooks", "./..."\]' "$root/packages/envoy/BUILD.bazel" | sed '1,3{/^with_tools_test($/d;/^)$/d}' > "$root/BUILD.tmp"
+mv "$root/BUILD.tmp" "$root/packages/envoy/BUILD.bazel"
+put "$root/packages/envoy/vet/BUILD.bazel" <<'BZL'
+with_tools_test(
+    name = "go_vet_e2e",
+    args = ["--in", "packages/envoy", "--", "go", "vet", "-tags", "e2e,testhooks", "./..."],
+)
+BZL
+run_check "$root"
+check "control: without the testhooks vet, the Envoy module's other vet names it missing" \
+  "$(contains "$out" '^FAIL packages/envoy/vet/BUILD.bazel:0: go vet go_vet_linux_testhooks: missing: ')"
 
 echo "case: a usage error exits 2"
 run_check "$work/no-such-tree"

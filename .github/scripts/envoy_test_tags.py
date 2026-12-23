@@ -32,7 +32,16 @@ which a separate sweep reads). It reads:
   Python    *.py: list and tuple literals that hold "go", "test" or "go", "vet", with cwd=;
   Bazel     BUILD.bazel and *.bzl: each list of strings (with_tools_test's args, step_test's
             command, run in its directory =) read as argv, and each string, + concatenation
-            included, that a list holds or an = assigns, read as a shell line ($$ is Bazel's $).
+            included, that a list holds or an = assigns, read as a shell line ($$ is Bazel's $),
+            but a doc = string, which is prose;
+  coverage  BUILD.bazel: each go_coverage_test_binary call (bazel/go/coverage_binary.bzl), whose
+            action runs go test -c in the file's package with -tags of its gotags list: read as a
+            go test of the file's module whose -tags value is that list, at the gotags line, or
+            at the call's line where it has none, its text the call's target and its gotags.
+Judging the vets that are there cannot see a target that is gone, so where a BUILD.bazel target of
+the Envoy module runs a go vet, one of those targets must be go_vet_linux_testhooks, the vet of the
+build each test of the module makes, on the legs' own platform; where none is, the check fails,
+naming it ("missing").
 
 Shell is tokenized (source_tokens.py) as bash does for this purpose: quotes (a quoted string is one
 word), backslash escapes and backslash-newline, # comments at a word start, $(...), backticks and
@@ -185,8 +194,10 @@ it could not read, those whose tags in the tree it could not read, and the failu
 failure, 2 on a usage error or a REV git cannot read.
 
 Output: one line per failure, FAIL <path>:<line>: <the command, cut to 160 characters>: tags <the
--tags value go applies, or none>: <lacks testhooks | module unknown>, and a summary line of the
-commands read, the envoy commands, the exceptions used and the failures. Exit 1 on any failure, 2
+-tags value go applies, or none>: <lacks testhooks | module unknown>, a missing
+go_vet_linux_testhooks as FAIL <path>:0: go vet go_vet_linux_testhooks: missing: ..., at the first
+BUILD.bazel file that holds one of the module's vet targets, and a summary line of the commands
+read, the envoy commands, the exceptions used and the failures. Exit 1 on any failure, 2
 on a usage error.
 """
 
@@ -205,6 +216,10 @@ from workflow_paths import mapping_get, scalar, walk
 
 ENVOY = "packages/envoy"
 ENVOY_IMPORT = "github.com/sjawhar/envoy"
+# The rule whose action runs go test -c with its gotags (bazel/go/coverage_binary.bzl).
+COVERAGE_RULE = "go_coverage_test_binary"
+# The vet of the build each test of the Envoy module makes, on the legs' own platform.
+TESTHOOKS_VET = "go_vet_linux_testhooks"
 FIXED_MODULES = ("packages/envoy", "packages/envoy/infra", "packages/daemon")
 NO_MODULE = ""
 EXCEPTIONS_PATH = ".github/scripts/envoy-test-tags-exceptions.txt"
@@ -1749,6 +1764,9 @@ def bazel_invocations(path, text, modules):
         key = untagged(values, gi)
         yield Found(args[gi].line, " ".join(values[gi:]), value, modules_found, key, bazel_target(tk, c))
 
+    if os.path.basename(path) == "BUILD.bazel":
+        yield from coverage_binaries(tk, path, modules)
+
     for first, (end, value, line) in strings.items():
         shell = value.replace("$$", "$")
         if not (GO_WORD.search(shell) and SUB_WORD.search(shell)) or tk.toks[first][5]:
@@ -1757,6 +1775,8 @@ def bazel_invocations(path, text, modules):
         in_list = tk.is_op(p, "[") and (tk.is_op(first - 1, "[,")) and (end == tk.match[p] or tk.is_op(end, ","))
         assigned = tk.is_op(first - 1, "=")
         if not (in_list or assigned):
+            continue
+        if assigned and first > 1 and tk.toks[first - 2][:2] == ("name", "doc"):
             continue
         cd = None
         if in_list:
@@ -1769,6 +1789,63 @@ def bazel_invocations(path, text, modules):
         for f in sub.invocations():
             f.target = target
             yield f
+
+
+def coverage_binaries(tk, path, modules):
+    """The Found of each go_coverage_test_binary call of a BUILD.bazel file (bazel/go/coverage_binary.bzl),
+    whose action runs go test -c in the file's package with -tags of its gotags list: a go test of
+    the file's module whose -tags value is that list joined at commas, at the call's line, its text
+    the call's target and its gotags. A call with no gotags passes no tags; a gotags value that is
+    no literal list of strings reads as tags the check cannot read."""
+    found = modules.location(path)
+    for c in range(1, len(tk.toks)):
+        if not (tk.is_op(c, "(") and tk.toks[c - 1][:2] == ("name", COVERAGE_RULE)):
+            continue
+        target = bazel_target(tk, c + 1) if c + 1 < len(tk.toks) else None
+        call = f"{COVERAGE_RULE} {target}"
+        line = tk.toks[c - 1][2]
+        value, text = None, f"{call} gotags none"
+        for a, b in tk.elements(c):
+            if not (b - a > 2 and tk.toks[a][:2] == ("name", "gotags") and tk.is_op(a + 1, "=")):
+                continue
+            v = a + 2
+            text = f"{call} gotags {tk.source(v, b)}"
+            line = tk.toks[a][2]
+            tags = []
+            if tk.is_op(v, "[") and tk.match[v] == b - 1:
+                for x, y in tk.elements(v):
+                    arg = element_arg(tk, x, y)
+                    if arg.lit is None:
+                        tags = None
+                        break
+                    tags.append(arg.lit)
+            else:
+                tags = None
+            if tags is None:
+                value = TagValue(tk.source(v, b), False, None)
+            elif tags:
+                value = TagValue(",".join(tags), "testhooks" in tags, frozenset(tags))
+        yield Found(line, text, value, found, (call, None), target)
+
+
+def missing_vet(found):
+    """[the failure of a missing TESTHOOKS_VET] where a BUILD.bazel file holds a go vet of the Envoy
+    module that a target runs and none of those targets is TESTHOOKS_VET, named at the first file
+    that holds one; else []. Judging the vets that are there cannot see a target that is gone."""
+    vets = [
+        (path, f)
+        for path, commands in found
+        if os.path.basename(path) == "BUILD.bazel"
+        for f in commands
+        if f.target and ENVOY in f.modules and re.search(r"(?<![\w-])vet(?![\w-])", f.text)
+    ]
+    if not vets or any(f.target == TESTHOOKS_VET for _, f in vets):
+        return []
+    note = (
+        f"go vet {TESTHOOKS_VET}: missing: no target of the Envoy module's go vet commands is it, "
+        "and it vets the build each test of the module makes"
+    )
+    return [Failure(vets[0][0], 0, note=note)]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1901,7 +1978,7 @@ def invocations_of(path, kind, text, modules):
     """The Found of each go test or vet of one file."""
     if kind == "models":
         return models_invocations(path, text, modules)
-    if not (GO_WORD.search(text) and SUB_WORD.search(text)):
+    if not (GO_WORD.search(text) and SUB_WORD.search(text)) and not (kind == "bazel" and COVERAGE_RULE in text):
         return []
     if kind == "sh":
         unit = ShellUnit(path, modules, self_dir=os.path.dirname(path))
@@ -2072,7 +2149,7 @@ def check(root, files, modules):
     exceptions, malformed = load_exceptions(root)
     found, unreadable = read_tree(root, files, modules)
     failures, commands, envoy = evaluate(found, exceptions)
-    failures = malformed + unreadable + failures
+    failures = malformed + unreadable + failures + missing_vet(found)
     used = sum(1 for x in exceptions if x.used)
     for failure in failures:
         print(failure)

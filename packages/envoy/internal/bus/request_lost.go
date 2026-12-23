@@ -391,12 +391,14 @@ func RequestUnsent(err error) bool {
 // of a closed connection's replacement lasts until a server answers, up to ten attempts a second
 // apart (connectWithContext). The wait is its caller's to make once it has let go of what it holds
 // (Reconnected, which dials that replacement). Whether the connection is up is read within
-// ConnLockWait (upWithinLockWait), with no lock of the client's held: nats.go holds its connection
-// lock through a reconnect's dial and handshake, and a read that lock keeps waiting longer is a
-// reconnect's, so the connection is down. A false "down" on a loaded box costs the caller one
-// loss it need not have had, and holds it no longer. The send that follows an "up" answer takes
-// nats.go's lock as every send does. A client still awaiting its first connection
-// (WithConnectInBackground), and a stopped one, answer as ensureConnWithContext does.
+// ConnLockWait (upWithinLockWait), with no lock of the client's held, and where nats.go's lock
+// keeps that read waiting longer, from what nats.go last reported of the connection: nats.go
+// holds that lock through a reconnect's dial and handshake, which it reports before it begins, and
+// through any write, which a loaded box can stretch past ConnLockWait on a connection that stays
+// up. The send that follows an "up" answer takes nats.go's lock as every send does, so a send
+// that meets a handshake begun just after the answer waits for that attempt. A client still
+// awaiting its first connection (WithConnectInBackground), and a stopped one, answer as
+// ensureConnWithContext does.
 func (c *Client) connForRequest(ctx context.Context) error {
 	if (c.lossAtOnce || LockHeld(ctx)) && !c.stopped() {
 		c.mu.Lock()
@@ -419,10 +421,10 @@ type lockHeldKey struct{}
 // its own across them: a session's lock (cmd/listener's sessionLocks), a role's keep guard
 // (roleKeepGuards). A call made under it while its connection is down sends nothing and answers the
 // loss at once, unsent, rather than wait for the connection with that lock held: a request's wait
-// for its connection (connForRequest), BoundedOn's and BoundedOnConnection's, and the resend a
-// stored publish makes once its connection is back (sendStored), which it leaves to its caller. The
-// caller lets its lock go, waits for the connection (Reconnected)
-// and takes the lock again before it makes the call again.
+// for its connection (connForRequest), a stored forward's (startStoredForward), BoundedOn's and
+// BoundedOnConnection's, and the resend a stored publish makes once its connection is back
+// (sendStored), which it leaves to its caller. The caller lets its lock go, waits for the
+// connection (Reconnected) and takes the lock again before it makes the call again.
 // Every request on the session consumers' client answers so, marked or not,
 // since every caller of that client holds such a lock (withLossAtOnce). The mark is a value of ctx,
 // so a context made from ctx carries it, context.WithoutCancel's among them.
@@ -458,14 +460,39 @@ func (c *Client) lostIfClosed(err error, conn *nats.Conn, unsent bool) error {
 }
 
 // upWithinLockWait reports whether conn can take a send now, connected or draining, as
-// ensureConnWithContext reads it, from a read of its status made within ConnLockWait (readWithin):
-// a read that has not answered by then waits for the connection lock nats.go holds through a
-// reconnect's dial and handshake, and reads down.
+// ensureConnWithContext reads it, from a read of its status made within ConnLockWait (readWithin).
+// A read that has not answered by then waits for nats.go's connection lock, which a reconnect's
+// dial and handshake hold and a write holds too, and conn is then up only as the status record of
+// what follows it says (connLife.reportsUp): nats.go reported it connected, has reported nothing
+// since, and can have dropped no report in between. So a write that a loaded box keeps under the
+// lock past ConnLockWait does not read a connection nats.go never lost as down, while a reconnect,
+// which nats.go reports before its attempt takes the lock, reads down at ConnLockWait. A conn
+// nothing follows (followStatus) has no record, and a read that does not answer reads it down. A
+// read that answers is recorded (connLife.observed).
 func upWithinLockWait(conn *nats.Conn) bool {
+	life := followed(conn)
+	var mark uint64
+	if life != nil {
+		mark = life.statusMark()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
 	defer cancel()
 	status, answered := readWithin(ctx, conn.Status)
-	return answered && (status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS)
+	if !answered {
+		return life != nil && life.reportsUp()
+	}
+	if life != nil {
+		life.observed(mark, status)
+	}
+	return status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS
+}
+
+// ConnectionUp reports whether conn can take a send now, as a request made under a lock of its
+// caller's reads it (upWithinLockWait): its status read within ConnLockWait, and, where nats.go's
+// lock keeps that read waiting longer, the status nats.go last reported of conn, on a conn a client
+// follows. It waits at most about ConnLockWait. A nil conn is not up.
+func ConnectionUp(conn *nats.Conn) bool {
+	return conn != nil && upWithinLockWait(conn)
 }
 
 // closeAnswer reports whether err is nats.go's answer for a close of its connection: the

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -87,5 +88,21 @@ func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testin
 	}
 	if got := stored[key]; !bytes.Equal(got, reading) {
 		t.Errorf("the tree stored at version %d is\n\t%s\nwant\n\t%s", pmdoc.DisplayTreeVersion, got, reading)
+	}
+}
+
+// A store at a version no partition covers makes text_trees_v<N> and lands there.
+func TestAStoreAtAVersionWithNoPartitionMakesItAndLandsThere(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	version := pmdoc.DisplayTreeVersion + 5
+	restore := pmdoc.SetDisplayTreeVersionForTest(version)
+	defer restore()
+	const text = "A text read at a version nothing has stored yet."
+	if err := texttrees.New(database.Pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+		t.Fatalf("store at version %d: %v", version, err)
+	}
+	if table, held := partitionOf(t, database, text, pmdoc.DisplayLatest, version); !held || table != fmt.Sprintf("text_trees_v%d", version) {
+		t.Errorf("the row landed in %q (held %t), want text_trees_v%d", table, held, version)
 	}
 }

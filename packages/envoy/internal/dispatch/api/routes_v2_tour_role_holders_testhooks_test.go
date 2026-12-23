@@ -138,7 +138,7 @@ func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 }
 
 // TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing: #6139 lets a set name
-// roles the deployment defines, which the set stores and answers after Legion's roles, by name. A
+// roles the issues' plans define, which the set stores and answers after Legion's roles, by name. A
 // publication naming such a set again, in another order, is the same no-op PUT: it answers while
 // another transaction holds the issue's owner lock, which a write takes before it reads the set
 // (store.LockOwnerAndRead).

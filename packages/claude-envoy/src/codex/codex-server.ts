@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process"
 import { unwatchFile, watchFile } from "node:fs"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
-import { delimiter, isAbsolute, join, resolve } from "node:path"
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
@@ -84,6 +84,7 @@ import {
   unregisterServer,
   waitForOwnership,
 } from "./codex-owner"
+import { codexRuntime, codexRuntimesDirectory, holdCodexRuntime } from "./codex-runtime"
 import {
   type CodexSessionRecord,
   codexEndedFile,
@@ -103,7 +104,11 @@ import {
   sharedCodexRecordFile,
   watchRecord,
 } from "./codex-session-record"
-import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "./codex-standby"
+import {
+  codexStandbyInstallRoot,
+  codexStandbyLogFile,
+  spawnCodexEnvoyStandby,
+} from "./codex-standby"
 import { ThreadStartBackoff } from "./codex-start-backoff"
 import { codexTakes } from "./codex-takes"
 import { threadIdShape } from "./codex-thread-id"
@@ -389,6 +394,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "merge-bot-shadow": SESSION_COMMAND,
   "merge-bot-staging": SESSION_COMMAND,
   message: SESSION_COMMAND,
+  "next-issue": SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
   "plan-approve": SESSION_COMMAND,
   plans: SESSION_COMMAND,
@@ -520,6 +526,7 @@ const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
   AGENT_SECRETS_MACHINE_TOKEN_FILE: true,
   AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE: true,
   AGENT_SECRETS_SIGNIN_DIR: false,
+  CIPHER_TOKEN_FILE: true,
   DISPATCH_BROKER_DPOP_KEY_FILE: false,
   DISPATCH_BROKER_TOKEN_FILE: false,
   DISPATCH_STATE_DIR: false,
@@ -667,6 +674,85 @@ function stateDirectoryFor(pluginRoot: string): string {
   )
 }
 
+/** Where a plugin server or standby runs its build from, once it has started (`runningBuild`). */
+interface CodexBuild {
+  /** Where Codex installed the build. */
+  readonly installRoot: string
+  /** The bundle there, whose path names the build (`installedPluginVersion`). */
+  readonly installedBundle: string
+  /** The directory the build runs from, and this process's working directory: `installRoot`, or
+   *  its copy (`./codex-runtime`). Its `dist/dispatch.js` serves the `dispatch` tool. */
+  readonly directory: string
+  /** The bundle this process runs, in `directory`, which a standby it starts runs too. */
+  readonly runningBundle: string
+}
+
+/**
+ * Where this process runs its build from from now on, given `installRoot`, where Codex installed
+ * the build. A process started where Codex installed the build in its plugin cache, which Codex
+ * deletes when it installs another version, makes and holds a copy of the build there
+ * (`codexRuntime`) and works in it; a standby a server started in that copy holds it too. A build
+ * anywhere else runs where it is, as does one whose copy cannot be made, which `warn` says.
+ */
+async function runningBuild(
+  installRoot: string,
+  stateDirectory: string,
+  warn: (text: string) => void,
+): Promise<CodexBuild> {
+  const directory = process.cwd()
+  const runningBundle = resolve(directory, process.argv[1] ?? "")
+  const within = relative(directory, runningBundle)
+  const here: CodexBuild = {
+    directory,
+    installRoot,
+    installedBundle: resolve(installRoot, within),
+    runningBundle,
+  }
+  if (directory !== installRoot) {
+    if (dirname(directory) === codexRuntimesDirectory(stateDirectory)) {
+      await holdCodexRuntime(directory).catch((error: unknown) => {
+        warn(`could not hold ${directory}, the copy of this build it runs: ${messageFor(error)}`)
+      })
+    }
+    return here
+  }
+  if (
+    codexPluginDataDirectory(installRoot) === undefined ||
+    within === "" ||
+    within === ".." ||
+    within.startsWith(`..${sep}`) ||
+    isAbsolute(within)
+  )
+    return here
+  try {
+    const copy = await codexRuntime(installRoot, stateDirectory)
+    process.chdir(copy)
+    return { ...here, directory: copy, runningBundle: join(copy, within) }
+  } catch (error) {
+    warn(
+      `could not copy this build out of Codex's plugin cache, so its dispatch tool, its deliveries and its standby fail once Codex deletes ${installRoot}: ${messageFor(error)}`,
+    )
+    return here
+  }
+}
+
+/** What a plugin server or standby runs with, given `installRoot`, where Codex installed its build
+ *  (`runningBuild`). */
+async function codexRuntimeOptions(
+  installRoot: string,
+  codexPid: number,
+  warn: (text: string) => void,
+): Promise<CodexRuntimeOptions> {
+  const stateDirectory = stateDirectoryFor(installRoot)
+  return {
+    build: await runningBuild(installRoot, stateDirectory, warn),
+    codexPid,
+    configFile: sessionConfigFile("codex", process.env),
+    stateDirectory,
+    warn,
+  }
+}
+
 /** Resolves with the record once the `SessionStart` hook has written it for a session that has not
  *  ended, polling the file. */
 function waitForRecord(
@@ -700,21 +786,8 @@ function waitForRecord(
 }
 
 export async function runCodexEnvoyServer(): Promise<void> {
-  const pluginRoot = process.cwd()
-  const stateDirectory = stateDirectoryFor(pluginRoot)
   const codexPid = process.ppid
   const shared = sharedAppServer(codexPid)
-  const recordFile = codexSessionRecordFile(stateDirectory, codexPid)
-  const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
-  /** This server's entry, once `waitForOwnership` published it. */
-  let self: CodexServerEntry | undefined
-  let recheck: ReturnType<typeof setInterval> | undefined
-  /** Whether session `sessionId` of this process has ended (`SessionEnd`'s marker). */
-  const endedNow = (sessionId: string): Promise<boolean> =>
-    sessionEnded(codexEndedFile(stateDirectory, codexPid, sessionId))
-  const configFile = sessionConfigFile("codex", process.env)
-  const bundlePath = resolve(pluginRoot, process.argv[1] ?? "")
-
   let legacy: CodexThreadRuntime | undefined
   let notReady = "this session's Envoy side starts at its first prompt"
   const stopping = new AbortController()
@@ -723,6 +796,17 @@ export async function runCodexEnvoyServer(): Promise<void> {
   // `startSignal`, and the client's stop gate from `stopping.signal` too.
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
+  // Codex starts the server in the directory it installed the plugin in (`"cwd": "./"`).
+  const options = await codexRuntimeOptions(process.cwd(), codexPid, warn)
+  const { build, configFile, stateDirectory } = options
+  const recordFile = codexSessionRecordFile(stateDirectory, codexPid)
+  const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
+  /** This server's entry, once `waitForOwnership` published it. */
+  let self: CodexServerEntry | undefined
+  let recheck: ReturnType<typeof setInterval> | undefined
+  /** Whether session `sessionId` of this process has ended (`SessionEnd`'s marker). */
+  const endedNow = (sessionId: string): Promise<boolean> =>
+    sessionEnded(codexEndedFile(stateDirectory, codexPid, sessionId))
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
@@ -796,15 +880,15 @@ export async function runCodexEnvoyServer(): Promise<void> {
     // repository, only once its Dispatch server is this server's own; with none, it runs in the
     // plugin's own directory, where no checkout's envoy.json can turn Dispatch on, and no
     // transcript is read for it.
-    const pinned = await pinOwnDispatchServer(env, configFile, pluginRoot)
+    const pinned = await pinOwnDispatchServer(env, configFile, build.directory)
     const turnCwd = pinned
       ? ((await latestTurnCwd(own?.transcript_path ?? (await findTranscript(home, sessionId)))) ??
         own?.cwd ??
         current?.cwd ??
         homedir())
-      : pluginRoot
+      : build.directory
     const { code, output } = await runDispatchCommand(
-      join(pluginRoot, "dist", "dispatch.js"),
+      join(build.directory, "dist", "dispatch.js"),
       parsed.data.args,
       parsed.data.stdin ?? "",
       { cwd: turnCwd, env },
@@ -854,7 +938,6 @@ export async function runCodexEnvoyServer(): Promise<void> {
       )
     }, OWNER_RECHECK_MS)
     recheck.unref?.()
-    const options = { stateDirectory, codexPid, configFile, bundlePath, warn }
     if (shared) {
       await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
     } else {
@@ -884,16 +967,14 @@ export async function runCodexEnvoyStandby(
 ): Promise<void> {
   if (!Number.isSafeInteger(codexPid) || codexPid <= 1) return
 
-  const pluginRoot = process.cwd()
-  const stateDirectory = stateDirectoryFor(pluginRoot)
-  const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
-  const options: CodexRuntimeOptions = {
-    stateDirectory,
+  const warn = (text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`)
+  const options = await codexRuntimeOptions(
+    codexStandbyInstallRoot(process.env) ?? process.cwd(),
     codexPid,
-    configFile: sessionConfigFile("codex", process.env),
-    bundlePath: resolve(pluginRoot, process.argv[1] ?? ""),
-    warn: (text) => void process.stderr.write(`envoy-channel: ${text}\n`),
-  }
+    warn,
+  )
+  const { stateDirectory } = options
+  const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
   if (!appServerRuns(codexPid, appServerStart)) {
     // A stop can overtake a standby's start: the app server unloaded every thread, and the owner
     // may not have lived to deregister them.
@@ -1012,10 +1093,10 @@ async function deregisterAfterAppServerExit(
 }
 
 interface CodexRuntimeOptions {
+  readonly build: CodexBuild
   readonly stateDirectory: string
   readonly codexPid: number
   readonly configFile: ReturnType<typeof sessionConfigFile>
-  readonly bundlePath: string
   readonly warn: (text: string) => void
 }
 
@@ -1078,7 +1159,16 @@ async function runSharedCodexOwner(
       const log = codexStandbyLogFile(serversDirectory)
       let child: ChildProcess
       try {
-        child = spawnCodexEnvoyStandby(options.bundlePath, codexPid, started, log)
+        const { build } = options
+        child = spawnCodexEnvoyStandby(
+          build.runningBundle,
+          codexPid,
+          started,
+          log,
+          build.directory === build.installRoot
+            ? undefined
+            : { installRoot: build.installRoot, kind: "copy", stateDirectory },
+        )
       } catch (error) {
         failed(`could not start the Codex Envoy standby: ${messageFor(error)}`)
         return
@@ -1317,7 +1407,7 @@ export async function cleanEndedSharedRegistrations(
  *  change thread id via a `/new` hand-off. */
 function startCodexThreadRuntime(
   bound: CodexSessionRecord,
-  { stateDirectory, codexPid, configFile, bundlePath, warn }: CodexRuntimeOptions,
+  { stateDirectory, codexPid, configFile, build, warn }: CodexRuntimeOptions,
   legacy?: { recordFile: string; endedNow: (thread: string) => Promise<boolean> },
 ): CodexThreadRuntime {
   let record = bound
@@ -1555,7 +1645,7 @@ function startCodexThreadRuntime(
       // Codex starts no plugin server again for a thread whose server lost its connection.
       const natsName = channelConnectionName(
         `codex-envoy-channel-${id.id}`,
-        bundlePath,
+        build.installedBundle,
         CODEX_PACKAGE_NAME,
       )
       // Stopping during the token or dial wait ends this runtime's start without failure.
@@ -1640,7 +1730,7 @@ function startCodexThreadRuntime(
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
         notifier: codexCardNotifier(deliver),
-        pluginVersion: installedPluginVersion(bundlePath) ?? "source",
+        pluginVersion: installedPluginVersion(build.installedBundle) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
         router: (state, reply, taken) =>
           createCodexUserTurnRouter({

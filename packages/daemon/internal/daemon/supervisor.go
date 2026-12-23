@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 var _ api.Supervisor = (*supervisor)(nil)
@@ -56,6 +56,11 @@ type supervisor struct {
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
+	// claimCall makes the context of one dependency call of the boot's claim steps that the
+	// supervisor makes, named call, and its cancel: each write restore makes. newSupervisor gives it
+	// the production bound, bootCallBound, reported to no one (a zero plan's claimCall), and
+	// openSupervision sets the plan's (plan.claimCall).
+	claimCall func(ctx context.Context, call string) (context.Context, context.CancelFunc)
 	// finals is each write of a launch's final totals (supervision.keepFinal), which a fact's read
 	// of its agents' totals waits for (workflowRuntime.readTotals).
 	finals pendingFinals
@@ -69,35 +74,31 @@ type supervisor struct {
 	// fact to its bound.
 	pumping atomic.Bool
 
-	mu      sync.RWMutex
-	stopped bool
-	feeding sync.WaitGroup
-	// members is each claim's member by its token (claim.Token to *member). add stores each member
-	// once, under mu, and nothing deletes one, so a reader that holds mu sees no add while it reads;
-	// supervisedMachine reads it without mu. A key written once and read many times is the use
-	// sync.Map is made for.
+	mu                  sync.RWMutex
+	stopped             bool
+	keepRetiredMachines bool // parity tests only; set before supervision starts
+	feeding             sync.WaitGroup
+	// members contains only machines still supervised.
 	members sync.Map
-	// all is every machine, in the order they were added, and nothing removes one. add, its one
-	// writer, under mu, appends the new machine with append's own growth and stores the longer
-	// list, so a boot that restores n claims copies O(n) pointers. An append into the list's spare
-	// capacity writes past the length of every list a reader holds, and a reader reads no further
-	// than its own list's length, so that write races with no read. Every reader but add reads the
-	// list through supervised, without mu, which Create holds across Store.AdmitClaim; claimInTurn
-	// has a second reason, since mu taken there would take mu and a machine's lock in both orders.
+	// all is a copy-on-write snapshot of supervised machines, in creation order.
 	all atomic.Pointer[[]*supervise.Machine]
+	// loading serializes a token's store read or admission without holding mu over I/O.
+	loading map[claim.Token]chan struct{}
 }
 
-// member is one claim's machine, the queue its events wait in, and the issue the claim is of.
+// member is one claim's machine, its event queue, and its lookup pins.
 type member struct {
+	token   claim.Token
 	machine *supervise.Machine
 	inbox   *inbox
-	issue   string
+	pins    int // protected by supervisor.mu
 }
 
 func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProject, stateDir string, log *slog.Logger) *supervisor {
 	return &supervisor{
 		ctx: ctx, store: st, project: project, dispatchProject: dispatchProject, stateDir: stateDir, log: log,
-		restored: make(chan struct{}),
+		restored:  make(chan struct{}),
+		claimCall: plan{}.claimCall,
 	}
 }
 
@@ -124,132 +125,16 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return s.supervisedMachine(token)
 }
 
-// claimInTurn names a claim of the adoption's issue other than the adopting one whose turn or send
-// holds a phase task's adoption of the working copy the adoption is of (supervise's
-// Deps.IssueInTurn). An architect's live turn does not hold adoption: it can supervise the phase
-// while its worker runs. Every other role's StateWorking does hold it. Every role's send in flight
-// still holds it (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it
-// goes behind may be rewriting the working copy now. Without that guard two phase tasks to two
-// roles of one issue each read the other as idle and adopt together, and a turn's end wakes a held
-// claim whose own next send has already started. It counts only where that turn or send may be in
-// the adopted copy (supervise.ClaimView.TurnIn): the tasks of a plan of several each work a copy of
-// their own and run at one time, while a claim whose copy its machine does not know holds every
-// copy of its issue.
-//
-// It reads each machine's published claim rather than any record of turns kept beside them, and
-// it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:
-// publishing takes a machine's own lock, OnDurableState takes s.mu and then every machine's, and a
-// reader here holding s.mu while a machine decides would be those two locks taken in both orders.
-// View never waits on the decision a machine is making either, so answering this can never be
-// held up by another claim's launch or stop.
-func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, bool) {
-	if adoption.Issue == "" {
-		return "", false
-	}
-	for _, machine := range s.supervised() {
-		if token, held := machine.AdoptionTurn(adoption); held {
-			return token, true
-		}
-	}
-	return "", false
-}
-
-// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption, the adopting
-// claim included. Each claim's report is read at the launch it runs now (Deps.ClaimActivity), where
-// the activity route writes it. A report of running work holds from when it was read until a
-// later report of the same launch says nothing runs, whatever turns came between: a pane sends
-// nothing while its jobs are unchanged. A claim whose process cannot run (RunsNothing,
-// ProcessGone, or DeathCharged, which a restart keeps) is passed over, though the store keeps its
-// report until its relaunch is written.
-//
-// Another claim holds only where its agent may work in the adopted working copy
-// (supervise.ClaimView.MayWorkIn): the copy of the last phase task it took, which its jobs go on
-// using after that task retired, or any copy where its machine does not know which. Its report is
-// not read otherwise. The adopting claim's own report holds whatever copy it adopts: its jobs run
-// in the copy its agent works in, which the task's prompt would move, and the copy they run in
-// would then read as free to the next claim that adopts it.
-//
-// With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
-// holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
-// (RetryAt), where the waiting machine decides its adoption again (supervise's
-// TimerAdoptionRetry): awaitsTurnReport, read on that machine's clock, no longer holds there.
-func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise.AdoptionCopy) (supervise.AdoptionBackgroundHold, error) {
-	var awaiting supervise.AdoptionBackgroundHold
-	if adoption.Issue == "" || s.deps.ClaimActivity == nil {
-		return awaiting, nil
-	}
-	now := s.deps.Clock.Now()
-	for _, machine := range s.supervised() {
-		c, relevant := machine.AdoptionClaim(adoption)
-		if !relevant || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
-			continue
-		}
-		report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
-		if err != nil {
-			return supervise.AdoptionBackgroundHold{}, err
-		}
-		if held && report.Background {
-			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
-		}
-		if awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now) {
-			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
-				AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
-		}
-	}
-	return awaiting, nil
-}
-
-// turnEndReportBound is the allowance the hosts give a turn-end report: a report read this long
-// before the daemon dated the turn's end can still be that end's.
-const turnEndReportBound = 3 * time.Second
-
-// turnEndReportGrace allows two 5 s Oh My Pi activity samples plus turnEndReportBound. It bounds
-// the adoption wait for a missing report, not how long a report can take: the hold lapses at the
-// end of it (AdoptionBackgroundHold.RetryAt). A running report, if one arrives, has no grace
-// deadline.
-const turnEndReportGrace = 2*5*time.Second + turnEndReportBound
-
-// awaitsTurnReport is whether c's last turn, begun after its agent last said it was ready
-// (Claim.LastReady) and closed less than turnEndReportGrace before now, has no report read at or
-// after its settle: its end less turnEndReportBound, but no earlier than its start. A report read
-// inside the turn before that says nothing of a job the turn started last. A turn still open is
-// not owed one, and neither is a turn of an earlier launch: a death dates the end of the turn it
-// cut off (supervise's chargeDeath), and the relaunched process runs nothing the dead one began.
-func awaitsTurnReport(c *supervise.Claim, reportedAt, now time.Time) bool {
-	start, open := c.OpenTurn()
-	if open || !start.After(c.LastReady) || now.Sub(c.LastTurnEnd) >= turnEndReportGrace {
-		return false
-	}
-	settle := c.LastTurnEnd.Add(-turnEndReportBound)
-	if settle.Before(start) {
-		settle = start
-	}
-	return claim.ReadSessionWork(reportedAt, settle, false) == claim.WorkUnreported
-}
-
-// wakeIssue tells the issue's other claims that token's turn has ended, once token's own machine
-// has recorded that end: a claim holding a task it would not adopt the shared working copy for
-// can send it now (supervise's IssueTurnEnded). It is posted after the machine's decision rather
-// than beside it, because a claim woken before that decision published its end would read the
-// turn as still running and hold the task until the next sweep. The end is the agent's own
-// agent_end, or its answer to the sweep's question that it is in no prompt, which ends a turn a
-// busy answer recorded or a restored claim's turn an earlier daemon saw start (supervise's
-// askTurnOver): the feed (add) posts this for every decision that recorded an end, which the
-// machine counts (supervise.Machine.TurnsEnded).
-func (s *supervisor) wakeIssue(token claim.Token) {
+// sendHeldTasks asks machines to recheck pending sends when a failed project release clears
+// its mark. Idle or ready claims otherwise need another event to reconsider the send.
+func (s *supervisor) sendHeldTasks() {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.stopped {
 		return
 	}
-	ended, ok := s.supervisedMember(token)
-	if !ok || ended.issue == "" {
-		return
-	}
-	for other, m := range s.everyMember {
-		if other != token && m.issue == ended.issue {
-			m.inbox.put(supervise.IssueTurnEnded{Claim: other})
-		}
+	for token, member := range s.everyMember {
+		member.inbox.put(supervise.ProjectReleaseCleared{Claim: token})
 	}
 }
 
@@ -263,39 +148,134 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 	}
 }
 
-// Create stores a new claim, queued, and supervises it. An explicit operator prompt is kept
-// under the state directory as a test override; ordinary claims have no override and the specs
-// composer supplies their role prompt parts. A claim the daemon already supervises is returned as
-// it is.
-func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error) {
+// Create returns a pinned existing machine, or admits and pins a new one. The caller releases the pin.
+func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error) {
+	m, release, _, created, err := s.acquire(ctx, c.Token, &c, rolePrompt)
+	return m, release, created, err
+}
+
+// MachineOf pins a supervised machine or reconstructs it from this project's stored claim. Once the
+// daemon is stopping it still pins a machine it holds in memory, which a decision begun before the
+// stop goes on deciding (an operator's close stops the tree's other claims over their connections),
+// and builds none.
+func (s *supervisor) MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
+	m, release, found, _, err := s.acquire(ctx, token, nil, "")
+	return m, release, found, err
+}
+
+// acquire shares one token's read or admission between Create and MachineOf.
+func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, bool, error) {
+	for {
+		s.mu.Lock()
+		held, ok := s.supervisedMember(token)
+		if s.stopped && (create != nil || !ok) {
+			s.mu.Unlock()
+			return nil, nil, false, false, errors.New("the daemon is stopping")
+		}
+		if ok {
+			release := s.pinLocked(token, held)
+			s.mu.Unlock()
+			return held.machine, release, true, false, nil
+		}
+		if ready := s.loading[token]; ready != nil {
+			s.mu.Unlock()
+			select {
+			case <-ready:
+				continue
+			case <-ctx.Done():
+				return nil, nil, false, false, ctx.Err()
+			}
+		}
+		if s.loading == nil {
+			s.loading = make(map[claim.Token]chan struct{})
+		}
+		ready := make(chan struct{})
+		s.loading[token] = ready
+		s.mu.Unlock()
+
+		var c supervise.Claim
+		var found, created bool
+		var err error
+		if s.store != nil {
+			c, found, err = s.store.ClaimOfProject(ctx, s.project, token)
+		}
+		if err == nil && !found && create != nil {
+			if rolePrompt != "" {
+				path := rolePromptPath(s.stateDir, token)
+				if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
+					err = os.WriteFile(path, []byte(rolePrompt), 0o600)
+				}
+				if err != nil {
+					err = fmt.Errorf("keep the role prompt of %s: %w", token, err)
+				}
+			}
+			if err == nil {
+				c, err = s.deps.Store.AdmitClaim(ctx, *create)
+				found, created = err == nil, err == nil
+			}
+		}
+		var machine *supervise.Machine
+		if err == nil && found {
+			machine, err = supervise.NewMachine(s.ctx, s.deps, c)
+		}
+		s.mu.Lock()
+		delete(s.loading, token)
+		if s.stopped && err == nil {
+			err = errors.New("the daemon is stopping")
+		}
+		var release func()
+		if err == nil && found {
+			s.add(token, machine)
+			held, _ := s.supervisedMember(token)
+			release = s.pinLocked(token, held)
+		}
+		close(ready)
+		s.mu.Unlock()
+		return machine, release, found && err == nil, created && err == nil, err
+	}
+}
+
+func (s *supervisor) pinLocked(token claim.Token, held *member) func() {
+	held.pins++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if current, ok := s.supervisedMember(token); ok && current == held {
+				held.pins--
+				if held.pins == 0 {
+					s.evictLocked(token, held)
+				}
+			}
+		})
+	}
+}
+
+func (s *supervisor) evict(machine *supervise.Machine) {
+	token := machine.View().Token
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if existing, ok := s.supervisedMember(c.Token); ok {
-		return existing.machine, false, nil
+	if held, ok := s.supervisedMember(token); ok && held.machine == machine {
+		s.evictLocked(token, held)
 	}
-	if s.stopped {
-		return nil, false, errors.New("the daemon is stopping")
+}
+
+func (s *supervisor) evictLocked(token claim.Token, held *member) {
+	if s.keepRetiredMachines || held.pins != 0 || !held.machine.Evict() {
+		return
 	}
-	if rolePrompt != "" {
-		path := rolePromptPath(s.stateDir, c.Token)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return nil, false, fmt.Errorf("keep the role prompt of %s: %w", c.Token, err)
+	s.members.Delete(token)
+	if old := s.all.Load(); old != nil {
+		next := make([]*supervise.Machine, 0, len(*old)-1)
+		for _, machine := range *old {
+			if machine != held.machine {
+				next = append(next, machine)
+			}
 		}
-		if err := os.WriteFile(path, []byte(rolePrompt), 0o600); err != nil {
-			return nil, false, fmt.Errorf("keep the role prompt of %s: %w", c.Token, err)
-		}
+		s.all.Store(&next)
 	}
-	bound, err := s.deps.Store.AdmitClaim(ctx, c)
-	if err != nil {
-		return nil, false, err
-	}
-	c = bound
-	m, err := supervise.NewMachine(s.ctx, s.deps, c)
-	if err != nil {
-		return nil, false, err
-	}
-	s.add(c.Token, m)
-	return m, true, nil
+	held.inbox.close()
 }
 
 // ShownClaims is the set shown by the operator's unfiltered list.
@@ -361,9 +341,16 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 // with the state it was stored in, and written back into claims, so the boot's later passes over
 // them (refreshStalePlugins, replayTerminal) read it as restored rather than as a live claim with
 // no process.
+//
+// Each write of a repaired claim runs on a bound of its own (claimCall), made just before it and
+// cancelled as soon as it returns, so no one budget covers the loop; ctx, which a stop of the
+// daemon ends, is read at the head of each claim, so a stop ends the loop between two claims.
 func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
 	var unfinished []claim.Token
 	for i, c := range claims {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// Before the repair below moves a ready, working or idle claim to launch_uncertain: the
 		// start failure goes by the state the claim's agent last reached.
 		dropped := supervise.DropStaleStartFailure(&c)
@@ -376,7 +363,10 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		enrollment, normalized := supervise.NormalizeClaim(&c)
 		normalized = normalized || repaired || dropped
 		if normalized {
-			if err := s.deps.Store.PutClaim(ctx, supervise.StoredClaim(c)); err != nil {
+			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
+			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
+			endWriting()
+			if err != nil {
 				return nil, err
 			}
 			claims[i] = c
@@ -401,8 +391,10 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 // add supervises m, starting the goroutine that feeds it. The caller holds mu.
 func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	m.OnDurableState(s.durableState)
+	m.OnQuiescent(s.evict)
 	queue := newInbox()
-	s.members.Store(token, &member{machine: m, inbox: queue, issue: m.Claim().Issue})
+	held := &member{token: token, machine: m, inbox: queue}
+	s.members.Store(token, held)
 	var all []*supervise.Machine
 	if held := s.all.Load(); held != nil {
 		all = *held
@@ -432,30 +424,23 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 			if s.beforeDecision != nil {
 				s.beforeDecision(token, ev)
 			}
-			ended := m.TurnsEnded()
 			if err := m.Handle(working, ev); err != nil {
 				s.decisionFailed(token, fmt.Sprintf("%T", ev), err, "supervise: an event failed")
-			}
-			// The turn is over and this machine has recorded that, so a claim of the same issue
-			// holding a task it would not adopt their shared working copy for may send it now. The
-			// agent's own end of a turn wakes the issue whatever the machine made of it, as it
-			// always has; an end the sweep's question found (askTurnOver) arrives on an
-			// observation or a hello, and is told by the count the decision moved.
-			if _, end := ev.(supervise.StreamTurnEnd); end || m.TurnsEnded() != ended {
-				s.wakeIssue(token)
 			}
 		}
 	}()
 }
 
 // decisionFailed logs err, a decision on token's claim failing (what names it: the event its
-// machine handled, or the release of an uncertain launch), as failed says: at Error, unless the
+// machine handled, or the release of an uncertain launch), as failed says: at
+// supervise.DecisionErrorLevel (Debug for routine waits alone, Error for every other), unless the
 // daemon's stop ended it, which is no fault, since the next boot takes the claim up, or unless it
 // answers only that the launch it ran was of a start whose work its issue left
 // (supervise.StartLeftAlone), which suspended the claim with no process started and is no fault
 // either: the machine wrote its own line (the boot's relaunch of a launch the previous daemon left,
-// a project's resume letting out a launch its pause held). It reports whether the failure is a
-// fault.
+// a project's resume letting out a launch its pause held), or unless an operator's or the
+// controller's stop cut its launch short (supervise.ErrStartStopped), a request a person made. It
+// reports whether the failure is a fault.
 func (s *supervisor) decisionFailed(token claim.Token, what string, err error, failed string) bool {
 	if s.ctx.Err() != nil {
 		s.log.Info("supervise: the daemon's stop ended a decision; the next boot takes the claim up",
@@ -467,7 +452,12 @@ func (s *supervisor) decisionFailed(token claim.Token, what string, err error, f
 			"claim", token, "event", what, "error", err)
 		return false
 	}
-	s.log.Error(failed, "claim", token, "event", what, "error", err)
+	if errors.Is(err, supervise.ErrStartStopped) {
+		s.log.Info("supervise: an operator's or the controller's stop cut the launch this decision ran short; it started no process",
+			"claim", token, "event", what, "error", err)
+		return false
+	}
+	s.log.Log(s.ctx, supervise.DecisionErrorLevel(err), failed, "claim", token, "event", what, "error", err)
 	return true
 }
 
@@ -612,42 +602,17 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 }
 
 // countLateFinal settles pending counts after the launch key's final totals are kept
-// (supervision.finalKept), in a transaction under the fact lock, bounded by keepFinalBound.
-// If that transaction fails, a later count pass or boot retries from stored finals.
-//
-// It takes the pool's fact turn before it begins the transaction, as every fact does
-// (store.Pool.FactTurn, intake.ApplyFact). The transaction holds the fact lock until it commits,
-// so a connection taken before the turn would be held for the whole wait on the lock, and a burst
-// of ended launches — a pod's roles released, a pause — would hold every connection of the pool
-// behind one long fact, the cycle poolguard.ErrNestedAcquire and FactTurn describe, and each count
-// would wait its bound (which feeds the end's own bound). The turn moves that wait out of the
-// pool: at most one count waits on the lock holding a connection. The launch's final write is
-// already kept before this runs (writeFinal in keepFinal), so a ctx that ends while it waits for
-// the turn — the bound passed, or the daemon stopping — leaves the line holding nothing, and the
-// count is retried the next time a final is kept or counted.
+// (supervision.finalKept), in a transaction under the project barrier held exclusive, bounded by
+// keepFinalBound. If that transaction fails, a later count pass or boot retries from stored finals.
 func (s *supervision) countLateFinal(key record.LaunchKey) {
 	if s.finalKept == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(pg.Worker(s.supervisor.ctx, pg.ClassFacts), keepFinalBound)
 	defer cancel()
-	notCounted := func(err error) {
+	if err := store.TransactScoped(ctx, s.supervisor.store.Pool(), "count a late final", treelock.Exclusive(), s.finalKept); err != nil {
 		s.log.Warn("worker stream: the pass triggered by a kept final over this project's late counts failed, so the steps awaiting final totals are not counted yet; a later kept final or the boot retries it",
 			"trigger_claim", string(key.Claim), "trigger_generation", key.Generation, "error", err)
-	}
-	turn, err := s.supervisor.store.Pool().FactTurn(ctx)
-	if err != nil {
-		notCounted(err)
-		return
-	}
-	defer turn()
-	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		return s.finalKept(ctx, tx)
-	}); err != nil {
-		notCounted(err)
 	}
 }
 
@@ -786,15 +751,8 @@ func (s *supervisor) supervised() []*supervise.Machine {
 	return nil
 }
 
-// supervisedMachine is the claim's machine, read without mu from members (supervisedMember),
-// for the readers that must not wait on a Create: every read of a claim through the outbox's
-// supervisedClaim, the engine's reads of a step's agent and of its agents' totals (stepAgent,
-// readTotals), and the pump's read of a launch's profile (keepFinal). Create holds mu across the
-// store's AdmitClaim, which waits on the fact lock (intake.SerializeFacts), so a reader holding
-// that lock and waiting on mu would wait on a Create that waits on it, which nothing in
-// PostgreSQL can see or break. A reader outside a fact's transaction would wait out the Create's
-// store write. A claim whose Create has not added its machine yet is not found, as it was not
-// found before that Create began.
+// supervisedMachine reads the current member without taking the supervisor lock.
+// A concurrent eviction can remove that member immediately after this read.
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {
 	m, ok := s.supervisedMember(token)
 	if !ok {
@@ -910,7 +868,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 			TurnSequence: ev.TurnSequence, Generation: ev.Generation}, nil
 	case stream.LateRefusal:
 		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error, Outcome: ev.Outcome,
-			Replayed: ev.Replayed, ConnSequence: ev.ConnSequence, Request: ev.Request}, nil
+			Replayed: ev.Replayed, Unanswered: ev.Unanswered, ConnSequence: ev.ConnSequence, Request: ev.Request}, nil
 	case stream.Answered:
 		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model), Generation: ev.Generation}, nil
 	case stream.Closed:

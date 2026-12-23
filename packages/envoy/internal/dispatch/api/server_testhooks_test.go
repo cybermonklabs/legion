@@ -11,15 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// buildTags is the build tags this test binary was built with, for a test that reads the
-// package's files from disk or lists packages with go list: it reads what this build compiles
-// (goFilesOfThisPackage, buildCopyLockGraph).
+// buildTags is the build tags this test binary was built with, for a test whose rows depend on
+// the routes this build declares (routes_table_test.go's browser-only scope rows).
 const buildTags = "testhooks"
-
-// everyRouteDeps is the Deps of a server whose table is every route this build declares, the test
-// hooks included, for a test that walks the whole table (routes()). The production build's twin
-// answers Deps{}, whose table is every route that build declares.
-func everyRouteDeps() Deps { return Deps{TestHooks: TestHooks{Enabled: true}} }
 
 // hookV2Pattern is the /api/v2/_test path of a test hook at pattern (testHookV2Pattern), for a
 // test that reads a hook's declaration. The production build's twin answers "": that build

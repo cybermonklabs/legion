@@ -13,16 +13,14 @@ import (
 // signInDomain is held to the rule Dispatch holds DISPATCH_SIGNIN_DOMAIN to at boot
 // (cmd/dispatch checkDomainShape, under Google sign-in and under iap identity alike: a lowercase
 // DNS name of two labels or more, each of at most 63 characters, at most 253 in all), so a domain
-// Dispatch would refuse fails the preview, not the pod's boot. Beside signInPasskey the domain is
-// also the one the passkey rule treats as the Workspace's, so a boot refusal there takes outside
-// sign-in down with it.
+// Dispatch would refuse fails the preview, not the pod's boot.
 func TestDispatchRefusesASignInDomainDispatchWouldRefuse(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []struct {
 		name string
 		args func() *gcp.DispatchArgs
 	}{
-		{"beside passkey sign-in", dispatchPasskeyArgs},
+		{"beside Google sign-in", dispatchArgs},
 		{"beside iapAudience", dispatchIAPArgs},
 	} {
 		for name, domain := range map[string]string{
@@ -43,11 +41,11 @@ func TestDispatchRefusesASignInDomainDispatchWouldRefuse(t *testing.T) {
 }
 
 // A whitespace-only signInClientId is no client: Dispatch trims DISPATCH_SIGNIN_CLIENT_ID and
-// refuses the boot without one ("Google sign-in needs ... DISPATCH_SIGNIN_CLIENT_ID ... missing"),
+// refuses the boot without one ("the Google sign-in needs ... DISPATCH_SIGNIN_CLIENT_ID ... missing"),
 // so the component refuses it, as refuseDispatchSecret refuses a blank signInClientSecret.
 func TestDispatchRefusesABlankSignInClientId(t *testing.T) {
 	t.Parallel()
-	args := dispatchPasskeyArgs()
+	args := dispatchArgs()
 	args.SignInClientId = " "
 	_, err := gcp.ResolveDispatch(args)
 	require.Error(t, err, "Dispatch refuses a blank DISPATCH_SIGNIN_CLIENT_ID at boot")

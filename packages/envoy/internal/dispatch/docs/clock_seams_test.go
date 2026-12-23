@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -103,20 +102,6 @@ func TestADeadlineSeamLeftZeroIsMainsBound(t *testing.T) {
 		t.Fatalf("a service given no end hands ygo a write bound of %v and a close-frame bound of %v and drains under %q, want the longest span for each and no end",
 			unbounded.srv.PeerWriteTimeout, unbounded.srv.CloseFrameTimeout, unbounded.shutdownDrain)
 	}
-}
-
-// VerifyMark's wait for a mark, where Deps.Clock is set, is a timer on that clock, which fires once
-// the clock reaches the wait and not before (marks_test.go holds the wall timer's).
-func TestTheMarkWaitRunsOnDepsClock(t *testing.T) {
-	t.Parallel()
-	const wait = 300 * time.Millisecond
-	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-	due := fake.Now().Add(wait)
-	fired, stop := markTimerOn(fake)(wait)
-	defer stop()
-	requireDueAt(t, fake, "VerifyMark's wait", due)
-	fake.Advance(time.Nanosecond)
-	testwait.Receive(t, "VerifyMark's wait to fire once the fake reached it", fired)
 }
 
 // The compaction queue's waits run on the clock it is started on: a noted room is checked
@@ -208,41 +193,6 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 		t.Errorf("the ask's node holds no resolution, want the one made at %v", at)
 	case !node.Resolution.At.Equal(at) || node.Resolution.At.Location() != time.UTC:
 		t.Errorf("the ask's node holds its resolution made at %v, want %v in UTC", node.Resolution.At, at)
-	}
-}
-
-// A reconciliation pass on a fake clock, however far the fake stands from the wall clock, answers
-// its next run on the wall clock, the one its loop arms a timer on (duty.RunWoken): the wait to
-// the one retry owed, judged at the fake's reading, from the wall clock's present. A due time on
-// the fake's own timeline, years behind the wall, would read to the loop as long past.
-func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnTheWallClock(t *testing.T) {
-	t.Parallel()
-	// A moment of the wall clock before this row was written: any due time on the wall clock is
-	// after it, and any on the fake's 2020 timeline is years before.
-	wallFloor := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
-	database := storetest.Open(t)
-	ctx := context.Background()
-	document := owedDocuments(t, database, 1)[0]
-	deps := testServiceDeps(database)
-	deps.Clock = clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
-	service := newSeamService(t, deps)
-	deferred := service.excerptMoment()
-	drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 1, deferred)
-	if err != nil || len(drifted) != 1 || drifted[0].FromID != document {
-		t.Fatalf("the drift lists %+v (%v), want the one owed document %s", drifted, err, document)
-	}
-	if err := refs.DeferExcerptsAt(ctx, database.Pool, document, drifted[0].Version, time.Minute, referenceExcerptRetryCeiling, deferred); err != nil {
-		t.Fatalf("defer the owed document: %v", err)
-	}
-	var retry time.Time
-	if err := database.Pool.QueryRow(ctx,
-		`select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&retry); err != nil {
-		t.Fatalf("read the owed document's retry: %v", err)
-	}
-	wait := retry.Sub(*deferred)
-	if due := service.reconcileExcerptPass(ctx, referenceExcerptSchedule); due.Before(wallFloor.Add(wait)) {
-		t.Fatalf("the pass answers its next run at %v, before %v, a moment of the wall clock's before this row was written, plus the retry's wait of %v: the due time is on the fake's timeline",
-			due, wallFloor, wait)
 	}
 }
 

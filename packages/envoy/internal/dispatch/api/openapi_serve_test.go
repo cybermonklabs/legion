@@ -23,8 +23,9 @@ import (
 // server with every route its build declares (everyRouteDeps): in the testhooks build that one
 // mounts the test hooks too. Each serves the public document, which lists no hook
 // (servedOpenAPIRoutes), so each answers the bytes the emitter and the committed v2 entries give.
+//
+//nolint:paralleltest // rendered-once captures the default logger with logtest.SetDefault.
 func TestServedOpenAPIDocument(t *testing.T) {
-	// Not parallel: rendered-once captures the default logger with logtest.SetDefault.
 	mounts := []struct {
 		name string
 		deps Deps

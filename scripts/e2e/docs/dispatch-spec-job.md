@@ -2,12 +2,13 @@
 
 - `dispatch-spec-job.sh`
 
-  one Playwright spec file of `packages/dispatch`, run alone in Chromium with `--workers=1` against a Dispatch that the repository's e2e harness (`packages/dispatch/e2e/playwright.config.ts` and its global setup) builds from one commit, as one Kubernetes Job under gVisor on the browser CI image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role".
+  one Playwright spec file of `packages/dispatch`, run alone with `--workers=1` in one Playwright project (`chromium` unless `--project` names another), or the rows of it whose titles `--grep` matches, against a Dispatch that the repository's e2e harness (`packages/dispatch/e2e/playwright.config.ts` and its global setup) builds from one commit, as one Kubernetes Job under gVisor on the browser CI image digest the caller names, under the rules of `docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md`, "Running a workload in the cluster from a role".
   A check that runs a spec this way before a merge runs it again after the merge with this script at the merged commit, so both results come from the same bytes of it.
   `--spec` names the file, `packages/dispatch/e2e/<file>.e2e.ts`, and has no default;
-  `--commit` names the commit the Job checks out from GitHub, which it builds as it is, with the tip of `main` merged into it in the Job's own clone (`--merge-main`), or as a negative control (`--base <commit>`), as [The tree](#the-tree) says.
+  `--commit` names the commit the Job checks out from GitHub, which it builds as it is, with the tip of `main` merged into it in the Job's own clone (`--merge-main`), or as a negative control (`--base <commit>`), as [The tree](#the-tree) says;
+  `--client <commit>` serves another commit's web client in place of the tree's, a negative control of the client alone ([The client](#the-client)).
   The Job downloads Go and Bun as that tree pins them ([The toolchain](#the-toolchain)), builds what the harness reads, runs the spec, and writes its report directory as one tarball, `<prefix>/<run>/report.tgz` under `--out`, with the pod's own credential ([What the Job runs](#what-the-job-runs));
-  the script reads it back from there with its own credential, since the worker deletes the Job's pods seconds after the Job ends, prints each row's errors and attachments, one `PASS` or `FAIL` line for each row and `PLAYWRIGHT EXIT STATUS: <n>`, and exits with Playwright's exit status, 0 only when every row passed ([What it prints](#what-it-prints)).
+  the script reads it back from there with its own credential, since the worker deletes the Job's pods seconds after the Job ends, prints each row's errors and attachments, one `PASS` or `FAIL` line for each row and `PLAYWRIGHT EXIT STATUS: <n>`, and exits with Playwright's exit status, 0 only when every row passed ([What it prints](#what-it-prints)), or, with `--expect-fail <regex>`, with the verdict of a negative control read from the JSON report ([A negative control](#a-negative-control)).
   Needs a pod whose credential may create and delete a Job on the cluster that takes it (`kubectl -n <namespace> auth can-i create jobs` and `auth can-i delete jobs` answer `yes`, with `--kubeconfig` where that cluster is not the pod's own), `kubectl`, `curl`, `jq`, `tar` and `gzip`, a Cloud Storage prefix both the Job's pod and this pod may write and read (`--out`), the browser CI image by digest (`--image`, the digest the `alone` job of `.github/workflows/dispatch-browser.yaml` runs), and the deployment's namespace, compute class, storage class, labels and annotations (`--namespace`, `--node-selector`, `--storage-class`, `--label`, `--annotation`), whose values are in that deployment's own declaration and in no file of this repository.
   `--dry-run` renders the manifest, validates it with `kubectl` (a server dry run where this pod may create a Job, which prints the Job's `spec.managedBy`, `kueue.x-k8s.io/multikueue` on a MultiKueue manager; else `kubectl`'s own schema, and not at all where `kubectl` reaches no cluster), prints it, creates nothing, and exits.
   Legion pod only
@@ -28,6 +29,16 @@ The Job clones nothing whole: it fetches what the way it builds needs, from `htt
 
 Each way prints the log of the commits it read and `git status --short`, records the commit the spec runs at as `ran_at=` and the spec's SHA-256 in `run.txt`, and stops where that tree holds no `--spec`.
 
+## The client
+
+`--client <k>` goes with `--commit <c>` alone or with `--merge-main`, never with `--base` or with `c` itself, and with no stub project (`stub`, `stub-…`).
+A stub project loads its page from its own file server, `e2e/stub/static-server.ts`, which serves `webDistOf("a")` of `e2e/harness-processes.ts`: the dist `DISPATCH_E2E_WEB_DIST` names, or the tree's `web/dist`.
+It never reads `DISPATCH_E2E_SERVER_WEB_DIST`, the variable the Job hands `k`'s dist in, so a stub run with `--client` would test the tree's own client and read as a control of `k`'s.
+After the tree's builds, the Job fetches `k` at depth one into a repository of its own and prints its log, runs `bun install --frozen-lockfile --ignore-scripts` there with the tree's Bun, and `bun run build:contracts` and `bun --bun run build:web` in its `packages/dispatch`, so `k`'s Vite runs on Bun whether or not `k`'s own script says `--bun`.
+It hands that `web/dist` to the harness as `DISPATCH_E2E_SERVER_WEB_DIST`, which `e2e/run-server.sh` serves in place of the tree's own (`packages/dispatch/e2e/README.md`), so the tree's server and specs run against `k`'s client.
+`run.txt` records `client=` and the command with that variable before it.
+A step of it that fails stops the run in its stage: `client-checkout`, `client-install`, `client-contracts` or `client-web`.
+
 ## The toolchain
 
 The browser CI image carries no Go and no Bun.
@@ -44,16 +55,21 @@ A tree that no longer pins a value the Job reads stops the run in its `tools` st
 
 ## What the Job runs
 
+The Job's container runs `lib/dispatch-spec-job-container.sh`, which the script writes into the manifest, all of it after the header that ends at its first blank line, since a Job holds no checkout.
 From the tree's root, `bun install --frozen-lockfile --ignore-scripts`;
 in `packages/envoy`, `go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch` and `go build -o /dev/null ./internal/dispatch/store/cmd/connections`, which the harness builds again (`run-server.sh`) and runs with `go run` (`harness-postgres.ts`), so both find their packages in the cache;
-in `packages/dispatch`, `bun run build:contracts` and `bun run build:web`;
+in `packages/dispatch`, `bun run build:contracts` and `DISPATCH_TEST_HOOKS=1 bun --bun run build:web`, the test build (`build:web:test` spelled out, since the commit the Job checks out may predate that script);
+with `--client`, the client's tree and its build ([The client](#the-client));
 then, from `packages/dispatch`, with the image's PostgreSQL 18:
 
 ```sh
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
-  --config e2e/playwright.config.ts --project=chromium --workers=1 \
-  --reporter=list,json,html,./e2e/failure-reporter.ts e2e/<the spec>
+  --config e2e/playwright.config.ts --project=<the project> --workers=1 \
+  --reporter=list,json,html,./e2e/failure-reporter.ts [--grep <regex>] e2e/<the spec>
 ```
+
+The project is `--project`'s, `chromium` by default, such as `stub` for a `*.stub.e2e.ts`.
+`--grep <regex>` is Playwright's own, a JavaScript regular expression of the rows' titles, and `run.txt` records it as `grep=`.
 
 The pod's environment sets no `CI`, so the configuration gives each row no retry.
 `GOTOOLCHAIN` is `local`, and `HOME`, `TMPDIR`, the Go and Bun caches and the tree are on the Job's disk at `/scratch`.
@@ -66,6 +82,7 @@ Only a failed upload exits non-zero; the Job then starts again from the beginnin
 
 The pod runs as uid and gid 1001, the image's `pwuser`, since `initdb` refuses root and a uid with no passwd entry, with 4 CPU requested and 12 allowed, 12Gi of memory, a 19Gi ephemeral disk of `--storage-class`, and a 1Gi `/dev/shm` in memory, since CI runs the image with `--ipc=host`.
 A spec of ten rows takes about seven minutes from the Job's start to its end, five of them before Playwright starts, and uses about 5.2G of the disk.
+With `--client`, the client's checkout and build took two minutes more and 0.6G more of the disk, measured in one run.
 
 ## What it prints
 
@@ -101,13 +118,50 @@ PLAYWRIGHT EXIT STATUS: 1
 | --- | --- |
 | 0 | Playwright exited 0 and every row of its report passed. |
 | 1 | Playwright exited 1 with a row in its report, or it exited 0 with a row that did not pass (a skipped one). |
-| 2 | The harness could not run, and nothing is proved: a usage error, a missing input, no Kubernetes credential or one that may not delete the Job, a namespace that refuses the Job, a report that could not be read, a report larger than its cap, stored, served or expanded, a file of the report larger than its bound, a Job that stopped before Playwright ran, whose last 100 lines of log it prints, or a report that holds no row, whatever Playwright exited with, such as a spec the `chromium` project ignores (a `*.stub.e2e.ts`) or one that fails to load. |
+| 2 | The harness could not run, and nothing is proved: a usage error, a missing input, no Kubernetes credential or one that may not delete the Job, a namespace that refuses the Job, a report that could not be read, a report larger than its cap, stored, served or expanded, a file of the report larger than its bound, a Job that stopped before Playwright ran, whose last 100 lines of log it prints, or a report that holds no row, whatever Playwright exited with, such as a spec its project ignores (a `*.stub.e2e.ts` under `chromium`), a `--grep` that matches no row, or a spec that fails to load. |
 | 3 | The Job reached no report inside its deadline, and nothing is proved. |
 | other | Playwright's own exit status, passed on. |
 
 The `PLAYWRIGHT EXIT STATUS` line tells Playwright's own status apart from the script's.
 On every exit the script deletes the Job, by its name, or by its label `dispatch-spec-run=<run>` where it never read the create's answer.
 A delete that fails turns a run that passed into exit 2, so the script creates no Job where `kubectl -n <namespace> auth can-i delete jobs` does not answer `yes`, and exits 2 at once.
+
+## A negative control
+
+With `--expect-fail <regex>` the run is a negative control, and the script reads its verdict from the JSON report, never from what a reporter printed, through `lib/dispatch-spec-job-verdict.jq`, which jq runs in the pod that runs the script.
+The regular expression is jq's (`test`, Oniguruma), and the script refuses one that jq does not read before it creates anything.
+The control holds, and the script exits 0, only when all of these hold:
+
+- Playwright exited 1, and the report holds at least one failed row;
+
+- the last result of each failed row ended `failed`, so a row that timed out or was interrupted after a soft assertion (`expect.soft`) failed holds no control, whatever that soft assertion said;
+
+- the first error of that result is an assertion whose message's first line the regular expression matches;
+
+- where that assertion is of a locator or a page (`expect(locator)…`, `expect(page)…`), it waited out its timeout and ended on no error: its message holds a `Timeout: <n>ms` line after the matcher's line, and no `Error: ` line after it;
+
+- and no row was interrupted, skipped, flaky or not run.
+
+A row that passed does not count against it.
+An assertion's message opens with the matcher's line, `expect(<receiver>)…`, after `Error: `, or, where the assertion names a message of its own, with `Error: <that message>`, a blank line and the matcher's line;
+`expect.poll(…, { message })` puts that message in front twice, so it may stand again, alone, between them, and nothing else may;
+a test timeout, a fixture or a hook that throws, a thrown error, or an assertion before the one the regular expression names, such as a setup's `toBeVisible`, holds no control.
+An assertion of a locator or a page retries until its timeout, and Playwright reports an error that ends the wait as that assertion failing, with the same first lines: a crashed or closed page, or a box never found.
+It writes `Timeout:` only where the wait ran out, and the error as an `Error: ` line after the matcher's line (`Error: Page crashed`, `Error: element(s) not found`), so the condition on an assertion of a locator or a page holds none of these as a control.
+An assertion of a value (`expect(received)…`) waits for nothing, and needs no `Timeout:` line.
+The script reads the message without its CSI sequences and without any other control character but a tab and a line feed.
+Otherwise the control does not hold, and the script exits 1, whatever Playwright exited with.
+It prints one line for each row, `ok` or `AGAINST`, with why, a line for each condition of the run that fails, and the verdict:
+
+```text
+======== the negative control: --expect-fail ^Error: the comment box writes the bullet the newline key adds$
+ok      [chromium] textarea-list-tab.e2e.ts:137 comment › bullet list keys: failed first at an assertion the regex matches, having waited out its timeout (Timeout: 15000ms): Error: the comment box writes the bullet the newline key adds
+AGAINST [chromium] textarea-list-tab.e2e.ts:160 comment › numbered list keys: failed first at an assertion that ended on an error, not on the value it waited for: Error: Page crashed
+AGAINST [chromium] textarea-list-tab.e2e.ts:206 comment › slow list keys: failed first at no assertion: Test timeout of 30000ms exceeded.
+the negative control did not hold, so this run exits 1
+```
+
+Exit statuses 2 and 3 keep their meanings: a report with no row, a Job that stopped before Playwright ran and a report that could not be read prove nothing either way.
 
 ## The command
 
@@ -126,3 +180,4 @@ bash scripts/e2e/dispatch-spec-job.sh \
 
 After the merge, the same command from a checkout of the merge commit, with `--commit <the merge commit>` and no `--merge-main`.
 The negative control passes `--base <the merge base>` in place of `--merge-main`: the rows the change makes pass are expected to fail there, and the script exits 1.
+The negative control of the client alone keeps `--merge-main` and adds `--client <a commit before the change>`, `--grep` naming the rows the change makes pass and `--expect-fail` the first line of the assertion each of them fails at under that client: the script exits 0 where the control held.

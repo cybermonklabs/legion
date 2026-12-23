@@ -35,7 +35,7 @@ type listing struct {
 // `list --json` prints, with no hub, the table's version, its inputs' digest, the file store a
 // hub member needs for every row's byte limit with its Raft room, and every row in order with its
 // kind, owner, limits, copies and durables; the CI events row comes out with its 72-hour age,
-// three copies, its byte limit and no durable.
+// three copies, its byte limit and ClickHouse's durable.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -51,15 +51,86 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
 		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
 	}
-	ci := listed.Stores[len(listed.Stores)-1]
+	privateProjects := listed.Stores[4]
+	require.Equal(t, "KV_envoy_private_projects", privateProjects.Name)
+	require.Equal(t, "bucket", privateProjects.Kind)
+	require.Equal(t, "0s", privateProjects.MaxAge)
+	require.Equal(t, 3, privateProjects.Replicas)
+	require.NotEmpty(t, privateProjects.Owner)
+	require.Empty(t, privateProjects.Consumers)
+	ci := listed.Stores[5]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, "stream", ci.Kind)
 	require.Equal(t, "72h0m0s", ci.MaxAge)
 	require.Equal(t, 3, ci.Replicas)
 	require.Positive(t, ci.MaxBytes)
 	require.NotEmpty(t, ci.Owner)
-	require.Empty(t, ci.Consumers)
+	require.Equal(t, []string{"clickhouse-ci"}, ci.Consumers)
 	require.Equal(t, []string{"dispatch-ci-revisions"}, listed.Stores[0].Consumers)
+	require.Equal(t, "bucket", listed.Stores[1].Kind)
+}
+
+func TestTopologyListIncludesIntake(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, run(t.Context(), []string{"list", "--json"}, "", &stdout, &stderr), stderr.String())
+	var listed listing
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &listed))
+	rows := map[string]int{}
+	for i, row := range listed.Stores {
+		rows[row.Name] = i
+	}
+	require.Contains(t, rows, "ENVOY_INTAKE_DELIVERIES")
+	require.Contains(t, rows, "OBJ_envoy_intake_bodies")
+	deliveries := listed.Stores[rows["ENVOY_INTAKE_DELIVERIES"]]
+	require.Equal(t, "stream", deliveries.Kind)
+	require.Equal(t, []string{"envoy-intake-github", "envoy-intake-slack"}, deliveries.Consumers)
+	require.EqualValues(t, 27<<30, deliveries.MaxBytes)
+	require.EqualValues(t, 1_600_000, deliveries.MaxMsgs)
+	require.Equal(t, 3, deliveries.Replicas)
+	bodies := listed.Stores[rows["OBJ_envoy_intake_bodies"]]
+	require.Equal(t, "object", bodies.Kind)
+	require.EqualValues(t, 3181<<20, bodies.MaxBytes)
+	require.Empty(t, bodies.Consumers)
+	require.Equal(t, 3, bodies.Replicas)
+}
+
+func TestTopologyApplyRecognizesGoogleAudience(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	// Without --servers, argument validation must stop before requesting a token.
+	require.Equal(t, 2, run(t.Context(), []string{"apply", "--google-audience", "test-topology"}, "", &stdout, &stderr))
+	require.Contains(t, stderr.String(), "--servers is required")
+	require.NotContains(t, stderr.String(), "a flag it does not take")
+}
+
+func TestTopologyApplyRefusesGoogleAudienceWithAnyOtherCredential(t *testing.T) {
+	for _, other := range []string{"--token-file", "--seed-file"} {
+		var stdout, stderr bytes.Buffer
+		require.Equal(t, 2, run(t.Context(), []string{"apply", "--google-audience", "test-topology", other, "unread"}, "", &stdout, &stderr))
+		require.Contains(t, stderr.String(), "exactly one of --token-file, --seed-file and --google-audience")
+		require.NotContains(t, stderr.String(), "--servers is required")
+	}
+}
+
+// `list --json` prints the CI events row at its byte limit, sized for workflow_job and
+// workflow_run together, 134,836,387,840 bytes, and the file store a hub member needs exceeds the
+// one for the row at the workflow_job load alone, 106,184,048,640 bytes, by the rise with its
+// tenth for Raft: 1.1 × 28,652,339,200 bytes.
+func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, run(t.Context(), []string{"list", "--json"}, "", &stdout, &stderr), stderr.String())
+	var listed listing
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &listed), stdout.String())
+	ci := listed.Stores[5]
+	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
+	require.Equal(t, int64(134_836_387_840), ci.MaxBytes)
+	jobsAlone := topology.Declared()
+	for _, row := range jobsAlone {
+		if row.Name() == "ENVOY_CI_EVENTS" {
+			row.Stream.MaxBytes = 106_184_048_640
+		}
+	}
+	require.Equal(t, int64(31_517_573_120), listed.FileStore-reconcile.FileStore(jobsAlone))
 }
 
 // `list` prints JSON alone, so a call without --json is a usage error.

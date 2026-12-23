@@ -195,6 +195,11 @@ var wakePreamble = "Your issue's pod had been released while it was idle, and th
 const pauseWakePreamble = "Your project was paused, and its pause stopped your session. This wake started it again. " +
 	"Your pod, your workspace and any work you had not pushed are as you left them. "
 
+// exitWakePreamble is the first sentences of the task of a wake whose session its agent's own exit
+// stopped (WakeTask, StoppedByExit): the exit suspended the claim, and this wake starts it again.
+const exitWakePreamble = "Your session ended on its own, and its exit stopped your role. This wake started it again. " +
+	"Your session is as you left it. "
+
 // The words of WakeTask for the time the woken role was away and for its backstop, by what
 // stopped its session: an idle release, which took the pod, or a project's pause, which kept it.
 const (
@@ -213,9 +218,8 @@ type WakeStop int
 
 const (
 	// StoppedByRelease: an idle release stopped the session and took its pod, which the wake
-	// brings back as a fresh pod. The release took the pod only because no working copy and no
-	// bookmark of its workspace held a commit origin does not hold and no working-copy change was in
-	// it (WorkspaceAfterRelease).
+	// brings back as a fresh pod. The release applies the workspace check before taking a disk;
+	// a retained volume can outlive the pod (WorkspaceAfterRelease).
 	StoppedByRelease WakeStop = iota
 	// StoppedByPause: a project's pause stopped the session and kept its pod, its workspace and
 	// its unpushed work as they were (decision 16 of dispatch://INFRA-3759).
@@ -224,24 +228,20 @@ const (
 	// never went away (TakenOverWakeTask). No wake is taken so: a wake's task names this stop only
 	// when a cancel retells it.
 	stoppedByCancelledRelease
+	// StoppedByExit: the agent's own exit stopped the session of a tree root's architect, which
+	// the exit suspended rather than retired (supervise.SuspendedByExit). A message published to its
+	// role topic, a message to its session or on a topic it follows, a notice the daemon holds for it,
+	// or a task wakes it as a released claim is woken (listenerWakeExited).
+	StoppedByExit
 )
 
-// WorkspaceAfterRelease is what a role woken after an idle release is told of its workspace, in
-// the daemon's wake task (WakeTask) and in the notice the role's plugin writes when its launcher
-// finds the workspace made again (WORKSPACE_AFTER_RELEASE in
-// packages/pi-shared/src/workspace-recreated.ts). The two say it in the same words, so a woken
-// role reads one account of its workspace, and what they say is what the daemon knows: the
-// release's check keeps a pod whose workspace holds a commit on a working copy or a local bookmark
-// that no branch or tag on origin holds, or a working-copy change (internal/daemon's
-// checkIssueWorkspace, workspace.WorkRevset), and a pod whose disk went with it comes
-// back with a workspace that provisioning made from the issue's pushed branch. The read does not
-// count a commit that no working copy and no bookmark reaches, a side head a role left with
-// `jj new <base>`, so the release can take one, and the text says so: it never says that nothing
-// unpushed was lost, nor that unpushed work was kept, since the daemon keeps none. A kept volume is
-// the one disk that does not go, which is why the second sentence is conditional. The text is the data file
-// workspace-after-release.txt beside this one, embedded here and read by the plugin's test
-// (packages/pi-shared/src/workspace-recreated.test.ts), which holds its copy to it byte for byte;
-// the file's one line ends in a newline, which the text does not carry.
+// WorkspaceAfterRelease is the shared workspace notice in the wake task of a role whose pod was
+// released (WakeTask) and in the role plugin's notice when its launcher recreated the workspace
+// (packages/pi-shared/src/workspace-recreated.ts). It describes what the workspace read protects
+// before a release takes a disk, what a recreated workspace holds, and what work can still be lost.
+// A retained volume can outlive the pod, so the text says what happens when the disk goes with it.
+// The text is workspace-after-release.txt beside this file, embedded here and read by the plugin's
+// test, which holds the plugin's copy to the data file; the file's final newline is not included.
 var WorkspaceAfterRelease = strings.TrimSuffix(workspaceAfterReleaseFile, "\n")
 
 //go:embed workspace-after-release.txt
@@ -262,12 +262,10 @@ var workspaceAfterReleaseFile string
 // and to one it did not.
 //
 // The wake's task is never the phase's work, and for the reviewer it still ends with the daemon's
-// two sentences of the review round (reviewround.Sentences), which the queue appends to it as to
-// every task of the reviewer (queuedRow, namingTheReviewRound): in reviewing, while the row holds
-// the task of an entry, they name that entry. The reason is the reviewer's normal path: one
-// waiting for CI it cannot judge yet is released after the idle period and woken by the CI
-// settlement, so the wake is its newest task, and the review it then submits moves the commit it
-// read only when its footer names the entry that stands. The text here names no entry itself.
+// sentence of the review round (reviewround.RoundSentence), which the queue appends to it as to
+// every task of the reviewer (queuedRow, namingTheReviewRound). The reason is the reviewer's
+// normal path: one waiting for CI it cannot judge yet is released after the idle period and woken
+// by the CI settlement, so the wake is its newest task.
 func WakeTask(kind, detail string, stop WakeStop) string {
 	preamble, away, backstop := wakeWords(stop)
 	switch kind {
@@ -309,6 +307,8 @@ func wakeWords(stop WakeStop) (preamble, away, backstop string) {
 		return pauseWakePreamble, pauseAway, pauseBackstop
 	case stoppedByCancelledRelease:
 		return cancelledWakePreamble, pauseAway, releaseBackstop
+	case StoppedByExit:
+		return exitWakePreamble, pauseAway, pauseBackstop
 	}
 	return wakePreamble, releaseAway, releaseBackstop
 }
@@ -433,7 +433,8 @@ func retellWakeTask(kind, detail, task string, from, to WakeStop) (string, bool)
 // carried, in this transaction and whatever the claim's state (markMessage, dispatch://INFRA-5682
 // R1), so a wake of the claim that already waits in the pacing moves to the message queue. A
 // claim that is released is woken as well (listenerWakeReleased), and the start that wake queues
-// finds the claim marked. A role report that names a claim that is not released may still name the
+// finds the claim marked, and so is a tree root's architect its own exit suspended
+// (listenerWakeExited). A role report that names a claim that is neither may still name the
 // architect of a tree root the tree's close took over, which the wake of a retro's finding brings
 // back while its tree takes it (retroWake).
 //
@@ -487,6 +488,8 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	switch {
 	case named.Released():
 		return intake.Result{}, e.listenerWakeReleased(ctx, tx, named, kind, detail)
+	case named.ExitSuspended():
+		return intake.Result{}, e.listenerWakeExited(ctx, tx, named, kind, detail, fact.Kind)
 	case fact.Kind == intake.ListenerWakeRole:
 		return intake.Result{}, e.retroWake(ctx, tx, named)
 	}
@@ -518,6 +521,65 @@ func (e *Engine) listenerWakeReleased(ctx context.Context, tx pgx.Tx, released s
 	}
 	_, err = e.wakeReleased(ctx, tx, issue, released, kind, detail, "")
 	return err
+}
+
+// listenerWakeExited wakes the claim a listener's report names that its agent's own exit
+// suspended: a tree root's architect, the one role an exit suspends rather than retires
+// (supervise's exit). It is woken as a released claim is (wakeReleased), on the report kinds that
+// wake one and through the same gate, but for the release it pairs with none of: its issue is in
+// the workflow and its tree does not linger (pods.InWorkflowNotLingering), the pause that holds the
+// wake is read (Pods.PauseOfWake) and carried on the start, a start already queued for the role
+// takes the wake (Pods.StartQueued), and the one start row the wake queues names the exit as what
+// stopped the session (WakeTask, StoppedByExit) and is marked as an exit's wake
+// (record.SuperviseRequest.ExitWake), so the outbox's start finishes without acting once the claim
+// is no longer suspended by its exit. It records no pod resume (Pods.TakePodWake,
+// Pods.ClosePodGoneResume): those pair a resume with a release, and an exit is none. The start
+// resumes the claim, since an exit's suspension is one the daemon's rules may lift
+// (supervise.Claim.RuleMayResume) and the outbox's start passes over only the daemon's own.
+//
+// A claim of a tree that has left the workflow or lingers takes this wake only as the wake of a
+// retro's finding, which a role report brings to the tree root's architect while the tree takes it
+// (retroWake); every other report wakes nothing then, since such a tree's close is what stopped it.
+// The daemon's own suspension of the issue or the tree does not replace an exit's (supervise's
+// suspendedAgain keeps a source of the same rank), so this read of the tree is what keeps the
+// daemon's suspension in force.
+func (e *Engine) listenerWakeExited(ctx context.Context, tx pgx.Tx, exited supervise.Claim, kind, detail, reportKind string) error {
+	issue, err := e.store.Issue(ctx, tx, exited.Issue)
+	if err != nil || issue == nil {
+		return err
+	}
+	root := issue
+	if issue.Tree != issue.Key {
+		root, err = e.store.Issue(ctx, tx, issue.Tree)
+		if err != nil || root == nil {
+			return err
+		}
+	}
+	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
+		if reportKind == intake.ListenerWakeRole {
+			return e.retroWake(ctx, tx, exited)
+		}
+		return nil
+	}
+	pause, _, err := e.cfg.Pods.PauseOfWake(ctx, tx, issue.Key, exited.Token, 0)
+	if err != nil {
+		return err
+	}
+	if queued, err := e.startAlreadyQueued(ctx, tx, issue, exited.Token, exited.Role, kind, detail); err != nil || queued {
+		return err
+	}
+	e.logOnCommit(ctx, "wake: a role its own exit stopped is starting again", "issue", issue.Key, "role", exited.Role,
+		"kind", kind, "detail", detail, "pause", pause)
+	start := wakeRow(*issue, exited.Role, kind, detail, pause, WakeTask(kind, detail, StoppedByExit))
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return err
+	}
+	if start.Claim, err = record.SuperviseClaimNamed(project, issue.Key, exited.Role, exited.Token); err != nil {
+		return fmt.Errorf("the woken claim %s of %s: %w", exited.Token, issue.Key, err)
+	}
+	start.ExitWake = true
+	return e.enqueue(ctx, tx, issue.Key, start)
 }
 
 // listenerWakeInRelease is a report that found held, a live claim whose issue's release mark,
@@ -1265,14 +1327,8 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	if err != nil {
 		return false, err
 	}
-	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, released.Token, issue.GenerationOf("start", released.Role))
-	if err != nil {
+	if queued, err := e.startAlreadyQueued(ctx, tx, issue, released.Token, released.Role, kind, detail); err != nil || queued {
 		return false, err
-	}
-	if queued {
-		e.logOnCommit(ctx, "wake: the role is coming back on a start already queued; this wake takes nothing",
-			"issue", issue.Key, "role", released.Role, "kind", kind, "detail", detail)
-		return false, nil
 	}
 	newest, closed, err := e.cfg.Pods.ClosePodGoneResume(ctx, tx, issue.Key, released.Token)
 	if err != nil {
@@ -1319,6 +1375,22 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	return true, e.enqueue(ctx, tx, issue.Key, row)
 }
 
+// startAlreadyQueued is whether the outbox already holds a start of the claim token, issue's role,
+// at the generation that role's start serves (record.Issue.GenerationOf: the tree's run for a
+// root's architect, the issue's own for every other role; Pods.StartQueued), which brings the
+// claim back and takes the wake that would queue another: it says so once the fact commits. A
+// wake of a released claim (wakeReleased) and one of a claim its own exit suspended
+// (listenerWakeExited) each read it before they queue their start.
+func (e *Engine) startAlreadyQueued(ctx context.Context, tx pgx.Tx, issue *record.Issue, token claim.Token, role claim.Role, kind, detail string) (bool, error) {
+	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, token, issue.GenerationOf("start", role))
+	if err != nil || !queued {
+		return false, err
+	}
+	e.logOnCommit(ctx, "wake: the role is coming back on a start already queued; this wake takes nothing",
+		"issue", issue.Key, "role", role, "kind", kind, "detail", detail)
+	return true, nil
+}
+
 // OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
 // order. An issue that stands at no step has none (record.RunningOf: admitted, awaiting_person,
 // awaiting_children, verifying and done), a stopped task's step is no running step, and a held
@@ -1343,9 +1415,10 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 // message, pods.RetroWakeWindow, since the retro's agent reports a moment after it publishes);
 // neither where the claim serves no such retro. It is the one rule of which claims a retro after a
 // close holds the pod for (pods.Standing.RetroHolds), which the workflow's wake of a released claim
-// (wakeReleased), its wake of a root architect a role message names (retroWake) and the outbox's
-// wake for a delivery it holds (internal/daemon's retroHoldsClaim) each read in their own
-// transaction, so they bring the same claims back.
+// (wakeReleased), its wake of a root architect a role message names (retroWake), the outbox's wake
+// for a delivery it holds (internal/daemon's retroHoldsClaim) and the boot's start of a claim the
+// project release stopped (OutOfWorkflowStartOf) each read in the transaction it runs in, so they
+// bring the same claims back.
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
 	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil {

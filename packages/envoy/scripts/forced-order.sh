@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... [-timeout <duration>] [-compile <dir>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... -prepare <dir>
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -12,13 +13,15 @@
 # shared testdata/hooked/zz_measure.go and that version's zz_measure_write.go to its server
 # package, and builds the tests against the copy through
 # a replace directive (go refuses an -overlay of a file in the module cache). A module of the
-# workspace (go.work) builds in a copy of the workspace file, with absolute `use` paths and the
-# replace added, so every other module version is the one CI's own build of it links, except
+# workspace (go.work) builds with a private copy of the workspace file that resolves the same
+# `use` paths and adds the replacement, so every other module version is the one CI links, except
 # where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs and
 # changes no other version. A workspace that does not use the module, or that replaces a
 # module with a directory, is refused. Replacements whose targets are module versions remain in
-# the copied workspace. A module whose go.mod replaces nats-server is refused because the hooked
-# copy would take the replacement's place.
+# the copied workspace. A module whose build replaces nats-server with a directory is refused,
+# since the hooks patch a released module. One whose build replaces it with a module version (the
+# nats-server fork's release) is hooked at that version: without -server, the script copies the
+# replacement module, and the hooked copy's replace takes the replacement's place.
 # A module with no workspace builds on a copy of its go.mod with the replace added (go test
 # -modfile, which go refuses in a workspace).
 # The script reads go's JSON (go work edit -json, go list -m -json, go mod download -json) with jq. Nothing else of
@@ -27,9 +30,11 @@
 #
 #   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
 #                    directory); packages/envoy by default. The packages are relative to it.
-#   -server <v>      the nats-server the tests link; by default the version the build links
-#                    (2.15.4 today, the clustered hub's), and 2.10.29 is the other hooked
-#                    version. A version testdata/hooked
+#   -server <v>      the nats-server the tests link; by default the one the build links: the
+#                    module version that replaces nats-server where the build replaces it (the
+#                    nats-server fork's release, whose VERSION is 2.15.4, today), and otherwise the
+#                    version it requires. 2.10.29, the other hooked version, is always the upstream
+#                    release. A version testdata/hooked
 #                    has no directory for is refused, so a module that moves to a new
 #                    nats-server fails here until its hooks are ported, and so is an empty one,
 #                    so a step written `-server "$V"` with V unset does not test the default.
@@ -41,6 +46,15 @@
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
+#   -prepare <dir>   runs no test and takes no package: builds the hooked copy and the copied
+#                    workspace file in <dir>, an existing directory, as before a test run, and
+#                    prints `GOWORK=<that file>`, so another command (the sleep check, //.github/scripts:check_test_sleeps)
+#                    can load the odatrace files against the hooked nats-server. A missing <dir>
+#                    is refused, and so is a module with no workspace, which no workspace file
+#                    builds.
+#
+#   -compile <dir>  build the test binaries into this directory and run none. Bazel uses this
+#                    mode in a build action, then runs the binaries without the Go compiler.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -49,7 +63,8 @@
 # Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
 # The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
-# never written. scripts/forced-order.test.sh holds it to these refusals.
+# never written. scripts/forced-order.test.sh holds it to the refusal of a package whose tests all
+# skipped, and -prepare to its refusal of a missing directory and to the workspace file it prints.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
 # directory, removed on exit.
@@ -66,13 +81,17 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-compile <dir>] <package>..." >&2
+  echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>" >&2
   exit 2
 }
 
 module="$envoy"
 server=""
+output=""
 drops=()
+preparing=""
+prepare=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -98,6 +117,18 @@ while [ $# -gt 0 ]; do
       GO_TEST_TIMEOUT="$2"
       shift 2
       ;;
+    -prepare)
+      [ $# -ge 2 ] || usage
+      preparing=1
+      prepare="$2"
+      shift 2
+      ;;
+    -compile)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-compile names no output directory"
+      output="$(realpath -m -- "$2")"
+      shift 2
+      ;;
     -h | --help) usage ;;
     -*)
       echo "forced-order.sh: unknown flag $1" >&2
@@ -106,14 +137,30 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -ge 1 ] || usage
+if [ -n "$preparing" ]; then
+  [ $# -eq 0 ] || usage
+  [ -z "$output" ] || usage
+  [ -d "$prepare" ] || die "-prepare '$prepare' names no directory"
+  prepare="$(cd "$prepare" && pwd)"
+else
+  [ $# -ge 1 ] || usage
+fi
 command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
 [ -f go.mod ] || die "$module holds no go.mod"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+workfile=""
+cleanup() {
+  if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
+  rm -rf -- "$work"
+}
+if [ -n "$preparing" ]; then
+  work="$prepare"
+else
+  work="$(mktemp -d)"
+  trap cleanup EXIT
+fi
 
 # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
 # a workspace that does not use it, or a workspace that replaces a module with a directory (whose
@@ -138,18 +185,27 @@ if [ -n "$workspace" ] && [ "$workspace" != off ]; then
   [ "$path_replaces" = 0 ] ||
     die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
 fi
+[ -z "$preparing" ] || [ -n "$in_workspace" ] ||
+  die "-prepare prints a workspace file, and $module builds with no workspace"
 
-# The copy every go command of this script reads and may write in place of the repository's own
-# files: a copy of the workspace file with absolute use paths, or of the module's go.mod and
-# go.sum. Even reading the linked version can record checksums (a go.mod moved to a version whose
-# checksums go.work.sum lacks), so that read goes to the copy too.
+# Go commands read and can update checksums, so build against a copy of go.work or go.mod and
+# its sum file, not the originals.
 if [ -n "$in_workspace" ]; then
-  cp "$workspace" "$work/go.work"
-  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$work/go.work.sum"
-  for use in "${uses[@]}"; do
-    go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$work/go.work"
-  done
-  go_cmd=(env "GOWORK=$work/go.work" go)
+  if [ -n "$output" ]; then
+    # The build action owns this source tree. Keep the workspace relative to it, so Go
+    # does not rebase its use paths through the build sandbox's temporary directories.
+    workfile="$(mktemp "$workspace_dir/.forced-order.XXXXXX.work")"
+  else
+    workfile="$work/go.work"
+  fi
+  cp "$workspace" "$workfile"
+  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
+  if [ -z "$output" ]; then
+    for use in "${uses[@]}"; do
+      go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
+    done
+  fi
+  go_cmd=(env "GOWORK=$workfile" go)
   modflags=()
   build="a copy of $workspace"
 else
@@ -165,15 +221,28 @@ if [ "$module" = "$envoy" ]; then
 fi
 flags=(${modflags[@]+"${modflags[@]}"} -tags "$tags" -race)
 # The version the build requires, and the module that replaces it, if any: for a replaced module
-# go list's .Version is the requirement, not what the build links, and the hooked copy's replace
-# below would take the replacement's place, so a module that replaces nats-server is refused.
+# go list's .Version is the requirement, and the replacement is what the build links. A replacement
+# that is a directory is refused, since the hooks patch a released module. A replacement that is a
+# module version is what the default (no -server) hooks; its server/const.go must declare the
+# required version, which the check after the copy holds it to.
 listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
   -f '{{.Version}}{{with .Replace}} {{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}' "$nats_server")" ||
   die "go list could not read the nats-server version $build links"
 linked="${listed%% *}"
-[ "$listed" = "$linked" ] ||
-  die "$module's build replaces $nats_server with ${listed#* }: the hooks patch an upstream release, and the hooked copy would replace the replacement, so a replaced nats-server is refused"
-[ -n "$server" ] || server="${linked#v}"
+replacement=""
+if [ "$listed" != "$linked" ]; then
+  replacement="${listed#* }"
+  case "$replacement" in
+    *@*) ;;
+    *) die "$module's build replaces $nats_server with the directory $replacement: the hooks patch a released module, so a nats-server replaced by a directory is refused" ;;
+  esac
+fi
+if [ -z "$server" ]; then
+  server="${linked#v}"
+  source_module="${replacement:-$nats_server@$linked}"
+else
+  source_module="$nats_server@v$server"
+fi
 patch_dir="$hooked/v$server"
 [ -f "$patch_dir/server.patch" ] && [ -f "$patch_dir/zz_measure_write.go" ] ||
   die "no hooks for nats-server $server: $patch_dir holds no server.patch and zz_measure_write.go"
@@ -191,28 +260,29 @@ for point in ${drops[@]+"${drops[@]}"}; do
     die "-drop $point: no hook of nats-server $server reports \"$point\"; its points are $(paste -sd ' ' <<<"$points")"
 done
 
-# nats-server's tree, read where the module cache extracted it: `go list -m -json` names that
+# The source's tree ($source_module: the replacement module, or nats-server at the version),
+# read where the module cache extracted it: `go list -m -json` names that
 # directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
 # none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
 # their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
 # the zip on every run. It is the fallback, for a version no cache holds (-server 2.10.29, which
-# no build links). Both run from the work directory, where no go.mod is,
+# no build links). Both run from the work directory with no workspace,
 # so the module's own go.sum is not touched.
-source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
+source_dir="$(cd "$work" && GOWORK=off go list -m -json "$source_module" 2>/dev/null | jq -r '.Dir // empty')" ||
   source_dir=""
 if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
-  (cd "$work" && GOWORK=off go mod download -json "$nats_server@v$server") >"$work/download.json" ||
-    die "go mod download could not fetch $nats_server@v$server"
+  (cd "$work" && GOWORK=off go mod download -json "$source_module") >"$work/download.json" ||
+    die "go mod download could not fetch $source_module"
   source_dir="$(jq -r '.Dir // empty' "$work/download.json")" || die "jq could not read go mod download's answer"
 fi
-[ -n "$source_dir" ] && [ -d "$source_dir" ] || die "neither go list -m nor go mod download found a source for $nats_server@v$server"
+[ -n "$source_dir" ] && [ -d "$source_dir" ] || die "neither go list -m nor go mod download found a source for $source_module"
 copy="$work/nats-server"
 cp -R "$source_dir" "$copy"
 chmod -R u+w "$copy"
 grep -qF "VERSION = \"$server\"" "$copy/server/const.go" ||
-  die "$source_dir is not nats-server $server: its server/const.go declares another VERSION"
+  die "$source_dir ($source_module) is not nats-server $server: its server/const.go declares another VERSION"
 patch --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$patch_dir/server.patch" ||
-  die "$patch_dir/server.patch does not apply to nats-server v$server's own files"
+  die "$patch_dir/server.patch does not apply to $source_module's own files"
 # The hooks' declarations, shared by every version, and the version's own state writer.
 cp "$hooked/zz_measure.go" "$copy/server/zz_measure.go"
 cp "$patch_dir/zz_measure_write.go" "$copy/server/zz_measure_write.go"
@@ -238,11 +308,21 @@ for point in ${drops[@]+"${drops[@]}"}; do
 done
 
 if [ -n "$in_workspace" ]; then
-  go work edit -replace="$nats_server=$copy" "$work/go.work"
+  go work edit -replace="$nats_server=$copy" "$workfile"
 else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
-echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
+echo "forced-order.sh: nats-server v$server ($source_module), hooked by $patch_dir, in $module, built in $build" >&2
+if [ -n "$preparing" ]; then
+  echo "GOWORK=$workfile"
+  exit 0
+fi
+
+if [ -n "$output" ]; then
+  mkdir -p "$output"
+  "${go_cmd[@]}" test "${flags[@]}" -c -trimpath -buildvcs=false -o "$output/" "$@"
+  exit
+fi
 
 # Every package named must declare a forced-order test: go test -list prints each matching name,
 # then the package's own `ok` line, or a `?` line for a package with no test files.

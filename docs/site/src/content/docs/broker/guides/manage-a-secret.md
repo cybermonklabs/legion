@@ -184,7 +184,14 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   labels, so they never collide with a label someone else applies.
 - **`--tier agent`** lets the owner's own sessions use it without asking, and **`--tier human`**
   sends every use to a person for approval. Both flags are required.
-- **`--type`** is optional. Use `github-app` for a GitHub App key, `github-installations` for the
+- **`--type`** is optional. Use `github-app` for a GitHub App key, `github-app-kms` for a GitHub
+  App whose key exists only as a Cloud KMS key version, whose stored value names the App and that
+  version and no key:
+  `{"app_id": "<App id>", "kms_key_version": "projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>"}`
+  ([Concepts](/legion/broker/concepts/#a-github-app-key-in-cloud-kms)), which the broker serves
+  only once the deployment binds the secret to that version in `BROKER_KMS_APP_SECRETS`, an
+  administrator's setting ([Operate](/legion/broker/operate/)),
+  `github-installations` for the
   installation tokens a minter outside the broker stores again every few minutes, which a
   deployment writes and no person types ([Concepts](/legion/broker/concepts/#requests-and-grants)),
   `google-login` for an
@@ -196,21 +203,25 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   releases the broker's own projected token instead and is `--tier human` alone,
   `google-service-account` for one Google service account the
   broker mints an access token as, whose stored value names that account:
-  `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, and `anthropic-federation` for
+  `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, `anthropic-federation` for
   an Anthropic access token the broker gets by federation as one Google service account, whose
   stored value names the Anthropic organization's ids and that account:
   `{"organization_id": "<uuid>", "federation_rule_id": "fdrl_…", "service_account_id": "svac_…", "service_account": "<id>@<project>.iam.gserviceaccount.com"}`,
   with `"workspace_id": "wrkspc_…"` where the federation rule is enabled for more than one
-  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)). When you delete an
+  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)), and `userdata` for a
+  person's own prefix of a Cloud Storage bucket, whose stored value names the account, the bucket
+  and the domain of its people:
+  `{"service_account": "<id>@<project>.iam.gserviceaccount.com", "bucket": "<bucket>", "domain": "<domain>"}`
+  ([Concepts](/legion/broker/concepts/#a-persons-user-data)). When you delete an
   `azure-login` secret, also delete the federated credential that trusts its subject,
   `system:serviceaccount:cipher-azure:<NAME>`, unless you mean to make a secret of that name again:
   a secret made later with that name mints the same subject, so it signs in wherever that subject
   is still trusted. An `anthropic-federation`
   secret is `--tier human` alone, a person approves every release of it (the model judge decides
   none, whatever the profiles file says), and its federation rule's `token_lifetime_seconds` must be
-  3600 or less, or the broker refuses its tokens. A `google-service-account` and an
-  `anthropic-federation` secret are an administrator's to write and to set a new value for, not a
-  self-service step, even for the person who owns one: which account the broker
+  3600 or less, or the broker refuses its tokens. A `google-service-account`, an
+  `anthropic-federation` and a `userdata` secret are an administrator's to write and to set a new
+  value for, not a self-service step, even for the person who owns one: which account the broker
   mints for is the deployment's choice, bound to the secret's name in
   `BROKER_SERVICE_ACCOUNT_SECRETS`, and a secret the deployment has bound to nothing releases no
   token at all, however good its value. Ask whoever runs your deployment to create it and bind it.
@@ -222,7 +233,7 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   legion-envoy-v13.19.0 to the release before v16.0.0 read, and refuse; it stops no later broker
   from before the `type` tag. So once a secret carries a type, the first release that reads
   `type` is the broker's rollback floor: a rollback past it serves the secret's stored key.
-- **`--github-owners`** is required with `--type github-app` or `--type github-installations`, and
+- **`--github-owners`** is required with `--type github-app`, `--type github-app-kms` or `--type github-installations`, and
   refused with any other type. It lists the GitHub accounts the broker hands installation tokens
   over for, separated by spaces, so the
   shell quotes it: `--github-owners "acme-org ada"`. A comma is refused before anything is written.
@@ -240,7 +251,9 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   `--owner group:<address> --requesters group:<address>`. With `--tier human` it may name
   registered services beside that owner, so a service's pod can ask and the owner approves each
   request; with `--tier agent` it may not, and neither may a secret the deployment binds to a
-  `dev-<name>` account, whose token is that one person's own. A comma, an email with a
+  `dev-<name>` account, whose token is that one person's own. A `userdata` secret names a list,
+  people and groups alone, since each person who asks gets their own prefix and a service's pod
+  acts for no person. A comma, an email with a
   capital letter, a `group:` entry whose address is no lowercase email, and a list that names
   nobody are refused
   before anything is written. Whether an entry naming a service is one your deployment registers
@@ -817,8 +830,9 @@ Where you must convert, before you store an App key or a Google login:
 - If you cannot read the log, wait at least five minutes after exit 0. That is the pod's own
   reload interval, and the wait is **the right action rather than a guarantee**: the reload is
   another listing read, and a store's listing lags a write by up to five minutes on Secrets
-  Manager and up to six hours on Secret Manager, so on Secret Manager five minutes is not a bound
-  at all. `dispatch://INFRA-375` tracks that
+  Manager and, on Secret Manager, usually by minutes and possibly by a few hours, with no maximum
+  Google states (the broker's Google driver takes six hours as its window), so on Secret Manager
+  five minutes is not a bound at all. `dispatch://INFRA-375` tracks that
   lag and the two ways to close it.
 
 Waiting costs nothing; storing early can hand the raw key to an agent through a process that still

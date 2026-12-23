@@ -395,23 +395,40 @@ func TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument(t *testing.T) {
 		Description string      `json:"description"`
 		Parameters  []parameter `json:"parameters"`
 	}
-	var document struct {
+	type document struct {
 		Paths map[string]struct {
 			Get *operation `json:"get"`
 		} `json:"paths"`
 	}
-	committed := [][]byte{committedOpenAPI(t)}
-	if openAPIHookDocuments > 0 {
-		committed = append(committed, committedOpenAPIAt(t, OpenAPITestHooksDocumentPath))
+	// Every answers route is a /api/v1 route but the one /api/v2 row that answers as_of (decision 18
+	// of dispatch://INFRA-1152/artifact/plan-md, GET /api/v2/me/inbox), so each version's document
+	// is read.
+	documents := map[apiVersion]document{}
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		var read document
+		if err := json.Unmarshal(committedOpenAPIOf(t, version), &read); err != nil {
+			t.Fatalf("decode the committed document of version %d: %v", version, err)
+		}
+		documents[version] = read
 	}
-	for _, raw := range committed {
-		// Each document's paths join the map the one before filled: no pattern is in two.
-		if err := json.Unmarshal(raw, &document); err != nil {
-			t.Fatalf("decode the committed document: %v", err)
+	// The test hooks of both versions are in a document of their own, which only the testhooks
+	// build reads (openAPIHookDocuments): no pattern is in it and in a version's document.
+	var hooks document
+	if openAPIHookDocuments > 0 {
+		if err := json.Unmarshal(committedOpenAPIAt(t, OpenAPITestHooksDocumentPath), &hooks); err != nil {
+			t.Fatalf("decode the committed hooks document: %v", err)
 		}
 	}
 	get := func(name string) *operation {
-		return document.Paths[strings.TrimPrefix(name, http.MethodGet+" ")].Get
+		path := strings.TrimPrefix(name, http.MethodGet+" ")
+		if hook, held := hooks.Paths[path]; held {
+			return hook.Get
+		}
+		version := apiV1
+		if strings.HasPrefix(path, versionPrefix(apiV2)+"/") {
+			version = apiV2
+		}
+		return documents[version].Paths[path].Get
 	}
 	// declaredElsewhere names, for a route that answers as_of and does not declare it, the route
 	// whose operation declares it for the same handler.
@@ -1282,6 +1299,67 @@ func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 		}
 		if !reflect.DeepEqual(components.Schemas[name], want) {
 			t.Fatalf("reflecting another root lost %s's optional write_recipients member", name)
+		}
+	})
+}
+
+// The roots TestALaterRootRefersToWhatAnEarlierRootDeclared reflects: each reaches
+// openAPISharedLeaf, the first through a field and the second through a list and a pointer.
+type (
+	openAPISharedLeaf struct {
+		Name string `json:"name"`
+	}
+	openAPIFirstRoot struct {
+		Leaf openAPISharedLeaf `json:"leaf"`
+	}
+	openAPISecondRoot struct {
+		Leaves []openAPISharedLeaf `json:"leaves"`
+		Spare  *openAPISharedLeaf  `json:"spare,omitempty"`
+	}
+)
+
+// TestALaterRootRefersToWhatAnEarlierRootDeclared: a root the emitter reflects after another
+// that declared a type it reaches refers to that declaration rather than walking the type again
+// (referDeclared), and the emitter then declares what the two roots declare each alone.
+func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
+	t.Parallel()
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		fresh := func() *openAPIEmitter {
+			emitter, _ := newOpenAPIEmitter(version, nil)
+			return emitter
+		}
+		declares := func(emitter *openAPIEmitter, roots ...any) map[string]map[string]any {
+			t.Helper()
+			for _, root := range roots {
+				if _, err := emitter.schema(root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(emitter.failures) > 0 {
+				t.Fatalf("the emit failed: %v", emitter.failures)
+			}
+			return emitter.reflector.SpecEns().ComponentsEns().Schemas
+		}
+		// walks counts each completed walk of a type: the reflector calls a schema interceptor
+		// with Processed once it has reflected the type's fields, and not for a type it answers a
+		// reference for.
+		emitter, walks := fresh(), map[reflect.Type]int{}
+		emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
+			jsonschema.InterceptSchema(func(params jsonschema.InterceptSchemaParams) (bool, error) {
+				if params.Processed && params.Value.IsValid() {
+					walks[openAPIIndirect(params.Value.Type())]++
+				}
+				return false, nil
+			}))
+		both := declares(emitter, openAPIFirstRoot{}, openAPISecondRoot{})
+		leaf := reflect.TypeFor[openAPISharedLeaf]()
+		if walks[leaf] != 1 {
+			t.Errorf("the reflector walked %s %d times for the two roots, want once: the second root refers to the first's declaration", leaf, walks[leaf])
+		}
+		apart := declares(fresh(), openAPIFirstRoot{})
+		maps.Copy(apart, declares(fresh(), openAPISecondRoot{}))
+		if !reflect.DeepEqual(both, apart) {
+			t.Errorf("the two roots reflected by one emitter declare %v, want what each declares alone: %v", both, apart)
 		}
 	})
 }

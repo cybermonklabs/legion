@@ -52,7 +52,7 @@ type Kubernetes struct {
 	// image probe run in gVisor whatever it says.
 	Sandbox SandboxConfig
 	// Resources are the reservations of the two pods the daemon builds: every issue pod's, whose
-	// one container runs Legion's six workflow roles and each role of the deployment
+	// one container runs Legion's six workflow roles and each role of the issue's plan
 	// (runtime.kubernetes.resources.issue), and the controller's, whose pod a daemon under
 	// `controller: daemon` launches (runtime.kubernetes.resources.controller). After load both are
 	// filled field by field: the file's value where it sets one, the daemon's default
@@ -89,6 +89,8 @@ type Kubernetes struct {
 	// under `runtime: kubernetes` and `pvc` is refused (readSessionStore), so the settled store
 	// always keeps sessions in a database (InDatabase): no issue disk holds a session.
 	SessionStore ompsessions.Store
+	// CaptureSessionEvidence is an opt-in of the non-production Oh My Pi runtime.
+	CaptureSessionEvidence bool
 	// Plugins is `runtime.kubernetes.plugins`: the exact pi-legion/pi-envoy pair a stale-plugin
 	// relaunch installs into a kept pod, when the file names one. Nil when the file sets none and
 	// PluginsFromBinary is false: the daemon then knows no plugin source
@@ -532,9 +534,8 @@ var imageDigestRef = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 // the broker; and that pod token's lifetime. The audience defaults to Cipher's own
 // (`cipher`) and the lifetime to 3600 s, the most the cluster's admission policy admits for a
 // Legion worker token; the API server issues none under 600. ExchangeAudience is the audience of a
-// second projected token every enrolled pod carries, or under Config.ControllerOnlyExchange only
-// the daemon-launched controller's pod, the identity the broker's exchange trades for a broker
-// token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
+// second projected token every enrolled pod carries, the identity the broker's exchange trades for
+// a broker token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
 type AgentSecretsConfig struct {
 	URL                string
 	TokenFile          string
@@ -904,6 +905,17 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	}
 	if block.AgentSecrets, err = readAgentSecrets(fields["agent_secrets"]); err != nil {
 		return nil, err
+	}
+	if enabled, err := readBool(fields["capture_session_evidence"], kubernetesKey+".capture_session_evidence"); err != nil {
+		return nil, err
+	} else if enabled != nil && *enabled {
+		if block.SessionStore.Kind != ompsessions.StorePostgres {
+			return nil, errors.New("runtime.kubernetes.capture_session_evidence requires runtime.kubernetes.session_store: postgres")
+		}
+		if block.AgentSecrets == nil || block.AgentSecrets.ExchangeAudience == "" {
+			return nil, errors.New("runtime.kubernetes.capture_session_evidence requires runtime.kubernetes.agent_secrets.exchange_audience")
+		}
+		block.CaptureSessionEvidence = true
 	}
 	if block.Plugins, err = readPlugins(fields["plugins"]); err != nil {
 		return nil, err
@@ -2742,8 +2754,6 @@ func readReservation(fields map[string]*yaml.Node, field string) (Reservation, e
 // bearer's file is required here unless the block's agent_secrets sets exchange_audience: then
 // each pod the exchange reaches carries an identity its sessions trade for broker tokens of their
 // own, and the daemon presents its own broker token to the listener (ListenerPresentsBrokerToken).
-// Under controller_only_exchange without dispatch_token_broker, resolveControllerOnlyExchange
-// still requires the file, since only the controller's pod carries that identity.
 func checkKubernetesKeys(file fileConfig) error {
 	secrets := file.Kubernetes.AgentSecrets
 	exchange := secrets != nil && secrets.ExchangeAudience != ""

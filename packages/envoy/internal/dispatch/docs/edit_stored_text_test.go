@@ -82,8 +82,9 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 
 // The pmdoc default logger reports refusals, not attempted judgements. An accepted edit beside
 // old block HTML emits no refusal warning; direct and recursive refusals emit exactly one.
+//
+//nolint:paralleltest // it swaps the process-wide default logger with logtest.SetDefault.
 func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger with logtest.SetDefault.
 	for _, test := range []struct {
 		name, reason string
 		op           model.EditOp

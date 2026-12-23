@@ -1,0 +1,14 @@
+@import "tailwindcss";
+@import "@legion/design/theme.css";
+
+@source "./";
+@source "../src/compositions";
+@source "../src/forms";
+@source "../src/ui";
+
+:root {
+  color-scheme: light dark;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+}

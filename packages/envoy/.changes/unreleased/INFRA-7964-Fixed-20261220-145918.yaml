@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The merge window chooses the pull requests whose changed files a pass reads, within 10 seconds,
+  before it sets the end of those reads, so the choosing never shortens the file reads' least time of
+  45 seconds below a read's own 40-second bound. The pass's log line names the choosing's time
+  (`files_choosing`).
+time: 2026-12-20T14:59:18Z
+custom:
+  Issue: INFRA-7964

@@ -52,7 +52,7 @@ const xidFixtureSettlesNothing = 24 * time.Hour
 // writes calls, since none mentions a session and the issue has no route.
 func xidFixtureKey(spec string, seeding testServerOptions) string {
 	sum := sha256.Sum256([]byte(spec))
-	return fmt.Sprintf("api xid fixture: spec %x, settle %s, parent status rule %t", sum[:8], seeding.settle, seeding.parentStatusRule)
+	return fmt.Sprintf("api xid fixture: spec %x, settle %s, parent status projects %q", sum[:8], seeding.settle, seeding.parentStatusRuleProjects)
 }
 
 // xidSeed is what a template's seed wrote that the steps on a fixture address: the issue, its

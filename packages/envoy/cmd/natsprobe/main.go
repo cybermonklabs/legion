@@ -9,9 +9,13 @@
 // With no credential flag it connects as a session: it trades this machine's identity for one of
 // the broker's access tokens, as every Go client of the broker does (AGENT_SECRETS_URL,
 // AGENT_SECRETS_MACHINE_IDENTITY and its variables, AGENT_SECRETS_SESSION, AGENT_SECRETS_PROJECTS;
-// internal/cipherclient), under a key it makes for this run, and presents it with
-// natscred.Session. With a service flag it presents that platform token with natscred.Service, and
-// with --no-credential nothing, as a client holding no credential does.
+// internal/cipherclient). With AGENT_SECRETS_MACHINE_IDENTITY=kubernetes and AGENT_SECRETS_KEY_DIR
+// set, it proves key.pem in that directory and stops before the trade when that file cannot be
+// read or is not a PKCS#8 P-256 key (cipherclient.MachineKey); otherwise it proves a fresh key. A
+// dev-stack.sh banner shell exports AGENT_SECRETS_KEY_DIR for a directory with no key.pem, so a
+// hand run there unsets it or runs under env -i with only the variables a trade reads, as
+// scripts/callout-check.sh does. It presents the token with natscred.Session. With a service flag
+// it presents that platform token with natscred.Service, and with --no-credential nothing.
 //
 // It prints `connected as <name>`, the name the hub reports the connection by for a session
 // (session/<id>) and the account its token names for a service, then one of: `served <subject>`,
@@ -21,6 +25,8 @@
 // a connection that fails any other way, such as a hub that is not listening, included; a
 // session's credential tried on a hub with no auth service, which sends no nonce to sign, is such
 // a failure, and names the flags of the credentials that hub takes. It prints no token.
+//
+// It is an operator tool: no image or release ships it.
 package main
 
 import (
@@ -36,7 +42,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natsconn"
@@ -81,7 +86,7 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 		return exitUsage
 	}
 	usage := func(message string) int {
-		fmt.Fprintf(stderr, "natsprobe: %s\n", message)
+		say(stderr, "natsprobe: %s\n", message)
 		return exitUsage
 	}
 	switch {
@@ -102,12 +107,12 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 	listed := strings.Split(*servers, ",")
 	urls, position, why := natsurl.Check(listed)
 	if why != "" {
-		fmt.Fprintf(stderr, "natsprobe: --servers: NATS server URL %d of %d cannot be read: %s\n", position, len(listed), why)
+		say(stderr, "natsprobe: --servers: NATS server URL %d of %d cannot be read: %s\n", position, len(listed), why)
 		return exitUsage
 	}
 	option, name, err := credential(c, getenv, *tokenFile, *googleAudience, *none)
 	if err != nil {
-		fmt.Fprintf(stderr, "natsprobe: %v\n", err)
+		say(stderr, "natsprobe: %v\n", err)
 		return exitFailed
 	}
 	refusals := make(chan error, 8)
@@ -123,25 +128,25 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 		// sendConnect: an Authorization Violation is ErrAuthorization); any other failure, a hub
 		// that is not listening included, says nothing of what the hub admits.
 		if errors.Is(err, nats.ErrAuthorization) {
-			fmt.Fprintf(stdout, "not admitted: %s\n", serverText(err))
+			say(stdout, "not admitted: %s\n", serverText(err))
 			return exitNotAdmitted
 		}
 		// nats.go wraps the signature callback's error ("error signing nonce: %w", nats.go:3087-3090)
 		// and Connect returns it: the probe never sent a CONNECT, so the hub refused nothing, and
 		// which credential such a hub takes is the probe's to say, by its flags.
 		if errors.Is(err, cipherclient.ErrNoNonce) {
-			fmt.Fprintf(stderr, "natsprobe: %v; name the credential it does take: --no-credential, --service-token-file or --service-google-audience\n", err)
+			say(stderr, "natsprobe: %v; name the credential it does take: --no-credential, --service-token-file or --service-google-audience\n", err)
 			return exitFailed
 		}
 		// The failure by its class and the count of the servers tried, never nats.Connect's text:
 		// a dial's error names the server by the host and port its URL spells, and where a comma
 		// in a credential split --servers, that host or port is a piece of the credential, which
 		// natsurl.Check lets through when the part after the comma names a NATS scheme.
-		fmt.Fprintf(stderr, "natsprobe: connect: %s (tried the %d servers --servers names)\n", natsconn.ConnectionClass(err), len(urls))
+		say(stderr, "natsprobe: connect: %s (tried the %d servers --servers names)\n", natsconn.ConnectionClass(err), len(urls))
 		return exitFailed
 	}
 	defer nc.Close()
-	fmt.Fprintf(stdout, "connected as %s\n", name)
+	say(stdout, "connected as %s\n", name)
 
 	subject := *subscribe
 	if subject != "" {
@@ -154,7 +159,7 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 		err = nc.Flush()
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "natsprobe: %s\n", natsconn.ConnectionClass(err))
+		say(stderr, "natsprobe: %s\n", natsconn.ConnectionClass(err))
 		return exitFailed
 	}
 	if flushed != nil {
@@ -162,12 +167,17 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 	}
 	select {
 	case refused := <-refusals:
-		fmt.Fprintf(stdout, "refused: %s\n", serverText(refused))
+		say(stdout, "refused: %s\n", serverText(refused))
 		return exitRefused
 	case <-c.After(*wait):
-		fmt.Fprintf(stdout, "served %s\n", subject)
+		say(stdout, "served %s\n", subject)
 		return exitServed
 	}
+}
+
+// The exit status carries the hub's answer even when the report's writer fails.
+func say(w io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(w, format, args...)
 }
 
 // credential is the option the probe connects with and the name it says it connects as: none for
@@ -208,7 +218,7 @@ func credential(c clock.Clock, getenv func(string) string, tokenFile, googleAudi
 	if err != nil {
 		return nil, "", err
 	}
-	key, err := proof.NewKey()
+	key, err := cipherclient.MachineKey(getenv)
 	if err != nil {
 		return nil, "", err
 	}

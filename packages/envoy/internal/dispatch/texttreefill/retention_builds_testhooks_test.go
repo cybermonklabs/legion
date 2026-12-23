@@ -68,7 +68,7 @@ func TestRetentionKeepsTheRolledBackBuildDuringTheNextDeploy(t *testing.T) {
 	}
 	record("A", 8)
 	record("C", 9)
-	if _, err := retain(ctx, fill, 9, "C", unpaced()); err != nil {
+	if _, err := retain(ctx, fill, 9, "C"); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := versionCounts(t, database), (map[int]int{8: 1, 9: 1}); !reflect.DeepEqual(got, want) {
@@ -121,7 +121,8 @@ func afterTheRolledBackBuildStopped(t *testing.T) *store.Store {
 // stay for the build that reads them.
 func TestRetentionKeepsTheVersionOfALiveBuildThatRecordsNoVersion(t *testing.T) {
 	database := afterRollbackToAnUnrecordedBuild(t)
-	seed(t, database, `insert into server_processes (instance, commit) values (gen_random_uuid(), 'rolled-back')`)
+	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, owner_lock_protocol) values (gen_random_uuid(), 'rolled-back', %d)`,
+		store.OwnerLockProtocol))
 
 	pass(context.Background(), database.Pool, unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
@@ -155,9 +156,9 @@ func TestRetentionKeepsTheVersionOfAnUnknownBuildAfterItsProcessesStop(t *testin
 // is not in the fleet and N3's boot records no row of it.
 func TestRetentionDropsTheVersionBelowOnceTheBuildBeforeItIsRecorded(t *testing.T) {
 	database := afterTheRolledBackBuildStopped(t)
-	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, heartbeat_at)
-		values (gen_random_uuid(), 'long-gone', now() - interval '30 minutes', now() - make_interval(secs => %f) - interval '1 minute')`,
-		store.OwnerLockLegacyWindow.Seconds()))
+	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'long-gone', now() - interval '30 minutes', now() - make_interval(secs => %f) - interval '1 minute', %d)`,
+		store.OwnerLockLegacyWindow.Seconds(), store.OwnerLockProtocol))
 
 	pass(context.Background(), database.Pool, unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {

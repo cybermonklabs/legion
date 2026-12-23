@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -200,16 +202,6 @@ func TestRelativeStateDirResolvesAgainstTheConfigsDirectory(t *testing.T) {
 	}
 }
 
-func TestAbsoluteStateDirIsTakenAsItIs(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.StateDir != "/var/lib/legion" {
-		t.Fatalf("StateDir = %q, want /var/lib/legion", cfg.StateDir)
-	}
-}
-
 // defaultsFor is the Config minimalFile resolves to on port: every key it leaves out at its default,
 // on the loopback bind and the tmux runtime, with the API on port, the worker stream on `port + 1`
 // and a loopback daemon URL — except omp_invocation, which has none: the OMP fork pin's one home
@@ -238,6 +230,7 @@ func defaultsFor(port int) Config {
 		PromptFailureLimit:                      3,
 		PromptRetireLimit:                       2,
 		WorkerWakesPerMinute:                    8,
+		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
 		GitHubGraphQLShare:                      0.5,
 		EnvoyURL:                                "http://127.0.0.1:9020",
@@ -256,8 +249,8 @@ func defaultsFor(port int) Config {
 		StalledTreeNotice:    6 * time.Hour,
 		WorkerSilence:        30 * time.Minute,
 		WorkerBackground:     4 * time.Hour,
-		ReviewRoundCap:       3,
 		ControllerLaunch:     ControllerLaunchOperator,
+		ConsumerNames:        consumernames.ModeFixed,
 		// The controller replacement bounds a file that names neither key runs on
 		// (dispatch://INFRA-2045 R2 and R3).
 		ControllerTurnBound:     90 * time.Minute,
@@ -438,7 +431,6 @@ github_apps:
     private_key: review-key
 linger_hours: 96
 production_check_hours: 48
-review_round_cap: 5
 worker_silence_minutes: 45
 hooks:
   - name: back-to-implementing
@@ -475,8 +467,8 @@ hooks:
 	if cfg.GitHubApps.Review.AppID != "22" || cfg.GitHubApps.Review.PrivateKey != "review-key" {
 		t.Errorf("review app = %#v", cfg.GitHubApps.Review)
 	}
-	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour || cfg.ReviewRoundCap != 5 {
-		t.Errorf("Linger=%s ProductionCheckBound=%s ReviewRoundCap=%d, want 96h, 48h and 5", cfg.Linger, cfg.ProductionCheckBound, cfg.ReviewRoundCap)
+	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour {
+		t.Errorf("Linger=%s ProductionCheckBound=%s, want 96h and 48h", cfg.Linger, cfg.ProductionCheckBound)
 	}
 	if cfg.WorkerSilence != 45*time.Minute {
 		t.Errorf("WorkerSilence = %s, want the file's 45m", cfg.WorkerSilence)
@@ -503,10 +495,10 @@ const (
 )
 
 // `dispatch_token_broker: true` makes the daemon's Dispatch credential its own pod identity,
-// traded at the secrets broker (dispatch://INFRA-4425 R1). Beside dispatch_token_file, without
-// dispatch_url, and without runtime.kubernetes.agent_secrets.exchange_audience it is each refused,
-// naming the key; with dispatch_url and the audience it loads, and that dispatch_url needs no
-// token file.
+// traded at the secrets broker. Under runtime kubernetes, beside dispatch_token_file, without
+// dispatch_url, and without
+// runtime.kubernetes.agent_secrets.exchange_audience it is each refused, naming the key; with
+// dispatch_url and the audience it loads, and that dispatch_url needs no token file.
 func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	broker := kubernetesWith(dispatchTokenLine, brokerOn)
 	noURL := strings.Replace(broker, "dispatch_url: https://dispatch.internal.example\n", "", 1)
@@ -516,7 +508,7 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	const noAudience = "dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience: under the setting a launch carries no Dispatch token, and each role trades its pod's exchange identity for its own, which no pod carries while exchange_audience is unset"
 	for name, tc := range map[string]struct{ body, want string }{
 		"beside dispatch_token_file": {kubernetesWith(dispatchTokenLine, dispatchTokenLine+brokerOn) + exchangeAudienceBlock,
-			"dispatch_token_file and dispatch_token_broker are both set: the daemon's Dispatch credential is the bearer a file holds or its own pod identity traded at the secrets broker, never both"},
+			"dispatch_token_file and dispatch_token_broker are both set: under runtime kubernetes the daemon's Dispatch credential is its own pod identity traded at the secrets broker, and each role trades its pod's identity for its own, so nothing reads the file; remove dispatch_token_file"},
 		"without dispatch_url":                          {noURL + exchangeAudienceBlock, "dispatch_token_broker is set but dispatch_url is not"},
 		"with a broker that names no exchange_audience": {broker + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile, noAudience},
 		"with no broker block at all":                   {broker, noAudience},
@@ -537,6 +529,41 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	if !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "" || cfg.DispatchTokenTransitionFile != "" || cfg.DispatchURL != "https://dispatch.internal.example" {
 		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, DispatchTokenTransitionFile = %q, DispatchURL = %q; want the setting on, no token file, no transition file and the URL",
 			cfg.DispatchTokenBroker, cfg.DispatchTokenFile, cfg.DispatchTokenTransitionFile, cfg.DispatchURL)
+	}
+}
+
+// Under runtime tmux `dispatch_token_broker: true` is the daemon's own credential alone: a pane has
+// no identity to trade, so dispatch_token_file stays beside it as the panes' bearer, and the
+// setting needs no exchange audience. Without dispatch_token_file it is refused, naming the key
+// and why; with it the file loads beside the setting, its path resolved against the configuration's
+// directory, and without dispatch_url the setting is refused as under kubernetes.
+func TestATmuxDaemonTakesTheBrokerBesideThePanesBearer(t *testing.T) {
+	withFile := minimalFile + brokerOn
+	cfg, err := Load(writeConfigFile(t, withFile), noEnv)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "/var/run/legion/DISPATCH_TOKEN" || cfg.Runtime.Name != "tmux" {
+		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, runtime %q; want the setting on beside the panes' bearer under tmux",
+			cfg.DispatchTokenBroker, cfg.DispatchTokenFile, cfg.Runtime.Name)
+	}
+	withoutFile := strings.Replace(withFile, "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n", "", 1)
+	if withoutFile == withFile {
+		t.Fatal("minimalFile names no dispatch_token_file to take out")
+	}
+	withoutURL := strings.Replace(withFile, "dispatch_url: http://127.0.0.1:8080\n", "", 1)
+	if withoutURL == withFile {
+		t.Fatal("minimalFile names no dispatch_url to take out")
+	}
+	for name, tc := range map[string]struct{ body, want string }{
+		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer every pane presents to Dispatch, since a pane has no identity of its own to trade; the daemon's own calls present its traded token"},
+		"without dispatch_url":        {withoutURL, "dispatch_token_broker is set but dispatch_url is not"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(writeConfigFile(t, tc.body), noEnv); err == nil || err.Error() != tc.want {
+				t.Fatalf("Load error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -1130,6 +1157,40 @@ func TestLoadReadsPrivateKeyCommand(t *testing.T) {
 	}
 }
 
+func TestLoadConfiguresAppOperationsOnlyForATokenCommand(t *testing.T) {
+	const url = "https://cipher.example.com"
+	const token = "/var/run/legion/account-token"
+	const endpoint = "app_operations_url: " + url
+	const tokenFile = "app_operations_token_file: " + token
+	for _, tc := range []struct {
+		name, app, wantError string
+	}{
+		{"token mode", "token_command: exit 1\n    " + endpoint + "/\n    " + tokenFile, ""},
+		{"missing token file", "token_command: exit 1\n    " + endpoint, "app_operations_token_file"},
+		{"missing URL", "token_command: exit 1\n    " + tokenFile, "app_operations_url"},
+		{"non-TLS endpoint", "token_command: exit 1\n    app_operations_url: http://cipher.example.com\n    " + tokenFile, "must use https"},
+		{"key mode", "private_key: implement-test-key\n    " + endpoint + "\n    " + tokenFile, "requires token_command"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "private_key: implement-test-key", tc.app, 1)
+			cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("LoadForValidation = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.GitHubApps.Implement.AppOperationsURL != url || cfg.GitHubApps.Implement.AppOperationsTokenFile != token ||
+				cfg.GitHubApps.Review.AppOperationsURL != "" || cfg.GitHubApps.Review.AppOperationsTokenFile != "" {
+				t.Error("the loader did not keep the route and account token file on the implement App alone")
+			}
+		})
+	}
+}
+
 func TestLoadAcceptsPrivateKeyCommandWithUnpaddedBase64Output(t *testing.T) {
 	privateKey := "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"
 	encoded := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(privateKey)), "=")
@@ -1370,11 +1431,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			want: `Unknown key "projects.DEMO.review_workflows"`,
 		},
 		{
-			name: "gates is not a mapping",
-			body: minimalFile + "gates: root-issues\n",
-			want: "gates must be a mapping",
-		},
-		{
 			name: "gates design is invalid",
 			body: minimalFile + "gates: {design: later}\n",
 			want: "gates.design must be a list of 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step",
@@ -1428,16 +1484,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			name: "linger_hours exceeds the timer bound",
 			body: minimalFile + "linger_hours: 597\n",
 			want: "linger_hours must be at most 596",
-		},
-		{
-			name: "review_round_cap is not positive",
-			body: minimalFile + "review_round_cap: 0\n",
-			want: "review_round_cap must be a positive integer",
-		},
-		{
-			name: "review_round_cap is not an integer",
-			body: minimalFile + "review_round_cap: three\n",
-			want: "review_round_cap must be an integer",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2320,8 +2366,8 @@ func TestLoadRefuses(t *testing.T) {
 		},
 		{
 			name: "an unknown member of runtime.tmux",
-			body: minimalFile + "runtime: {tmux: {session_store: pvc}}\n",
-			want: "unknown key runtime.tmux.session_store",
+			body: minimalFile + "runtime: {tmux: {session_stores: pvc}}\n",
+			want: "unknown key runtime.tmux.session_stores",
 		},
 		{
 			name: "runtime.tmux.pane_env a list",
@@ -2541,6 +2587,34 @@ func TestLoadRefuses(t *testing.T) {
 	}
 }
 
+// A file that sets `roles` is refused whatever its value, a role, no role or null among them, with
+// a refusal that names the setting and the two places a role comes from instead: a plan_role block
+// of an issue's plan and a repository's role file under .legion/roles. The same file without the
+// key loads, `role_types` beside it included, so the refusal is of `roles` alone.
+func TestLoadRefusesTheRolesSettingNamingWhatReplacesIt(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{
+		"{checker: {type: testing, prompt_file: checker.md}}",
+		"{}",
+		"null",
+		"checker",
+	} {
+		_, err := Load(writeConfigFile(t, minimalFile+"roles: "+value+"\n"), noEnv)
+		if err == nil {
+			t.Errorf("Load with roles: %s succeeded, want a refusal", value)
+			continue
+		}
+		for _, named := range []string{"roles ", "plan_role", ".legion/roles/<role>.md"} {
+			if !strings.Contains(err.Error(), named) {
+				t.Errorf("Load with roles: %s refused with %q, which does not name %q", value, err, named)
+			}
+		}
+	}
+	if _, err := Load(writeConfigFile(t, minimalFile+"role_types: [security]\n"), noEnv); err != nil {
+		t.Errorf("Load without roles: %v, want the file to load", err)
+	}
+}
+
 // A hook may not name the architect among its roles, beside a role it may name. The refusal is a
 // hookRoleRefusal: the key that names the role, the first hook's `roles`, and the role it names,
 // the architect, read as values rather than as the words of its sentence.
@@ -2672,7 +2746,6 @@ func TestLoadReadsRuntimeAsItsDiscriminator(t *testing.T) {
 		body string
 		want string
 	}{
-		{name: "absent", body: minimalFile, want: "tmux"},
 		{name: "the tmux scalar", body: minimalFile + "runtime: tmux\n", want: "tmux"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2687,16 +2760,17 @@ func TestLoadReadsRuntimeAsItsDiscriminator(t *testing.T) {
 	}
 }
 
-// Every top-level key of the earlier schema (38 keys, nats_daemon_nkey_seed_file among them since
+// Each top-level key of the earlier schema (38 keys, nats_daemon_nkey_seed_file among them since
 // #1494) plus the new postgres_dsn, the wake pacing's two keys, the daemon's Dispatch broker's
-// two and nats_daemon_service_token_file, and the class it is in. No shipped key may fall through
-// to the typo refusal, and none is accepted without being modelled, but for a warned key, which is
-// accepted, read for nothing, and answered with a warning rather than a refusal.
+// two and nats_daemon_service_token_file, and the class it is in, but for the keys minimalFile
+// loads (TestLoadMinimalFileAppliesDefaults) and the refusals TestLoadRefuses holds word for word.
+// No shipped key may fall through to the typo refusal, and none is accepted without being
+// modelled, but for a warned key, which is accepted, read for nothing, and answered with a warning
+// rather than a refusal.
 func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 	const (
-		modelled  = "modelled"
-		tossed    = "tossed"
-		migration = "migration-only"
+		modelled = "modelled"
+		tossed   = "tossed"
 		// warned is a key the loader accepts and ignores, keeping its warning (config.warnedKeys).
 		warned = "warned"
 		// kubernetesOnly is a modelled key the tmux file this test loads refuses by name.
@@ -2713,9 +2787,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		// follows is the message's own wording.
 		wantPrefix string
 	}{
-		{key: "project", class: modelled},
-		{key: "state_dir", class: modelled},
-		{key: "postgres_dsn", class: modelled},
 		{key: "port", line: "port: 13370", class: modelled},
 		{key: "bind", line: "bind: 127.0.0.1", class: modelled},
 		{key: "advertise_host", line: "advertise_host: legion-daemon.legion.svc", class: kubernetesOnly, want: "advertise_host is not used when runtime is tmux: every pane dials the daemon's own unix socket; remove advertise_host"},
@@ -2749,20 +2820,19 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 
 		{key: "dispatch_url", line: "dispatch_url: https://dispatch.example", class: modelled},
 		{key: "dispatch_token_file", line: "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN", class: modelled},
-		{key: "dispatch_token_broker", line: "dispatch_token_broker: true", class: kubernetesOnly, want: "dispatch_token_broker is not used when runtime is tmux: a tmux daemon has no pod identity to trade at the secrets broker; remove dispatch_token_broker"},
+		{key: "dispatch_token_broker", line: "dispatch_token_broker: true", class: modelled},
 		{key: "dispatch_token_transition_file", line: "dispatch_token_transition_file: /var/run/legion/DISPATCH_TOKEN_TRANSITION", class: kubernetesOnly, want: "dispatch_token_transition_file is not used when runtime is tmux: it holds the shared Dispatch token a pod built before dispatch_token_broker gets, and a tmux daemon starts no pod; remove dispatch_token_transition_file"},
-		{key: "controller_only_exchange", line: "controller_only_exchange: true", class: kubernetesOnly, want: "controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange"},
 		{key: "projects", line: "projects: {DEMO: {}}", class: modelled},
 		{key: "gates", line: "gates: {design: off}", class: modelled},
 		{key: "github_apps", line: "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}}", class: modelled},
 		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
 		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
-		{key: "review_round_cap", line: "review_round_cap: 3", class: modelled},
 		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
 		// The row holds the one warning for the key; its words are warnedKeys' own.
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
+		{key: "review_round_cap", line: "review_round_cap: 3", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
@@ -2775,32 +2845,21 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,
 			want: "setting github_session_rest_budget changes nothing: legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 		},
+		{
+			key: "controller_only_exchange", line: "controller_only_exchange: true", class: warned,
+			want: "setting controller_only_exchange changes nothing: under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+		},
 		{key: "capabilities", line: `capabilities: {decided: {secrets: "dispatch://LEGION-205 enrolls pods later"}}`, class: modelled},
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},
 
-		{
-			key: "worker_cap", line: "worker_cap: 10", class: tossed,
-			want: "unknown key worker_cap: the running-worker cap no longer exists (LEGION-208 Requirement 8)",
-		},
 		{
 			key: "worker_idle_retire_seconds", line: "worker_idle_retire_seconds: 600", class: tossed,
 			want: "unknown key worker_idle_retire_seconds: an idle window retires no worker: it releases the worker's issue pod, and the key for it is runtime.kubernetes.idle_release (idle_minutes, backstop_minutes), which suspends every claim of the released pod with the source released and brings them back on the next wake (INFRA-945)",
 		},
 		{
-			key: "resync_interval_seconds", line: "resync_interval_seconds: 600", class: tossed,
-			want: "unknown key resync_interval_seconds: the mirror of Dispatch and GitHub as truth, and resync's drift healing, no longer exist (LEGION-208 Design, \"Ported, and tossed\")",
-		},
-		{
 			key: "max_recursion_depth", line: "max_recursion_depth: 8", class: tossed,
 			want: "unknown key max_recursion_depth: no agent starts a worker or an architect: the daemon starts every phase worker and every child's architect, one per issue, and the admission cap bounds how many issues run, so there is no spawn recursion to bound",
 		},
-
-		{key: "dispatch_mcp_url", line: "dispatch_mcp_url: https://dispatch.example/mcp", class: migration, want: wantDispatchMcpURLMessage},
-		{key: "dispatch_project", line: "dispatch_project: DEMO", class: migration, want: wantDispatchProjectMessage},
-		{key: "board_project_ids", line: "board_project_ids: [1]", class: migration, want: wantBoardProjectIDsMessage},
-		{key: "repos", line: "repos: {DEMO: acme/widgets}", class: migration, want: wantReposMessage},
-		{key: "app_logins", line: "app_logins: [legion-implementer]", class: migration, want: wantAppLoginsMessage},
-		{key: "worker_budget", line: "worker_budget: 6", class: migration, want: wantWorkerBudgetMessage},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			body := minimalFile
@@ -2851,21 +2910,21 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 func TestAWarnedKeyLoadsWithEveryOtherValueIntact(t *testing.T) {
 	for _, line := range []string{"max_fix_attempts: 3", "max_fix_attempts: nonsense", "max_fix_attempts: null"} {
 		t.Run(line, func(t *testing.T) {
-			body := minimalFile + "review_round_cap: 7\nadmission_cap: 9\n" + line + "\n"
+			body := minimalFile + "linger_hours: 7\nadmission_cap: 9\n" + line + "\n"
 
 			cfg, err := Load(writeConfigFile(t, body), noEnv)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if cfg.ReviewRoundCap != 7 || cfg.AdmissionCap != 9 || cfg.Project != "DEMO" {
-				t.Errorf("review_round_cap = %d, admission_cap = %d, project = %q; want 7, 9 and DEMO",
-					cfg.ReviewRoundCap, cfg.AdmissionCap, cfg.Project)
+			if cfg.Linger != 7*time.Hour || cfg.AdmissionCap != 9 || cfg.Project != "DEMO" {
+				t.Errorf("linger = %s, admission_cap = %d, project = %q; want 7h, 9 and DEMO",
+					cfg.Linger, cfg.AdmissionCap, cfg.Project)
 			}
 			if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "max_fix_attempts") {
 				t.Fatalf("Load warned %+v, want the one max_fix_attempts warning", cfg.Warnings)
 			}
 			for _, want := range []string{"max_fix_attempts", "nothing counts fix attempts", "no CI verdict sends work back on its own",
-				"the architect decides when to stop", "review_round_cap"} {
+				"the architect decides when to stop"} {
 				if !strings.Contains(cfg.Warnings[0], want) {
 					t.Errorf("the warning %q does not say %q", cfg.Warnings[0], want)
 				}

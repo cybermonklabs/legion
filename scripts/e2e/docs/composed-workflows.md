@@ -36,12 +36,10 @@ The script then reads each named case's line the same way, and its completion re
 Its last line is `composed workflows cases: PASS …`, or `FAIL at <check>` (for a writer capture, `composed workflow writer capture cases`).
 
 The previous Dispatch build creates and migrates the reader case's database.
-This checkout's server, the testhooks build every launcher of a test server starts, migrates it forward before the case's first step.
-The `issue` attribute is readable from schema 17 and creatable only from the version after the one this checkout's server serves.
-The reader case first refuses a new issue attribute at the served version.
-It restarts the same server, a testhooks build, with `DISPATCH_TEST_CREATE_STAGED=1` to model the later document writer.
-It then restarts without those hooks.
-The evidence records that test writer separately from the writer captures made without those hooks.
+The server built with `testhooks` migrates it forward before the case's first step.
+The `issue` attribute is readable from schema 17, and this build can create it.
+The reader case writes the new issue attribute with that build itself, through the real CLI and with no test hook.
+The evidence records that writer beside the unchanged pinned producer's captures.
 The reader preserves the exact `issue` kind and value, `steps`, text and ids through actual HTTP version blocks, the daemon's client and CLI listing.
 Public admission creates the owner.
 The real `register_plan` handler then refuses the retained declaration without starting the child.

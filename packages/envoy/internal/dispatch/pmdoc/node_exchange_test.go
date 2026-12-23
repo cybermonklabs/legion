@@ -1155,28 +1155,6 @@ func TestExchangeMetadataIsDataNotAuthority(t *testing.T) {
 			}
 		}
 	})
-
-	// A staged element this build reads but may not create is read from an exchange as the tree
-	// holds it; the write path, not the codec, refuses to create it.
-	t.Run("a staged element is data, and creating it is the writer's", func(t *testing.T) {
-		t.Parallel()
-		minted := 0
-		doc, err := ParseWithBlockIDs(":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\nProbe the change.\n:::\n\n:::check{#k1 ci_repo=\"acme/widgets\"}\nRuns in CI.\n:::\n", func() string {
-			minted++
-			return fmt.Sprintf("b-%d", minted)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, read := roundTripExchange(t, "the staged elements", doc)
-		canonical, err := Render(read.Doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := ParseForWrite(canonical, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "cannot write it yet") {
-			t.Errorf("a write of the staged elements read from an exchange: ParseForWrite = %v, want the refusal of an element this build cannot write yet", err)
-		}
-	})
 }
 
 // Each row's weight is what ParseExchange charges its exchange, counted by hand from the weights

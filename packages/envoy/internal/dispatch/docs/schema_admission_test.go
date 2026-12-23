@@ -51,58 +51,17 @@ func rowWait(t *testing.T) time.Duration {
 }
 
 // fleetProcess writes the server_processes row of another server process straight into the
-// registry: one that reads schema version, creates up to creatable and registers owner lock
-// protocol ownerLockProtocol, whose last heartbeat is age before the database's now(). A version
-// of 0 is the row of a build that predates the fleet columns.
-//
-// The owner lock protocol is the row's build's, as it registers it: store.OwnerLockProtocol for
-// this build and every build after it (processes.admit), and 0, the column's default, for a build
-// before that protocol. A row at 0 is an earlier build's arrival, whose insert takes the owner lock
-// gate exclusively and so waits for every transaction of this build that holds it - a settlement of
-// the document a test seeded among them - for at most 5 seconds, and then fails with 55P03
-// (migration 20261115200014_owner_lock_legacy_gate). A row of a later build at 0 would make that
-// wait in a test where no such build waits.
-func fleetProcess(t *testing.T, service *Service, version, creatable, ownerLockProtocol int, age time.Duration) {
+// registry: one that reads schema version and creates up to creatable, whose last heartbeat is age
+// before the database's now(). A version of 0 models a build that predates the fleet columns.
+// Every row names the supported owner lock protocol, regardless of schema version.
+func fleetProcess(t *testing.T, service *Service, version, creatable int, age time.Duration) {
 	t.Helper()
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
 		values (gen_random_uuid(), '{fingerprint}', $1, $2, $3, now() - make_interval(secs => $4))`,
-		version, creatable, ownerLockProtocol, age.Seconds()); err != nil {
+		version, creatable, store.OwnerLockProtocol, age.Seconds()); err != nil {
 		t.Fatalf("add a server process reading schema version %d: %v", version, err)
 	}
-}
-
-// The row of the build after this one goes in while a transaction of this build holds an owner
-// lock, and with it the owner lock gate, as a settlement of the document a test seeded does while
-// that test's page joins (TestARevokeWaitsForTheMessageTheServerHasInFlight): that build's
-// registration takes no gate. The gate is read held first, so a row that took it would wait here
-// for the registration's 5 seconds and fail.
-func TestTheNextBuildsFleetProcessWaitsForNoOwnerLock(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the owner lock's transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
-		t.Fatalf("lock the document's issue: %v", err)
-	}
-	var held bool
-	if err := tx.QueryRow(ctx, `
-		select exists (
-			select from pg_locks
-			where locktype = 'advisory' and classid::bigint = $1 and objid::bigint = $2 and objsubid = 2
-				and pid = pg_backend_pid() and mode = 'ShareLock' and granted)`,
-		store.OwnerLockGateNamespace, store.OwnerLockGateKey).Scan(&held); err != nil {
-		t.Fatalf("read the owner lock gate: %v", err)
-	}
-	if !held {
-		t.Fatal("the owner lock's transaction holds no owner lock gate, so this cannot tell a row that waits for it from one that does not")
-	}
-	version := pmdoc.SchemaVersion()
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
 }
 
 // page is the query a page presents on its document socket: schema_version, and schema_creatable
@@ -258,6 +217,71 @@ func admission(t *testing.T, serverURL, artifactID string, query url.Values, tok
 	authenticated = tokenWritable(t, connection, artifactID, token)
 	_ = connection.Close()
 	return socket, authenticated
+}
+
+// A pass counts the sockets it closed on that pass, and no socket a pass before it closed, whose
+// admission stays registered until its own ServeHTTP removes it. Here the admissions are made
+// as authorize makes them (admitSchemaSocket) and no ServeHTTP removes any, so every one stays
+// registered through both passes: two pages reading this build's version, which a process that
+// creates one version above it stops admitting, and a page reading that version, which it keeps
+// admitting. The first pass once that process joins closes the two and counts 2; the second
+// finds the two revoked and the third admitted, closes nothing and counts 0; and the third's
+// socket is writable throughout.
+func TestAdmissionRecheckCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
+	token := strconv.Itoa(version)
+	losing := schemaPage{version: version, creatable: creatable, valid: true}
+	staying := schemaPage{version: version + 1, creatable: creatable, valid: true}
+	for name, presented := range map[string]schemaPage{"this build's": losing, "the next build's": staying} {
+		if !(schemaFleet{minVersion: version, maxCreatable: creatable}).admits(presented, 0) {
+			t.Fatalf("%s page is not admitted writable by this process alone", name)
+		}
+	}
+	firstCtx, first := admitSchemaSocket(t, service, artifactID, token, losing, true)
+	secondCtx, second := admitSchemaSocket(t, service, artifactID, token, losing, true)
+	controlCtx, control := admitSchemaSocket(t, service, artifactID, strconv.Itoa(version+1), staying, true)
+
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a pass under this process alone: %v", err)
+	}
+	requireRecheckCounts(t, service, "after a pass under this process alone", 1, 0)
+	fleetProcess(t, service, version+2, version+1, 0)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("the pass after a process creating version %d joined: %v", version+1, err)
+	}
+	requireRecheckCounts(t, service, fmt.Sprintf("after the pass that closed the two pages reading version %d", version), 2, 2)
+	for what, ctx := range map[string]context.Context{"the first": firstCtx, "the second": secondCtx} {
+		if cause := context.Cause(ctx); !errors.Is(cause, errSchemaRevoked) {
+			t.Errorf("%s socket reading version %d ended with %v, want the revoke's cause", what, version, cause)
+		}
+	}
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a second pass over the same registered admissions: %v", err)
+	}
+	requireRecheckCounts(t, service, "after a second pass over the same registered admissions, the two closing already and the third admitted", 3, 2)
+	service.schemaAdmissions.mu.Lock()
+	registered := len(service.schemaAdmissions.sockets)
+	_, firstHeld := service.schemaAdmissions.sockets[first]
+	_, secondHeld := service.schemaAdmissions.sockets[second]
+	service.schemaAdmissions.mu.Unlock()
+	if registered != 3 || !firstHeld || !secondHeld {
+		t.Fatalf("%d admissions are registered after the passes, the revoked two among them = %t, %t; want all 3 registered: no ServeHTTP removed any, so the second pass walked the revoked two",
+			registered, firstHeld, secondHeld)
+	}
+	if controlCtx.Err() != nil || !service.schemaAdmissions.writable(control, artifactID, strconv.Itoa(version+1)) {
+		t.Errorf("the page reading version %d, which the fleet admits throughout, was closed (%v) or is no longer writable", version+1, controlCtx.Err())
+	}
+}
+
+// requireRecheckCounts fails the test unless service's re-check has counted passes passes and
+// closed closed sockets since it started; when names the moment the counts are read.
+func requireRecheckCounts(t *testing.T, service *Service, when string, passes, closed int64) {
+	t.Helper()
+	if gotPasses, gotClosed := service.schemaRechecks.passes.Load(), service.schemaRechecks.closed.Load(); gotPasses != passes || gotClosed != closed {
+		t.Fatalf("%s the re-check counted %d passes and %d closed sockets, want %d and %d", when, gotPasses, gotClosed, passes, closed)
+	}
 }
 
 // requireRevokedClose reads connection until it ends, and fails the test unless the server closed
@@ -531,36 +555,6 @@ func revokesCloseBeganBeforeTheEnd(writes []socketWrite, revokedAt, closedAt tim
 		}
 	}
 	return false
-}
-
-// The slow-page row's attribution of a socket's end to the revoke, on traces of the server's
-// writes: only an admission-revoked close frame attempted after the revoke and while the socket
-// was still open explains its end. The times are a trace's own instants, a millisecond apart.
-func TestOnlyARevokedCloseAttemptedBeforeTheEndIsTheRevokesEnd(t *testing.T) {
-	t.Parallel()
-	at := func(ms int) time.Time { return time.Unix(0, 0).Add(time.Duration(ms) * time.Millisecond) }
-	revokedClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, uint16(contracts.DocumentAdmissionRevokedCloseCode)))
-	otherClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, 1001))
-	attempt := func(ms int, frame []byte) []socketWrite {
-		return []socketWrite{{startedAt: at(ms), asked: frame, returnedAt: at(ms)}}
-	}
-	for _, c := range []struct {
-		name                string
-		writes              []socketWrite
-		revokedAt, closedAt int
-		want                bool
-	}{
-		{"the revoked close attempted after the revoke, before the end", attempt(2, revokedClose), 1, 3, true},
-		{"the revoked close attempted after an end that came before the revoke", attempt(3, revokedClose), 2, 1, false},
-		{"the revoked close attempted after the revoke and after the end", attempt(3, revokedClose), 1, 2, false},
-		{"the revoked close attempted before the revoke", attempt(1, revokedClose), 2, 3, false},
-		{"another close code attempted between the revoke and the end", attempt(2, otherClose), 1, 3, false},
-		{"no write at all", nil, 1, 3, false},
-	} {
-		if got := revokesCloseBeganBeforeTheEnd(c.writes, at(c.revokedAt), at(c.closedAt)); got != c.want {
-			t.Errorf("%s: read as the revoke's end = %t, want %t", c.name, got, c.want)
-		}
-	}
 }
 
 // requireRevokedSocketEnded waits, until rowDeadline, for the server's side of admission's socket

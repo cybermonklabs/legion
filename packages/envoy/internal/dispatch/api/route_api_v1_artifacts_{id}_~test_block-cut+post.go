@@ -12,6 +12,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/_test/block-cut",
 	Auth:    authAny,
+	Sight:   sightPath,
 	Description: "Test hook: {block_id, excerpt, text, text_gone} sets, with no event and no version, the cut a reference read shows for one block of the document to excerpt byte for byte; with text, writes text as the block's latest recorded text and its SHA-256 as the block's; with text_gone, deletes every text recorded of the block. Answers {block_id, text_sha256}." +
 		"\n\n" +
 		"The block is one of the document's latest indexed version. A block_id that version's index holds no row of is " +

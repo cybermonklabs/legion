@@ -6,19 +6,14 @@
 // the same marks; every other field is exact. task-form-live-main.json keeps MAIN's raw capture
 // unchanged, and CORRECTED names only readings the head changes on purpose.
 //
-// gen.ts derives the current live-policy tree through the head's documentFromJSON(schema, json)
-// and withNullAlignmentsAsNone. The derivation may add only absent plan_task size/skills/docs
-// (block schema version 16, #8725, c45f34c8) and issue (version 17, #8196, d32f68c9), and absent
-// check branches (version 18, #6335, aa8dc2d4), each as null, and change only
-// table_cell/table_header alignment null to "none" (#8501, 48cd1b3b8).
-// assertLiveDerivation refuses every other difference.
-// The derived capture ties to the head's pm_json with those same policies applied.
-//
 // A fixture whose reading the head corrects takes the head's live tree, which must tie to the
-// derived pm_json; the derived capture must not tie to it. A refused fixture keeps MAIN's refusal.
+// derived pm_json; the derived capture must not tie to it. A fixture MAIN's live editor refuses for
+// a block type the head creates (CREATED) takes the head's live tree, which must tie to the derived
+// pm_json, while MAIN's raw capture must still hold that refusal.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { BlockSchema } from "@legion/proof-editor";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { LiveReading } from "../../../../../proof-editor/tests/live-paste.ts";
 
@@ -29,56 +24,51 @@ export const MAIN = "f6e969538d9747d457ad3cf40e39593b7e7e07c6";
 /** The schema of testdata/task-form-live-main.json. */
 export const MAIN_FILE_SCHEMA = "pmdoc/task-form-live-main/v1";
 
+const RAW_CAPTURE = "task-form-live-main.json: pinned-main captures without live-policy derivation";
+
 /** The one alignment rule applied to the live and paste expectations, not to the raw capture. */
 export const LIVE_ALIGNMENT_POLICY = {
   rule: 'table_cell/table_header alignment null -> "none"; preserve explicit left/center/right and every other field',
   implementation: "packages/proof-editor/src/table-cell-alignment.ts#withNullAlignmentsAsNone",
   pull_request: "https://github.com/cybermonklabs/legion/pull/8501",
   commit: "48cd1b3b8b52de45347581d332d277f31ba66537",
-  raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",
+  raw_capture: RAW_CAPTURE,
 } as const;
 
-/** The schema-default rule applied to live and paste expectations, never to the raw capture. */
-export const LIVE_SCHEMA_DEFAULT_POLICY = {
-  rule: "plan_task size/skills/docs/issue and check branches absent -> null; preserve every other attribute, text, mark and node",
-  implementation: "packages/proof-editor/src/document-json.ts#documentFromJSON",
-  sources: [
-    {
-      node: "plan_task",
-      attributes: ["size", "skills", "docs"],
-      block_schema_version: 16,
-      pull_request: "https://github.com/cybermonklabs/legion/pull/8725",
-      commit: "c45f34c8894d6a032bc1ceb82ce8cdf506eeb754",
-    },
-    {
-      node: "plan_task",
-      attributes: ["issue"],
-      block_schema_version: 17,
-      pull_request: "https://github.com/cybermonklabs/legion/pull/8196",
-      commit: "d32f68c975525d044be20acb3deb455818487cab",
-    },
-    {
-      node: "check",
-      attributes: ["branches"],
-      block_schema_version: 18,
-      pull_request: "https://github.com/cybermonklabs/legion/pull/6335",
-      commit: "aa8dc2d493a6bf87db13eeed418ff02ef512e217",
-    },
-  ],
-  raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",
-} as const;
+// The block schema of the pinned MAIN editor that wrote the raw capture.
+const MAIN_BLOCK_SCHEMA_VERSION = 15;
 
-/** Each node type's attributes the derivation may add as null, from LIVE_SCHEMA_DEFAULT_POLICY. */
-const LIVE_NULL_DEFAULTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
-  [...new Set(LIVE_SCHEMA_DEFAULT_POLICY.sources.map(({ node }) => node))].map((node) => [
-    node,
-    new Set(
-      LIVE_SCHEMA_DEFAULT_POLICY.sources
-        .filter((source) => source.node === node)
-        .flatMap(({ attributes }) => attributes)
-    ),
-  ])
-);
+interface LiveSchemaDefaults {
+  readonly byType: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly policy: {
+    readonly rule: string;
+    readonly implementation: string;
+    readonly raw_capture: string;
+  };
+}
+
+/** Derive the attributes the current schema may add as null to MAIN's captured trees. */
+export function liveSchemaDefaults(schema: BlockSchema): LiveSchemaDefaults {
+  const byType = new Map<string, ReadonlySet<string>>();
+  for (const type of schema.types) {
+    const names = new Set<string>();
+    for (const [name, attribute] of Object.entries(type.attributes)) {
+      if ((attribute.since ?? 1) > MAIN_BLOCK_SCHEMA_VERSION) names.add(name);
+    }
+    if (names.size !== 0) byType.set(type.name, names);
+  }
+  const names = [...byType]
+    .map(([node, attributes]) => `${node} ${[...attributes].join("/")}`)
+    .join(" and ");
+  return {
+    byType,
+    policy: {
+      rule: `${names} absent -> null; preserve every other attribute, text, mark and node`,
+      implementation: "packages/proof-editor/src/document-json.ts#documentFromJSON",
+      raw_capture: RAW_CAPTURE,
+    },
+  };
+}
 
 /**
  * The fixtures whose reading the head corrects on purpose: a box that opens the paragraph right
@@ -99,12 +89,13 @@ const CORRECTED: ReadonlySet<string> = new Set([
   "task-emptied-browser",
 ]);
 
-/** The live editor's refusal of a typed block it cannot create yet. */
+/** MAIN's live editor's refusal of a plan_role block, a type it could not create. */
 const PLAN_ROLE = 'this editor cannot create typed block "plan_role" yet';
 
-/** The fixtures the live editor refuses, each with its refusal: a plan_role block in a task, and
- *  the control that holds one outside any task, which shows the refusal is the block type's. */
-const REFUSED: ReadonlyMap<string, string> = new Map([
+/** The fixtures MAIN's live editor refuses for a block type the head creates, each with MAIN's
+ *  refusal: a plan_role block in a task, and the control that holds one outside any task, which
+ *  shows the refusal is the block type's. */
+const CREATED: ReadonlyMap<string, string> = new Map([
   ["task-form-typed-plan_role", PLAN_ROLE],
   ["plan-role-outside-task", PLAN_ROLE],
 ]);
@@ -229,10 +220,15 @@ function tiesToPmJson(live: DocumentJSON, pm: DocumentJSON): boolean {
 
 /** Holds the schema and alignment derivation to its two named rules, after JSON has omitted
  *  unwritten undefineds. A refusal identifies the fixture and the exact field that changed. */
-function assertLiveDerivation(name: string, raw: DocumentJSON, derived: DocumentJSON): void {
+function assertLiveDerivation(
+  name: string,
+  raw: DocumentJSON,
+  derived: DocumentJSON,
+  defaults: LiveSchemaDefaults
+): void {
   const refuse = (path: string, before: unknown, after: unknown): never => {
     throw new Error(
-      `${name}: live-policy derivation changes ${path}: ${JSON.stringify(before) ?? "absent"} -> ${JSON.stringify(after) ?? "absent"}; only absent ${[...LIVE_NULL_DEFAULTS].map(([node, attributes]) => `${node} ${[...attributes].join("/")}`).join(" and ")} -> null and table_cell/table_header alignment null -> "none" are permitted`
+      `${name}: live-policy derivation changes ${path}: ${JSON.stringify(before) ?? "absent"} -> ${JSON.stringify(after) ?? "absent"}; allowed changes: ${defaults.policy.rule}; ${LIVE_ALIGNMENT_POLICY.rule}`
     );
   };
   const compare = (before: unknown, after: unknown, path: string): void => {
@@ -281,7 +277,7 @@ function assertLiveDerivation(name: string, raw: DocumentJSON, derived: Document
         const now = afterAttrs?.[attribute];
         if (
           typeof left.type === "string" &&
-          LIVE_NULL_DEFAULTS.get(left.type)?.has(attribute) &&
+          defaults.byType.get(left.type)?.has(attribute) &&
           !wasPresent &&
           isPresent &&
           now === null
@@ -304,14 +300,13 @@ function assertLiveDerivation(name: string, raw: DocumentJSON, derived: Document
   compare(JSON.parse(JSON.stringify(raw)), JSON.parse(JSON.stringify(derived)), "root");
 }
 
-/** A fixture's live-policy tree, or the live editor's refusal of it, and whose editor read it:
- *  MAIN's, or the head's where the head corrects the reading. */
+/** A fixture's live-policy tree, and whose editor read it: MAIN's, or the head's where the head
+ *  corrects the reading or creates a block type MAIN's refused. */
 interface LiveFixture {
   readonly name: string;
   readonly set: TaskFormSet;
   readonly parser: "main" | "head";
-  readonly live_pm_json?: DocumentJSON;
-  readonly live_err?: string;
+  readonly live_pm_json: DocumentJSON;
 }
 
 /**
@@ -319,16 +314,17 @@ interface LiveFixture {
  * the head's live reader and gen.ts's schema-and-alignment derivation (deriveLiveTree).
  * Both derived trees must tie exactly, apart from the live soft-break reading; the derivation
  * itself may change only the fields assertLiveDerivation permits. CORRECTED names only deliberate
- * reading changes, and REFUSED names every live refusal.
+ * reading changes, and CREATED names every fixture MAIN's live editor refuses.
  */
 export function liveFixtures(
   inputs: readonly TaskFormInput[],
   main: readonly MainReading[],
   pmJson: ReadonlyMap<string, DocumentJSON>,
   readAtHead: (markdown: string) => LiveReading,
-  deriveLiveTree: (tree: DocumentJSON) => DocumentJSON
+  deriveLiveTree: (tree: DocumentJSON) => DocumentJSON,
+  defaults: LiveSchemaDefaults
 ): LiveFixture[] {
-  for (const name of [...CORRECTED, ...REFUSED.keys()]) {
+  for (const name of [...CORRECTED, ...CREATED.keys()]) {
     if (!inputs.some((input) => input.name === name)) {
       throw new Error(`${name}, named in gen/task-form-live.ts, is no fixture of the task form`);
     }
@@ -339,23 +335,32 @@ export function liveFixtures(
     if (pm === undefined) {
       throw new Error(`${name}: the headless engine reads no pm_json to tie a live tree to`);
     }
-    const refusal = REFUSED.get(name);
+    const expected = deriveLiveTree(pm);
+    assertLiveDerivation(name, pm, expected, defaults);
+    const readsAtHead = (): LiveFixture => {
+      const head = readAtHead(markdown);
+      if (!("tree" in head) || !tiesToPmJson(head.tree, expected)) {
+        throw new Error(
+          `${name}: the head's live tree does not tie to pm_json: ${JSON.stringify(head)}`
+        );
+      }
+      return { name, set, parser: "head", live_pm_json: head.tree };
+    };
+    const refusal = CREATED.get(name);
     if (refusal !== undefined) {
       if (reading.live_err?.includes(refusal) !== true) {
         throw new Error(`${name}: ${MAIN}'s live editor does not refuse it with "${refusal}"`);
       }
-      return { name, set, parser: "main", live_err: reading.live_err };
+      return readsAtHead();
     }
     const tree = reading.live_pm_json;
     if (tree === undefined) {
       throw new Error(
-        `${name}: ${MAIN}'s live editor refuses it (${reading.live_err}), and REFUSED does not name it`
+        `${name}: ${MAIN}'s live editor refuses it (${reading.live_err}), and CREATED does not name it`
       );
     }
     const derived = deriveLiveTree(tree);
-    assertLiveDerivation(name, tree, derived);
-    const expected = deriveLiveTree(pm);
-    assertLiveDerivation(name, pm, expected);
+    assertLiveDerivation(name, tree, derived, defaults);
     if (!CORRECTED.has(name)) {
       if (!tiesToPmJson(derived, expected)) {
         throw new Error(
@@ -367,12 +372,6 @@ export function liveFixtures(
     if (tiesToPmJson(derived, expected)) {
       throw new Error(`${name} is named in CORRECTED, but ${MAIN}'s live tree ties to pm_json`);
     }
-    const head = readAtHead(markdown);
-    if (!("tree" in head) || !tiesToPmJson(head.tree, expected)) {
-      throw new Error(
-        `${name}: the head's live tree does not tie to pm_json: ${JSON.stringify(head)}`
-      );
-    }
-    return { name, set, parser: "head", live_pm_json: head.tree };
+    return readsAtHead();
   });
 }

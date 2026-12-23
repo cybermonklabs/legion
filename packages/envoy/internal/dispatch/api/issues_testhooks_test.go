@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 // A patch setting twenty external links reads their owners in one statement before its first
@@ -21,10 +21,10 @@ import (
 // A read or a write per link after the first write is twenty statements more in the transaction's
 // xid window, which this test fails on; so does a patch that reads the owners a link at a time,
 // or not before that write.
+//
+//nolint:paralleltest // the xid rig's Measure refuses a test that runs beside another test of the process (a parallel one fails before it measures).
 func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T) {
-	// Not parallel: the xid rig's Measure refuses a test that runs beside another test of the
-	// process (a parallel one fails before it measures).
-	tracer := storetest.NewXidTracer()
+	tracer := xidwindowtest.NewXidTracer()
 	handler, database, _ := newTestServer(t, testServerOptions{tracer: tracer})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "CORE", "name": "Core",
@@ -41,7 +41,7 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 		links[index] = map[string]string{"url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", index+1)}
 	}
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+		handler.ServeHTTP(w, r.WithContext(xidwindowtest.MarkXid(r.Context())))
 	})
 	var answer *httptest.ResponseRecorder
 	report := tracer.Measure(t, database.Pool, func() {
@@ -54,14 +54,14 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 		t.Fatalf("the patched issue holds %d external links, want %d", len(patched.ExternalLinks), len(links))
 	}
 
-	var transactions []storetest.XidTransaction
+	var transactions []xidwindowtest.XidTransaction
 	for _, window := range report.Windows {
 		transactions = append(transactions, window.Transaction)
 	}
 	transactions = append(transactions, report.Unsighted...)
-	var appending []storetest.XidTransaction
+	var appending []xidwindowtest.XidTransaction
 	for _, transaction := range transactions {
-		if slices.ContainsFunc(transaction.Statements, func(statement storetest.XidStatement) bool {
+		if slices.ContainsFunc(transaction.Statements, func(statement xidwindowtest.XidStatement) bool {
 			return strings.Contains(statement.SQL, "insert into events")
 		}) {
 			appending = append(appending, transaction)
@@ -90,10 +90,12 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 		t.Fatalf("the event's transaction ran no write:%s", listing.String())
 	}
 	// Every read of issue_external_links by URL over the whole transaction: the owners read alone,
-	// before the first write, and no read of one link on either side of it.
+	// before the first write, and no read of one link on either side of it. The owners read joins
+	// each owner's issue for its project, so a link owned by an issue the caller does not see is
+	// answered as a link nobody holds.
 	var byURL []int
 	for index, sql := range statements {
-		if strings.Contains(sql, "issue_external_links where url") {
+		if strings.Contains(sql, "issue_external_links where url") || strings.Contains(sql, "where l.url") {
 			byURL = append(byURL, index)
 		}
 	}
@@ -102,7 +104,7 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 		t.Errorf("the transaction read issue_external_links by URL in statements %v, want one, the owners read:%s", byURL, listing.String())
 	case byURL[0] >= first:
 		t.Errorf("the transaction read the links' owners in statement %d, not before its first write in statement %d:%s", byURL[0], first, listing.String())
-	case !strings.Contains(statements[byURL[0]], "issue_external_links where url = any"):
+	case !strings.Contains(statements[byURL[0]], "where l.url = any"):
 		t.Errorf("statement %d reads issue_external_links by one URL, want the read of every URL's owner (url = any):%s", byURL[0], listing.String())
 	}
 	var linkWrites []string

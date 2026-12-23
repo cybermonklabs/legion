@@ -42,7 +42,7 @@ Each route file is one JSON object of the answers by scenario, in the order the 
 
 | File | Route | Scenarios |
 | --- | --- | --- |
-| `v1-artifact.json` | `GET /api/v1/artifacts/{id}`, no header and no query: the read `HTTPClient.Approval` makes | `stale`, `own`, `carried`, `plan_review`, `changes_requested`, `awaiting`, `draft` |
+| `v1-artifact.json` | `GET /api/v1/artifacts/{id}`, no query and no header that asks for another shape: the read `HTTPClient.Approval` makes | `stale`, `own`, `carried`, `plan_review`, `changes_requested`, `awaiting`, `draft` |
 | `v1-artifact-trees.json` | the same read with `Dispatch-Trees: 1`, as the dashboard asks | as above |
 | `v2-artifact.json` | `GET /api/v2/artifacts/{id}` | as above |
 | `v1-reviews.json` | `GET /api/v1/artifacts/{id}/reviews` | `own`, `carried`, `plan_review`, `changes_requested` |
@@ -64,8 +64,9 @@ does not hold.
 
 `daemon-approval-reads.json` normalizes nothing: it holds, by the scenario of `v1-artifact.json`,
 the request the daemon's client sent (method, path, query, headers and body size, the test's own
-bearer and the client's unstamped `User-Agent` among the headers) and the `Approval` it decoded,
-with `Stands`, `ApprovedLatest`, `OwesDigest`, `DigestFound` and `ChangesRequestedLatest` of it.
+bearer, its daemon contract and the client's unstamped `User-Agent` among the headers) and the
+`Approval` it decoded, with `Stands`, `ApprovedLatest`, `OwesDigest`, `DigestFound` and
+`ChangesRequestedLatest` of it.
 
 ## Who replays them
 

@@ -12,6 +12,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -136,7 +138,7 @@ func verdictListenerOn(d *verdictDeployment, verdictAppID string) *verdictListen
 		t.Fatalf("subscribe: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	handler := webhook.GitHubHandler(verdictSecret, "@legion", verdictAppID, d.client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(verdictSecret, "@legion", verdictAppID, d.client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	deliveries := 0
 	l := &verdictListener{t: t, deployment: d, store: store, loopStart: loopStart, messages: messages, logged: logged, handler: func(event, body string) {
 		t.Helper()
@@ -378,8 +380,8 @@ func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
 // therefore wakes no implementer a second time.
 func TestLegionVerdictRunIsLeftOutOfTheSettlement(t *testing.T) {
 	l := newVerdictListener(t)
-	l.run(2, contracts.LegionVerdictCheck, "failure", verdictApp)
-	l.run(3, contracts.LegionVerdictCheck, "failure", otherApp)
+	l.run(2, checknames.LegionVerdictCheck, "failure", verdictApp)
+	l.run(3, checknames.LegionVerdictCheck, "failure", otherApp)
 	l.run(1, "build", "success", actionsApp)
 	settled := l.settlement("a settlement that omits both legion-verdict runs")
 	if len(settled.CheckRuns) != 1 || settled.CheckRuns[0].Name != "build" {

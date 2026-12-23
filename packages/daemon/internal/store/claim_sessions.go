@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // errHeldElsewhere rolls back a HoldSessions transaction one of whose names another claim holds,
@@ -48,6 +49,9 @@ func (s *Store) HoldSessions(ctx context.Context, project string, token claim.To
 	})
 	holders := make([]claim.Token, len(holds))
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		added := int64(0)
 		for _, i := range order {
 			h := holds[i]
@@ -179,6 +183,9 @@ type SessionConflict struct {
 // recording it; one only an abandoned session records is left out, since nothing resumes or
 // enrolls it.
 func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject string, now time.Time) (current, abandoned, unholdable map[supervise.Hold][]claim.Token, err error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, nil, nil, err
+	}
 	_, err = storetext.LiveRead(ctx, q, func() (struct{}, error) {
 		rows, err := q.Query(ctx, `with retired_tokens as materialized (`+storetext.ShownRetiredTokens+`)
 			select token, session, session_file,
@@ -250,10 +257,11 @@ func sortedHolds(recorders ...map[supervise.Hold][]claim.Token) []supervise.Hold
 // holds nothing.
 //
 // It is one read of the claims and one insert of every name, whatever the project's size, both
-// inside the boot's budget: a statement per name was one round trip per name, which at a project
-// of 7,508 claims and 33,786 names took 4.2 s on a loopback and would take the whole 30 s budget at
-// Cloud SQL's round trip (review R2-1 of #4220). The insert takes the names in kind and name order,
-// the order HoldSessions takes them in, so it never deadlocks with a registration.
+// inside the bound of the one boot call that runs them (the daemon's holdRecordedSessions): a
+// statement per name was one round trip per name, which at a project of 7,508 claims and 33,786
+// names took 4.2 s on a loopback and would take the whole of that bound at Cloud SQL's round trip.
+// The insert takes the names in kind and name order, the order HoldSessions takes them in, so it
+// never deadlocks with a registration.
 func (s *Store) HoldRecordedSessions(ctx context.Context, project, dispatchProject string, now time.Time) (int, error) {
 	held := 0
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

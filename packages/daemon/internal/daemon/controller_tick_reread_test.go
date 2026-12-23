@@ -26,7 +26,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The periodic turn re-reads from Dispatch exactly the issues something is waiting on, and
@@ -363,7 +365,7 @@ func (d *tickDispatch) ProjectEvent(_ context.Context, project string, id int64)
 func (d *tickDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *tickDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *tickDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *tickDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
@@ -382,7 +384,7 @@ func (d *tickDispatch) PutStepExperiment(context.Context, string, string, dispat
 	return nil
 }
 func (d *tickDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
-func (d *tickDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *tickDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -403,12 +405,17 @@ func tickRuntime(t *testing.T, pool *store.Pool, client dispatch.Client) *workfl
 // tickRuntimeIn is tickRuntime for the daemon of project.
 func tickRuntimeIn(t *testing.T, pool *store.Pool, client dispatch.Client, project string) *workflowRuntime {
 	t.Helper()
+	return tickRuntimeWithStore(t, pool, client, project, record.NewStore())
+}
+
+func tickRuntimeWithStore(t *testing.T, pool *store.Pool, client dispatch.Client, project string, postgres *record.Postgres) *workflowRuntime {
+	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	records := record.Store(projectRecords{Store: record.NewStore(), project: project})
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	records := record.Store(projectRecords{Store: postgres, project: project})
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, project, log)
 	return &workflowRuntime{
-		pool: pool, records: records, admission: admission,
+		pool: pool, records: records, recordStore: postgres, admission: admission,
 		handlers:        []intake.Handler{blockers.NewMirror(records, project), engine, admission},
 		dispatch:        client,
 		dispatchProject: project, bootID: "test-boot", log: log,
@@ -486,7 +493,7 @@ func registerProjectController(t *testing.T, pool *store.Pool, project string) {
 // reads a controller registered.
 func registerProjectControllerAs(t *testing.T, dsn, project, session string) {
 	t.Helper()
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

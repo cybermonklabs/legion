@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 // updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
@@ -290,42 +291,16 @@ func livePipelineOf(computedAt time.Time, n int) deliveryPipelineResponse {
 var liveLegionAt = liveFrom.Add(48 * time.Hour)
 
 // liveLegionBoard is the Legion board of ACME answered at at, every column legion.Columns draws:
-// a root in awaiting_children (ACME-1) blocked on its child at work (ACME-2), whose open values
-// grow from the moment of the read at the rates its entry carries, a root in the queue (ACME-3)
-// and a closed child of the first tree (ACME-4), the oldest row the board serves. Once started,
-// ACME-3 has taken a slot: its card moved from the queue to design and its stored row was
-// written again, its values now growing, and ACME-4's row went, so the oldest row the board
-// serves, and the header with it, moved. Each card's issue sets its own priority, so its
-// ResolvedPriority is that priority and its PriorityFrom is nil, the one pair an issue read
+// a root in awaiting_children (ACME-1) blocked on its child at work (ACME-2), and a root in the
+// queue (ACME-3), with the event store's numbers of each card's issue and of the project. Once
+// started, ACME-3 has taken a slot: its card moved from the queue to design, the header's slots
+// with it, and the store's numbers of ACME-3 now hold an open design segment. The numbers are
+// rows of the store's views, served as they are read, so ACME-2's open segment, whose minutes run
+// to the read, moves with the clock as the window does. Each card's issue sets its own priority,
+// so its ResolvedPriority is that priority and its PriorityFrom is nil, the one pair an issue read
 // answers for such an issue (refs.IssuePriorityColumns).
 func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
-	grown := at.Sub(liveLegionAt).Hours()
-	growing := func(column string) *legionBoardGrowth {
-		return &legionBoardGrowth{HoursByPhase: map[string]float64{column: 1}, WorkHours: 1, SlotHours: 1, WorkLastAt: 1}
-	}
-	issues := map[string]legionBoardFacts{
-		"ACME-1": {
-			OpenedAt: liveLegionAt.Add(-8 * time.Hour), HoursByPhase: map[string]float64{"design": 2}, WorkHours: 2,
-			RootKey: "ACME-1", WaitingReason: legion.WaitingBlocked, WorkFirstAt: new(liveLegionAt.Add(-8 * time.Hour)),
-			WorkLastAt: new(liveLegionAt.Add(-4 * time.Hour)), UpdatedAt: liveLegionAt.Add(-20 * time.Minute),
-		},
-		"ACME-2": {
-			OpenedAt: liveLegionAt.Add(-6 * time.Hour), HoursByPhase: map[string]float64{"design": 1.5, "implementing": 3 + grown},
-			WorkHours: 4.5 + grown, RootKey: "ACME-1", TreeDepth: 1, SlotHours: 3 + grown,
-			WorkFirstAt: new(liveLegionAt.Add(-5 * time.Hour)), WorkLastAt: new(at),
-			UpdatedAt: liveLegionAt.Add(-10 * time.Minute), AsOf: new(at), Growth: growing(legion.ColumnImplementing),
-		},
-		"ACME-3": {
-			OpenedAt: liveLegionAt.Add(-3 * time.Hour), HoursByPhase: map[string]float64{}, RootKey: "ACME-3",
-			WaitingReason: legion.WaitingReady, UpdatedAt: liveLegionAt.Add(-15 * time.Minute),
-		},
-		"ACME-4": {
-			OpenedAt: liveLegionAt.Add(-30 * time.Hour), ClosedAt: new(liveLegionAt.Add(-6 * time.Hour)),
-			HoursByPhase: map[string]float64{"implementing": 5, "reviewing": 1.25}, WorkHours: 6.25, ReviewRounds: 1,
-			RootKey: "ACME-1", TreeDepth: 1, SlotHours: 5, WorkFirstAt: new(liveLegionAt.Add(-29 * time.Hour)),
-			WorkLastAt: new(liveLegionAt.Add(-6 * time.Hour)), UpdatedAt: liveLegionAt.Add(-6 * time.Hour),
-		},
-	}
+	grown := at.Sub(liveLegionAt).Minutes()
 	cards := map[string][]legionBoardCard{
 		legion.ColumnImplementing: {{
 			Key: "ACME-2", Title: "The implementer's child", Priority: new(1), ResolvedPriority: new(1),
@@ -348,17 +323,18 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 		Phase: legion.PhaseAdmitted, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Roles: []string{},
 		BlockedBy: []string{}, Needs: []string{}, Tree: "ACME-3",
 	}
-	slots, cursorAge := 1, 12
+	segments := []telemetry.IssueSegment{
+		{Project: "ACME", IssueKey: "ACME-1", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: 120, ComputedAt: liveLegionAt.Add(-10 * time.Minute)},
+		{Project: "ACME", IssueKey: "ACME-2", IssueType: "task", Kind: "stage", Segment: "implementing", Segments: 1, Minutes: 180 + grown, Open: 1, ComputedAt: liveLegionAt.Add(-10 * time.Minute)},
+	}
+	slots := 1
 	if started {
-		issues["ACME-3"] = legionBoardFacts{
-			OpenedAt: liveLegionAt.Add(-3 * time.Hour), HoursByPhase: map[string]float64{"design": 0.25}, WorkHours: 0.25,
-			RootKey: "ACME-3", SlotHours: 0.25, WorkFirstAt: new(at.Add(-15 * time.Minute)), WorkLastAt: new(at),
-			UpdatedAt: at.Add(-time.Minute), AsOf: new(at), Growth: growing(legion.ColumnDesign),
-		}
-		delete(issues, "ACME-4")
 		queued.Slot, queued.Roles, queued.SlotUse = new(1), []string{"architect"}, new(legion.SlotUseWorking)
 		cards[legion.ColumnDesign] = []legionBoardCard{queued}
-		slots, cursorAge = 2, 7
+		segments = append(segments, telemetry.IssueSegment{
+			Project: "ACME", IssueKey: "ACME-3", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: 15, Open: 1, ComputedAt: at.Add(-time.Minute),
+		})
+		slots = 2
 	} else {
 		queued.WaitingPlace = new(1)
 		queued.Waiting = &legionBoardWaiting{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}, Needs: []string{}}
@@ -374,15 +350,28 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 	}
 	header := legionBoardHeader{
 		SlotsInUse: slots, SlotCap: new(3), Trees: 2, QueueLength: len(cards[legion.ColumnQueue]),
-		ReadAt: new(at.Add(-30 * time.Second)), ReadOK: true, FactsCursorAgeSeconds: new(cursorAge),
+		ReadAt: new(at.Add(-30 * time.Second)), ReadOK: true,
 	}
-	for _, entry := range issues {
-		if header.FactsUpdatedAt == nil || entry.UpdatedAt.Before(*header.FactsUpdatedAt) {
-			header.FactsUpdatedAt = new(entry.UpdatedAt)
-		}
+	numbers := legionBoardTelemetry{
+		State:    telemetryConfigured,
+		Window:   delivery.DeliveryWindowView{From: at.AddDate(0, 0, -legionBoardTelemetryDays), To: at},
+		Segments: segments,
+		Stages: []telemetry.IssueStage{{
+			Project: "ACME", IssueKey: "ACME-2", IssueType: "task", Stage: "implementing", Visits: 2, OpenVisits: 1,
+			Minutes: 45, SendBacks: 1, RepeatVisits: 1, OpenSince: new(liveLegionAt.Add(-3 * time.Hour)), ComputedAt: liveLegionAt.Add(-10 * time.Minute),
+		}},
+		StageStats: []telemetry.StageStat{{
+			Project: "ACME", IssueType: "task", Kind: "stage", Segment: "implementing", Ended: 4,
+			P50Minutes: new(90.0), P90Minutes: new(240.0), Hours: new(9.5), Share: new(0.5),
+		}},
+		TypeSummaries: []telemetry.TypeSummary{{
+			Project: "ACME", IssueType: "task", Finished: 4, FinishedLast7Days: 4, P50HoursToFinish: new(20.0),
+			P90HoursToFinish: new(48.0), OpenVisits: 2, OldestOpenVisitMinutes: new(240.0), OpenVisitMinutes: []float64{240, 180},
+			LargestSegment: new("implementing"), LargestShare: new(0.5),
+		}},
 	}
 	return legionBoardResponse{
-		Project: "ACME", Header: header, Columns: columns, Issues: issues,
+		Project: "ACME", Header: header, Columns: columns, Telemetry: numbers,
 		Settings: map[string]json.RawMessage{"max_slots": json.RawMessage(`3`)}, ComputedAt: at,
 	}
 }
@@ -1074,13 +1063,12 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // freshness a delta never carries), a freshness verdict, an error, the event feed's start, one of
 // its events and its end, and an agent view's responder verdict, the one agent frame whose data
 // Dispatch writes itself. It writes a `legion` view's snapshot and delta as well
-// (liveLegionBoard), which carry the board's issues map: the delta sends the entry whose stored
-// row moved, whole, null for the entry that left, and the header and the columns that moved, and
-// no entry whose values only grew with the clock. `go test -tags testhooks ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
+// (liveLegionBoard): the delta sends the columns, the header and the event store's numbers that
+// moved, each whole. `go test -tags testhooks ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
+//
+//nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator for the whole process
-	// (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 	heldTo := liveFrom.Add(48 * time.Hour)
 	second := withIssue(livePR(2), "ACME-2", "Second issue")
 	second.Author = "hubot"
@@ -1109,18 +1097,16 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	snapshotAt := heldTo.Add(-time.Minute)
 	delta.Sub, delta.Seq, delta.ChangedAt = "timeline-1", "42", &deployedAt
 
-	// Ninety minutes on, ACME-3 took a slot and ACME-4's row went (liveLegionBoard).
+	// Ninety minutes on, ACME-3 took a slot (liveLegionBoard).
 	legionHeld := mustEncodeLive(t, legionBoardView, liveLegionBoard(liveLegionAt, false))
 	legionNextAt := liveLegionAt.Add(90 * time.Minute)
-	// ACME-2's grown values differ between bodies, but the subscriber grows its held entry.
-	// Compare the sent sections directly rather than using liveDiff's exact body comparison.
-	legionDelta, ok := diffDeliveryBody(mustEncodeLive(t, legionBoardView, liveLegionBoard(legionNextAt, true)), legionHeld.revs)
+	legionNext := mustEncodeLive(t, legionBoardView, liveLegionBoard(legionNextAt, true))
+	legionDelta, ok := liveDiff(t, legionHeld, legionNext)
 	if !ok {
 		t.Fatal("the Legion board's change sent no delta")
 	}
-	if sent, set := slices.Sorted(maps.Keys(legionDelta.Maps["issues"])), slices.Sorted(maps.Keys(legionDelta.Set)); !slices.Equal(sent, []string{"ACME-3", "ACME-4"}) ||
-		string(legionDelta.Maps["issues"]["ACME-4"]) != "null" || !slices.Equal(set, []string{"columns", "header"}) {
-		t.Fatalf("the Legion board's delta sends the issues entries %v and the fields %v, want ACME-3's, ACME-4's null, and the columns and the header: ACME-2's values only grew", sent, set)
+	if set := slices.Sorted(maps.Keys(legionDelta.Set)); len(legionDelta.Maps) != 0 || !slices.Equal(set, []string{"columns", "header", "telemetry"}) {
+		t.Fatalf("the Legion board's delta sends the maps %v and the fields %v, want no map, and the columns, the header and the telemetry", legionDelta.Maps, set)
 	}
 	legionSnapshotAt, legionChangedAt := liveLegionAt.Add(-time.Minute), legionNextAt.Add(-time.Minute)
 	legionDelta.Sub, legionDelta.Seq, legionDelta.ChangedAt = "legion-1", "42", &legionChangedAt

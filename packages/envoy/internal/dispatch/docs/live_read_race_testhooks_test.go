@@ -83,10 +83,17 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			return err
 		}},
 		{"table edit prevalidation", func(ctx context.Context, service *Service, artifactID, headingID string) error {
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
 			// The heading is no table, so the check refuses the operation after it has read the tree.
-			_, err := service.prevalidateLiveOperations(ctx, artifactID, []model.EditOp{
+			_, err = service.prevalidateLiveOperations(joined, tx, artifactID, []model.EditOp{
 				{Op: "delete_row", Block: headingID, Index: json.RawMessage("1")},
-			})
+			}, nil, model.Actor{})
 			if err == nil {
 				return errors.New("deleting a heading's row was not refused")
 			}

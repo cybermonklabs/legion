@@ -246,6 +246,7 @@ func (c *Client) Sever() {
 		current.dialer.sever()
 	}
 	afterSeverReset()
+	markClosing(current.conn)
 	current.conn.Close()
 }
 

@@ -5,10 +5,10 @@
 #
 #   packages/contracts/scripts/adopt-api-layout.sh
 #
-# with git, after `git merge origin/main` (or a rebase step) stops; with jj, with the merge as the
-# working copy, after `jj new <branch> main@origin` (for a rebased stack, with the conflicted
-# commit as @). A checkout `jj root` answers for is resolved with jj, since jj tracks files itself
-# and reads no git index; every other checkout with git.
+# with git, after `git merge origin/main` (or a rebase step) stops; with jj, after
+# `jj new <branch> 'exactly(remote_bookmarks(exact:"main", exact:"origin"), 1)'` makes the merge
+# the working copy (for a rebased stack, use the conflicted commit as @).
+# The script resolves files with jj when `jj root` recognizes the checkout, and with git otherwise.
 #
 # It changes only these generated files: the OpenAPI documents, one per version of the API
 # (packages/contracts/schemas/dispatch-openapi.json for /api/v1, dispatch-openapi-v2.json for

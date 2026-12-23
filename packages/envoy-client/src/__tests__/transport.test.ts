@@ -10,7 +10,8 @@ import {
   MINTED_DEDUPE_KEY_PATTERN,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
-import { turn } from "@legion/test-fixtures/fake-clock";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
@@ -26,7 +27,7 @@ import {
   inboundUnavailable,
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
-import { machineID } from "../machine";
+import { machineID, machineLabel } from "../machine";
 import { RelayHeader } from "../relay-frame";
 import { registerWithRelay } from "../relay-registration";
 import type { TmuxPlace } from "../tmux-place";
@@ -148,9 +149,40 @@ describe("EnvoyClient", () => {
       delivery: DELIVERY_REQUEST,
       client_instance_id: "0f8c2b1a4d6e7f90",
       host: machineID(),
+      machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });
+  });
+
+  test("posts both wire subjects for a configured short team wildcard", async () => {
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: ["notifications.team.bridge", "notifications.team.bridge.>"],
+        delivery: CONSUMER,
+      }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: ["team.bridge.>"],
+      port: 0,
+      title: "Envoy QA",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+
+    expect(recorded.requests).toHaveLength(1);
+    expect(await recorded.requests[0]?.json()).toHaveProperty("topics", [
+      "notifications.team.bridge",
+      "notifications.team.bridge.>",
+    ]);
   });
 
   test("a subscription without a client instance id carries no client_instance_id", async () => {
@@ -188,9 +220,51 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       host: machineID(),
+      machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });
+  });
+
+  test("a subscription carries the launch's machine label beside its host, and no key without one", async () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+      delivery: CONSUMER,
+    };
+    const recorded = recordFetch([jsonResponse(interest), jsonResponse(interest)]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    const register = () =>
+      client.subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: ["notifications.agent.ses_sender"],
+        port: 0,
+        title: "Envoy QA",
+        driving: true,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+      });
+    const saved = process.env.ENVOY_MACHINE_LABEL;
+    try {
+      process.env.ENVOY_MACHINE_LABEL = "example-devpods";
+      await register();
+      delete process.env.ENVOY_MACHINE_LABEL;
+      await register();
+    } finally {
+      if (saved === undefined) delete process.env.ENVOY_MACHINE_LABEL;
+      else process.env.ENVOY_MACHINE_LABEL = saved;
+    }
+
+    expect(recorded.requests).toHaveLength(2);
+    const [labelled, unlabelled] = (await Promise.all(
+      recorded.requests.map((request) => request.json())
+    )) as Record<string, unknown>[];
+    expect(labelled?.machine_label).toBe("example-devpods");
+    expect(labelled?.host).toBe(machineID());
+    expect(Object.hasOwn(unlabelled ?? {}, "machine_label")).toBe(false);
   });
 
   test("a subscription carries the session's tmux place, and no key when it has none", async () => {
@@ -380,6 +454,42 @@ describe("EnvoyClient", () => {
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard] });
 
+    expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
+    expect(await recorded.requests[1]?.json()).toEqual({
+      session_id: "ses_sender",
+      topics: [base, wildcard],
+    });
+  });
+
+  test("sends a short GitHub topic in its registered form for subscribe and unsubscribe", async () => {
+    const short = "github.acme.widgets.pr.7.>";
+    const wildcard = "notifications.github.acme.widgets.pr.7.>";
+    const base = "notifications.github.acme.widgets.pr.7";
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: [base, wildcard],
+        delivery: CONSUMER,
+      }),
+      new Response("ok"),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    const interest = await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: [short],
+      port: 0,
+      title: "",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+    await client.unsubscribe({ sessionID: "ses_sender", topics: [short] });
+
+    expect(interest.topics).toEqual([base, wildcard]);
     expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_sender",
@@ -1384,9 +1494,12 @@ describe("EnvoyClient", () => {
     }
   );
 
+  // The budget is read on `performance.now()` and waited out on `setTimeout`, both of which Bun's
+  // fake clock holds, and the stand-in refuses in promise jobs alone: so the row moves the clock to
+  // a millisecond before the budget ends and reads the claim still trying, then onto its end.
   test("unanswered claims stop at the thirty-second retry budget", async () => {
+    jest.useFakeTimers();
     let calls = 0;
-    const started = performance.now();
     const client = createEnvoyClient({
       baseUrl: "http://listener",
       fetch: async () => {
@@ -1394,18 +1507,33 @@ describe("EnvoyClient", () => {
         throw new Error("connection reset");
       },
     });
-    await expect(
-      client.setRole({
+    let outcome: unknown = "still trying";
+    void client
+      .setRole({
         sessionID: "ses_worker",
         role: "controller",
         retryUnansweredConditionally: true,
       })
-    ).rejects.toThrow();
+      .then(
+        () => {
+          outcome = "claimed";
+        },
+        (error: unknown) => {
+          outcome = error;
+        }
+      );
+    // Each retry is asked in the turn after its wait ends, so the clock moves a millisecond a turn.
+    for (let elapsed = 0; elapsed < 29_999; elapsed += 1) {
+      await turn();
+      jest.advanceTimersByTime(1);
+    }
+    await turn();
+    expect(outcome).toBe("still trying");
+    jest.advanceTimersByTime(1);
+    await turn();
+    expect(outcome).toBeInstanceOf(Error);
     expect(calls).toBeGreaterThan(4);
-    const elapsed = performance.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(30_000);
-    expect(elapsed).toBeLessThan(40_000);
-  }, 45_000);
+  });
 
   test("a soft claim keeps its predecessor rule first and conditions a lost-answer retry", async () => {
     for (const takeover of [false, true]) {
@@ -1479,6 +1607,10 @@ describe("EnvoyClient", () => {
   });
 
   test("a lost claim survives a listener refusing connections for three seconds", async () => {
+    // The refusals end on `Date.now()` and the retries wait on `setTimeout`, both held by Bun's fake
+    // clock, which moves a millisecond a turn, since each retry is asked in the turn after its wait.
+    useRowGuard(10_000);
+    jest.useFakeTimers();
     const paths: string[] = [];
     const started = Date.now();
     const client = createEnvoyClient({
@@ -1497,12 +1629,25 @@ describe("EnvoyClient", () => {
         });
       },
     });
-    const result = await client.setRole({
-      sessionID: "ses_worker",
-      role: "controller",
-      retryUnansweredConditionally: true,
+    let outcome: unknown;
+    void client
+      .setRole({
+        sessionID: "ses_worker",
+        role: "controller",
+        retryUnansweredConditionally: true,
+      })
+      .then(
+        (result) => {
+          outcome = result;
+        },
+        (error: unknown) => {
+          outcome = error;
+        }
+      );
+    await turnsUntil("the claim to settle", () => outcome !== undefined, {
+      each: () => jest.advanceTimersByTime(1),
     });
-    expect(result.claimed).toBe(true);
+    expect(outcome).toMatchObject({ claimed: true });
     expect(Date.now() - started).toBeGreaterThanOrEqual(3_000);
     expect(paths[0]).toBe("/v1/roles/set");
     expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
@@ -2655,25 +2800,36 @@ describe("EnvoyClient", () => {
 
   // A refused connection, or a name that does not resolve, reached no listener, so nothing was
   // stored: the send is refused, in the transport's own words, never "may or may not have
-  // arrived" with a resend to make.
-  test("a send to a listener that refuses its connection on every attempt is refused, not unconfirmed", async () => {
-    let calls = 0;
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: (async () => {
-        calls += 1;
-        throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
-      }) as unknown as typeof fetch,
-    });
-    const error = await client
-      .send({ sourceSessionID: "ses_source", targetSessionID: "ses_target", message: "hello" })
-      .catch((caught: unknown) => caught);
-    expect(calls).toBe(2);
-    expect(error).not.toBeInstanceOf(EnvoySendUnconfirmedError);
-    expect((error as Error).message).toBe(
-      "POST http://listener/v1/messages/send got no answer: ECONNREFUSED"
-    );
-  });
+  // arrived" with a resend to make. Bun 1.4 rejects the fetch with a TypeError (`ECONNREFUSED`),
+  // and Bun 1.3 with a plain Error: `ConnectionRefused` for a refused port, and for a name that
+  // does not resolve `ConnectionRefused` and `FailedToOpenSocket` on alternate lookups (measured on
+  // Bun 1.4.4 and 1.3.14).
+  test.each([
+    ["Bun 1.4", TypeError, ["ECONNREFUSED", "ECONNREFUSED"]],
+    ["Bun 1.3", Error, ["ConnectionRefused", "ConnectionRefused"]],
+    ["Bun 1.3, a name that does not resolve", Error, ["ConnectionRefused", "FailedToOpenSocket"]],
+  ] as const)(
+    "a send to a listener that refuses its connection on every attempt (%s) is refused, not unconfirmed",
+    async (_, Thrown, codes) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          const code = codes[calls % codes.length];
+          calls += 1;
+          throw Object.assign(new Thrown("Unable to connect"), { code });
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .send({ sourceSessionID: "ses_source", targetSessionID: "ses_target", message: "hello" })
+        .catch((caught: unknown) => caught);
+      expect(calls).toBe(2);
+      expect(error).not.toBeInstanceOf(EnvoySendUnconfirmedError);
+      expect((error as Error).message).toBe(
+        `POST http://listener/v1/messages/send got no answer: ${codes[1]}`
+      );
+    }
+  );
 
   test("a send whose 2xx answer does not parse is not confirmed delivered", async () => {
     const recorded = recordFetch([new Response("{", { status: 200 })]);
@@ -3701,17 +3857,26 @@ describe("an envelope that carries the role field", () => {
     expect(EnvelopeSchema.parse(withRole)).toEqual(withRole);
   });
 
-  // Commit 9d258a95ea added `role` to `EnvelopeSchema` and changed nothing else in it, so the
-  // schema without that key is the one every build released before it parses with, and the one a
-  // send's and a publish's answer extend there (`EnvelopeResponseSchema`, `PublishResponseSchema`).
-  // `z.object` strips a key it does not name, and `.extend` keeps that.
-  test("released builds (EnvelopeSchema before the field): the field is dropped, and every other field reads as before", () => {
-    const released = EnvelopeSchema.omit({ role: true });
+  // The builds released before `role` also predate the source dedupe key and GitHub body fields.
+  // Their `z.object` strips each key it does not name, including in send and publish answers.
+  test("released builds (EnvelopeSchema before role) drop later keys and read every earlier key", () => {
+    const released = EnvelopeSchema.omit({
+      role: true,
+      source_dedupe_key: true,
+      github_event: true,
+      github_body: true,
+      github_body_omitted: true,
+    });
     const read = released.parse(withRole);
+    const { source_dedupe_key, github_event, github_body, github_body_omitted, ...earlier } =
+      withoutRole;
 
+    expect([source_dedupe_key, github_event, github_body, github_body_omitted]).not.toContain(
+      undefined
+    );
     expect("role" in read).toBe(false);
     expect(read).toEqual(released.parse(withoutRole));
-    expect(read).toEqual(withoutRole);
+    expect(read).toEqual(earlier);
   });
 
   /** What a send's answer adds to the envelope it echoes (`sendResponse`, `cmd/listener/api.go`). */
@@ -3940,6 +4105,119 @@ describe("an envelope that carries the role field", () => {
     expect(before).toEqual(["notifications.dispatch.issue.DSP-1.>"]);
     expect(subscriptionRemovedTopics(JSON.stringify({ ...removal, role: ROLE }), SESSION)).toEqual(
       before
+    );
+  });
+});
+
+/**
+ * A listener of this release writes `holder_epoch` on each role message it stores for a role's
+ * holder on the holder's own agent subject, and on each role answer that names a holder
+ * (`GET /v1/roles/<role>`, `POST /v1/roles/set`); `GET /v1/roles/<role>` also writes
+ * `claimed_at`, the moment in milliseconds of the grant that wrote the claim. These rows read each
+ * such envelope and answer with the fields and without them: the released envelope schema and the
+ * role answers drop them and read every other field as before, and the inbound frame schemas keep
+ * `holder_epoch` on the envelope they hand on. So a released plugin reads a frame or an answer
+ * that carries them as it read one that did not.
+ */
+describe("an envelope or a role answer that carries the holder epoch", () => {
+  const SESSION = "ses_target";
+  const AGENT = `notifications.agent.${SESSION}`;
+  const EPOCH = 1794992400000000;
+  const { holder_epoch: _, ...withoutEpoch } = {
+    ...(envelopeWithoutRole as Envelope),
+    topic: AGENT,
+    dedupe_key: `agent.${SESSION}.0123456789abcdef0123456789abcdef`,
+  };
+  const withEpoch = { ...withoutEpoch, holder_epoch: EPOCH };
+
+  test("the contract names the field and reads it whole, and refuses an epoch that is not a positive whole number", () => {
+    expect(Object.keys(EnvelopeSchema.shape)).toContain("holder_epoch");
+    expect(EnvelopeSchema.parse(withEpoch)).toEqual(withEpoch);
+    expect(EnvelopeSchema.parse(withoutEpoch)).toEqual(withoutEpoch);
+    for (const bad of [0, -1, 1.5, "1794992400000000"]) {
+      expect(EnvelopeSchema.safeParse({ ...withoutEpoch, holder_epoch: bad }).success).toBe(false);
+    }
+  });
+
+  test("released builds (EnvelopeSchema before the field): the field is dropped, and every other field reads as before", () => {
+    const released = EnvelopeSchema.omit({ holder_epoch: true });
+    const read = released.parse(withEpoch);
+
+    expect("holder_epoch" in read).toBe(false);
+    expect(read).toEqual(released.parse(withoutEpoch));
+  });
+
+  test("renderInbound (delivery.ts, InboundEnvelopeSchema): a frame with the field renders the card it renders without it, and keeps the field on the envelope it hands on", () => {
+    const before = renderInbound(JSON.stringify(withoutEpoch), SESSION, AGENT);
+    const after = renderInbound(JSON.stringify(withEpoch), SESSION, AGENT);
+
+    expect(after.content).toBe(before.content);
+    const handedOn = before.envelope;
+    if (handedOn === undefined) {
+      throw new Error("renderInbound handed on no envelope for the frame without the field");
+    }
+    expect(after.envelope).toEqual({ ...handedOn, holder_epoch: EPOCH });
+    expect(before.content).not.toContain("unrecognised");
+  });
+
+  test("renderInbound's tolerant read (TolerantInboundEnvelopeSchema): a frame with the field and a member it cannot read renders as without the field, and keeps the field", () => {
+    const unreadable = { issued_at: "not a time" };
+    const before = renderInbound(
+      JSON.stringify({ ...withoutEpoch, ...unreadable }),
+      SESSION,
+      AGENT
+    );
+    const after = renderInbound(JSON.stringify({ ...withEpoch, ...unreadable }), SESSION, AGENT);
+
+    expect(after.content).toBe(before.content);
+    expect(before.content).toContain("unrecognised: issued_at");
+    expect((after.envelope as Record<string, unknown> | undefined)?.holder_epoch).toBe(EPOCH);
+  });
+
+  test("getRole (transport.ts, RoleWireSchema): a 200 that names the holder's epoch and its claim's claimed_at reads as the 200 without them", async () => {
+    const answer = {
+      role: "controller",
+      holder: "ses_live",
+      host: "host-a",
+      last_seen: Date.parse("2026-11-18T08:58:00Z"),
+      state: "live",
+      holder_state: "live",
+      claim_revision: 7,
+    };
+    const read = async (body: object) => {
+      const recorded = recordFetch([jsonResponse(body)]);
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+      return client.getRole("controller");
+    };
+
+    expect(
+      await read({ ...answer, holder_epoch: EPOCH, claimed_at: Date.parse("2026-11-18T08:30:00Z") })
+    ).toEqual(await read(answer));
+  });
+
+  test("setRole (transport.ts, RoleSetWireSchema and RoleHeldWireSchema): a grant's 200 and a held role's 409 that carry the epoch read as without it", async () => {
+    const granted = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.role.controller"],
+    };
+    const held = {
+      error: "role controller is held by ses_live",
+      role: "controller",
+      holder: "ses_live",
+    };
+    const claim = async (response: Response) => {
+      const recorded = recordFetch([response]);
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+      return client.setRole({ sessionID: "ses_sender", role: "controller", soft: true });
+    };
+
+    expect(await claim(jsonResponse({ ...granted, holder_epoch: EPOCH }))).toEqual(
+      await claim(jsonResponse(granted))
+    );
+    expect(await claim(Response.json({ ...held, holder_epoch: EPOCH }, { status: 409 }))).toEqual(
+      await claim(Response.json(held, { status: 409 }))
     );
   });
 });

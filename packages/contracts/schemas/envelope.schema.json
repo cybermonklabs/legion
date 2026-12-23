@@ -13,20 +13,52 @@
     "trace_id"
   ],
   "properties": {
+    "format": { "type": "integer", "minimum": 1, "x-go-type": "EnvelopeFormat" },
     "event_id": { "type": "string", "minLength": 1 },
     "source": {
       "type": "string",
-      "enum": ["agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch"]
+      "enum": [
+        "agent",
+        "human",
+        "envoy",
+        "github",
+        "slack",
+        "whatsapp",
+        "ghostwispr",
+        "dispatch",
+        "dispatch-repair"
+      ]
     },
     "source_event_id": { "type": "string", "minLength": 1 },
     "source_session": { "type": "string" },
+    "source_dedupe_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The dedupe key the sender gave the message this one reports on. Envoy sets it only on its reports to a sender that asked for receipts, a Legion daemon's role publish under its own session: the dead letter of a kept copy of the message that no session took, and the receipt that a holder's session took it. Both go on the daemon's report subject, notifications.legion.<project>.reports, where the daemon's notice core maps each report to its notice by this key without reading the report's text; source_event_id names the same message by the event id the listener assigned."
+    },
     "topic": { "type": "string", "minLength": 1 },
     "dedupe_key": { "type": "string", "minLength": 1 },
     "issued_at": { "type": "integer" },
     "expires_at": { "type": "integer" },
-    "kept_at": { "type": "integer" },
-    "mention_dedupe_keys": { "type": "object", "additionalProperties": { "type": "string" } },
-    "role": { "type": "string", "minLength": 1 },
+    "kept_at": {
+      "type": "integer",
+      "description": "Unix milliseconds when the listener kept a copy it could not deliver, so the next holder can judge its age."
+    },
+    "holder_epoch": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The holder epoch of the role claim whose holder this message was forwarded to, set only on a role message the listener stored for a role's holder on that holder's own agent subject. It is a clock reading in microseconds that only a change of the role's holder raises, so it is never 0; a message with no epoch omits the field, and a copy on a role's kept lane carries none."
+    },
+    "mention_dedupe_keys": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Per-mentioned-session keys whose sends have settled, written on Dispatch's kept role copies. Each holder claims only its own entry, so handover and drain do not duplicate that holder's settled mention."
+    },
+    "role": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The role addressed by Dispatch, retained so the listener can find the message when the holder changes."
+    },
     "payload_summary": { "type": "string", "minLength": 1 },
     "payload_ref": { "type": "string" },
     "payload": { "type": "string" },
@@ -55,6 +87,29 @@
     "expects_reply": {
       "enum": [false, "optional", "required"],
       "x-go-type": "ExpectsReply"
+    },
+    "github_event": { "type": "string", "minLength": 1 },
+    "github_body": { "type": "string", "minLength": 2 },
+    "github_body_omitted": {
+      "type": "object",
+      "required": ["body_omitted", "body_bytes", "event", "delivery", "repository"],
+      "properties": {
+        "body_omitted": { "type": "string", "minLength": 1 },
+        "body_bytes": { "type": "integer", "minimum": 0 },
+        "event": { "type": "string", "minLength": 1 },
+        "action": { "type": "string" },
+        "delivery": { "type": "string", "minLength": 1 },
+        "repository": { "type": "string", "minLength": 1 },
+        "object_id": { "type": "string" },
+        "object_name": { "type": "string" },
+        "number": { "type": "string" },
+        "head_sha": { "type": "string" },
+        "before": { "type": "string" },
+        "pusher": { "type": "string" },
+        "sender": { "type": "string" },
+        "head_subject": { "type": "string" }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

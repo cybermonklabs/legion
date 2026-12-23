@@ -3,56 +3,23 @@
 package api
 
 import (
-	"testing"
-
-	"github.com/jackc/pgx/v5"
-
 	"fmt"
-	"net/http"
-
 	"maps"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
-
-// writeSpecVersion writes version of issue n's spec as the routes write one, its artifact_versions
-// row and its artifact.version event in one transaction, through the server's broker
-// (textversionstest.WrittenIssue.InsertVersion): so a version can hold the halved spec, past what
-// a document edit takes, and a differing stored document vector, which the same transaction writes
-// over the one the trigger made (textversionstest.WriteDifferingSpecVector).
-//
-// It first waits until the spec owes no settlement (awaitDocumentSettled). The create marks its
-// spec owed, and the document service settles it on a timer (Deps.Settle). A settlement that ran
-// after this function's first row would read that row as the latest version, at
-// doc_update_version 0, below every update the create stored, render the document as the create
-// left it and insert that as the next version, the number this function writes next, whose insert
-// then fails on artifact_versions_artifact_id_number_key. Run first, the settlement finds the
-// create's version current and writes no version; its transaction deletes the spec's
-// doc_settlements_pending row. No other write of the fixture marks a spec owed.
-func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
-	t.Helper()
-	issue := r3Issues[n]
-	markdown := issue.spec(version)
-	if version == issue.halved {
-		markdown = textversionstest.HalvedSpec()
-	}
-	awaitDocumentSettled(t, w.database, w.specs[n])
-	written := textversionstest.WrittenIssue{N: n + 1, Key: w.keys[n], Title: issue.title, Artifact: w.specs[n]}
-	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
-		event := written.InsertVersion(t, tx, version, markdown)
-		if version == issue.differing {
-			textversionstest.WriteDifferingSpecVector(t, tx, textversionstest.SpecVersion{Issue: w.keys[n], Artifact: w.specs[n], Number: version})
-		}
-		textversionstest.AppendEvents(t, tx, w.deps.Events, event)
-	})
-}
 
 // writeRound writes round of the fixture, each issue in turn. Round 0 makes the project and each
 // issue with its spec's version 1. Each later round r writes each issue's spec version r+1, where
@@ -110,6 +77,38 @@ func (w *r3World) writeRound(t *testing.T, round int) {
 	}
 }
 
+// writeSpecVersion writes version of issue n's spec as the routes write one, its artifact_versions
+// row and its artifact.version event in one transaction, through the server's broker
+// (textversionstest.WrittenIssue.InsertVersion): so a version can hold the halved spec, past what
+// a document edit takes, and a differing stored document vector, which the same transaction writes
+// over the one the trigger made (textversionstest.WriteDifferingSpecVector).
+//
+// It first waits until the spec owes no settlement (awaitDocumentSettled). The create marks its
+// spec owed, and the document service settles it on a timer (Deps.Settle). A settlement that ran
+// after this function's first row would read that row as the latest version, at
+// doc_update_version 0, below every update the create stored, render the document as the create
+// left it and insert that as the next version, the number this function writes next, whose insert
+// then fails on artifact_versions_artifact_id_number_key. Run first, the settlement finds the
+// create's version current and writes no version; its transaction deletes the spec's
+// doc_settlements_pending row. No other write of the fixture marks a spec owed.
+func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
+	t.Helper()
+	issue := r3Issues[n]
+	markdown := issue.spec(version)
+	if version == issue.halved {
+		markdown = textversionstest.HalvedSpec()
+	}
+	awaitDocumentSettled(t, w.database, w.specs[n])
+	written := textversionstest.WrittenIssue{N: n + 1, Key: w.keys[n], Title: issue.title, Artifact: w.specs[n]}
+	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
+		event := written.InsertVersion(t, tx, version, markdown)
+		if version == issue.differing {
+			textversionstest.WriteDifferingSpecVector(t, tx, textversionstest.SpecVersion{Issue: w.keys[n], Artifact: w.specs[n], Number: version})
+		}
+		textversionstest.AppendEvents(t, tx, w.deps.Events, event)
+	})
+}
+
 // TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce holds R3 under the rule: a search
 // at a past time answers the same items in the same order for every cut
 // it answers with every row whole, on a table the keyword fill's background pass narrowed, on one
@@ -119,9 +118,9 @@ func (w *r3World) writeRound(t *testing.T, round int) {
 // versions (r3Issues), each with two comments, one of them edited, a message, edited, and an ask,
 // edited. Four databases hold it:
 //
-//   - A, filled with no sweep: every row whole, as the table is today. It and B are restored from
-//     a dump of W that holds no row of the keyword table, its cursor or its marks
-//     (r3KeywordTables), and each is filled from no row.
+//   - A, filled with no sweep: every row whole, as the table is today. It is restored from a dump
+//     of W that holds no row of the keyword table, its cursor or its marks (r3KeywordTables), B is
+//     a file copy of it made before either is filled, and each is filled from no row.
 //   - B, filled and then swept to its end (textversions.SweepToEnd).
 //   - C, W itself: filled and swept after r3Half of its rounds, then filled to its end and swept
 //     again, so a version the second half replaced is narrowed by the second sweep.
@@ -180,10 +179,12 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("C's first sweep did %+v and its second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
 	}
 
-	// A and B, from W's dump with no keyword row, each filled from no row; B swept.
-	keywordless := r3Dump(t, tools, w.database, "w", r3KeywordTables...)
-	a := r3Restore(t, tools, keywordless, "A")
-	b := r3Restore(t, tools, keywordless, "B")
+	// A and B, from W's dump with no keyword row, each filled from no row; B swept. B is a file
+	// copy of A made before either is opened, so the dump is restored once for both: Postgres
+	// copies only a database no session is connected to.
+	keywordless := r3Restore(t, tools, r3Dump(t, tools, w.database, "w", r3KeywordTables...))
+	copied := storetest.CopyOf(t, keywordless)
+	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
 	fillTextVersionsPast(t, a, last.cut)
 	fillTextVersionsPast(t, b, last.cut)
 	swept, err := textversions.SweepToEnd(ctx, b)
@@ -199,7 +200,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		r3Strip(t, w.database)
 	}
 	// D, B dumped whole and restored.
-	d := r3Restore(t, tools, r3Dump(t, tools, b, "b"), "D")
+	d := r3Open(t, r3Restore(t, tools, r3Dump(t, tools, b, "b")), "D")
 	built := time.Since(began)
 
 	databases := []r3Database{

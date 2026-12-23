@@ -25,7 +25,7 @@ func TestPublishPassesALargeAssetInAKindTheReleaseCounts(t *testing.T) {
 	})
 	const publish = "a build's publish"
 	reader.Begin(publish)
-	if _, err := Publish(context.Background(), pool, dist, "0123456789abcdef0123456789abcdef01234567"); err != nil {
+	if _, err := Publish(context.Background(), pool, dist); err != nil {
 		t.Fatalf("publish the build: %v", err)
 	}
 	reader.RequireLarge(t, publish)

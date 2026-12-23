@@ -89,6 +89,22 @@ func (r *Registry) RefreshAt(ctx context.Context, sessionID string) (Interest, u
 	return r.getWithRevision(ctx, sessionID, readBucket)
 }
 
+// FromLeader is Get read from the bucket stream's leader, never from the cache or a direct get,
+// with the revision the row is stored at: the row as the last write that landed left it, for a
+// caller that decides what to remove from it and must not decide on a copy behind that write
+// (cmd/listener's dropRefusedStored). A record the server wrote, and a record this build cannot
+// decode, are ErrMalformedInterest; a session whose key holds no row, a delete or purge marker
+// included, is nats.ErrKeyNotFound. The row read is cached as Get's own bucket read is.
+func (r *Registry) FromLeader(ctx context.Context, sessionID string) (Interest, uint64, error) {
+	return r.getWithRevision(ctx, sessionID, readLeader)
+}
+
+// ReadInterestFromLeader reads the current writer's row for an authorization decision.
+func (r *Registry) ReadInterestFromLeader(ctx context.Context, sessionID string) (Interest, error) {
+	item, _, err := r.getWithRevision(ctx, sessionID, readLeader)
+	return item, err
+}
+
 // interestRead is where readRow and getLatest read a session's row from.
 type interestRead uint8
 
@@ -269,6 +285,22 @@ func (r *Registry) Cached(sessionID string) (Interest, bool) {
 	defer r.mu.RUnlock()
 	item, ok := r.cache.Get(sessionID)
 	return item.Interest, ok
+}
+
+// CachedWithRevision is Cached with the revision the copy's fence holds for the row through the
+// handle the registry writes with now (kvwatch.Copy.FenceFor): the revision a write of the row
+// would be fenced on, and 0 where the fence belongs to another epoch, which names no row the
+// bucket holds. It reads the cache alone, makes no bucket read and changes nothing, for a caller
+// that must judge the row it holds against a revision it kept with no read of its own.
+func (r *Registry) CachedWithRevision(sessionID string) (Interest, uint64, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	item, ok := r.cache.Get(sessionID)
+	if !ok {
+		return Interest{}, 0, false
+	}
+	_, epoch := r.watcher.Handle()
+	return item.Interest, r.cache.FenceFor(epoch, sessionID), true
 }
 
 // Match returns the cached interests registered on machineID whose topics match topic, looked up

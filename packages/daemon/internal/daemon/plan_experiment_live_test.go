@@ -73,8 +73,9 @@ type experimentIssue struct {
 // arm b, for a third. Each issue keeps the arm of its draw whatever the settings say later, which
 // the operator's line after the second boot shows, and each record of a step names the variant of
 // its issue, which `dispatch steps` prints.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestExperimentLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
@@ -275,12 +276,16 @@ func (l *experimentLive) firstStep(issue experimentIssue) drawnIssue {
 // the daemon's operator bearer (--operator-token-file), which every state read needs.
 func (l *experimentLive) legionState(args ...string) string {
 	l.t.Helper()
-	command := exec.Command(l.legion, append([]string{"state", "--operator-token-file", l.r.d.cfg.OperatorTokenFile}, args...)...)
+	bound := testwait.Context(l.t)
+	command := exec.CommandContext(bound, l.legion, append([]string{"state", "--operator-token-file", l.r.d.cfg.OperatorTokenFile}, args...)...)
 	command.Dir = l.cliHome
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.cliHome, "LEGION_DAEMON_URL=" + l.r.d.base}
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	if err := command.Run(); err != nil {
+		if bound.Err() != nil {
+			l.t.Fatalf("`legion state %s` had not exited when its bound (testwait.Context) ended: %v\n%s%s", strings.Join(args, " "), err, stdout.String(), stderr.String())
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			l.t.Fatalf("`legion state %s` exited %d:\n%s%s", strings.Join(args, " "), exit.ExitCode(), stdout.String(), stderr.String())

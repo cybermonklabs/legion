@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,6 +182,15 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				first, second := tour.project(t), tour.project(t)
+				lower := seedLegionIssue(t, tour.database, first, 1, "Issue lower on the board", "b", nil, "")
+				higher := seedLegionIssue(t, tour.database, second, 1, "Issue higher on the board", "a", nil, "")
+				return tourRequest{Body: deliveryRankOrderRequest{Issues: []string{lower, higher}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/going-actions", Status: http.StatusOK,
 			Setup: asAlice(nil),
 		},
@@ -200,6 +210,44 @@ func miscTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"id": tour.goingRequest(t)}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/going-runs", Status: http.StatusCreated,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Body: map[string]string{"words": "Which way does the tour go?"}, As: tourBearer(tour.personToken)}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-runs/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-runs/{id}/events", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				request := tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
+				request.Body = map[string]string{"state": "stopped"}
+				stop := tour.send(t, tour.requireMounted(t, http.MethodPut, "/going-runs/{id}/state"), request, "")
+				if stop.Code != http.StatusOK {
+					t.Fatalf("end tour run: status=%d body=%s", stop.Code, stop.Body)
+				}
+				request.Body = nil
+				return request
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/going-runs/{id}/state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"id": tour.goingRun(t)},
+					Body: map[string]string{"state": "stopped"},
+					As:   tourBearer(tour.personToken),
+				}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/limit-set", Status: http.StatusOK,
@@ -276,6 +324,20 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			// A head of the repository the toured issue's project defaults to, which the tour's CI
+			// reader stamps (stampedCIStamps).
+			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				setDefaultRepository(t, tour.handler, project, "acme/widgets")
+				return tourRequest{Query: url.Values{
+					"issue": {issue.Key}, "owner": {"acme"}, "repo": {"widgets"}, "number": {"17"},
+					"sha": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				endedCIPass(t, tour.database, uuid.NewString(), time.Minute, "complete")
@@ -294,7 +356,7 @@ func miscTourSteps() []tourStep {
 				`)
 				caller := newBrokerCaller(t)
 				token := "a-tour-token-for-a-service-" + uuid.NewString()
-				tour.brokerTokens.Says(token, personlessAccountToken(caller.jkt))
+				tour.brokerSays(token, personlessAccountToken(caller.jkt))
 				return tourRequest{Query: url.Values{"limit": {"5"}}, As: tourCaller{Token: token, Broker: caller}}
 			},
 		},
@@ -309,6 +371,19 @@ func miscTourSteps() []tourStep {
 				}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				createTestProject(t, tour.handler, tourExclusionProject)
+				caller := newBrokerCaller(t)
+				token := "a-tour-roster-token-" + uuid.NewString()
+				answer := readOnlyToken(caller.jkt)
+				answer.Service, answer.Session = tourExclusionService, tourExclusionService
+				tour.brokerTokens.Says(token, answer)
+				return tourRequest{Path: map[string]string{"key": tourExclusionProject}, As: tourCaller{Token: token, Broker: caller}}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOROSTER", Code: apicode.ProjectNotFound}},
 		},
 	}
 }
@@ -325,6 +400,19 @@ func (tour *routeTour) goingRequest(t *testing.T) string {
 	}
 	awaitBackgroundWrites(t, tour.served)
 	return decodeBody[goingRequest](t, created).ID
+}
+
+// The tour wraps its header identity. Use its actual personal token for the run grant.
+func (tour *routeTour) goingRun(t *testing.T) string {
+	t.Helper()
+	created := tour.send(t, tour.requireMounted(t, http.MethodPost, "/going-runs"), tourRequest{
+		Body: map[string]string{"words": "Where does the tour end?"},
+		As:   tourBearer(tour.personToken),
+	}, "")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create tour run: %d %s", created.Code, created.Body.String())
+	}
+	return decodeBody[struct{ ID string }](t, created).ID
 }
 
 // sessionGroup makes a Delivery session group of one session of its own, answering its id.
@@ -377,7 +465,7 @@ func (tour *routeTour) deployRun(t *testing.T) string {
 	}); err != nil {
 		t.Fatalf("record a deploy run: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, []delivery.DeliveryRunJob{{
+	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, nil, []delivery.DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: tourDeployRun, Name: "release", StartedAt: new(start),
 		CompletedAt: new(start.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
 	}}, true); err != nil {

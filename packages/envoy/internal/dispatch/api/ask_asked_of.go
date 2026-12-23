@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -61,6 +62,12 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 // (editAskV2) reads its own answer on the write's transaction (readBack) and is answered the zero
 // ask. It writes a refusal itself and answers false.
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
+	// Handing the ask on is the person's own decision, as an answer is: a person's pod's agent
+	// acts for the person but does not hand their question to somebody else
+	// (refusePersonPodDecision), on both routes that hand one on.
+	if refusePersonPodDecision(w, r, "handing the ask to another person") {
+		return model.Ask{}, false
+	}
 	if named == "" {
 		writeError(w, r, apicode.InvalidAsk, "asked_of must be a person's email")
 		return model.Ask{}, false
@@ -115,8 +122,8 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	var waitedOn string
 	var assignee *string
 	if err := tx.QueryRow(r.Context(), `
-		select `+askedOfPersonExpression+`, i.assignee
-		from asks a`+askedOfPersonJoins+`
+		select `+inboxsql.AskedOfPersonExpression+`, i.assignee
+		from asks a`+inboxsql.AskedOfPersonJoins+`
 		where a.id = $1
 	`, ask.ID).Scan(&waitedOn, &assignee); err != nil {
 		s.writeHandlerError(w, r, err)

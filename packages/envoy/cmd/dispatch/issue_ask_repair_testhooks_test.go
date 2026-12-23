@@ -17,11 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
-	// Not parallel: it replaces the default logger with logtest.SetDefault.
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
+func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
 	const address = "person-7@example.com"
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
@@ -62,23 +63,57 @@ func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	deps := api.Deps{Store: database, Docs: documents, Events: broker}
-	if _, err := api.RepairIssueAsks(ctx, deps, nil); !errors.Is(err, docs.ErrDocNewerContent) || !strings.Contains(err.Error(), address) {
-		t.Fatalf("repair returned %v, want the full refusal quoting the stored value", err)
+	_, refusal := documents.Text(ctx, document)
+	if !errors.Is(refusal, docs.ErrDocNewerContent) || !strings.Contains(refusal.Error(), address) {
+		t.Fatalf("document read returned %v, want the full refusal quoting the stored value", refusal)
 	}
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
-	repairIssueAsks(ctx, deps, time.Hour)
-	boot := 0
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("issue ask repair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		api.RunIssueAskRepair(loop, deps, leases, bootRepairRetry)
+	}()
+	testwait.Eventually(t, "the first leased repair's refusal", func() bool {
+		for _, record := range logs.Records() {
+			if record.Message == "dispatch: repair the asks of closed and reopened issues" {
+				return true
+			}
+		}
+		return false
+	})
+	cancel()
+	testwait.Receive(t, "the refused repair loop to stop", stopped)
+
+	const sharedFailure = "boot repair failed"
+	if logBootRepair(ctx, sharedFailure, "boot repair finished", refusal, "changed", 0) {
+		t.Error("the refused repair reported success")
+	}
+	repairs, shared := 0, 0
 	for _, record := range logs.Records() {
 		if strings.Contains(record.Message, address) {
-			t.Errorf("boot message contains document text: %q", record.Message)
+			t.Errorf("repair message contains document text: %q", record.Message)
 		}
 		record.Attrs(func(attribute slog.Attr) bool {
 			if strings.Contains(attribute.Value.String(), address) {
-				t.Errorf("boot log contains document text in %s: %s", attribute.Key, attribute.Value)
+				t.Errorf("repair log contains document text in %s: %s", attribute.Key, attribute.Value)
 			}
-			if record.Message == "dispatch: repair the asks of closed and reopened issues" && attribute.Key == "error" {
-				boot++
+			if (record.Message == "dispatch: repair the asks of closed and reopened issues" || record.Message == sharedFailure) && attribute.Key == "error" {
+				if record.Message == sharedFailure {
+					shared++
+				} else {
+					repairs++
+				}
 				class := ""
 				if attribute.Value.Kind() == slog.KindGroup {
 					for _, field := range attribute.Value.Group() {
@@ -88,17 +123,17 @@ func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
 					}
 				}
 				if class != pmdoc.ErrUnknownElement.Error() {
-					t.Errorf("boot repair log omits refusal class: %s", attribute.Value)
+					t.Errorf("repair log omits refusal class: %s", attribute.Value)
 				}
 			}
 			return true
 		})
 	}
-	if boot != 1 {
-		t.Errorf("logged %d boot repair errors, want one", boot)
+	if repairs != 1 || shared != 1 {
+		t.Errorf("logged %d leased repair errors and %d shared repair errors, want one of each", repairs, shared)
 	}
 	var state string
 	if err := database.Pool.QueryRow(ctx, `select state from asks where id = $1::uuid`, ask).Scan(&state); err != nil || state != "open" {
-		t.Fatalf("the refused boot repair left state=%q err=%v, want the ask left open", state, err)
+		t.Fatalf("the refused leased repair left state=%q err=%v, want the ask left open", state, err)
 	}
 }

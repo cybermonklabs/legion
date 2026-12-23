@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -109,7 +111,9 @@ func (wr WaveReleaseResponse) MarshalJSON() ([]byte, error) {
 // observed as an issue of its own. It is record.BlockedIssue, the row the state's `blocked` and
 // a tick controller notice carry: one issue and what it waits on, declared once below all three
 // and validated by the one schema the plugin reads them all through. Its own MarshalJSON is what
-// keeps `blockedBy` an array here too, empty rather than `null`.
+// keeps `blockedBy` an array here too, empty rather than `null`. A held child never carries the
+// row's `cycle` (record.BlockedIssue.Cycle): releaseOutcome builds it from the child's blocked_by
+// links alone, and the children-first judgement that names a cycle is the state's and the tick's.
 type HeldChild = record.BlockedIssue
 
 // PhaseBackwardRequest asks a phase worker to return its own issue to an earlier phase, or an
@@ -211,7 +215,7 @@ func (s *server) phaseWorkerGrant(w http.ResponseWriter, r *http.Request, id str
 }
 
 // isPhaseWorker says whether role works a phase of an issue: every role but the architect, Legion's
-// five workers and each role the deployment defines, which works the issue's step. It reads the
+// five workers and each role the issue's plan defines, which works the issue's step. It reads the
 // role, never the settings.
 func isPhaseWorker(role claim.Role) bool {
 	return claim.IsRole(role) && role != claim.RoleArchitect
@@ -273,97 +277,6 @@ func (s *server) readOwnedIssue(ctx context.Context, issue string, architect cla
 		return nil, nil, false, err
 	}
 	return recorded, members, owned, nil
-}
-
-// treeMembers is every record of tree, read in one short read-only transaction: what a handler
-// that judges work against the tree it enters reads once and asks record.AcceptedAncestorIn of,
-// rather than opening a transaction and reading the tree again per child it answers for
-// (release_children over a whole wave).
-func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, error) {
-	if s.pool == nil || s.records == nil {
-		return nil, errors.New("record dependencies are unavailable")
-	}
-	var members []record.Issue
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		members, err = s.records.TreeIssues(ctx, tx, tree)
-		return err
-	})
-	return members, err
-}
-
-// childUnderAcceptedParent is what release_children and rerun_child answer for an issue whose
-// ancestor the daemon has already accepted, naming the ancestor and what undoes the refusal.
-// Both routes say one sentence, because they refuse for one reason: a parent is accepted only once
-// no issue beneath it has work still to happen (record.WorkBeneath), so nothing enters the workflow
-// beneath an issue already accepted. The head is the one the last step of the ancestor's task
-// passed, which is what record.Accepted means for every plan (a plan with no reviewer step has no
-// reviewed head). operation is what the caller does again once the refusal is undone.
-//
-// The remedy is the one ancestor's record allows. The caller, an architect, cannot move the
-// ancestor back itself: the workflow takes a move back only from a role running the issue's phase
-// (workflow's backwardRefusal), which in retro and merging is the role of the ancestor's running
-// step there (record.Issue.RolesAt), the implementer or the merger. An accepted ancestor
-// (record.Accepted) has three forms:
-//   - In retro or merging itself, which that role works: the caller asks the role to move it back
-//     to a step of its task before retro. A merged pull request never moves back; its issue moves
-//     on to verifying, which is not accepted.
-//   - Held from one of them for its stopped task (record.HoldTaskStopped): a later version of its
-//     plan starts the task again.
-//   - Held from one of them for any other reason, a failed claim or its escalation: no role runs a
-//     held phase (record.Issue.RolesAt reads none at phase.Held), so every move back of it is
-//     refused, and an architect that owns it retries the hold (retry_or_escalate), whose reason
-//     reaches the role the retry starts again, which then moves it back.
-//
-// Waiting for the ancestor to close is a remedy only where it is not the tree's root: a root that
-// closes lingers, and a lingering tree runs no child again (rerun_child's TREE_LINGERING).
-func childUnderAcceptedParent(child string, ancestor record.Issue, operation string) string {
-	key, at := ancestor.Key, record.StandsAt(ancestor)
-	worker := "worker"
-	if roles := ancestor.RolesAt(at); len(roles) > 0 {
-		worker = string(roles[0])
-		for _, role := range roles[1:] {
-			worker += " or the " + string(role)
-		}
-	}
-	var remedy string
-	switch {
-	case ancestor.Phase != phase.Held:
-		remedy = fmt.Sprintf("unless %[2]s's pull request has merged, ask the %[1]s that works %[2]s's %[3]s to move %[2]s back with request_backward_move to a step of its task before retro, then %[4]s",
-			worker, key, at, operation)
-	case record.HeldFor(ancestor, record.HoldTaskStopped):
-		remedy = fmt.Sprintf("%[1]s's task was stopped in %[2]s, so a later version of its plan starts the task again, then %[3]s", key, at, operation)
-	default:
-		remedy = fmt.Sprintf("%[1]s is held from %[2]s, where no role can move it back, so an architect that owns %[1]s retries that hold with retry_or_escalate, asking in the reason that the %[3]s it starts again move %[1]s back with request_backward_move to a step of its task before retro, then %[4]s",
-			key, at, worker, operation)
-	}
-	if !claim.IsTreeRoot(key, ancestor.Tree) {
-		remedy += fmt.Sprintf(", or %s once %s has closed", operation, key)
-	}
-	return fmt.Sprintf("%[1]s is beneath %[2]s, whose head the last step of its task passed and the daemon has already accepted, and work entering the workflow beneath %[2]s now would let it merge a head that does not carry that work; %[3]s",
-		child, key, remedy)
-}
-
-// underAcceptedAncestor answers 409 CHILD_UNDER_ACCEPTED_PARENT for key, an issue of tree, where an
-// issue above it has already been accepted (record.AcceptedAncestorIn over members, the tree's
-// records the request read, with parent the Dispatch parent of a child they do not hold yet),
-// naming the remedy that ancestor's record allows (childUnderAcceptedParent), and says whether it
-// answered. The record is found in members, so the request reads the tree no second time. The
-// walk answers a key of members alone, so a record it does not find is answered 500
-// RECORD_UNAVAILABLE, as rerun_child answers a tree root it does not find, rather than taking work
-// in beneath an accepted issue.
-func (s *server) underAcceptedAncestor(w http.ResponseWriter, r *http.Request, members []record.Issue, tree, key, parent, operation string) bool {
-	ancestor := record.AcceptedAncestorIn(members, tree, key, parent)
-	if ancestor == "" {
-		return false
-	}
-	at := slices.IndexFunc(members, func(member record.Issue) bool { return member.Key == ancestor })
-	if at < 0 {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the accepted ancestor "+ancestor)
-		return true
-	}
-	s.writeFailure(w, r, http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT", childUnderAcceptedParent(key, members[at], operation))
-	return true
 }
 
 // architectForIssue authorizes an architect's operation on a recorded issue it owns, an architect
@@ -546,12 +459,39 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	case intake.DispatchArtifactChangesRequested:
 		fact.ChangesRequestedVersion, fact.ChangesReason, fact.ChangesRequestedMark = read.Version, read.Reason, read.Mark
 	}
+	// Dispatch's review list of the document, read at most once for the call, and only by what
+	// needs it: what this read found of the person's review of a version below the latest
+	// (olderReview) and the basis check (registrationBasis) both take its one answer, and a failed
+	// read answers the one readFailure either refuses the call with. Both decide on who approved,
+	// so the read logs its newest review where that is an approval Dispatch does not record as a
+	// person's (intake.NotAPersonsApprovalLine), once, right after the read, with read `reviews`,
+	// whatever the approval read showed, since the two reads share no review id.
+	reviews := sync.OnceValues(func() ([]dispatch.Review, error) {
+		list, err := s.dispatch.Reviews(r.Context(), artifactID)
+		if err != nil {
+			return nil, &readFailure{what: "the reviews of " + artifactID, err: err}
+		}
+		if len(list) > 0 {
+			intake.LogRefusedReview(s.log, root.Key, artifactID, list[0], "read", "reviews")
+		}
+		return list, nil
+	})
+	// The person's review of an older version travels with every version-mode registration,
+	// with a basis or with none. Hash-mode reads already carry Dispatch's approval and verdict
+	// through ReadApproval and registeredVerdict.
+	if len(s.steps) > 0 && approval.DigestOwed == nil {
+		var err error
+		if fact.OlderApproval, fact.OlderChanges, err = olderReview(approval, reviews); err != nil {
+			s.refuseFailedRead(w, r, err)
+			return
+		}
+	}
 	// A basis is checked against everything Dispatch shows of it and of the root, and recorded with
 	// the registration, or the call is refused and records nothing. Every registration of the spec
 	// step records the view fact (R4): on a basis, the ancestor it rests on, which the basis check
 	// read the root as a view on; otherwise whatever viewFact reads.
 	if req.basisNamed() {
-		if fact.Basis, ok = s.registrationBasis(w, r, grant, req, step, root, artifactID, approval); !ok {
+		if fact.Basis, ok = s.registrationBasis(w, r, grant, req, step, root, artifactID, approval, reviews); !ok {
 			return
 		}
 	}
@@ -603,6 +543,42 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 		s.gateRead(r.Context(), req.Issue)
 	}
 	s.applyFact(w, r, id, fact, GateRegisterResponse{})
+}
+
+// olderReview is what the approval read shows of a person's newest review of a version below
+// the document's latest: an approval the step keeps, or the mark of a changes request that
+// answers an approval the step holds. It carries at most one, and neither for any other review.
+// A late event below the registered version changes nothing (workflow's artifactIgnored), so
+// the registration's read is that review's only carrier then, with a basis or with none.
+//
+// Dispatch shows stale only for an older approval and changes_requested for a changes request.
+// Awaiting hides which kind of review it names, so the call's one review-list read settles it:
+// only the newest review, a person's (dispatch.Review.ByPerson) and of the same version, may be
+// carried. A review made between the reads names the latest version or the open request's, not
+// that older version. A failed list read answers that read's error, and the call is refused.
+func olderReview(approval dispatch.Approval, reviews func() ([]dispatch.Review, error)) (*record.PersonApproval, *record.EventMark, error) {
+	if approval.Version == nil || *approval.Version >= approval.LatestVersion || !approval.ByPerson() {
+		return nil, nil, nil
+	}
+	version, mark := *approval.Version, record.EventMark{Seq: approval.Seq, At: approval.At}
+	state := approval.State
+	if state == "awaiting" {
+		list, err := reviews()
+		if err != nil {
+			return nil, nil, err
+		}
+		state = ""
+		if len(list) > 0 && list[0].Version == version && list[0].ByPerson() {
+			state = list[0].State
+		}
+	}
+	switch state {
+	case "stale", "approved":
+		return &record.PersonApproval{Version: version, Mark: mark}, nil, nil
+	case "changes_requested":
+		return nil, &mark, nil
+	}
+	return nil, nil, nil
 }
 
 // stepBasisMoves is how many times the basis of step of issue has moved in its generation, as
@@ -705,11 +681,11 @@ func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string)
 // refusal names, retries. It returns the approval it read.
 //
 // For register_gate this is the one read of the root's document's approval, which
-// intake.ReadApproval and registrationBasis both take, so it logs here, once, right after the read
-// and before any check refuses the call, an approval it shows that Dispatch does not record as a
-// person's (intake.RefusedApproval), with read `approval`. A document Dispatch does not have shows
-// no review and logs nothing. register_plan decides nothing on who approved, so its read logs
-// nothing.
+// intake.ReadApproval, olderReview and registrationBasis take, so it logs here, once, right after
+// the read and before any check refuses the call, an approval it shows that Dispatch does not
+// record as a person's (intake.RefusedApproval), with read `approval`. A document Dispatch does not
+// have shows no review and logs nothing. register_plan decides nothing on who approved, so its read
+// logs nothing.
 func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifactID, issue, operation string) (dispatch.Approval, bool) {
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
@@ -738,7 +714,14 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 // a tree of its own until the release adopts it
 // (adoptReleasedChildren); the shipped daemon checks the same membership over its mirrored issue
 // graph. An issue already in the workflow is refused, since writing todo would move an in-progress
-// child back.
+// child back, but for one whose run a park stopped (stoppedRun) that Dispatch shows in progress,
+// testing, under review or in retro: a member of a parked tree, which the release adopts into the
+// grant's tree with every record of its old tree beneath it, or a record of the grant's tree parked
+// at done, as such an adoption leaves each record it moves. Nothing runs either where it stands,
+// and a parent above it waits on it while Dispatch shows it open, so the release writes it todo,
+// which runs it again in the grant's tree, or starts its next change where its work merged
+// (workflow's RouteRequest), as rerun_child does. A child Dispatch shows done is refused wherever
+// it stands.
 //
 // A sub-architect releases only issues under its own, as it runs again only those
 // (childOfTree): the tree root, its own issue, a sibling of it and an issue under a sibling
@@ -783,8 +766,18 @@ func (s *server) releasableChild(w http.ResponseWriter, r *http.Request, grant c
 	case "todo":
 		write = false
 	default:
-		s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf("%s is %s; release_children releases only a triage, backlog, or icebox child", key, child.Status))
-		return dispatch.Issue{}, false, false
+		stopped := false
+		if child.Status != record.DoneStatus {
+			var err error
+			if stopped, err = s.stoppedRun(r.Context(), key, grant.Tree); err != nil {
+				s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read the record of %s", key))
+				return dispatch.Issue{}, false, false
+			}
+		}
+		if !stopped {
+			s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf("%s is %s; release_children releases only a triage, backlog, or icebox child", key, child.Status))
+			return dispatch.Issue{}, false, false
+		}
 	}
 	if byRoot {
 		if _, ok = inTree(); !ok {
@@ -792,6 +785,35 @@ func (s *server) releasableChild(w http.ResponseWriter, r *http.Request, grant c
 		}
 	}
 	return child, write, true
+}
+
+// stoppedRun says whether the record of key holds a child whose run a park stopped, read in one
+// read-only transaction: a member of a tree other than tree whose root is parked
+// (record.ParkedPastLinger, at the server's clock), or a member of tree that stands parked at
+// done, as an adoption out of a parked tree leaves each record it moves that was not todo
+// (workflow's moveIntoTree). These are the issues Dispatch shows in the workflow that
+// release_children takes (releasableChild). It is an early reading: admission judges an adoption
+// again under the fact lock (workflow's AdoptionRefusal), and refuses the wave, writing nothing,
+// where the tree runs again by then.
+func (s *server) stoppedRun(ctx context.Context, key, tree string) (bool, error) {
+	if s.pool == nil || s.records == nil {
+		return false, errors.New("record dependencies are unavailable")
+	}
+	return store.ReadOnly(ctx, s.pool, "read whether the run of "+key+" stopped",
+		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			recorded, err := s.records.Issue(ctx, tx, key)
+			if err != nil || recorded == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+				return false, err
+			}
+			if recorded.Tree == tree {
+				return recorded.Phase == phase.Done, nil
+			}
+			root, err := s.records.Issue(ctx, tx, recorded.Tree)
+			if err != nil || root == nil {
+				return false, err
+			}
+			return record.ParkedPastLinger(*root, s.now()), nil
+		})
 }
 
 // treeChain walks the Dispatch parent chain of key, as read shows it (issue), up to tree, the
@@ -855,9 +877,11 @@ const (
 // unrecorded (intake.DispatchIssue.Observed): an event that recorded it meanwhile has the record
 // carried on by the child's own events, each with its actor. A child already recorded in the
 // grant's tree — by the earlier attempt of a wave this call retries, or by the release's adoption
-// of a root that queued in admission (adoptReleasedChildren) — has had that observation. One
-// recorded in any other tree is not that tree's, and is answered CHILD_IN_OTHER_TREE; the adoption
-// leaves none.
+// (adoptReleasedChildren) of a root that queued in admission, of a closed tree's member or of a
+// parked tree's member with the records beneath it — has had that observation. A child recorded
+// in any other tree is one the adoption may not take, a member of a live tree among them: the
+// adoption refused the wave for it before this ran, and this answers CHILD_IN_OTHER_TREE too, so
+// a record that moved between the two reads is never observed into the grant's tree.
 //
 // The workflow records a child only under a recorded parent. A parent this same wave writes todo is
 // recorded by its own write first (waveRelease, releaseOrder); one outside the wave, or one the
@@ -1264,31 +1288,6 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the records of the children to release")
 		return
 	}
-	// No child enters the workflow beneath an ancestor the daemon has already accepted: that
-	// ancestor's own head is approved and on its way to the merge queue, and work released under
-	// it now would let it merge a head that does not carry that work (dispatch://INFRA-980,
-	// "Children first"). The whole wave is refused rather than part of it, as every other
-	// refusal here is, so the architect retries one call. The chain is read from the records of
-	// the architect's tree, starting at the Dispatch parent of a child the records do not hold
-	// yet, and walks past a parent already done to whichever issue above it still merges. The
-	// tree is read once for the whole wave, as every other read of this request is cached for
-	// its life: one wave's children share their ancestors, and a transaction and a read of every
-	// record of the tree per child bought nothing.
-	if len(children) > 0 {
-		members, err := s.treeMembers(r.Context(), grant.Tree)
-		if err != nil {
-			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the tree of the children to release")
-			return
-		}
-		for _, child := range children {
-			// Dispatch's parent is compared with the tree's records, so it is taken as the store
-			// would keep it (storetext.Text).
-			parent := storetext.Text(intake.ObservedIssue(child.view).Parent)
-			if s.underAcceptedAncestor(w, r, members, grant.Tree, child.view.Key, parent, "release it again") {
-				return
-			}
-		}
-	}
 	if !s.adoptReleasedChildren(w, r, grant.Tree, children) {
 		return
 	}
@@ -1613,12 +1612,15 @@ func runsPhase(issue *record.Issue) bool {
 	return issue != nil && issue.Phase != phase.Admitted && issue.Phase != phase.Done
 }
 
-// adoptReleasedChildren moves into tree each released child recorded in another tree: a root that
-// queued in admission (its own tree) before a person made it a child of tree, which no Dispatch
-// event moves (admit's recordObservation keeps a recorded tree). The children are applied as one
+// adoptReleasedChildren moves into tree each released child recorded in another tree, which no
+// Dispatch event moves (admit's recordObservation keeps a recorded tree): a root that queued in
+// admission (its own tree) before a person made it a child of tree; a member of a closed tree that
+// never started a phase; and a member of a parked tree in any phase, with every record of that
+// tree beneath it (workflow's AdoptionRefusal says which). The children are applied as one
 // ChildAdoption fact, under the Dispatch parent the release read, and admission adopts them all
 // or refuses the fact, writing nothing: a refusal is the release's answer, naming the child and
-// why, and nothing more is written, Dispatch included. A wave with no such child applies no fact.
+// why, and nothing more is written, Dispatch included. A member of a live tree, or of a tree still
+// in its linger, refuses it 409 CHILD_IN_OTHER_TREE. A wave with no such child applies no fact.
 // An adopted child that waits on an unfinished Dispatch issue joins the tree and is held there,
 // never started (blockers.Holds); releaseOutcome names it held.
 func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, tree string, children []releasedChild) bool {
@@ -1666,7 +1668,8 @@ func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChil
 // (intake.BackwardMove.PhaseEntry), which the workflow holds to the worker's phases row under the
 // fact's lock, since the phase can be handed to the role again between the turn's decision and the
 // fact; an architect's carries the run of accepting its read found (intake.BackwardMove.Entry),
-// which the workflow holds to the run that stands.
+// which the workflow holds to the run that stands. The reason is trimmed, and one that makes a post
+// Dispatch refuses is refused here, before any fact (backwardReasonRefused).
 func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	var req PhaseBackwardRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -1676,6 +1679,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	) {
 		return
 	}
+	req.Reason = strings.TrimSpace(req.Reason)
 	if !validPhase(req.To) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PHASE", "to is not a phase")
 		return
@@ -1708,6 +1712,9 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		}
 		entry, ok := s.openStep(w, r, req.Issue, recorded.Generation, req.Task)
 		if !ok {
+			return
+		}
+		if s.backwardReasonRefused(w, r, phase.Accepting, req.To, claim.RoleArchitect, req.Reason) {
 			return
 		}
 		s.applyFact(w, r, requestFactID("phase/backward"),
@@ -1747,12 +1754,57 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	if role == "" {
 		role = grant.Role
 	}
+	if s.backwardReasonRefused(w, r, longestPhase(), req.To, role, req.Reason) {
+		return
+	}
 	var entry int64
 	if machine, running := s.supervisor.Machine(grant.Claim); running {
 		entry = machine.Claim().ServingEntry(role)
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
 		intake.BackwardMove{Issue: grant.Issue, Requester: role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+}
+
+// backwardReasonRefused writes the 409 refusal of a move back whose reason makes a post Dispatch
+// would refuse, and answers true; false, writing nothing, where Dispatch takes it. The move posts its
+// reason on the issue (the workflow core's post, coreworkflow.BackwardMoveReason), and Dispatch
+// refuses a body past the bounds it publishes, or one that holds an ask block, on every attempt:
+// refused at the post, the reason would reach no issue and the worker would never learn why. So the
+// route refuses it before the fact, as it does a close's reason (closeRoot). It measures the post
+// under its marker (record.LongestPost) with the server's own reader (dispatchbody.Check). For a
+// phase worker it uses the longest phase name, because the route does not read the current phase.
+func (s *server) backwardReasonRefused(w http.ResponseWriter, r *http.Request, from, to phase.Phase, by claim.Role, reason string) bool {
+	code, why := backwardReasonRefusal(from, to, by, reason)
+	if code == "" {
+		return false
+	}
+	s.writeFailure(w, r, http.StatusConflict, code, why)
+	return true
+}
+
+// backwardReasonRefusal is the code and message of the refusal of a move back whose post Dispatch
+// would refuse (backwardReasonRefused), and two empty strings for one it takes.
+func backwardReasonRefusal(from, to phase.Phase, by claim.Role, reason string) (string, string) {
+	over := dispatchbody.Check(record.LongestPost(coreworkflow.BackwardMoveReason(coreworkflow.Phase(from), coreworkflow.Phase(to), string(by), reason)))
+	if over == nil {
+		return "", ""
+	}
+	if dispatchbody.IsDecisionBlock(over) {
+		return "BACKWARD_REASON_DECISION_BLOCK", fmt.Sprintf("the reason holds an ask block, and the move posts the reason on the issue as a message, where nobody can answer one: %s; the move was not applied, so ask again with a reason that states what is wrong rather than asking a question", over)
+	}
+	return "BACKWARD_REASON_TOO_LONG", fmt.Sprintf("the reason makes a message Dispatch refuses: %s; the move was not applied, so ask again with a shorter reason", over)
+}
+
+// longestPhase is the phase of the longest name (phase.All), which a measure of a move back's post
+// names where the route does not read the phase the move leaves.
+func longestPhase() phase.Phase {
+	longest := phase.All[0]
+	for _, p := range phase.All {
+		if len(p) > len(longest) {
+			longest = p
+		}
+	}
+	return longest
 }
 
 // taskOfAgent reads the task and immutable role of the claim's stored run. It also reports
@@ -1846,9 +1898,12 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 		route: "signoff", fact: fact, response: SignOffResponse{}})
 }
 
-// closeRoot ends the architect's tree while its root has started no phase — admitted, or waiting
-// on a person (workflow's closeRoot): the root's own architect only, with a reason Dispatch takes
-// as a message. It writes done in Dispatch before the daemon records the close (acceptStatus), as
+// closeRoot ends the architect's tree before any of its work ran — its root admitted, waiting on a
+// person, or held with no worker's turn, commit or open pull request (workflow's closeRoot): the
+// root's own architect only, with a reason Dispatch takes as a message. For a held root it first
+// answers what the record alone refuses (refusedBeforeRead), then reads the root's branches on
+// GitHub (heldRootRead), which the fact carries to the workflow's judgement. It writes done in
+// Dispatch before the daemon records the close (acceptStatus), as
 // signOff writes retro, so Dispatch refuses it while a child of another project is open.
 func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	var req RootCloseRequest
@@ -1869,7 +1924,9 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	// reader is the server's own, so the daemon refuses exactly what Dispatch refuses
 	// (dispatchbody.Check). That one read answers the ask block too: the post's marker is an
 	// HTML comment, which the document parser refuses, and the server reads a refused body for the
-	// card its reader would draw all the same (pmdoc.FindDecisionCard).
+	// card its reader would draw all the same (pmdoc.FindDecisionCard). The fact carries no read
+	// of a held root yet, so this measures the longer of the close's two posts
+	// (intake.CloseRoot.Message).
 	if over := dispatchbody.Check(record.LongestPost(fact.Message())); over != nil {
 		// What the reason is refused for decides what the architect does about it. An ask block
 		// is refused however short the reason is, since a question in a message is one nobody can
@@ -1889,6 +1946,14 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact.By, fact.Generation = grant.Claim, recorded.Generation
+	if recorded.Phase == phase.Held {
+		if s.refusedBeforeRead(w, r, fact) {
+			return
+		}
+		if fact.Held, ok = s.heldRootRead(w, r, recorded); !ok {
+			return
+		}
+	}
 	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {
@@ -1963,16 +2028,18 @@ type acceptAct struct {
 //     commits an attempt whose key a repeat took over. Dispatch refuses the write while a child of
 //     another project is open under the issue, under the lock every parent write takes, so no
 //     child is filed between its check and its write (FOREIGN_CHILD_OPEN); where its parent status
-//     rule is on, it refuses a done over any child not done first (PARENT_STATUS_CONFLICT). Either
-//     refusal is answered 409 SIGNOFF_CHILD_OPEN, naming each child that holds the act
-//     (foreignChildOpenRefusal), and nothing is written or recorded. Where someone moved the
-//     issue since that read, nothing is written over the move, and the act is answered 409
-//     ISSUE_CHANGED naming the status Dispatch shows now; an event that kept the status has the act
-//     send a new request, under a new key, at a fresh read's sequence, and a fresh read that fails
-//     is answered 502 DISPATCH_FAILED as that read's failure, not as a refusal of the write. A write
-//     Dispatch did not settle within the act is answered 502, its set-back left to the outbox; any
-//     other refusal of Dispatch's is answered 502 under its code, or DISPATCH_FAILED where it
-//     names none, naming the next step.
+//     rule is on, it refuses a done over any issue below it that is not done, at any depth, first
+//     (PARENT_STATUS_CONFLICT). Either refusal is answered 409 SIGNOFF_CHILD_OPEN, naming each
+//     issue that holds the act (foreignChildOpenRefusal), and nothing is written or recorded.
+//     Where someone moved the issue since that read, nothing is written over the move, and the
+//     act is answered 409 ISSUE_CHANGED naming the status Dispatch shows now; an event that kept
+//     the status has the act send a new request, under a new key, at a fresh read's sequence, and
+//     a fresh read that fails is answered 502 DISPATCH_FAILED as that read's failure, not as a
+//     refusal of the write. A write Dispatch did not settle within the act is answered 502, its
+//     set-back left to the outbox. A close Dispatch refuses because a check does not pass is
+//     answered 409 CLOSE_CHECKS_NOT_PASSING, naming the checks and what to do before trying again;
+//     nothing is written or recorded. Any other refusal of Dispatch's is answered 502 under
+//     its code, or DISPATCH_FAILED where it names none, naming the next step.
 //  5. It tells the test seam, if any, and applies the act's fact. From the write on, the act runs
 //     on a context its caller's going away does not cancel: a write that may have landed in
 //     Dispatch is the daemon's to record, or to write back, whoever is still listening.
@@ -1981,8 +2048,8 @@ type acceptAct struct {
 //     over nothing written after it (writeBack), and the refusal is answered, or 500
 //     FACT_APPLY_FAILED for the failure, each naming a write back that could not be made or that
 //     Dispatch did not settle, which may have landed. That read is the one to write back, not the
-//     status of the phase the issue stands in (workflow.PhaseStatus), which is none for admitted
-//     and awaiting_person, the two phases close_root takes.
+//     status of the phase the issue stands in (workflow.PhaseStatus), which is none for admitted,
+//     awaiting_person and held, the phases close_root takes.
 //
 // So the acceptance or the close that sign_off or close_root makes is in Dispatch before the
 // daemon records it, and every other project's daemon reads it so. The judgement of step 2 can
@@ -2087,6 +2154,14 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 				a.issue, a.status, a.act, err, a.act))
 		return
 	case errors.As(err, &dispatchError):
+		if dispatchError.Status == http.StatusConflict && dispatchError.Code == dispatch.IssueChecksNotPassing {
+			const code = "CLOSE_CHECKS_NOT_PASSING"
+			s.log.Info("api: Dispatch refused a close for its checks; nothing was written or recorded", "issue", a.issue, "act", a.act, "code", code)
+			s.writeFailure(w, r, http.StatusConflict, code,
+				fmt.Sprintf("Dispatch refused the %s write of %s's %s: %s Nothing was written or recorded; record each check's pass, or change the issue's Verification document, then make the %s again",
+					a.status, a.issue, a.act, dispatchError.Message, a.act))
+			return
+		}
 		// Dispatch's message is one clause of the sentence, so a period closing it is dropped.
 		s.writeFailure(w, r, http.StatusBadGateway, cmp.Or(dispatchError.Code, "DISPATCH_FAILED"),
 			fmt.Sprintf("Dispatch refused the %s write of %s's %s, so nothing was recorded: %s; read the issue, and make the %s again only once that cause is gone",
@@ -2110,9 +2185,8 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 	}
 	back := s.writeBack(ctx, a, shown, written)
 	if back == "" {
-		// The status the write back settled is what Dispatch shows now, so the request's set-back
-		// has nothing left to undo. A write back that was not made, or that Dispatch did not
-		// settle, leaves it to the outbox.
+		// The write back settled, or a later move superseded it. Nothing remains to undo.
+		// An attempted write back that did not settle leaves the set-back to the outbox.
 		s.retireSetBack(ctx, a, pending)
 	}
 	if err != nil {
@@ -2133,7 +2207,7 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 // whose set-back stands for the outbox to settle.
 var (
 	errQueueSetBack = errors.New("the request's set-back could not be queued")
-	errUnsettled    = errors.New("Dispatch did not settle the write under its key")
+	errUnsettled    = errors.New("Dispatch did not settle the write under its key") //nolint:staticcheck // ST1005: Dispatch is the service's proper name.
 )
 
 // keyedSendAttempts bounds how often one request is sent under its key within the act while
@@ -2272,7 +2346,9 @@ func (s *server) readAndJudge(ctx context.Context, issue string, judge acceptJud
 	var recorded *record.Issue
 	var refusal *intake.Refusal
 	writes := true
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	// One snapshot for the whole judgement, as the plan route's read (plan.go): the request's
+	// fences, the plan's hold and the act's own refusals read the same record.
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if recorded, err = s.records.Issue(ctx, tx, issue); err != nil {
 			return err
@@ -2505,16 +2581,21 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 			"issue", a.issue, "act", a.act, "wrote", a.status, "dispatch", read.Status)
 		return ""
 	}
-	// The write back is the architect's act undone (sign_off or close_root), so it names the
-	// architect as who asked, as release_children's write does: its row says so before it goes
-	// (sendOwnWrite), and its own fact below says so too, so its event names the architect
-	// whichever of the two applies first.
+	// The daemon undoes its own rejected close; the architect did not request a reopen.
+	// Sign-off writes retro, not done, so its write back does not need reopen authority.
+	requester := claim.RoleArchitect
+	if a.act == "close_root" {
+		requester = ""
+	}
 	back, now, err := s.writeAtRead(ctx, read, func(ctx context.Context, read dispatch.Issue) (dispatch.Issue, error) {
 		return s.sendOwnWrite(ctx, read, record.OwnWriteAsker{Issue: a.issue, ReadingSeq: read.LastSeq, Status: shown.Status,
-			Requester: claim.RoleArchitect, Operation: ownWriteKey("write_back", a.issue)})
+			Requester: requester, Operation: ownWriteKey("write_back", a.issue)})
 	})
 	var unsettled *ownWriteUnsettled
 	switch {
+	case dispatch.Kept(err):
+		s.log.Info("api: acceptance undo wrote nothing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "issue", a.issue, "act", a.act, "dispatch", back.Status)
+		return ""
 	case errors.Is(err, errStatusMoved):
 		s.log.Info("api: an acceptance's fact did not take, and Dispatch was moved off its status since its write; nothing is written back",
 			"issue", a.issue, "act", a.act, "wrote", a.status, "dispatch", now.Status)
@@ -2529,8 +2610,7 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 			"wrote", a.status, "back", shown.Status, "error", err)
 		return fmt.Sprintf(" Dispatch shows %s %s, which the daemon does not record, since writing %s back failed: %v", a.issue, a.status, shown.Status, err)
 	}
-	// The record takes the write back as the architect's, as its row named it.
-	if failure := s.recordOwnStatusWrite(ctx, back, claim.RoleArchitect, ""); failure != nil {
+	if failure := s.recordOwnStatusWrite(ctx, back, requester, ""); failure != nil {
 		s.log.Warn("api: an acceptance's status was written back in Dispatch, but the record did not take the write; the event of the acceptance's own write may still reach it",
 			"issue", a.issue, "act", a.act, "status", shown.Status, "code", failure.code, "reason", failure.message)
 	}
@@ -2538,15 +2618,16 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 }
 
 // foreignChildOpenRefusal is the SIGNOFF_CHILD_OPEN refusal of a's act that Dispatch's refusal of
-// its status write makes, naming each child that holds it with its project and status, as Dispatch
+// its status write makes, naming each issue that holds it with its project and status, as Dispatch
 // named them (dispatch.ForeignChildrenOpen). Dispatch refuses it two ways, and both are one
-// refusal here, since each says the same to the daemon: a child holds the act, the write was not
-// made, and nothing is recorded or written back. ForeignChildOpen names each open child of another
-// project, which holds until it is done or in icebox. ParentStatusConflict, the parent status
-// rule (R24) that Dispatch judges first where it is on, names each child that is not done, in any
-// project, an iceboxed child of another project included, which holds until it is done. A
-// ForeignChildOpen that names no child, each one in a private project Dispatch's credential cannot
-// name, still names the act's next step.
+// refusal here, since each says the same to the daemon: an issue below holds the act, the write
+// was not made, and nothing is recorded or written back. ForeignChildOpen names each open child of
+// another project, which holds until it is done or in icebox. ParentStatusConflict, the parent
+// status rule (R24) that Dispatch judges first where it is on, names each issue below that is not
+// done, in any project: each such child, an iceboxed child of another project included, and the
+// nearest such issue below each done child; each holds until it is done. A ForeignChildOpen that
+// names no child, each one in a private project Dispatch's credential cannot name, still names the
+// act's next step.
 func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, cause error) string {
 	verb, again := "accepted", "Sign off again"
 	if a.act == "close_root" {
@@ -2562,8 +2643,8 @@ func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, caus
 	}
 	var refusal *dispatch.Error
 	if errors.As(cause, &refusal) && refusal.Code == dispatch.ParentStatusConflict {
-		return fmt.Sprintf("%s is not %s while these Dispatch children of it are not done: %s. Dispatch's parent status rule refused the %s write, so nothing was recorded. "+
-			"A parent is %s after its children; a child of another project is run by that project's daemon, and its own architect or a person moves it. "+
+		return fmt.Sprintf("%s is not %s while these Dispatch issues below it are not done: %s. Dispatch's parent status rule refused the %s write, so nothing was recorded. "+
+			"A parent is %s after every issue below it; an issue of another project is run by that project's daemon, and its own architect or a person moves it. "+
 			"%s once each one is done",
 			a.issue, verb, strings.Join(named, ", "), a.status, verb, again)
 	}
@@ -2733,17 +2814,8 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 // (childRunning). A lingering tree runs nothing more, since a todo it reached anyway would admit
 // the child as an orphan root of its own.
 //
-// It is refused while an ancestor of the child has already been accepted
-// (CHILD_UNDER_ACCEPTED_PARENT): work entering the workflow beneath such an ancestor would let
-// that ancestor merge a head that does not carry it, which is the order children-first keeps.
-// The ancestor is named with the remedy its record allows (childUnderAcceptedParent), and the
-// chain is walked past a parent already done, so a grandchild under a done parent is refused by
-// whichever issue above it is still merging.
-//
-// The tree is read once and every judgement of the request is made over those records, as
-// release_children judges a whole wave over one read of them: the architect's ownership of the
-// child (childOfTree), the root whose linger stops a rerun, and the chain the ancestor is found on
-// (record.AcceptedAncestorIn).
+// One read of the tree covers both the architect's ownership of the child (childOfTree)
+// and the root's linger.
 //
 // Only after those judgements does it read the child from Dispatch, through the request's cached
 // reader, which reads a child whose detail read fails from the project listing, as
@@ -2771,9 +2843,6 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 	}
 	if root := tree.members[at]; root.Lingers() {
 		s.writeFailure(w, r, http.StatusConflict, "TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s cannot run in it again", root.Key, child.Key))
-		return
-	}
-	if s.underAcceptedAncestor(w, r, tree.members, child.Tree, child.Key, "", "run it again") {
 		return
 	}
 	if s.dispatch == nil {
@@ -2913,8 +2982,7 @@ func validUUID(value string) bool {
 			}
 			continue
 		}
-		if !((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') ||
-			(character >= 'A' && character <= 'F')) {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", character) {
 			return false
 		}
 	}

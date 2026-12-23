@@ -136,6 +136,7 @@ const PREFIXED_FLAGS = [
     field: "mentions",
     flag: "--mention-role",
     prefix: "role:",
+    value: "<name>",
     names: "a role's name",
     text:
       "A role the comment mentions, by its name alone, with no role: before it: sends " +
@@ -146,6 +147,18 @@ const PREFIXED_FLAGS = [
       "reports each attempt's recorded state, holder and kept copy. Its audience is a write-time " +
       "snapshot, not a delivery receipt. Claims and routes can change before publication. " +
       "Unknown never means nobody. An older server sends no recipient field and prints no recipient line.",
+  },
+  {
+    tool: "dispatch_comment",
+    field: "mentions",
+    flag: "--mention-person",
+    prefix: "person:",
+    value: "<login>",
+    names: "a person's login",
+    text:
+      "Puts the thread in the person's Inbox if they can read the project and did not write the comment. " +
+      "Use their lowercase email login, such as bob@example.com, without person:. " +
+      "Repeat the flag to mention more people. People do not count toward the agent delivery limit.",
   },
 ] as const;
 
@@ -558,7 +571,7 @@ function flagTable(
         add(prefixed.flag, {
           field,
           action: "append",
-          value: "<name>",
+          value: prefixed.value,
           text: prefixed.text,
           prefix: { text: prefixed.prefix, names: prefixed.names },
         });
@@ -579,6 +592,9 @@ function flagTable(
 
 /** Why `dispatch issue-update` takes no blocked-by flag, and the commands that replaced it. */
 const BLOCKED_BY_RETIRED = `is no flag of dispatch issue-update any more: it replaced the issue's whole list of blocked-by links, and a link left out of the list was dropped. dispatch ${commandName("dispatch_issue_blocker_add")} --issue <KEY> --blocked-by <KEY> adds a link and dispatch ${commandName("dispatch_issue_blocker_remove")} --issue <KEY> --blocked-by <KEY> removes one, and each keeps every other link`;
+
+const INCLUDE_PARENT_RETIRED =
+  "is no flag of dispatch issue-update any more: Dispatch ignores include_parent in status-change requests. Reopening an issue moves its closed ancestors in listed projects to in_progress, so send the status change without it";
 
 /**
  * Flags a command took in an earlier release and takes no more, each with why and what replaced
@@ -603,6 +619,18 @@ const RETIRED_FLAGS: readonly {
     flag: "--clear-blocked-by",
     takesValue: false,
     why: BLOCKED_BY_RETIRED,
+  },
+  {
+    tool: "dispatch_issue_update",
+    flag: "--include-parent",
+    takesValue: false,
+    why: INCLUDE_PARENT_RETIRED,
+  },
+  {
+    tool: "dispatch_issue_update",
+    flag: "--no-include-parent",
+    takesValue: false,
+    why: INCLUDE_PARENT_RETIRED,
   },
 ];
 
@@ -673,8 +701,7 @@ export function parseCommand(
       return undefined;
     }
   };
-  // An append flag adds to whatever list another append flag of its field began, so `--mention`
-  // and `--mention-role` build one list in argv order; every other second setter is refused.
+  // Append flags of one field build one list in argv order. Every other second setter is refused.
   const claim = (field: string, flag: string, repeatable: boolean): boolean => {
     const earlier = setBy.get(field);
     const earlierAppends = earlier !== undefined && surface.flags.get(earlier)?.action === "append";
@@ -1025,8 +1052,12 @@ export function commandHelp(tool: string): string {
 }
 
 /** Every command, each spec's and then each of `COMMANDS_OUTSIDE_THE_SPECS`, with the first
- *  sentence of what it does. */
-export function commandsHelp(): string {
+ *  sentence of what it does, and the commands of `hostless`, the tools that also run where no host
+ *  is found (`hostlessTools` of the command table, which this module cannot import). */
+export function commandsHelp(hostless: readonly string[]): string {
+  const names = hostless.map(commandName).sort();
+  const listed =
+    names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
   const rows = [
     ...dispatchToolSpecs.map((spec) => ({
       name: commandName(spec.name),
@@ -1039,9 +1070,11 @@ export function commandsHelp(): string {
     "Usage: dispatch <command> [flags]",
     ...rows.map(({ name, sentence }) => `  ${name.padEnd(width)}  ${sentence}`),
     "",
-    "Run dispatch <command> --help for its flags and an example. Every command but dispatch login and dispatch envoy-credential takes --dry-run, which checks its arguments as the call would and prints them as given. It stores nothing. A command whose dry run asks Dispatch something past that check (dispatch artifact: how Dispatch would store its text; dispatch result: the pull-request body line the record would print) says so in its --help. dispatch proxy's dry run also checks its environment and prints the Dispatch server, the session and the socket it would use, and starts nothing.",
+    "Run dispatch <command> --help for its flags and an example. Every command but dispatch login and dispatch envoy-credential takes --dry-run, which checks its arguments as the call would and prints them as given. It stores nothing. A command whose dry run asks Dispatch something past that check (dispatch artifact: how Dispatch would store its text; dispatch result: the result line the record would print) says so in its --help. dispatch proxy's dry run also checks its environment and prints the Dispatch server, the session and the socket it would use, and starts nothing.",
     "",
     "dispatch login --device is no Dispatch call: it needs no host or session.",
+    "",
+    `dispatch ${listed} also run with no host, as in a CI job or a program that a timer starts: each reads DISPATCH_URL and a credential from the environment only (DISPATCH_TOKEN, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY, a device login among them), acts as the session DISPATCH_SESSION_ID names, and keeps no session's state. Every other command needs a host.`,
     "",
   ].join("\n");
 }

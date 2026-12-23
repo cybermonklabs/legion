@@ -16,12 +16,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -379,40 +375,6 @@ func headMethod(service *Service, name string) (reflect.Value, error) {
 	return method, nil
 }
 
-// commitNotesFor is the notes the head's CommitNotesForTest lists for artifactID's resident room,
-// in commit order.
-func commitNotesFor(service *Service, artifactID string) ([]commitNoteJSON, error) {
-	method, err := headMethod(service, "CommitNotesForTest")
-	if err != nil {
-		return nil, err
-	}
-	var listed []json.RawMessage
-	if err := json.Unmarshal(method.Call([]reflect.Value{reflect.ValueOf(artifactID)})[0].Bytes(), &listed); err != nil {
-		return nil, fmt.Errorf("CommitNotesForTest answered no JSON array: %v", err)
-	}
-	notes := make([]commitNoteJSON, len(listed))
-	for index, raw := range listed {
-		if notes[index], err = decodeCommitNote(raw); err != nil {
-			return nil, fmt.Errorf("CommitNotesForTest's note %d: %v", index+1, err)
-		}
-	}
-	return notes, nil
-}
-
-// commitPositionFor is the commit position the head's CommitPositionForTest reads in one read of
-// artifactID's live document.
-func commitPositionFor(service *Service, artifactID string) (uint64, error) {
-	method, err := headMethod(service, "CommitPositionForTest")
-	if err != nil {
-		return 0, err
-	}
-	out := method.Call([]reflect.Value{reflect.ValueOf(artifactID)})
-	if failed, _ := out[1].Interface().(error); failed != nil {
-		return 0, failed
-	}
-	return out[0].Uint(), nil
-}
-
 // noteHook is what the head's commit note hook (OnCommitNoteForTest) saw of one room's commits:
 // each note's JSON as the hook was handed it, under the document's write lock, and how many
 // entries the room instance's stream had logged by then.
@@ -428,37 +390,6 @@ type noteHook struct {
 type seenNote struct {
 	note   []byte
 	logged int
-}
-
-// installNoteHook sets the head's commit note hook on service for artifactID's rooms, before any
-// of them loads: while it is set, the head also lists every note for CommitNotesForTest.
-func installNoteHook(t testing.TB, service *Service, artifactID string) *noteHook {
-	t.Helper()
-	hook := &noteHook{}
-	method, err := headMethod(service, "OnCommitNoteForTest")
-	if err != nil {
-		hook.err = err
-		return hook
-	}
-	saw := func(room string, note []byte) {
-		if room != artifactID {
-			return
-		}
-		logged := -1
-		if stream := hook.stream.Load(); stream != nil {
-			logged = stream.logged()
-		}
-		hook.mu.Lock()
-		hook.seen = append(hook.seen, seenNote{note: bytes.Clone(note), logged: logged})
-		hook.mu.Unlock()
-	}
-	if method.Type().NumIn() != 1 || !reflect.TypeOf(saw).AssignableTo(method.Type().In(0)) {
-		hook.err = fmt.Errorf("OnCommitNoteForTest is %s, want func(hook func(room string, note []byte))", method.Type())
-		return hook
-	}
-	method.Call([]reflect.Value{reflect.ValueOf(saw)})
-	testcleanup.Add(t, func() { method.Call([]reflect.Value{reflect.Zero(method.Type().In(0))}) })
-	return hook
 }
 
 // seenNotes is a copy of what the hook saw, in the order it saw it.
@@ -930,8 +861,9 @@ type classifiedRow struct {
 }
 
 // liveCommitRow is one row of TestEveryCommitIntoALiveRoomIsClassifiedOnce: its name, the functions
-// of the package it exercises that commit into a room (TestEveryLiveCommitSiteHasARow), and what
-// it does.
+// of the package it exercises that commit into a room, and what it does. The analyzer livecommits
+// (internal/lint/livecommits) reads exercises, and reports each call of the package that can commit
+// into a room in a function that no row exercises.
 type liveCommitRow struct {
 	name      string
 	exercises []string
@@ -975,233 +907,6 @@ var publishedWriteRows = []string{"Service.publishLiveWrite", "Service.publishLi
 // rewrite under it (rewriteLiveWith, which a row names beside rewriteLive where its repair writes
 // through rewriteLive).
 var repairRows = []string{"Service.applySuppressed", "Service.applyCaptured", "rewriteLiveWith"}
-
-// commitCallNames are the calls that commit into a document by name: the service's writers into a
-// room, the rewrites under its repairs, and ygo's restore of guarded structs, whose landing commits
-// what it restored once its group is complete (crdt.Doc.ApplyGuardedUpdateV1).
-var commitCallNames = []string{"applyCaptured", "applySuppressed", "applyRemoteBatch", "publishLiveUpdate", "rewriteLive", "rewriteLiveWith", "ApplyGuardedUpdateV1"}
-
-// transactionCallNames are ygo's transactions (crdt/doc.go, Transact, TransactE and the
-// TransactContext forms).
-var transactionCallNames = []string{"Transact", "TransactE", "TransactContext", "TransactContextE"}
-
-// nonRoomCommitSites are the functions of the package whose commit calls commit into a document
-// that is no room's, with the document and where it comes from. A function named here that the
-// tree lacks is no failure: the production commits change the list.
-var nonRoomCommitSites = map[string]string{
-	"storedHistoryHolds":         "a document of the stored history it folds",
-	"stateTree":                  "a fresh copy of a read point's encoded state",
-	"refuseUndecodable":          "a fresh copy of the write's fork's encoded state",
-	"Service.rebuildFork":        "the write's fork it rebuilds",
-	"lostWithSharedUpdates":      "a scratch document of the write's base and the answers",
-	"Service.mergedSinceRead":    "a scratch document merging the write's fork with the stored state",
-	"Service.applyLiveOperation": "the write's fork",
-	"Service.applyMargin":        "the margin write's fork",
-	// The decisions step's three writes rewrite the fork applyDecisionsStep's applyLiveOperation
-	// hands their callback; the room takes the write's publish (publishLiveWrite).
-	"issueRestore.writeDecisionsDocument":         "the decisions step's write's fork (applyDecisionsStep)",
-	"issueRestore.writeSpec":                      "the decisions step's write's fork (applyDecisionsStep)",
-	"issueRestore.writePresentDocuments":          "the decisions step's write's fork (applyDecisionsStep)",
-	"Service.ReplaceText":                         "a scratch document of the replacement",
-	"Service.storedWithUpdates":                   "a stored document's decode with the room's unstored updates",
-	"refuseUpdateItemCap":                         "a fresh copy of the update it checks",
-	"roomShadow.applyLocked":                      "a write's shadow, a fork of the room",
-	"renderedReplica.takeLocked":                  "the base's rendered replica, a copy of the room (the base tree only)",
-	"renderedReplica.start":                       "the base's rendered replica, a copy of the room (the base tree only)",
-	"snapshotDocument":                            "a copy of the room (the base tree only)",
-	"Service.lostAtStoredHead":                    "a stored document's decode",
-	"AppendRenderOnlySchemaViolationForTest":      "a fresh document whose update it appends to the store",
-	"AppendStoredChangeForTest":                   "a stored document's decode, written back to the store",
-	"appendSchemaInvalidUpdate":                   "a fresh document whose update it appends to the store",
-	"appendTextEmbed":                             "a stored document's decode, written back to the store",
-	"encodeDocumentTreeHolding":                   "a fresh document it encodes a tree from",
-	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
-	"restoreGuardedScratch":                       "a scratch copy of a stored history that a read materializes with its guarded part",
-}
-
-// commitNothingApplies are the functions whose Server.Apply commits nothing to the room: each
-// callback leaves its transaction parameter unnamed and makes no transaction, no apply and no
-// call of a writer (TestEveryLiveCommitSiteHasARow reads each).
-var commitNothingApplies = []string{
-	"Service.warmLiveDocument", "settlement.take", "Service.docTree", "Service.VerifyMark",
-	"Service.captureLiveTextAndAuthors", "Service.closeRoomInstance", "Service.retireSettlementRoom",
-}
-
-// commitNothingTransactions are the functions whose Transact call commits nothing to the room:
-// each callback is an empty function literal leaving its transaction parameter unnamed.
-var commitNothingTransactions = []string{
-	"roomRendering.dropLogBase",
-}
-
-// commitSite is one call that can commit into a document: which call, in which function, where.
-type commitSite struct {
-	call     string
-	function string
-	position string
-	expr     *ast.CallExpr
-}
-
-// commitCallOf names call when it is one that can commit into a document, and is "" otherwise.
-func commitCallOf(call *ast.CallExpr) string {
-	switch fun := call.Fun.(type) {
-	case *ast.Ident:
-		if slices.Contains(commitCallNames, fun.Name) {
-			return fun.Name
-		}
-	case *ast.SelectorExpr:
-		name := fun.Sel.Name
-		if inner, ok := fun.X.(*ast.SelectorExpr); ok && name == "Apply" && inner.Sel.Name == "srv" {
-			return "srv.Apply"
-		}
-		if pkg, ok := fun.X.(*ast.Ident); ok && pkg.Name == "crdt" && strings.HasPrefix(name, "ApplyUpdate") {
-			return "crdt." + name
-		}
-		if slices.Contains(commitCallNames, name) || slices.Contains(transactionCallNames, name) {
-			return name
-		}
-	}
-	return ""
-}
-
-// calledName is the name call calls: a function's, or a method's.
-func calledName(call *ast.CallExpr) string {
-	switch fun := call.Fun.(type) {
-	case *ast.Ident:
-		return fun.Name
-	case *ast.SelectorExpr:
-		return fun.Sel.Name
-	}
-	return ""
-}
-
-// declName is decl's name as the lists name it: Receiver.Method for a method, the bare name for a
-// function.
-func declName(decl *ast.FuncDecl) string {
-	if decl.Recv == nil || len(decl.Recv.List) == 0 {
-		return decl.Name.Name
-	}
-	receiver := decl.Recv.List[0].Type
-	for {
-		switch typed := receiver.(type) {
-		case *ast.StarExpr:
-			receiver = typed.X
-			continue
-		case *ast.IndexExpr:
-			receiver = typed.X
-			continue
-		case *ast.IndexListExpr:
-			receiver = typed.X
-			continue
-		case *ast.Ident:
-			return typed.Name + "." + decl.Name.Name
-		}
-		return decl.Name.Name
-	}
-}
-
-// liveCommitSites parses the package's non-test files in dir, its test-hook files among them, and
-// lists each call that can commit into a document, by enclosing function.
-func liveCommitSites(t *testing.T, dir string) []commitSite {
-	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil {
-		t.Fatalf("list the package's files: %v", err)
-	}
-	files := token.NewFileSet()
-	var sites []commitSite
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", path, err)
-		}
-		if file.Name.Name != "docs" {
-			continue
-		}
-		for _, decl := range file.Decls {
-			function := "package scope"
-			if funcDecl, ok := decl.(*ast.FuncDecl); ok {
-				function = declName(funcDecl)
-			}
-			ast.Inspect(decl, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if name := commitCallOf(call); name != "" {
-					position := files.Position(call.Pos())
-					sites = append(sites, commitSite{call: name, function: function, position: fmt.Sprintf("%s:%d", filepath.Base(position.Filename), position.Line), expr: call})
-				}
-				return true
-			})
-		}
-	}
-	return sites
-}
-
-// applyCallbackWrites says why site's Server.Apply callback may commit into the room, or "" when it
-// commits nothing: its transaction parameter unnamed, and no transaction, apply or writer called
-// in its body.
-func applyCallbackWrites(site commitSite, writers []string) string {
-	if len(site.expr.Args) < 3 {
-		return "its callback is no argument the test can read"
-	}
-	callback, ok := site.expr.Args[2].(*ast.FuncLit)
-	if !ok {
-		return "its callback is no function literal the test can read"
-	}
-	var names []string
-	for _, field := range callback.Type.Params.List {
-		if len(field.Names) == 0 {
-			names = append(names, "")
-		}
-		for _, name := range field.Names {
-			names = append(names, name.Name)
-		}
-	}
-	if len(names) > 1 && names[1] != "" && names[1] != "_" {
-		return fmt.Sprintf("its callback names its transaction parameter %q", names[1])
-	}
-	reason := ""
-	ast.Inspect(callback.Body, func(node ast.Node) bool {
-		call, ok := node.(*ast.CallExpr)
-		if !ok || reason != "" {
-			return reason == ""
-		}
-		if name := commitCallOf(call); name != "" {
-			reason = "its callback calls " + name
-		} else if name := calledName(call); slices.Contains(writers, name) {
-			reason = "its callback calls the writer " + name
-		}
-		return reason == ""
-	})
-	return reason
-}
-
-// emptyTransactionWrites says why site's Transact callback may commit into the room, or "" when it
-// is an empty function literal whose transaction parameter is unnamed.
-func emptyTransactionWrites(site commitSite) string {
-	if len(site.expr.Args) < 1 {
-		return "its callback is no argument the test can read"
-	}
-	callback, ok := site.expr.Args[0].(*ast.FuncLit)
-	if !ok {
-		return "its callback is no function literal the test can read"
-	}
-	for _, field := range callback.Type.Params.List {
-		for _, name := range field.Names {
-			if name.Name != "" && name.Name != "_" {
-				return fmt.Sprintf("its callback names its transaction parameter %q", name.Name)
-			}
-		}
-	}
-	if callback.Body != nil && len(callback.Body.List) > 0 {
-		return "its callback body is not empty"
-	}
-	return ""
-}
 
 // The read point, fork and publish tests: what a read point delivers itself (atPoint, readPoint,
 // forkPoint, treePoint, and the room query's drain), and which state a published write's commit is

@@ -2,10 +2,8 @@ package mergebot
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
 )
 
@@ -19,6 +17,11 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
+		// The run's private-names is no recovery evidence: a failure of it is the members' own
+		// text, which a restart cannot erase, so the run stays red as the staging step reads it.
+		if job.Name == PrivateNamesCheck {
+			continue
+		}
 		if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
 			// A known job timeout is failed test work even when fail-fast
 			// cancelled its siblings. It cannot be erased by a restart.
@@ -31,7 +34,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 		if class == cievidence.ClassCancelled || lostStagingRunner(job) {
 			restart = true
 		}
-		if job.Name == StagingCIOKCheck {
+		if job.Name == CIOKCheck {
 			if cievidence.Conclusion(job.Conclusion).IsExactFailure() && failedInSetupOnly(failures, job.CheckRunID) {
 				setup = true
 				setupWorks = append(setupWorks, job.Name)
@@ -61,8 +64,11 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	}
 	works := setupWorks
 	for _, job := range jobs {
+		if job.Name == PrivateNamesCheck {
+			continue
+		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||
-			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.Name != StagingCIOKCheck) {
+			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.Name != CIOKCheck) {
 			works = append(works, job.Name)
 		}
 	}
@@ -81,93 +87,72 @@ func lostStagingRunner(job RunJob) bool {
 
 // These are workflow step identities, not words searched in a failure message.
 // Unnamed actions use GitHub's "Run <uses>" name, with the pinned ref removed.
-// Sources: GitHub runner setup, ci.yaml and the workflows/actions it calls.
+// Each is a step the bot's push run of ci.yaml runs, in ci.yaml or a workflow it calls, that
+// prepares the runner, its tools, caches, images or service, reads what the run already
+// selected, or uploads evidence earlier steps wrote: its failure comes from outside the members'
+// change. ci-route.test.sh (StagingSetupSteps) places every step that push run runs here or in its
+// own work, the runner's own steps included.
 var stagingSetupSteps = [...]string{
+	// GitHub's own steps: it starts a job's services in Initialize containers, logging in to their
+	// image registry there, stops them in Stop containers and cleans the runner in Complete job.
 	"Set up job",
-	"Download this run's selection",
-	"Pull the test container images",
-	"Run ./.github/actions/install-model-tools",
-	"Run ./.github/actions/install-tmux",
-	"Run ./.github/actions/install-zsh",
-	"Run docker/setup-buildx-action",
-	"Set up Bazel and bazel-diff",
-	"Generate en_US.UTF-8 where the runner lacks it",
+	"Initialize containers",
+	"Stop containers",
+	"Complete job",
 	"Run actions/checkout",
-	"Run actions/setup-go",
+	"Read the Go version go.work names",
 	"Run actions/setup-node",
-	"Run actions/cache/restore",
-	"Run actions/download-artifact",
-	"Run docker/login-action",
 	"Run ./.github/actions/setup-bun",
-	"Run ./.github/actions/setup-bazel",
+	"Set up Bazel",
+
+	"Set up Bazel for the graph checks",
+	"Run actions/cache/restore",
+	"Make the module cache writable for the go-envoy-test restore",
+	"Make the module cache writable for the go-envoy-race restore",
+	"Make the module cache writable for the go-envoy-infra restore",
+	"Point the darwin vet at its build cache",
+	"Fetch HEAD's and main's history, without their files",
+	"Resolve the earlier Dispatch builds",
+	"Download this run's selection",
+	"Read what this leg's part needs",
+	"Read whether this leg runs a test that reads the build graph",
+	"Write the build graph for this leg's tests that read it",
 	"Run ./.github/actions/install-changie",
 	"Run ./.github/actions/install-crane",
 	"Run ./.github/actions/install-docker-plugin",
 	"Run ./.github/actions/install-elan",
-	"Run ./.github/actions/install-gotestsum",
 	"Run ./.github/actions/install-helm",
 	"Run ./.github/actions/install-jj",
-	"Run ./.github/actions/install-omp",
+	"Run ./.github/actions/install-model-tools",
 	"Run ./.github/actions/install-pulumi",
+	"Run ./.github/actions/install-tmux",
 	"Run ./.github/actions/install-uv",
-	"Set up Bazel",
-	"Set up Bazel for the selector harnesses",
-	"Setup Bun",
-	"Install dependencies",
-	"Install pinned Quint for model replay",
-	"Install Playwright Chromium",
-	"Install the PostgreSQL 18 client (the API's restore test)",
-	"Install the Pulumi CLI",
-	"Install tmux",
-	"Install zsh",
-	"Install bazelisk and the Bazel .bazelversion names",
-	"Ensure patch and jq are installed",
-	"Run bun install --frozen-lockfile",
-	"Run bun install --frozen-lockfile --ignore-scripts",
-	"Pull test container images",
-	"Pull the NATS test container images",
-	"Pull the NATS and Postgres test container images",
-	"Pull the NATS, PgBouncer and PostgreSQL 16 test container images",
-	"Pre-pull the NATS image the reply-grant row runs",
-	"Pre-pull the NATS image the credential tests run",
-	"Download the binaries again, after a first attempt that did not complete",
-	"Download the dashboard again, after a first attempt that did not complete",
-	"Download every leg's blob report",
-	"Download the legs' Bazel test logs",
-	"Download the docker provider plugin the live tests install",
-	"Check out again, after a first attempt that did not complete",
-	"Fetch history for HEAD's contract entries in main's merge order",
-	"Fetch main's history and the release tags, without their files",
-	"Restore the Go fuzz corpus",
-	"Restore the first-rollout build",
-	"Restore the previous build",
-	"Fetch the base commits the daemon API contract check, ShellCheck and the quality report read",
+	"Run ./.github/actions/install-zsh",
+	"Run docker/setup-buildx-action",
+	"Give the worker image build its restored tar cache",
+	"Hand the live tests the docker provider plugin",
+	"Generate en_US.UTF-8 where the runner lacks it",
+	"Install the prepush strace recorder",
+	"Pull the test container images",
+	"Check the test Docker's contract",
+	"Read the service's settings back",
+	"Check the service allows the tests' Dispatch processes",
+	// The queue-hold reads (group-held.sh): a staging push tests no queue group, so each exits 0, and
+	// a failure of one is the runner's or git's, not the members' change.
+	"Stop when the queue no longer holds this run's group",
+	"Start no tests for a group the queue no longer holds",
+	"Withhold the verdict of a group the queue no longer holds",
+	"Keep this leg's evidence",
+	// It only warns when the leg's upload did not succeed, which the members' change does not decide.
+	"Warn that this leg's evidence was not kept",
 }
 
-// StagingSetupStep recognizes only the infrastructure steps recovery owns.
+// StagingSetupStep recognizes only the infrastructure steps recovery owns. GitHub lists the
+// cleanup half of a step, an action's post hook, as "Post <step>": it is setup where its step is.
 func StagingSetupStep(name string) bool {
+	name = strings.TrimPrefix(name, "Post ")
 	if strings.HasPrefix(name, "Run ") {
 		name, _, _ = strings.Cut(name, "@")
 	}
 	return slices.Contains(stagingSetupSteps[:], name)
-}
-
-// stagingRefOf admits only this staging's canonical two-level ref and a positive
-// push number that fits an int. The caller also checks that this push was sent.
-func stagingRefOf(id uuid.UUID, branch string) (int, bool) {
-	tail, ok := strings.CutPrefix(branch, "automation/merge-bot/")
-	if !ok {
-		return 0, false
-	}
-	staging, number, ok := strings.Cut(tail, "/")
-	if !ok || staging != id.String() || number == "" || number[0] < '1' || number[0] > '9' {
-		return 0, false
-	}
-	for _, digit := range number {
-		if digit < '0' || digit > '9' {
-			return 0, false
-		}
-	}
-	n, err := strconv.Atoi(number)
-	return n, err == nil
 }

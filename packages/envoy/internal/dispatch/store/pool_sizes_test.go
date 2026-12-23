@@ -15,12 +15,13 @@ import (
 )
 
 // PoolSizes holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
-// the same size, the health probe's and the registry's pools of one connection each and the
-// listener connections (listenerConnections): a pool added to the sum and not here would open at
-// production's size in a test process whatever its budget.
+// the same size: the health probe's pool and retirement allowance, the registry's pool of one
+// connection, the HNSW freeze's direct connection and the listener connections
+// (listenerConnections). A pool added to the sum and not here would open at production's size in a
+// test process whatever its budget.
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
-	if got := productionPoolSizes.total() + healthPoolSize + registryPoolSize + listenerConnections; got != ConnectionsPerProcess {
+	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + registryPoolSize + listenerConnections + HNSWFreezeConnections; got != ConnectionsPerProcess {
 		t.Fatalf("production's PoolSizes and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
 }
@@ -54,7 +55,11 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 		}
 	}
 
-	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != (PoolSizes{Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1}) {
+	minPlusOne := PoolSizes{
+		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
+		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
+	}
+	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
 		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the lease pool at 4, and the shared pool at 3", MinBudget()+1, sizes, err)
 	}
 	if _, err := ScaledPoolSizes(MinBudget() - 1); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
@@ -68,7 +73,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 // connections the budget left them.
 func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
-	const budget = 20
+	budget := MinBudget()
 	want, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
@@ -130,15 +135,28 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bulk, err := pool.githubGraphQLPool(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targeted, err := pool.githubGraphQLPool(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bulk == targeted {
+		t.Fatal("bulk and targeted GraphQL reads share one connection pool")
+	}
 	for name, sized := range map[string]struct{ got, want int32 }{
-		"shared":       {pool.Config().MaxConns, want.Shared},
-		"rooms":        {rooms.Config().MaxConns, want.Rooms},
-		"room appends": {appends.Config().MaxConns, want.RoomAppends},
-		"leases":       {callers.pool.pool.Config().MaxConns, want.Leases},
-		"outbox":       {outbox.Config().MaxConns, want.Outbox},
-		"compaction":   {compaction.Config().MaxConns, want.Compaction},
-		"text trees":   {textTrees.Config().MaxConns, want.TextTrees},
-		"horizon":      {horizon.Config().MaxConns, want.Horizon},
+		"shared":                  {pool.Config().MaxConns, want.Shared},
+		"rooms":                   {rooms.Config().MaxConns, want.Rooms},
+		"room appends":            {appends.Config().MaxConns, want.RoomAppends},
+		"leases":                  {callers.pool.pool.Config().MaxConns, want.Leases},
+		"outbox":                  {outbox.Config().MaxConns, want.Outbox},
+		"compaction":              {compaction.Config().MaxConns, want.Compaction},
+		"text trees":              {textTrees.Config().MaxConns, want.TextTrees},
+		"horizon":                 {horizon.Config().MaxConns, want.Horizon},
+		"GitHub bulk GraphQL":     {bulk.Config().MaxConns, want.GitHubGraphQLBulk},
+		"GitHub targeted GraphQL": {targeted.Config().MaxConns, want.GitHubGraphQLTargeted},
 	} {
 		if sized.got != sized.want {
 			t.Errorf("the %s pool holds at most %d connections, want %d", name, sized.got, sized.want)
@@ -274,10 +292,8 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 
 	// Coexistence with WithPoolBudget and observable idle retirement plus subsequent reuse across
 	// the shared pool and copied separate pools, with HealthCheckPeriod floored at 1s.
-	const (
-		budget    = 20
-		shortIdle = 100 * time.Millisecond
-	)
+	budget := MinBudget()
+	const shortIdle = 100 * time.Millisecond
 	wantScaled, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)

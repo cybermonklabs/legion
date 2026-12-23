@@ -21,8 +21,8 @@ import (
 
 const agentSubscriptionExitWarning = "dispatch: stopped waiting for agent-stream subscriptions at exit"
 
+//nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 	testnats.RequireSocketQueues(t)
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)

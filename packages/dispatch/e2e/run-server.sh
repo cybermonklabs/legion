@@ -80,6 +80,11 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # (DISPATCH_SERVED_ORIGINS), as a deployment serves its second hostname through that one callback.
 # DISPATCH_E2E_SERVER_LOG_DIR, when set, gets a copy of the server's log as
 # dispatch-<DISPATCH_E2E_PROCESS_NAME>.log, which the account rows read for token values.
+#
+# The CI reconcile: DISPATCH_TEST_CI_RECONCILE_INTERVAL and DISPATCH_TEST_CI_RECONCILE_AT_START pass
+# through, as settings of dispatchd-test, to a server whose caller sets them. Unset is the server's
+# own five minutes and a first pass five minutes after startup; a driver of the CI reconcile
+# (acceptance/ci-reconcile-reads.sh) sets both.
 case "${DISPATCH_E2E_PROCESSES:-1}" in
   1)
     own_port_variable=DISPATCH_E2E_PORT
@@ -143,7 +148,7 @@ if [ -n "$own_port" ]; then
   port_env=(DISPATCH_PORT="$own_port" DISPATCH_SERVER_URL="${dashboard_origin:-http://127.0.0.1:$own_port}"
     DISPATCH_GITHUB_LINK_CALLBACK_URL="${dashboard_origin:-http://127.0.0.1:$own_port}/auth/github/callback")
 else
-  listen=(python3 "$held_port" exec)
+  listen=(python3 -S "$held_port" exec)
   if [ -n "${DISPATCH_E2E_LISTEN_FROM:-}" ]; then
     listen+=(--from "$DISPATCH_E2E_LISTEN_FROM")
   fi
@@ -417,6 +422,10 @@ if [ -n "$server_bin" ]; then
   fi
 fi
 
+# The harness sets this for each server in a two-process run. Only the candidate in a mixed-build
+# run gets 1, after the earlier server is healthy.
+migrate_step="${DISPATCH_E2E_MIGRATE_STEP:-}"
+
 # The roots of The Spec, read before the sweep below: DISPATCH_E2E_SPEC_ROOTS names the issue
 # keys, separated by commas, that the server takes as DISPATCH_SPEC_ROOTS, so Dispatch refuses an
 # approval request of a document under one of them that breaks the form of The Spec
@@ -472,24 +481,63 @@ listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 # pgxpool's 30m and 1m.
 pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
+# How many Postgres connections the server's pools open in all, read before the sweep below and
+# passed as a setting of dispatchd-test: each pool is scaled down toward, never below, the
+# smallest size that still serves its callers (store.ScaledPoolSizes), so at 30 the shared pool
+# holds 7 connections in place of production's 64 and the lease pool 7 in place of 36. Postgres
+# plans a statement once for each connection it runs on, and a prepared statement again on each
+# of its first five runs there, so a server that spreads a shard's statements over more
+# connections plans them more often. Medians of five runs of shard 20: in
+# ask-body-today at production's sizes a stack kept about 19 request connections, and its server
+# planned 44k of its 150k statements in 14.6 s; at 30 it planned 36k in 12.9 s. The shard's rows
+# took 714.5 s in place of 725.5 s, and no spec of it took more than 0.3 s longer. No colon, as
+# for DISPATCH_TEST_POOL_IDLE above: a caller that set the variable
+# keeps its value, and an empty value keeps production's pool sizes.
+pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
+
 # How often the delivery reconcile pass runs, read before the sweep below and passed as a setting
 # of dispatchd-test. Unset is the server's own five minutes
 # (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
 # caller that does not ask. A caller that sets it (a run proving a row survives a pass landing
-# inside its window) gets passes at that interval instead.
+# inside its window) gets passes at that interval instead. Beside it, and the same way,
+# DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY: how long a pass leaves an open pull request of a
+# fork's parent after its last read before it reads it again, unset the server's own hour
+# (delivery.ParentPullRequestReadEvery), which e2e/acceptance/parent-pull-requests.sh shortens to
+# read such a row within its polls.
 delivery_reconcile_env=()
 if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
   delivery_reconcile_env=(DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="$DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL")
 fi
+if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
+  delivery_reconcile_env+=(DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY="$DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY")
+fi
 
-# Whether the server keeps a parent's status in line with its children's
-# (DISPATCH_PARENT_STATUS_RULE), read before the sweep below. Unset is the server's own off, which
-# every e2e run keeps, since none sets it. A caller that sets it
-# (`DISPATCH_PARENT_STATUS_RULE=on bun run dispatch:local`) gets that value passed on as it set it,
-# and the server refuses a value other than on or off.
+# How often the CI reconcile pass runs, and whether its loop ticks at startup, read before the sweep
+# below and passed as settings of dispatchd-test.
+ci_reconcile_env=()
+for name in DISPATCH_TEST_CI_RECONCILE_INTERVAL DISPATCH_TEST_CI_RECONCILE_AT_START; do
+  if [ -n "${!name:-}" ]; then
+    ci_reconcile_env+=("$name=${!name}")
+  fi
+done
+
+# How often the server stamps its row in the registry of live processes, read before the sweep
+# below and passed as a setting of dispatchd-test. Unset is the server's own five seconds
+# (processes.HeartbeatInterval), and the live window, which paces the schema-admission re-check
+# (docs.Service.RunSchemaAdmission), stays three beats of it (cmd/dispatch/startup_preflight.go).
+# The concurrent-edit witness's targets set it (packages/dispatch/BUILD.bazel), since each of their
+# rows waits for one re-check to run (e2e/witness/recheck.ts).
+process_heartbeat_env=()
+if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
+  process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
+fi
+
+# Read the project list before the environment sweep so the close-rule stack can pass the
+# project it created on its first boot (e2e/acceptance/writer-refusals.sh). The ordinary stack
+# passes no project because its fixtures create projects only after boot.
 parent_status_rule_env=()
-if [ -n "${DISPATCH_PARENT_STATUS_RULE+set}" ]; then
-  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE="$DISPATCH_PARENT_STATUS_RULE")
+if [ -n "${DISPATCH_PARENT_STATUS_RULE_PROJECTS+set}" ]; then
+  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE_PROJECTS="$DISPATCH_PARENT_STATUS_RULE_PROJECTS")
 fi
 
 # The addresses the server answers at beside its dashboard origin (DISPATCH_SERVED_ORIGINS) and the
@@ -579,9 +627,9 @@ fi
 # starts a NATS and names it in DISPATCH_E2E_NATS_URLS, which this script hands the server as its
 # NATS_URLS and which turns the publisher on: the `chromium-bus` project's stacks each run a natsd
 # of their own for it (e2e/harness-bus.ts), and a driver of its own names a bus that already holds
-# ENVOY_NOTIFICATIONS, since the server exits 1 on a bus that answers without it: natsd with
-# -envoy-stream once it logs `natsd: provisioned ENVOY_NOTIFICATIONS`, or the bus of a shared Envoy
-# listener once that listener's /readyz answers 200.
+# ENVOY_NOTIFICATIONS, since the server exits 1 on a bus that answers without it.
+# A fixture whose private-projects writer must run also provisions the private-projects topology
+# row, as natsd's -private-projects does before it reports ENVOY_NOTIFICATIONS ready.
 # It is a variable of this rig's own rather than NATS_URLS itself because a developer's shell
 # exports NATS_URLS for the Envoy listener, and a server that took it would publish test
 # notifications to the bus that listener delivers to real sessions. Every NATS_* variable a shell
@@ -640,6 +688,25 @@ fi
 # may name (a previous release's build): such a build mounts its hooks and takes the DISPATCH_TEST_*
 # settings below only with it. dispatchd-test, the build above, takes it and ignores it.
 test_hooks_env=(DISPATCH_TEST_HOOKS=1)
+
+migrate_env=()
+if [ "$migrate_step" = "1" ]; then
+  if ! env -i "$server_bin" migrate --help >/dev/null; then
+    echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
+    exit 1
+  fi
+  # Publish the same web dist the serving process will use. The release step needs
+  # neither the browser's cookie identity nor the fixture endpoints.
+  (
+    export DATABASE_URL="$database_url" DISPATCH_WEB_DIST="$web_dist"
+    export DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User
+    export DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
+    export HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
+    [ "${#parent_status_rule_env[@]}" -eq 0 ] || export "${parent_status_rule_env[@]}"
+    exec "$server_bin" migrate
+  )
+  migrate_env=(DISPATCH_MIGRATE_STEP=on)
+fi
 # The server inherits the database URL, App key and sign-in keys through its
 # process environment, not through command arguments. The two-build fixture
 # also exports its public browser monitoring application ID and client token.
@@ -676,14 +743,18 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
+  "${ci_reconcile_env[@]}" \
+  "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
+  "${migrate_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
   "${test_hooks_env[@]}" \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
   DISPATCH_TEST_POOL_IDLE="$pool_idle" \
+  DISPATCH_TEST_POOL_BUDGET="$pool_budget" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \

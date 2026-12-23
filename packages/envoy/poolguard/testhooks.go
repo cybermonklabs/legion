@@ -26,8 +26,8 @@ func InXidWindow(ctx context.Context) bool {
 }
 
 // OpenXidWindow marks a held connection's transaction ID window and reports whether it did so.
-// storetest.XidTracer, a pgx tracer a test installs on its pool, calls it. No production code
-// calls it.
+// xidwindowtest.XidTracer, a pgx tracer a test installs on its pool, calls it. No production
+// code calls it.
 func OpenXidWindow(ctx context.Context) bool {
 	state, ok := ctx.Value(holdingKey{}).(*holding)
 	if !ok || !state.connection.Load() {

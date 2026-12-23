@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/steprecord"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
@@ -38,7 +37,9 @@ func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProje
 // the issue's Dispatch row (PUT /api/v1/issues/{key}/design-gates) so Dispatch's write advice and
 // its CLI can name the document a step holds without reading the daemon's record. Issue is the
 // issue key, and Gates the steps it records a document for, empty for an issue whose gates record
-// none, which is the set that clears what Dispatch holds.
+// none, which is the set that clears what Dispatch holds. Open is the evaluated gate of the
+// issue's tree (TreeGate.Open over its root's rows), which the merge bot reads as the gate's
+// verdict, or nil when the root is not recorded or an older daemon queued the payload.
 //
 // The row belongs to its issue, unlike the gated_steps_publish beside it, so it waits on that
 // issue's board lane among the issue's other Dispatch writes. The write replaces the issue's
@@ -46,6 +47,7 @@ func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProje
 type DesignGatesPublish struct {
 	Issue string               `json:"issue"`
 	Gates []DesignGateDocument `json:"gates"`
+	Open  *bool                `json:"open"`
 }
 
 // DesignGateDocument is one step of a publication, the document that step's gate recorded, and
@@ -92,9 +94,9 @@ type RoleHoldersPublish struct {
 
 func (RoleHoldersPublish) OutboxKind() OutboxKind { return OutboxKindRoleHoldersPublish }
 
-// StateChange is a state_change row's payload: what one write moved of what Dispatch observes of
-// one issue, one row for each issue the write moved (stateevent.Change, which documents its
-// fields). Its shape and its checks are package stateevent's, which the claim writes of
+// StateChange is a state_change row's payload: one issue's changed fields, including generation
+// observed by Dispatch and designGate, which Dispatch does not observe (stateevent.Change).
+// Its shape and its checks are package stateevent's, which the claim writes of
 // internal/store build too, so every state row has one shape. It is a type of its own over that
 // shape, not an alias, only because an outbox payload carries its kind as a method
 // (OutboxPayload), and a method cannot be declared on another package's type; StateChange(change)
@@ -106,14 +108,16 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 // StateField names one field of an issue that a state change can move (stateevent.Field).
 type StateField = stateevent.Field
 
-// The six fields Dispatch observes of an issue, named as the state route serves them.
+// State field aliases for record writers. The design gate's answer travels on the same lane but
+// is not a Dispatch observation.
 const (
-	StateFieldPhase     = stateevent.FieldPhase
-	StateFieldTree      = stateevent.FieldTree
-	StateFieldSlot      = stateevent.FieldSlot
-	StateFieldWaitingOn = stateevent.FieldWaitingOn
-	StateFieldClaim     = stateevent.FieldClaim
-	StateFieldStepRole  = stateevent.FieldStepRole
+	StateFieldPhase      = stateevent.FieldPhase
+	StateFieldTree       = stateevent.FieldTree
+	StateFieldSlot       = stateevent.FieldSlot
+	StateFieldWaitingOn  = stateevent.FieldWaitingOn
+	StateFieldClaim      = stateevent.FieldClaim
+	StateFieldStepRole   = stateevent.FieldStepRole
+	StateFieldDesignGate = stateevent.FieldDesignGate
 )
 
 // StateFieldChange is one field a write moved (stateevent.FieldChange).
@@ -200,6 +204,12 @@ type StepRecord struct {
 	// embedded, as PlanRating is, so its two members are members of the payload, written together
 	// and left out together (validateOutboxPayload holds a stored row to that).
 	*StepExperiment
+	// StepPullRequest is set on the end write only. A run can change pull requests while it is
+	// open, and Dispatch keeps the first pair it receives. When GitHub merges before a merger
+	// starts, the merge's end uses the same pull request row as its end commit.
+	// The previous release decodes queued rows strictly. The rollback for migration
+	// 20261221215139_step_pull_request removes both keys.
+	*StepPullRequest
 }
 
 // PlanRating is a retro's rating of the plan its issue ran: Rating, on the scale
@@ -229,6 +239,15 @@ type ModelCalls struct {
 type StepExperiment struct {
 	Experiment string `json:"experiment"`
 	Variant    string `json:"variant"`
+}
+
+// StepPullRequest is the pull request a step's run worked on: its repository, owner/name, and its
+// number. The two are one value, so a step record names both or neither. The repository is sent as
+// the run names it, and Dispatch keeps it as written, so a reader compares it without case, as
+// GitHub names a repository.
+type StepPullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"pull_request"`
 }
 
 func (StepRecord) OutboxKind() OutboxKind { return OutboxKindStepRecord }
@@ -267,9 +286,18 @@ type PlanDocument struct {
 // the tasks it needs, each by its id (record.PlanTask.Needs, as register_plan resolved them), [] for
 // a task that needs none. Needs is nil in a row the release before wrote, which carried no needs:
 // the write then carries no member, and Dispatch reads the plan's needs as not recorded. The
-// release before decodes strictly (DisallowUnknownFields), so the way back in docs/kubernetes.md,
+// release before decodes strictly (DisallowUnknownFields), so the way back in docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md,
 // "Rolling back the release that records each task's needs", takes `needs` off each queued row
 // before that release boots.
+//
+// Attesters are the steps of the plan whose attested inputs hold the task, each its task and its
+// place (PlanAttesters, from the engine's own StoredPlan.AttestedInputs), [] for a task of a run
+// that takes task attestations whose plan requires no attestation of it. It is nil for every task
+// of a run that takes none, or has no stored plan, and in a row a release before wrote: the write
+// then carries no member, and Dispatch reads the task's attesters as not recorded, which its check
+// of a Legion pull request will refuse once it reads them. The way back in
+// docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md takes
+// `attesters` off each queued row before the release before boots.
 //
 // Each step is its own word (plan.Words), so the two steps of a join (`tester+reviewer`) are two
 // words: a Dispatch of the release before the one that joins steps refuses a word with `+` (400
@@ -277,12 +305,55 @@ type PlanDocument struct {
 // release takes either form, so neither the daemon nor Dispatch need deploy first. A later release
 // writes the joined word (plan.Written) once every Dispatch it writes to takes it.
 type PlanRecordTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs,omitempty"`
+	ID        string          `json:"id"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs,omitempty"`
+	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+}
+
+// PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
+// of the step in it, from 1. It mirrors dispatch.PlanAttester, which the publication converts it
+// to (publishPlanRecord), because the dispatch package imports no record of the daemon's.
+type PlanAttester struct {
+	Task  string `json:"task"`
+	Place int    `json:"place"`
 }
 
 func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
+
+// AttestationRecord is one write of an attestation of the issue onto Dispatch (PUT
+// /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}): the verdict the step
+// at Place of task Attester gave in the plan's Generation on the work of Task, as task_attestations
+// holds it (Attestation), queued in the transaction of each write of that row (PutAttestation, and
+// CarryPlan's copy of a run's attestations to its next generation). The row's issue column is the
+// issue. Step is the id of the attesting run's step record (StepRecord.ID), read from the run of
+// the attester's place whose entry is Entry: the run's kept record names it, "" where the store
+// found no such run (queueAttestationRecord), a row whose publication ends with the line that says
+// Dispatch does not hold the attestation. Entry and Attempt are that run's entry and join attempt,
+// SourceHead the head of Task the step read, ReadHead the head it read it at, Verdict pass, fail or
+// read, and Report the handoff its completion named, "" for none. Dispatch replaces the
+// attestation's fact with a write whose attempt and entry are not below the ones it holds, as
+// task_attestations does, and an equal pair replaces, so the outbox sends one attestation's rows in
+// the order they were made (outboxInOrder). The release before holds the kind in no lane and
+// leaves such a row alone, but it still writes task_attestations and queues no record of them, so
+// a row left in place would send Dispatch a stale fact at the roll forward: the way back in
+// docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md deletes each
+// queued row of the kind.
+type AttestationRecord struct {
+	Generation uint64 `json:"generation"`
+	Task       string `json:"task"`
+	Attester   string `json:"attester"`
+	Place      int    `json:"place"`
+	Step       string `json:"step"`
+	Entry      int64  `json:"entry"`
+	Attempt    int    `json:"attempt"`
+	SourceHead string `json:"source_head"`
+	ReadHead   string `json:"read_head"`
+	Verdict    string `json:"verdict"`
+	Report     string `json:"report,omitempty"`
+}
+
+func (AttestationRecord) OutboxKind() OutboxKind { return OutboxKindAttestationRecord }
 
 // answersHold is nil where answers keep the rules Dispatch holds a step record's answers to, and
 // else the first rule they break. Nil answers state nothing and keep every rule. A pointer to a nil

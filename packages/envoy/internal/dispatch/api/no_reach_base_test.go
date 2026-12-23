@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -64,7 +63,7 @@ import (
 // the reason cmd/dispatch's older-build test reads its base the same way.
 func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
-	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
+	root := testbaseline.Git(t, ".", "rev-parse", "--show-toplevel")
 	commit := testbaseline.Commit(t)
 	baseServed, held := baselineOpenAPIAt(t, root, commit, OpenAPIDocumentPath)
 	if !held {
@@ -505,14 +504,14 @@ func requestSchemas(t *testing.T, document []byte) map[string]bool {
 func baselineOpenAPIAt(t *testing.T, root, commit, path string) ([]byte, bool) {
 	t.Helper()
 	// Releases before the entry layout keep a complete document.
-	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", path) != "" {
-		return []byte(gitOutput(t, root, "show", commit+":"+path)), true
+	if testbaseline.Git(t, root, "ls-tree", "--name-only", commit, "--", path) != "" {
+		return []byte(testbaseline.Git(t, root, "show", commit+":"+path)), true
 	}
 	directory := openapifiles.Directory(path)
-	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", directory+"/metadata.json") == "" {
+	if testbaseline.Git(t, root, "ls-tree", "--name-only", commit, "--", directory+"/metadata.json") == "" {
 		return nil, false
 	}
-	archive := tar.NewReader(strings.NewReader(gitOutput(t, root, "archive", commit, "--", directory)))
+	archive := tar.NewReader(strings.NewReader(testbaseline.Git(t, root, "archive", commit, "--", directory)))
 	files := map[string][]byte{}
 	for {
 		header, err := archive.Next()
@@ -716,17 +715,4 @@ func schemaShape(t *testing.T, schema json.RawMessage) string {
 		t.Fatalf("encode a schema's shape: %v", err)
 	}
 	return string(shape)
-}
-
-// gitOutput runs one git command in dir and answers what it printed, trimmed, as
-// cmd/dispatch's older-build test reads the commit it builds.
-func gitOutput(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
-	}
-	return strings.TrimSpace(string(out))
 }

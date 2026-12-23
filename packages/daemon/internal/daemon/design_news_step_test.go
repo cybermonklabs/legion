@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A member that stands at a step of a role the deployment defines is told the news of the approved
+// A member that stands at a step of a role the issue's plan defines is told the news of the approved
 // design as a member in a phase of Legion's own workers is: the claim of its stored run holds
 // the member's step, which the phase alone cannot name. With the tree's
 // gate open and the checker's step behind the approved version of the spec, OwedNews owes the

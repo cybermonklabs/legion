@@ -118,12 +118,15 @@ stage=browser-rows
 status=0
 # The spec file goes first: Playwright's --project takes a list, and reads a file written after it
 # without `=` as one more project name.
-# Under pipefail a failure of Bun or of tee leads to the `||`: keep Bun's status where it failed,
-# else tee's, so a log tee could not write fails the run too.
-bun run e2e -- 'e2e/whole-text-input\.e2e\.ts$' --project=chromium --workers=1 --retries=0 \
-  -g "$pattern" \
-  --reporter=list,json,./e2e/failure-reporter.ts --output="$evidence/test-results" \
-  2>&1 | tee "$evidence/playwright.log" ||
+# Under pipefail a failed build, Playwright or tee leads to the `||`: keep the command's status
+# where it failed, else tee's, so a log tee could not write fails the run too.
+{
+  bun run build:contracts &&
+    bun --bun run build:web &&
+    bunx playwright test --config e2e/playwright.config.ts 'e2e/whole-text-input\.e2e\.ts$' --project=chromium --workers=1 --retries=0 \
+      -g "$pattern" \
+      --reporter=list,json,./e2e/failure-reporter.ts --output="$evidence/test-results"
+} 2>&1 | tee "$evidence/playwright.log" ||
   status=$((PIPESTATUS[0] ? PIPESTATUS[0] : PIPESTATUS[1]))
 
 # Playwright fails an empty selection itself. Also read the report, so skipped rows, a changed

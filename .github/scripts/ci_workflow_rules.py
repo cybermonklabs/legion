@@ -178,8 +178,8 @@ def clean_dir(path: str) -> str:
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
-# ci.yaml runs on no push, so an if: testing for a push event decides nothing (`== 'push'` never
-# holds and `!= 'push'` always does). The comparison is read either way round, as a GitHub
+# Without a push trigger in ci.yaml, an if: testing for a push event decides nothing (`== 'push'`
+# never holds and `!= 'push'` always does). The comparison is read either way round, as a GitHub
 # expression may be written; its string is single-quoted, a double-quoted one being no expression
 # at all.
 def comparison(left: str, right: str) -> str:
@@ -254,42 +254,41 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
     """Rule 13. No pull_request_target run comes on a merge group, so for each MERGE_GROUP_CHECKS
     check (workflow_paths.py), which another workflow posts on a pull request's head, the router
     ci.yaml holds the job that posts it on a group: a job of the check's id, named by
-    merge_group_check_name's expression, with `if: MERGE_GROUP_CHECK_JOB_IF` (a group's first
-    attempt, the scheduled run and the first attempt of the merge bot's dispatch), needing no job,
+    merge_group_check_name's expression, with `if: MERGE_GROUP_CHECK_JOB_IF` (every attempt of a
+    group, the merge bot's staging push's first attempt and the scheduled run), needing no job,
     and reading no secret, through the secrets
     context or a `secrets:` key, since a merge group runs a pull request's own copy of this file.
-    VERDICT_JOB does not need it, its own check run being the required check, except in a ci.yaml
-    whose dispatch declares merge-bot-staging: the merge bot reads ci-ok alone, so on its staging
-    dispatch the verdict must need the check's job and fail unless it succeeded (ci.yaml's verdict
-    step judges it there and nowhere else). A ci.yaml without ROUTER_JOB is held to none of this."""
+    VERDICT_JOB needs it: main's ruleset requires ci-ok and pr-title, not the check's own run, so
+    ci.yaml's verdict step judges the check's job wherever it ran, and on a merge group and on the
+    merge bot's staging push the verdict posts only once that job has ended; the merge bot reads
+    ci-ok alone, so on its staging push the verdict also fails unless that job succeeded. A ci.yaml
+    without ROUTER_JOB is held to none of this."""
     jobs = document.get("jobs") or {}
     if not isinstance(jobs, dict) or ROUTER_JOB not in jobs:
         return
     verdict = jobs.get(VERDICT_JOB) if isinstance(jobs.get(VERDICT_JOB), dict) else {}
     needed = verdict.get("needs") or []
     needed = {str(needed)} if isinstance(needed, str) else {str(need) for need in needed}
-    dispatch = (events(document) or {}).get("workflow_dispatch")
-    staging_aware = "merge-bot-staging" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
     for check in MERGE_GROUP_CHECKS:
         job = jobs.get(check)
         if not isinstance(job, dict):
             problems.append(error(WORKFLOW, f"this file has no {check} job: no pull_request_target run comes on a "
-                                            f"merge group, so a group gets the check {check}, which main's ruleset "
-                                            f"and the merge bot read, only from a job of this file of that id"))
+                                            f"merge group, so a group gets the check {check}, which the verdict "
+                                            f"judges, only from a job of this file of that id"))
             continue
         name = str(job.get("name", check))
         if name != merge_group_check_name(check):
             problems.append(error(WORKFLOW, f"job {check} carries `name: {squash(name)}`: give it "
                                             f"`name: {merge_group_check_name(check)}`, so its check run is {check} "
-                                            f"on a merge group's first attempt alone"))
+                                            f"on a merge group alone"))
         condition = squash(str(job.get("if", "")))
         if condition.startswith("${{") and condition.endswith("}}"):
             condition = squash(condition[3:-2])
         if condition != MERGE_GROUP_CHECK_JOB_IF:
             problems.append(error(WORKFLOW, f"job {check} carries `if: {condition}`: give it "
                                             f"`if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name holds, so it "
-                                            f"runs on a merge group's first attempt, on a scheduled run and on the "
-                                            f"first attempt of the merge bot's dispatch, and nowhere else"))
+                                            f"runs on every attempt of a merge group, on the merge bot's staging "
+                                            f"push's first attempt and on a scheduled run, and nowhere else"))
         if job.get("needs"):
             problems.append(error(WORKFLOW, f"job {check} needs {job.get('needs')}: it needs no job, so no failure "
                                             f"or skip elsewhere in the run withholds the check {check} from a group"))
@@ -298,24 +297,26 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
                                             f"copy of this file, which could print it; the job runs the public "
                                             f"rules alone, and the deployment's list stays with "
                                             f"{MERGE_GROUP_CHECKS[check]}"))
-        if staging_aware and check not in needed:
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {check}: the merge bot reads "
-                                            f"{VERDICT_JOB} alone, so on its staging dispatch the verdict must need "
-                                            f"{check} and fail unless it succeeded"))
-        if not staging_aware and check in needed:
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} needs {check}, whose own check run is the required "
-                                            f"check {check}: the verdict waits for nothing of it"))
+        if check not in needed:
+            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {check}: main's ruleset requires "
+                                            f"{VERDICT_JOB}, not the check's own run, so the verdict must judge "
+                                            f"{check} wherever it ran, and on a merge group and on the merge bot's "
+                                            f"staging push it would post before {check} ends"))
 
 
 def check_push_conditions(documents: dict, problems: list) -> None:
-    """A job or a step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event is
-    refused: the workflow has no push trigger, so the condition decides nothing. Dead code that
-    reads as live is worse than none - a step held back by `if: github.event_name == 'push'` runs
-    in no run of this workflow while its text says it runs on main - so a later pull request may
-    not bring one back. Read off the if: text, one comparison at a time: a committer who writes the
-    same test as a function call is the review's to catch. Which files it reads, and why it is not
-    every file ci.yaml calls, is ci_only_documents above; each refusal names the file the condition
-    is in."""
+    """Where ci.yaml has no push trigger, a job or a step of ci.yaml, or of a workflow only ci.yaml
+    calls, gated on a push event is refused: the condition decides nothing. Dead code that reads as
+    live is worse than none - a step held back by `if: github.event_name == 'push'` runs in no run
+    of this workflow while its text says it runs on main - so a later pull request may not bring one
+    back. Where ci.yaml's push trigger names the merge bot's staging branches (ci-route.sh refuses
+    any other push), such a condition decides the bot's staging push, and stands. Read off the if:
+    text, one comparison at a time: a committer who writes the same test as a function call is the
+    review's to catch. Which files it reads, and why it is not every file ci.yaml calls, is
+    ci_only_documents above; each refusal names the file the condition is in."""
+    ci = documents.get(WORKFLOW)
+    if isinstance(ci, dict) and "push" in (events(ci) or {}):
+        return
     for path, document in ci_only_documents(documents).items():
         for job_id, job in (document.get("jobs") or {}).items():
             job = job or {}
@@ -762,13 +763,10 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     A fill workflow's own restores of a family it saves under the commit are what the fill builds
     on, and have one shape: no lookup-only at all (an expression can evaluate to true), so the
     newest entry downloads, and exactly its key followed by `-` as restore-keys, which no entry of
-    another Go version starts with. Every other restore of a fill workflow is a lookup, which must
-    be `lookup-only: true` with no
-    restore-keys: the question it asks is whether that exact key is already there, the entry it
-    would download is read by nothing in that workflow, and a prefix hit would answer for an older
-    key and skip the build that fills this one. A fill workflow that is not in the repository saves
-    nothing, and so has nothing to hold. Every refusal of a save or of a fill's restore names the
-    fill workflow it is in.
+    another Go version starts with. Other restores are exact-key lookups, except the worker tar
+    restore after its lookup misses. The tar producer imports the previous archive as BuildKit
+    input and saves its new export under the exact lookup key. A prefix match there does not
+    skip the producer. Every refusal names the fill workflow it is in.
 
     The restores are collected from every document of the set, ci.yaml and each workflow its
     jobs call, since a job that gives its steps to a called file takes its restore there with
@@ -1063,13 +1061,17 @@ def check_action_restores(saves: list, calls: dict, problems: list) -> None:
 
 
 def check_fill_restores(where: str, caches: dict, refilled: set, problems: list) -> None:
-    """The restores of one fill workflow, as check_cache_round_trip's second paragraph says: one of
-    a family it saves under the commit (`refilled`) downloads the newest entry, and every other one
-    is a lookup."""
+    """Check a fill's exact lookups and the restores that it reads as build inputs."""
     for job_id, family, given in cache_steps(caches, "restore", where):
         given_lookup = given.get("lookup-only")
         lookup_text = str(given_lookup).strip().lower() if isinstance(given_lookup, bool) else str(given_lookup).strip()
         restore_keys = given.get("restore-keys")
+        if (where == CACHE_WORKFLOW and job_id == "worker-tar-cache"
+                and given.get("key") == "${{ steps.lookup.outputs.cache-primary-key }}"
+                and given.get("path") == "${{ runner.temp }}/worker-tar-cache"
+                and given_lookup is None and restore_keys == "worker-tar-v1-${{ runner.arch }}-"):
+            # This restore runs after the lookup and supplies BuildKit input, not a hit verdict.
+            continue
         if family in refilled:
             prefix = str(given.get("key", "")).rstrip() + "-"
             # The fill's restore of such a family has one shape: no lookup-only at all (an

@@ -8,7 +8,7 @@
 # project's default steps. The driver
 # (packages/daemon/internal/daemon/owner_steps_live_test.go, which this script builds with
 # `-tags e2e`) builds and starts the real Dispatch server from this checkout's
-# packages/envoy on a database of its own, boots the whole daemon with dispatch_url at it over five
+# packages/envoy on a database of its own, boots the whole daemon with dispatch_url at it over eight
 # issues of one project, drives the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts under
 # bun) as the owner's session and as a person of the project, and the daemon's API as each claim.
 # GitHub is a fake API the daemon reads on its own: the pull request it lists from the
@@ -35,18 +35,44 @@
 #     The row check passes before plan_steps, plan_tasks and issue_plans are deleted from that issue.
 #     The same check then fails, naming its issue_plans rows as [].
 #   - control-refused: a plan whose task a names `implementer checker` is refused 409 PLAN_REFUSED
-#     with the reason that no deployment and no plan defines the role checker, naming task a;
+#     because neither Legion, the plan nor the repository's .legion/roles defines checker;
 #   - control-no-plan-rows: the fourth issue is given the plan `implementer reviewer`, and its rows
 #     are deleted before its gate opens; it starts a planner, and the check of
 #     walk-implementer-reviewer fails on it;
-#   - control-tester-first: register_plan of `tester implementer` on the fifth issue is refused 409
-#     PLAN_REFUSED with the one reason that step 1 names the tester and no step before it the
-#     implementer whose pull request it reads, naming task a, and records nothing;
+#   - control-tester-first: register_plan of `tester implementer reviewer` on the fifth issue is
+#     refused 409 PLAN_REFUSED with the one reason that step 1 names the tester and no step before
+#     it the implementer whose pull request it reads, naming task a, and records nothing;
 #   - walk-any-order: the fifth issue is given the plan `implementer reviewer tester`; it walks
 #     implementing, reviewing and testing, then merging with the retro beside it. Its merge takes
 #     it to verifying or done. Its implementer, reviewer and tester first launch in that order,
 #     and `dispatch steps --issue <KEY>` prints task a's step 1 implementer, step 2 reviewer and
-#     step 3 tester, plus the retro and the merge, each ended passed, and nothing else.
+#     step 3 tester, plus the retro and the merge, each ended passed, and nothing else;
+#   - control-report-required: the sixth issue is given the plan `implementer tester`, and its
+#     implementer's completion with no report is refused 400
+#     HANDOFF_REPORT_REQUIRED: it stands in implementing, no tester is launched, and the record
+#     check of one-call-completion fails on it;
+#   - one-call-completion: the same completion carrying its report is taken: Dispatch holds one
+#     implement record, written under the session the implementer's claim registered, whose body is
+#     that report byte for byte, `dispatch handoff-read --issue <KEY> --phase implement` as the
+#     person prints it back, and the tester's task carries that report with its author, the
+#     record's version and the head;
+#   - control-retry-changed: the same completion again is refused 409 HANDOFF_ALREADY_RECORDED and
+#     the same completion with another report 409 HANDOFF_RETRY_CHANGED; Dispatch still holds the
+#     one record the first call wrote, and the record check fails on the changed report;
+#   - control-slot-held-without-wait: before the tester declares its wait, the slot check of
+#     declared-wait-gives-slot fails on the sixth issue, which holds its admission slot;
+#   - declared-wait-gives-slot: the tester declares a wait on the pull request's checks with a wake
+#     time two hours out, and the issue holds no admission slot while the state names that wait;
+#   - ci-settles-the-wait: the fake GitHub settles the pull request's checks; the daemon tells the
+#     tester of the settlement, its session reports that news, the wait ends well before its wake
+#     time and the issue takes its admission slot back;
+#   - control-ci-unsettled-keeps-the-wait: the seventh issue walks the same way and its tester
+#     declares the same wait, with no settlement published: for three seconds it is told nothing,
+#     its wait stands, it holds no slot, and its wake time is still ahead.
+#   - acceptance-wait-returns-to-testing: a pull request moves during acceptance. Sign-off leaves
+#     the task waiting for attestation and starts no merger. The architect sends the task back to
+#     testing without changing its branch or plan, and fresh testing, review and acceptance at the
+#     new head allow the merger to start.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as

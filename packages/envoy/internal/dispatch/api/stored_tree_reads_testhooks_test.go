@@ -11,9 +11,9 @@ import (
 // A tree stored at another display parser version is never served: the reading the stored bytes
 // hold is not the reading this build makes, so the read builds its own and stores it beside the
 // row it would not take (texttrees.Table.ReadKeys keys by pmdoc.DisplayTreeVersionNow).
+//
+//nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest) and counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built.
 func TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn(t *testing.T) {
-	// Not parallel: it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest)
-	// and counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	commentBody := unshownText("A body whose stored tree another **parser** version read.")
 	key := commentingIssue(t, handler, "OLDVR", commentBody)

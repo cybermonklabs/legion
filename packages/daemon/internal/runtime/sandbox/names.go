@@ -378,6 +378,26 @@ const (
 // template is rebuilt for every pod from the sandbox the launch that builds it decided.
 const labelSandbox = "legion.dev/sandbox"
 
+// labelGatewayClass marks a pod template whose pod gets the model gateway's high class with the
+// one value gatewayClassHigh: the project controller's pod always, and an issue pod while this
+// daemon's record of its issue resolves to P0 (Issue.StartsNow). Every other pod carries no label
+// of this key. Agent Sandbox copies template labels onto the running pod in place and removes a
+// label that leaves the template, and the gateway's Service selects pods by this label. It is on
+// the pod template alone (podTemplate), never on the Sandbox, its Secrets or any volume claim
+// template, and no drift reader reads it.
+const (
+	labelGatewayClass = "legion.dev/gateway-class"
+	gatewayClassHigh  = "high"
+)
+
+// gatewayClassSeqAnnotation is the decimal fencing counter written beside labelGatewayClass on the
+// pod template of every issue pod and controller pod: the record's gateway_class_seq counter (1 or
+// more) for a recorded issue, 0 for an issue key with no record of this project, and the running
+// daemon's boot id for the controller's pod. Agent Sandbox copies template annotations onto the
+// pod in place, so a counter update replaces no pod. It is internal to the daemon's fencing of
+// gateway-class writes, appears in no API answer, and no drift reader reads it.
+const gatewayClassSeqAnnotation = "legion.dev/gateway-class-seq"
+
 // labelVolume marks the claim template of an issue's kept volume with the one value volumeKept:
 // the `issue` template that issuePod.disk writes for a microVM pod under keep_volume
 // (keptVolume). It is what tells a stored issue Sandbox that keeps its volume (keptTemplate) from
@@ -471,7 +491,7 @@ func SandboxName(t claim.Token) string {
 }
 
 // launcherRoles is every role a launcher of the runtime can run: every role of its issue pods
-// (issueRoles: Legion's six, then each role the deployment defines), then the controller of the
+// (issueRoles: Legion's six), then the controller of the
 // project controller's pod. Each has a role Secret of its own in its pod. They are also the roles
 // Options.RoleConfigFiles may name, in the order the image probe is told them (probeManifest) and
 // a pod's drift check reads their overlays (movedRoleOverlays).
