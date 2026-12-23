@@ -80,6 +80,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":api"],
     services = ["postgres"],
+    shards = 8,  # keep
     tags = [
         "x86_64",
     ],  # keep
