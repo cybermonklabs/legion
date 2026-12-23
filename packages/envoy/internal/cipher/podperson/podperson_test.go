@@ -24,9 +24,6 @@ const (
 	adaToken    = "ada-pod-projected-token"
 )
 
-// fakeCluster is the person pods' cluster as Persons reads it: each token it accepts, with the
-// account and pod a TokenReview names for it, and each pod by namespace and name. It records every
-// review and every pod read.
 type fakeCluster struct {
 	mu       sync.Mutex
 	reviews  map[string]podperson.Review
@@ -69,9 +66,6 @@ func (c *fakeCluster) Pod(_ context.Context, namespace, name string) (podperson.
 	return pod, nil
 }
 
-// rig is Persons over one cluster whose engineering namespace ada's pod runs in, labelled hers,
-// with a token the cluster accepts for that pod, and whose roster groups list ada in engineering
-// and grace in research alone.
 type rig struct {
 	persons *podperson.Persons
 	cluster *fakeCluster
@@ -98,10 +92,6 @@ func adaPod() identity.PodClaims {
 	return identity.PodClaims{Subject: session, PodUID: adaPodUID, Issuer: cluster}
 }
 
-// TestPersonOfPodIsThePodsOwner: a token the cluster accepts for ada's pod, whose owner label
-// names ada, in a namespace whose roster group lists her, acts for ada@example.com. The cluster is
-// asked once about the token, with the token itself and every audience the broker takes a pod's
-// token for, and once about the pod the review names.
 func TestPersonOfPodIsThePodsOwner(t *testing.T) {
 	r := newRig()
 	person, err := r.persons.PersonOfPod(t.Context(), adaToken, adaPod())
@@ -118,8 +108,6 @@ func TestPersonOfPodIsThePodsOwner(t *testing.T) {
 	}
 }
 
-// TestPersonOfPodFoldsTheOwnersCase: an owner label in another case names the same person, in
-// record.CanonicalLogin's form.
 func TestPersonOfPodFoldsTheOwnersCase(t *testing.T) {
 	r := newRig()
 	r.cluster.pods["engineering/"+adaPodName].Labels[podperson.OwnerLabel] = "Ada"
@@ -128,8 +116,6 @@ func TestPersonOfPodFoldsTheOwnersCase(t *testing.T) {
 	}
 }
 
-// TestPersonOfPodRefuses: each way a token or its pod fails to name an entitled person is refused,
-// with the error that says which.
 func TestPersonOfPodRefuses(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -200,8 +186,6 @@ func TestPersonOfPodRefuses(t *testing.T) {
 	}
 }
 
-// TestRosteredIsTheIssuersRosteredNamespaces: a subject is a person pod's account only for the
-// named issuer and in a namespace the rosters name, and only as a ServiceAccount.
 func TestRosteredIsTheIssuersRosteredNamespaces(t *testing.T) {
 	r := newRig()
 	for _, row := range []struct {
@@ -228,8 +212,6 @@ func TestRosteredIsTheIssuersRosteredNamespaces(t *testing.T) {
 	}
 }
 
-// TestAdmitsIsTheRosterGroupNow: Admits asks the roster group of the subject's namespace about the
-// person as it is now, and a stale group admits nobody.
 func TestAdmitsIsTheRosterGroupNow(t *testing.T) {
 	r := newRig()
 	if !r.persons.Admits(cluster, session, "ada@example.com") {
@@ -252,11 +234,6 @@ func TestAdmitsIsTheRosterGroupNow(t *testing.T) {
 	}
 }
 
-// TestAdmitAnswersOnceWithItsReason: Admit is the one answer of the roster about a person's pod: nil
-// for a person a fresh read lists; ErrNotEntitled, final, for one a fresh read does not list;
-// ErrRosterUnavailable for a group with no fresh read, whoever the person; ErrNotRostered for an
-// account that is no person's pod's. Each refusal names the group, the namespace and the person,
-// or the rule the account fails.
 func TestAdmitAnswersOnceWithItsReason(t *testing.T) {
 	r := newRig()
 	if err := r.persons.Admit(cluster, session, "ada@example.com"); err != nil {
@@ -287,11 +264,6 @@ func TestAdmitAnswersOnceWithItsReason(t *testing.T) {
 	}
 }
 
-// TestAnAccountASettingNamesIsNoPersonsPod: an account a setting names (Named) is that setting's,
-// never a person's pod's, whatever its namespace: Rostered refuses it with the setting's reason,
-// and PersonOfPod refuses its token as ErrNotRostered without asking the cluster, so the token
-// exchange, which keys on PersonOfPod alone, answers no person for an account BROKER_SERVICES
-// binds. The control: with no Named, the same account and token are the pod owner's.
 func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 	r := newRig()
 	if !r.persons.Rostered(cluster, session) || r.persons.NotRostered(cluster, session) != "" {
@@ -321,7 +293,6 @@ func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 	}
 }
 
-// TestRosterGroupsIsEachGroupOnce: the groups the reader must read beside the policy's.
 func TestRosterGroupsIsEachGroupOnce(t *testing.T) {
 	rosters := map[string]string{"engineering": engineering, "research": research, "platform": engineering}
 	if got, want := podperson.RosterGroups(rosters), []string{engineering, research}; !slices.Equal(got, want) {
@@ -329,8 +300,6 @@ func TestRosterGroupsIsEachGroupOnce(t *testing.T) {
 	}
 }
 
-// TestParseRosters reads <namespace>=<group> entries and refuses what it cannot read, naming the
-// setting and the entry.
 func TestParseRosters(t *testing.T) {
 	got, err := podperson.ParseRosters(" engineering=" + engineering + "\nresearch=" + research + " ")
 	if err != nil || len(got) != 2 || got["engineering"] != engineering || got["research"] != research {

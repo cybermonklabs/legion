@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// putTasks puts version of the plan of issue at generation, giving one waiting task of each id with
-// no step.
 func putTasks(t *testing.T, tx pgx.Tx, issue string, generation uint64, version int, ids ...string) {
 	t.Helper()
 	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner,
@@ -28,7 +26,6 @@ func putTasks(t *testing.T, tx pgx.Tx, issue string, generation uint64, version 
 	putPlan(t, tx, v, tasks, nil)
 }
 
-// assign is the branch AssignTaskBranch gives task.
 func assign(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) string {
 	t.Helper()
 	branch, err := NewStore().AssignTaskBranch(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID)
@@ -38,14 +35,12 @@ func assign(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 	return branch
 }
 
-// removeTask stops task and deletes it, as a later version that removes a running task does.
 func removeTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) {
 	t.Helper()
 	must(t, NewStore().StopTask(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID, "task "+task+" was removed by a later version"))
 	must(t, NewStore().DeleteTasks(context.Background(), tx, issue, generation, []string{task}))
 }
 
-// taskOf is task of the plan of issue at generation as Plan reads it.
 func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) PlanTask {
 	t.Helper()
 	stored, ok := readPlan(t, tx, issue, generation).TaskOf(task)
@@ -55,8 +50,6 @@ func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 	return stored
 }
 
-// releaseBefore applies every embedded migration below version, recording each version as the
-// store does and widening the version column at the first timestamped migration.
 func releaseBefore(t *testing.T, version int) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -87,14 +80,6 @@ func releaseBefore(t *testing.T, version int) *store.Store {
 	return st
 }
 
-// releaseBeforeTheTaskCopies is a store on a database of its own that the release before the task
-// copies wrote, as the deploy of this release leaves it. Every embedded migration below
-// migrations.TaskCopies is applied with its version row, as store.apply applies it, with the version
-// column widened at the first timestamped one, as internal/daemon's preEntryStore does. Then the
-// plan of planIssue at generation 1 is written in that release's columns, which name no branch:
-// version 1 of task a alone, running at its first step, which works on the issue's branch and its
-// pull request. Migrate then runs as the deploy runs it. The test writes no row of plan_branches,
-// so each name the generation gave is a name the migration gave.
 func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -113,10 +98,6 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 	return st
 }
 
-// The first task of an issue to start takes the issue's own branch, so an issue whose plan has one
-// task works on the branch it always had, and each other task takes the issue's branch, a dot and
-// its slug: a short lower-case id is its own slug, any other id a hash of it. A task asked again
-// answers the branch it holds, and a task the plan does not hold is refused, naming it.
 func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -145,8 +126,6 @@ func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
 	}
 }
 
-// A task whose row holds no branch is a task of the release before this one, or an issue with no
-// plan rows, and it works on the issue's own branch.
 func TestATaskThatRanAtTheReleaseReadsTheIssuesBranch(t *testing.T) {
 	task := PlanTask{Issue: "ACME-1", Task: "default"}
 	if got := task.BranchOf("ACME-1"); got != "legion/ACME-1" {
@@ -158,8 +137,6 @@ func TestATaskThatRanAtTheReleaseReadsTheIssuesBranch(t *testing.T) {
 	}
 }
 
-// A task that the release before started holds no branch on its row and works on the issue's own
-// branch, so no task this release starts beside it takes that branch.
 func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -174,19 +151,6 @@ func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
 	})
 }
 
-// A branch given to a task of a generation is never given to another task of it: GitHub keeps the
-// branch and its commits after the task that held it was stopped and removed. So a task that starts
-// after the first task to start was removed does not take the issue's branch, and the removed task's
-// id, given again, takes its slug's branch, which no task had. A task that the release before ran
-// holds no branch on its row, and it worked on the issue's branch and its pull request; the
-// migration gives that branch to its generation as to the one task of a plan of one. So once a later
-// version removes it, a later version of two tasks gives neither of them the issue's branch, and a
-// later version of one task gives that task the issue's branch, since a plan of one task works on
-// the issue's branch.
-//
-// The control: the migration without its insert into plan_branches, where task b of the later
-// version of b and c takes legion/LEGION-208, with the commits and the open pull request of the
-// removed task a.
 func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testing.T) {
 	type start struct{ task, branch, why string }
 	type later struct {
@@ -194,9 +158,7 @@ func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testin
 		starts []start
 	}
 	for _, tc := range []struct {
-		name string
-		// plan is a store whose plan of planIssue at generation 1 holds task a at version 1, which
-		// works on legion/LEGION-208.
+		name  string
 		plan  func(t *testing.T) *store.Store
 		after []later
 	}{
@@ -254,8 +216,6 @@ func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testin
 	}
 }
 
-// An id whose task held its slug's branch and was removed, given again by a later version, is a new
-// task, and takes the next give of its slug: the removed task's branch and its commits stay its own.
 func TestARemovedIdThatComesBackTakesANewName(t *testing.T) {
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -272,10 +232,6 @@ func TestARemovedIdThatComesBackTakesANewName(t *testing.T) {
 	})
 }
 
-// A carried copy of a generation keeps a running task's branch, the needs whose join conflicted and
-// every name the generation gave, since the carried run goes on in its working copies. The copy that
-// starts the plan from its start keeps no task's branch and no name, so task a, the first task of
-// that generation to start, takes the issue's branch again.
 func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -313,16 +269,13 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 	}
 }
 
-// Two tasks of one issue that start at one time in two transactions never both take the issue's
-// branch: the second waits for the first, then takes its own slug's branch. Without the wait both
-// read the issue's branch as free, and the second fails on the first's name.
 func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) { putTasks(t, tx, planIssue, 1, 1, "a", "b") })
 	first, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
-	defer func() { _ = first.Rollback(ctx) }() // a no-op once the transaction commits
+	defer func() { _ = first.Rollback(ctx) }()
 	if a := assign(t, first, planIssue, 1, "a"); a != "legion/LEGION-208" {
 		t.Fatalf("task a took %q, want the issue's branch", a)
 	}
@@ -352,16 +305,6 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 	}
 }
 
-// A plan of one task goes on on the issue's own branch when a later version replaces
-// its stopped task with one task of another id: the version deletes the stopped task and writes the
-// one it gives (the workflow's writeVersion), and that task takes legion/<KEY> though the
-// generation gave it to the stopped task, so it works on the branch and the pull request the issue
-// always had. A version that then adds a task beside it makes a plan of several, and the added task
-// takes its own slug's branch.
-//
-// The fault: the replacing task of a plan of one takes legion/<KEY>.b, a branch no task of the
-// issue had, and leaves the issue's branch and its pull request. The control: AssignTaskBranch that
-// never gives a name twice in a generation, whatever the plan, where b takes legion/LEGION-208.b.
 func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -386,17 +329,6 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 	})
 }
 
-// A next change starts from the work an earlier generation merged, and GitHub keeps each branch that
-// generation gave at the head it stood at then, a head the merge left behind. So a task of a next
-// change takes no name an earlier generation of the issue gave, and its branch is made anew at its
-// base: b, whose slug's branch, the issue's branch and .b, went to b at generation 1, takes
-// that name and .2 at generation 2. The first task to start still takes the issue's own
-// branch, which the next change's issue_branch row moves to the head of its base. A generation that
-// is no next change, a re-admission's, gives the names as before, and b takes the .b branch
-// again.
-//
-// The fault it catches is the next change's task handed the .b branch, which stands where
-// generation 1 left it (its control: the same plan at a generation that is no next change).
 func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -430,18 +362,6 @@ func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
 	}
 }
 
-// A re-admission after a next change gives no name a generation before that change gave: GitHub
-// keeps those branches at the heads the change's merge left behind, as it does through the change
-// itself. The re-admission clears the open change (Issue.NextChange), and the issue keeps which
-// generation its newest next change opened. So b, which took the .b branch at generation 1
-// and the .b.2 branch at generation 2, the next change, takes the .b.2 branch again at
-// generation 3, the re-admission, as a re-admission gives a task the name it held before; a, the
-// first task to start, takes the issue's own branch.
-//
-// The fault it catches is the re-admission's b handed the .b branch, which stands at
-// generation 1's head from before the merge (its control: AssignTaskBranch counting the earlier
-// generations' names only while issues.next_change names the generation, which the re-admission
-// cleared).
 func TestAReadmissionAfterANextChangeTakesNoNameTheGenerationsBeforeTheChangeGave(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()

@@ -24,7 +24,7 @@ const rootMarker = ".bazelversion"
 const installHint = "Use the Bazel target with the declared Quint tool. For a direct run, use " +
 	"`bash .github/actions/install-model-tools/install.sh <tools dir>`, put the printed QUINT on PATH, and export QUINT_HOME."
 
-// QuintRunner runs the pinned Quint in the repository containing the test package.
+// QuintRunner runs pinned Quint with an explicit model root.
 type QuintRunner struct {
 	root, binary, home, version, evaluator string
 	evaluatorPath                          string
@@ -40,6 +40,12 @@ func Quint(t testing.TB) QuintRunner {
 		t.Fatalf("model replay unavailable: %v. %s", err, installHint)
 	}
 	return runner
+}
+
+// WithModelRoot keeps the verified tools and resolves models from root instead.
+func (q QuintRunner) WithModelRoot(root string) QuintRunner {
+	q.root = root
+	return q
 }
 
 func findQuint(ctx context.Context) (QuintRunner, error) {

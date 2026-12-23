@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// coreKeySpent says whether the workflow core's runner spent key on issue (core_events).
 func coreKeySpent(t *testing.T, pool *store.Pool, issue, key string) bool {
 	t.Helper()
 	var spent bool
@@ -37,10 +36,6 @@ func coreKeySpent(t *testing.T, pool *store.Pool, issue, key string) bool {
 	return spent
 }
 
-// coreRuntime is the workflow runtime of the daemon of project LEGION over pool, holding engine and
-// the core's runner over it as openWorkflow builds it (workflowCore), and nothing else. engine keeps
-// the door to the core it was built with (workflowtest.Core), which applies the same core in its
-// fact's transaction; the runtime's runner applies the boot, the owed deliveries and the points.
 func coreRuntime(t *testing.T, pool *store.Pool, engine *workflow.Engine) *workflowRuntime {
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, handlers: []intake.Handler{engine},
 		tokens: outboxTokens{}, projectID: "legion", dispatchProject: "LEGION", stateDir: t.TempDir(), log: quietLogger()}
@@ -48,28 +43,12 @@ func coreRuntime(t *testing.T, pool *store.Pool, engine *workflow.Engine) *workf
 	return w
 }
 
-// tellCoreNothing is the owedDelivered of an outbox a test builds by hand with no runtime of its
-// own: it tells the workflow core nothing of an owed start the outbox delivered or is done with,
-// so the core keeps owing it. A test that needs the core told builds the outbox over a runtime
-// (workflowRuntime.newOutbox, coreRuntime) or gives it the runtime's owedTaskDelivered.
 func tellCoreNothing(context.Context, string, core.EffectID, time.Time) error { return nil }
 
-// errNoCorePoint is refuseCorePoint's answer: the core_point row is retried on its backoff.
 var errNoCorePoint = errors.New("no workflow core takes the point this outbox was given")
 
-// refuseCorePoint is the corePoint of an outbox a test builds by hand with no runtime of its own:
-// it refuses every core_point row (errNoCorePoint), so the row runs again on its backoff. A test
-// that delivers points gives the outbox the runtime's deliverCorePoint.
 func refuseCorePoint(context.Context, string, record.CorePoint) error { return errNoCorePoint }
 
-// The start of a task the workflow core owed tells the core that the task reached its claim: the
-// outbox the daemon builds (workflowRuntime.newOutbox) applies the core's delivery of the effect
-// the start names (record.SuperviseRequest.OwedEffect) under its key (workflowcore.DeliveredKey).
-// The planner's completion through the runner owes the implementer's task, and its carrier writes
-// the start that names the effect. A claim whose session runs is given that task, and the core is
-// told. A start that names no effect tells the core nothing, and neither does a start the claim
-// keeps an earlier task over: a failed claim holding the task of no entry is retried with that task,
-// so it was never given this one.
 func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -125,9 +104,6 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			}
 			owed := core.EffectID(request.OwedEffect)
 			if tc.noOwe {
-				// A start that owes nothing carries no owed effect and no obligation of one: the
-				// obligation and its generation name the owe, and the decoder refuses either without
-				// the owed effect it matches (record's validateOutboxPayload).
 				request.OwedEffect, request.Obligation, request.ObligationGeneration = 0, nil, 0
 				payload, err := json.Marshal(request)
 				if err != nil {
@@ -154,12 +130,6 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 	}
 }
 
-// A boot writes nothing to the workflow core's record of the events it applied (core_events) for
-// the issues of its project that owe the core no work: two boots over one store, each by a runtime
-// of its own as a daemon started again builds it, leave the record as they found it, however many
-// issues the runner holds a state of (core_subjects). The control is the count itself: the delivery
-// of an owed task to one of the same issues after the boots is one row more, so a count blind to
-// the rows a boot would write fails it.
 func TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -206,12 +176,6 @@ func TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork(t *testing.T
 	}
 }
 
-// The boot applies nothing to the workflow core: the core takes no event that says the runner
-// started again, so the boot spends no key of the workflow core under the key of its fact
-// (workflowRuntime.booted, bootFact), and the state the runner keeps of each issue (core_subjects),
-// its runner time and its last minted id, stands as it stood before the boot. Both issues, one of the
-// daemon's project and one of another project on the same database, hold such a state and a record
-// the core loads.
 func TestTheBootAppliesNothingToTheWorkflowCore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -265,17 +229,6 @@ func TestTheBootAppliesNothingToTheWorkflowCore(t *testing.T) {
 	}
 }
 
-// A point of an obligation of the daemon's project that fell due while the daemon was down fires
-// at the outbox's first sweep after its boot (outbox.Run, which wakes every lane with a row; the
-// point's core_point row runs on its lane), within the runner's allowance of ten seconds of the
-// outbox's start (decision D7 of INFRA-3570's plan for the runner's due times): the planner's
-// completion owed the implementer a task that reached no one by its work point, so the owner's
-// notice is queued once. A due point of an
-// issue of another project on the same database is left to that project's daemon: its row stays
-// and its key is spent by nobody. The daemon's one clock, its runner's and its outbox's, stands
-// three minutes on, past the work point (two minutes, the deliver bound) and short of the
-// alert point, as a daemon down that long boots. The outbox holds every other row (hold), so
-// only the points run.
 func TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -333,10 +286,6 @@ func TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations(t *testin
 	}
 }
 
-// The daemon's own completion route decides through the workflow core's runner
-// (api.Options.Completions, openWorkflow's runner): the planner's completion, posted to the daemon
-// as its plugin posts it, moves the issue on, and the runner spends the completion's event key on
-// the issue.
 func TestTheDaemonsCompletionRouteAppliesThroughTheWorkflowCore(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)

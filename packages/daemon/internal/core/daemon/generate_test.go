@@ -9,12 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/daemon"
 )
 
-// Each fixed seed draws its own limits and 400 events.
 var comparisonSeeds = []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
 
-// The tables each fixed sequence starts from: the empty one, and one at the edge of its counters,
-// where the outage item count passes the last int64 and wraps past 0, and effect identities wrap;
-// and one where the count is the last int64 itself, so the next item is the least int64.
 var starts = []daemon.Table{{}, {LastOutage: -1, LastEffect: math.MaxInt64 - 3}, {LastOutage: math.MaxInt64}}
 
 const sequenceLength = 400
@@ -27,21 +23,15 @@ var (
 	genOutcomes = []core.Outcome{core.Started, core.Delivered, core.Advanced, "woken", "task", "news", "new_wait", "saved", "", "published"}
 	genBys      = []core.Withdrawal{core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
 		core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell, "task_stopped", "task stopped", "the reviewer answered", ""}
-	// "controller" is a point word no rule names.
 	genPoints = []daemon.Point{daemon.PointWork, daemon.PointAlert, daemon.PointOutage, "a point no entry has", "controller"}
 )
 
-// sequence is the limits and the events that seed draws, each from the table the events before it
-// made from start. The events of start obligations come from a stream of their own, so the draws of
-// the others stay as they were.
 func sequence(seed uint64, start daemon.Table) (daemon.Limits, []daemon.TableEvent) {
 	r := rand.New(rand.NewPCG(seed, seed^0x6532))
 	l := genLimits(r)
 	return l, genEvents(r, rand.New(rand.NewPCG(seed, seed^0x6533)), l, start, sequenceLength)
 }
 
-// genLimits draws zero and odd limits to exercise truncation, and sometimes
-// draws negative or large limits to exercise wraparound.
 func genLimits(r *rand.Rand) daemon.Limits {
 	if r.IntN(3) == 0 {
 		return daemon.DefaultLimits()
@@ -59,13 +49,6 @@ func genLimits(r *rand.Rand) daemon.Limits {
 	return daemon.Limits{Runner: f(), Turn: f(), Start: f(), WorkStart: f(), WorkDeliver: f()}
 }
 
-// genEvents draws n events: opens of every bound, of an Until (past ones too), of no work limit and
-// of episodes at or below their Highest; closes and moots of open entries, of episodes that ended and
-// of ones never opened, by withdrawing events and others; point events of each point before, at and
-// after it; owner checks before and after a work point and of identities with no entry; and events
-// the table does not take, the words of a carried notice and of a restart among them (some after
-// downtime past many points). After some of them it draws on held an event of a start obligation
-// (genStartEvent). Runner time never goes back.
 func genEvents(r, held *rand.Rand, l daemon.Limits, start daemon.Table, n int) []daemon.TableEvent {
 	t := start
 	at := core.Time(1_700_000_000_000 + r.Int64N(1_000_000))
@@ -82,14 +65,9 @@ func genEvents(r, held *rand.Rand, l daemon.Limits, start daemon.Table, n int) [
 	return evs
 }
 
-// genStartBys are the withdrawals a held start's obligation is drawn to end by: the four the workflow
-// core moots one by, and backlog and project pause, leaf words the table still takes.
 var genStartBys = []core.Withdrawal{core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
 	core.RunEnd, core.Backlog, core.ProjectPause}
 
-// genStartEvent draws, after one in twelve events, an event of the kind the workflow core opens for a
-// busy agent's held start, as that core sends it: a fresh open under the start bound, or, of a start
-// entry t holds, its close as started or its withdrawal.
 func genStartEvent(r *rand.Rand, t daemon.Table, at *core.Time) (daemon.TableEvent, bool) {
 	if r.IntN(12) != 0 {
 		return daemon.TableEvent{}, false
@@ -168,7 +146,6 @@ func genID(r *rand.Rand) daemon.ID {
 	return daemon.ID{Kind: pick(r, genKinds), Subject: pick(r, genSubjects), Episode: r.Int64N(6) - 1}
 }
 
-// genRef is an entry of t, or now and then an identity t may hold no entry of.
 func genRef(r *rand.Rand, t daemon.Table) (daemon.ID, *daemon.Entry) {
 	if len(t.Entries) == 0 || r.IntN(5) == 0 {
 		return genID(r), nil
@@ -177,7 +154,6 @@ func genRef(r *rand.Rand, t daemon.Table) (daemon.ID, *daemon.Entry) {
 	return e.ID, &e
 }
 
-// pointTime is a runner time near e's point p: just before it, at it, soon after or long after.
 func pointTime(r *rand.Rand, e daemon.Entry, p daemon.Point) core.Time {
 	when := e.OutagePoint
 	switch p {

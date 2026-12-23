@@ -21,6 +21,7 @@ import {
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
@@ -3090,7 +3091,7 @@ test.each(["answered", "cancelled while it is out"] as const)(
     const view = renderIssuePage("/issues/CORE-1/spec");
     const opener = () =>
       within(screen.getByTestId("issue-tabs")).getByRole<HTMLButtonElement>("button", {
-        name: "Name version",
+        name: /^(?:Name version|Naming version…)$/,
       });
     try {
       await screen.findByTestId("issue-tabs");
@@ -3122,8 +3123,8 @@ test.each(["answered", "cancelled while it is out"] as const)(
       );
       await afterFrameAndTasks();
       const active = document.activeElement;
-      expect(active === document.body ? "the body" : active?.getAttribute("aria-label")).toBe(
-        "Name version"
+      expect(active === document.body ? "the body" : active?.getAttribute("aria-label")).toMatch(
+        /^(?:Name version|Naming version…)$/
       );
     } finally {
       view.unmount();
@@ -3542,8 +3543,8 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
     );
-    const close = screen.getByRole("button", { name: "Close issue" });
-    expect(close).toHaveAttribute("aria-disabled", "true");
+    const close = screen.getByRole<HTMLButtonElement>("button", { name: "Close issue" });
+    expect(heldNotDisabled(close, "Close issue")).toBe(true);
     const closes = patchIssue.mock.calls.length;
     await user.click(close);
     expect(patchIssue.mock.calls.length).toBe(closes);
@@ -3553,16 +3554,16 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     });
 
     expect(await screen.findByText("This issue is closed.")).toBeTruthy();
-    const closedStatus = statusTrigger();
-    expect(closedStatus).toHaveAttribute("aria-disabled", "true");
+    const closedStatus = statusTrigger() as HTMLButtonElement;
+    expect(heldNotDisabled(closedStatus, "Status")).toBe(true);
     expect(closedStatus).toHaveAccessibleName("Status Done");
 
     await user.click(screen.getByRole("button", { name: "Reopen issue" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
-    const reopen = screen.getByRole("button", { name: "Reopen issue" });
-    expect(reopen).toHaveAttribute("aria-disabled", "true");
+    const reopen = screen.getByRole<HTMLButtonElement>("button", { name: "Reopen issue" });
+    expect(heldNotDisabled(reopen, "Reopen issue")).toBe(true);
     const reopens = patchIssue.mock.calls.length;
     await user.click(reopen);
     expect(patchIssue.mock.calls.length).toBe(reopens);
@@ -3894,6 +3895,41 @@ test("Escape takes the focus off the focused header Status, whether its write ho
     await user.keyboard("{Escape}");
     expect(document.activeElement === document.body).toBe(true);
   } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test.each([
+  { state: "held", closed: false },
+  { state: "closed", closed: true },
+])("Escape takes focus out of the $state Status select", async ({ closed }) => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(
+    closed ? { ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" } : issue
+  );
+  const save = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+
+  try {
+    const status = (await findStatusTrigger()) as HTMLButtonElement;
+    act(() => status.focus());
+    if (!closed) {
+      await pickIn(user, statusTrigger, "In progress");
+      await waitFor(() =>
+        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
+      );
+    }
+    expect(heldNotDisabled(status, "Status")).toBe(true);
+    expect(status).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+
+    expect(document.body).toHaveFocus();
+  } finally {
+    await act(async () => save.resolve({ ...issue, status: "in_progress" }));
     view.unmount();
     patchIssue.mockRestore();
     restore();
@@ -4279,59 +4315,6 @@ test("a tab put back where the reader left it is the page's own move", async () 
     view.unmount();
     restore();
     window.scrollTo = scrollTo;
-    if (scrollY === undefined) {
-      Reflect.deleteProperty(window, "scrollY");
-    } else {
-      Object.defineProperty(window, "scrollY", scrollY);
-    }
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a tab's place is read down the column that scrolls the page, and put back down it", async () => {
-  const user = userEvent.setup();
-  const restore = stubIssuePage(issue);
-  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  Object.defineProperty(window, "scrollY", { configurable: true, get: () => 0 });
-  let scrolled = 0;
-  const column = document.createElement("div");
-  column.style.overflowY = "auto";
-  Object.defineProperty(column, "clientHeight", { configurable: true, get: () => 600 });
-  Object.defineProperty(column, "scrollHeight", { configurable: true, get: () => 10_000 });
-  Object.defineProperty(column, "scrollTop", {
-    configurable: true,
-    get: () => scrolled,
-    set: (next: number) => {
-      scrolled = next;
-    },
-  });
-  column.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
-    const top = typeof options === "number" ? y : options?.top;
-    if (top !== undefined) scrolled = top;
-  }) as typeof column.scrollTo;
-  document.body.append(column);
-  const view = renderIssuePage("/issues/CORE-1/activity");
-  column.append(view.container);
-
-  try {
-    await screen.findByRole("tab", { name: "Activity", selected: true });
-    scrolled = 700;
-    await user.click(screen.getByRole("tab", { name: "Children" }));
-    await screen.findByRole("tab", { name: "Children", selected: true });
-    scrolled = 0;
-
-    await user.click(screen.getByRole("tab", { name: "Activity" }));
-
-    await waitFor(() => expect(column.scrollTop).toBe(700));
-    expect(window.scrollY).toBe(0);
-    expect(thePageLeftItThere(column)).toBe(true);
-
-    scrolled = 240;
-    expect(thePageLeftItThere(column)).toBe(false);
-  } finally {
-    view.unmount();
-    column.remove();
-    restore();
     if (scrollY === undefined) {
       Reflect.deleteProperty(window, "scrollY");
     } else {

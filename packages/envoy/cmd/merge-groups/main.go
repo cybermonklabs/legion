@@ -1,31 +1,3 @@
-// Command merge-groups splits approved pull requests into rounds that merge cleanly together, for
-// a merge train that tests a group together and resolves no merge conflict. It runs
-// internal/dispatch/mergebot/cleangroups against a local clone and pushes nothing.
-//
-// Usage:
-//
-//	merge-groups --repo <clone> --base <commit> [--main <commit>] [--default-branch <name>]
-//	             --candidates <file> --open <file> [--first <n>[,<n>...]] [--landed <file>]
-//	             [--migrations <pattern>] [--workers <n>]
-//
-// --base is the commit the rounds land on. --main defaults to --base; give the default branch's
-// tip explicitly when --base is a synthetic chain. --default-branch defaults to main.
-// --candidates is a JSON array of the ready pull requests, - for standard input:
-//
-//	[{"number": 11806, "head": "<40 hex>", "rank": 1, "required": true, "after": [11349],
-//	  "hold": "<reason>", "base_branch": "main", "head_branch": "<branch>"}]
-//
-// A missing rank is the candidate's place in the file. Mark required candidates in JSON or
-// list their numbers with --first. A candidate whose base branch is another candidate's head
-// branch is a layer of a stack on it. --open takes the JSON array from
-// `gh pr list --json number,headRefOid`. --landed takes a JSON array of chain links
-// (number, head, head_branch, commit) for the pull requests already squashed into the base.
-// Each approved head and each landed squash commit must be in the clone.
-// --migrations sets the pattern for a migration path; capture the directory and then the stamp.
-//
-// It prints the plan as JSON on standard output, a summary on standard error, and writes round 1's
-// chain of commits into the clone, whose head the plan names. Exit statuses: 0 a plan printed, 1
-// git or the plan failed, 2 the arguments or the input are wrong.
 package main
 
 import (

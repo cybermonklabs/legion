@@ -8,20 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-// The deployment's private-name rule file is read as postgres_dsn is: LEGION_PRIVATE_NAME_RULES_FILE
-// in the daemon's environment first, and `private_name_rules_file` over it, a relative path of the
-// key's resolved against the configuration file's directory and the variable's kept as written.
-// Neither, or a variable set to the empty string, names none. The setting that named the file is
-// kept beside it, so a refusal of the file names what the operator has to change.
 func TestPrivateNameRulesFileIsReadFromTheFileOrTheEnvironment(t *testing.T) {
 	const (
 		fromKey = "/etc/legion/private-names.toml"
 		fromVar = "/var/run/legion/private-names.toml"
 	)
 	for _, tc := range []struct {
-		name, line string
-		env        map[string]string
-		// want is the path, where the configuration file's directory stands for {dir}.
+		name, line        string
+		env               map[string]string
 		want, wantNamedBy string
 	}{
 		{name: "neither"},
@@ -57,9 +51,6 @@ func TestPrivateNameRulesFileIsReadFromTheFileOrTheEnvironment(t *testing.T) {
 	}
 }
 
-// A key written blank is refused at load, naming the key, as every other path key is
-// (readNonEmptyString), rather than resolved against the configuration file's directory into a
-// path that names no rule file, which only the boot would then refuse.
 func TestABlankPrivateNameRulesFileIsRefused(t *testing.T) {
 	_, err := Load(writeConfigFile(t, minimalFile+"private_name_rules_file: \" \"\n"), envMap(map[string]string{leakguard.RulesFileVar: "/var/run/legion/private-names.toml"}))
 	if want := "private_name_rules_file must not be empty"; err == nil || err.Error() != want {

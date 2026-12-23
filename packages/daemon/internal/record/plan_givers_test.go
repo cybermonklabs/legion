@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// readVersion is the version in force of the plan of issue at generation.
 func readVersion(t *testing.T, tx pgx.Tx, issue string, generation uint64) PlanVersion {
 	t.Helper()
 	plan := readPlan(t, tx, issue, generation)
@@ -23,8 +22,6 @@ func readVersion(t *testing.T, tx pgx.Tx, issue string, generation uint64) PlanV
 	return plan.Version
 }
 
-// addGiver adds giver, at at, to version of the plan of issue at generation (AddPlanGiver), and
-// fails unless the add answers changed: whether it changed the version's row.
 func addGiver(t *testing.T, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time, changed bool) {
 	t.Helper()
 	got, err := NewStore().AddPlanGiver(context.Background(), tx, issue, generation, version, giver, at)
@@ -34,18 +31,6 @@ func addGiver(t *testing.T, tx pgx.Tx, issue string, generation uint64, version 
 	}
 }
 
-// The givers of a version are a set. AddPlanGiver adds an owner that gives the version and is not
-// yet one of its givers: the version names it in given_by, the giver the store added last, at the
-// time of that give, and names the giver before it among its earlier givers, so a release before
-// this column, which reads given_by alone, reads the new giver. A giver the version names already
-// changes nothing, whether given_by names it or the earlier givers do, and AddPlanGiver answers
-// so. A carry copies every giver with the version (CarryPlan).
-//
-// The faults it catches: an add that loses a giver (its control: AddPlanGiver writing given_by
-// alone), an add of a giver the version names already (its control: AddPlanGiver without its
-// guard, under which the earlier giver's give again makes it the last giver and names the other
-// twice), and a carry that drops the earlier givers (its control: CarryPlan copying given_by
-// alone).
 func TestTheGiversOfAPlanVersionAreASet(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -88,18 +73,6 @@ func TestTheGiversOfAPlanVersionAreASet(t *testing.T) {
 	})
 }
 
-// A version is its owners' while one of its givers is an architect of the issue's tree now
-// (GivenByOwner), the rule each reader of the plans of an issue's owners holds: a version another
-// tree's architect gave last, which the root's architect gave before, is the root's architect's
-// still, so it is no earlier owner's plan (PlansOfEarlierOwners), and the owners' newest plan
-// (OwnersNewestPlan) reads it. That reader orders the versions by the time each was last given:
-// version 3 at generation 0, given first, is the newest once another owner gives it again after
-// version 5 was given at generation 1.
-//
-// The faults it catches: a version judged by its last giver alone (its control: GivenByOwner
-// reading GivenBy alone, under which the root's version reads as an earlier owner's), and an add
-// that leaves the time of the version's first give (its control: AddPlanGiver writing no
-// given_at, under which the owners' newest plan is version 5 of generation 1).
 func TestAVersionIsItsOwnersWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -112,10 +85,8 @@ func TestAVersionIsItsOwnersWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 		seedAt(t, tx, member, member.Phase)
 		putPlan(t, tx, first, firstTasks, firstSteps)
 		putPlan(t, tx, second, secondTasks, secondSteps)
-		// LEGION-300's architect, a sub-architect of the tree, gives version 3 of generation 0 again.
 		addGiver(t, tx, planIssue, 0, 3, otherOwner, planGivenAt.Add(2*time.Hour), true)
 	})
-	// LEGION-300 then stands in a tree of its own: its architect owns nothing of LEGION-208.
 	member.Tree = member.Key
 	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, NewStore(), member)) })
 

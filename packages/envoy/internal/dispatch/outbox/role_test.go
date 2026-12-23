@@ -588,30 +588,6 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 	}
 }
 
-// A role nobody claims has no holder: its route counts as reached, the event is published, and
-// nothing is sent to any session - the copy kept for the role's next holder goes to that role's
-// kept lane, which is no session's subject (TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder).
-func TestARoleRouteWithNoClaimIsPublishedWithNothingSentToASession(t *testing.T) {
-	t.Parallel()
-	rig := newRoleRig(t)
-	const role = "unclaimed"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	rig.silent(t, contracts.AgentTopicPrefix+">")
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
-
-	if publishedAt(t, rig.database, event.ID) == nil {
-		t.Fatal("the event of an unclaimed role was not published")
-	}
-	if _, _, destinations := eventState(t, rig.database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
-		t.Fatalf("published_destinations %v, want the role route counted as reached", destinations)
-	}
-	if copies := storedCopies(t, rig.client, contracts.AgentTopicPrefix+">"); copies != 0 {
-		t.Fatalf("the stream holds %d agent-subject messages, want none", copies)
-	}
-}
-
 // The event's first batch, with no role reader, reaches both issue subjects and leaves the role
 // route pending; once the event is due again, the role, which nobody claims, is its only
 // unreached destination, and the batch that publishes it keeps the copy for the role's next

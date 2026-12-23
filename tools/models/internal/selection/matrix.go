@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-// Leg is one matrix leg: a model, or one leg of a model's depth, and the tools and services its
-// checks require. ID names the leg; a leg of a depth's legs runs `run Model --leg Leg`.
 type Leg struct {
 	ID       string `json:"id"`
 	Model    string `json:"model"`
@@ -66,14 +64,12 @@ func matrixLeg(m Model, depth, id, name string) Leg {
 	return leg
 }
 
-// FuzzApplies reports whether the selected depth enables a test's fuzz target.
 func FuzzApplies(test manifest.GoTest, duration string) bool {
 	return test.Fuzz != "" && duration != ""
 }
 
 const FamilyCIRoute = "ci-results.yaml's formal-models job at the depth deep (its daily schedule on main, for each model a check of .dispatch/spec names)"
 
-// HasFamilyAt reports whether the model declares a family for this depth.
 func HasFamilyAt(m manifest.Model, depth string) bool {
 	return slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool { return in.Family != "" && in.Depth == depth })
 }
@@ -89,7 +85,6 @@ func (m Model) RunsFamilies(depth string) bool {
 		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && FamilyHold(p) })
 }
 
-// FamilyHold reports whether a TLC family can check this property.
 func FamilyHold(p manifest.Property) bool {
 	return p.ChecksStage("exhaustive") && p.Kind == "hold" && !p.Temporal
 }
