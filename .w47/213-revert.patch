@@ -1,0 +1,89 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index 15a3761df3bdc35a3aca458e8775a9ad0c474ecd..010fd5b08c575f966d7134f160078cd13aed0598 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -6,7 +6,6 @@ import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limit
+ import {
+   type QueryClient,
+   type QueryKey,
+-  type QueryObserverResult,
+   useQuery,
+   useQueryClient,
+ } from "@tanstack/react-query";
+@@ -383,14 +382,6 @@ function useThreadRead(thread: MyReplyThreadRow, owner: RepliesOwner | undefined
+ 
+ const NO_REPLIES: readonly MessageWithTrees[] = [];
+ 
+-const LIST_PROPS_READ: (keyof QueryObserverResult)[] = [
+-  "data",
+-  "dataUpdatedAt",
+-  "isError",
+-  "isPending",
+-  "isSuccess",
+-];
+-
+ function useAgentThreadRead(
+   thread: MyReplyAgentRow,
+   replies: readonly MessageWithTrees[],
+@@ -873,19 +864,6 @@ function AgentThreadBody({
+   const focusedOptions = agentConversationQuery(sessionId, thread.thread_id);
+   const listOrder = fetchOrder(client, options.queryKey).answered;
+   const focusedOrder = fetchOrder(client, focusedOptions.queryKey);
+-  const rootId = thread.thread_id;
+-  const drewByRoot = useRef(false);
+-  const listDrawsNothing = useCallback(() => {
+-    const listKey = inboxAgentQuery(sessionId).queryKey;
+-    const list = client.getQueryState<readonly MessageRead[]>(listKey);
+-    return (
+-      drewByRoot.current &&
+-      list?.status === "success" &&
+-      list.data?.some((candidate) => candidate.message.id === rootId) === false &&
+-      fetchOrder(client, agentConversationQuery(sessionId, rootId).queryKey).started >
+-        fetchOrder(client, listKey).started
+-    );
+-  }, [client, rootId, sessionId]);
+   const subscribe = useCallback(
+     (onChange: () => void) =>
+       client.getQueryCache().subscribe((event) => {
+@@ -893,12 +871,11 @@ function AgentThreadBody({
+         const key = event.query.queryKey;
+         if (key[0] !== "agents" || key[1] !== sessionId || key[2] !== "messages") return;
+         const action = event.action;
+-        if (action.type === "success" && key.length === 3 && listDrawsNothing()) return;
+         if (action.type === "error" || (action.type === "success" && action.manual !== true)) {
+           onChange();
+         }
+       }),
+-    [client, listDrawsNothing, sessionId]
++    [client, sessionId]
+   );
+   useSyncExternalStore(subscribe, () =>
+     Math.max(
+@@ -908,10 +885,7 @@ function AgentThreadBody({
+     )
+   );
+   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
+-  const messages = useQuery({
+-    ...inboxAgentQuery(sessionId, timing.read),
+-    notifyOnChangeProps: () => (listDrawsNothing() ? [] : LIST_PROPS_READ),
+-  });
++  const messages = useQuery(inboxAgentQuery(sessionId, timing.read));
+   const live = useAgentStates({ sessions: [sessionId] });
+   const listed = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
+   const evicted = messages.isSuccess && listed === undefined;
+@@ -981,15 +955,6 @@ function AgentThreadBody({
+     }
+     setReadMark({ root: thread.thread_id, landed: true });
+   });
+-  const drawsByRoot =
+-    byRoot &&
+-    !messages.isPending &&
+-    !messages.isError &&
+-    !refused &&
+-    (answered || read !== undefined);
+-  useLayoutEffect(() => {
+-    drewByRoot.current = drawsByRoot;
+-  });
+   if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) {
+     return <LoadingSkeleton label="Opening the conversation" />;
+   }

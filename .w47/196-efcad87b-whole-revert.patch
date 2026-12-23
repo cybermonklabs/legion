@@ -1,0 +1,42 @@
+diff --git a/packages/dispatch/web/src/features/threads/staged-replies.tsx b/packages/dispatch/web/src/features/threads/staged-replies.tsx
+index f254d85924..505675e992 100644
+--- a/packages/dispatch/web/src/features/threads/staged-replies.tsx
++++ b/packages/dispatch/web/src/features/threads/staged-replies.tsx
+@@ -4,7 +4,6 @@ import {
+   startTransition,
+   useCallback,
+   useEffect,
+-  useLayoutEffect,
+   useState,
+ } from "react";
+ import { flushSync } from "react-dom";
+@@ -109,7 +108,7 @@ export function useStagedReplies<Reply extends { readonly id: string; readonly b
+ ): { readonly drawn: readonly Reply[]; readonly finish: () => void } {
+   const opening = useInboxOpenElementTiming();
+   const target = shown.findIndex((reply) => reply.id === current);
+-  const first = drawnEnd(shown, target + 1);
++  const first = target < 0 ? DRAWN_REPLIES : target + 1 + DRAWN_REPLIES;
+   const [stage, setStage] = useState<Stage>({ at: null, count: first, key, opening });
+   const ours = isStaging(stage, key, opening);
+   if (!ours) setStage({ at: null, count: first, key, opening });
+@@ -126,20 +125,6 @@ export function useStagedReplies<Reply extends { readonly id: string; readonly b
+   const drawAll = useCallback(() => {
+     flushSync(() => setStage((prior) => ({ ...prior, count: Number.POSITIVE_INFINITY })));
+   }, []);
+-  // Each draw doubles what is drawn, so however little the replies stand, the draws before the
+-  // paint stay few, far under the 50 updates in a row React allows.
+-  useLayoutEffect(() => {
+-    const place = later.current;
+-    if (!staged || place === null) return;
+-    const { bottom, top } = place.getBoundingClientRect();
+-    const view = place.closest(THREAD_SCROLLERS)?.getBoundingClientRect();
+-    const viewTop = Math.max(0, view?.top ?? 0);
+-    const viewBottom = Math.min(window.innerHeight, view?.bottom ?? Number.POSITIVE_INFINITY);
+-    if (top >= viewBottom || bottom <= viewTop) return;
+-    setStage((prior) =>
+-      isStaging(prior, key, opening) ? { ...prior, count: Math.max(prior.count, 2 * count) } : prior
+-    );
+-  }, [count, key, later, opening, staged]);
+   useEffect(() => {
+     if (!staged) return;
+     const holder = later.current?.closest<HTMLElement>(THREAD_SCROLLERS) ?? null;
