@@ -801,6 +801,22 @@ type Config struct {
 	PodRegistrars api.PodRegistrars
 	// PodEnrollmentRegistrars holds the one exact registrar for each restricted pod service.
 	PodEnrollmentRegistrars map[string]string
+	// BROKER_PANE_REGISTRARS: the machine identities whose box's daemon may register tmux pane
+	// sessions at POST /v1/oauth/exchange/pane-sessions, whitespace-separated accounts, each as
+	// BROKER_API_ACCOUNTS names one (a Kubernetes ServiceAccount subject,
+	// system:serviceaccount:<namespace>:<name>, or a Google service account's address), such as
+	// system:serviceaccount:legion-system:legion-daemon-legion. A tmux daemon logs in to the
+	// route with the machine subject token its own token exchange presents, and the route admits a
+	// registration only from an identity this lists, compared by the principal the exchange
+	// spells for it, and refuses every other one 403 PANE_REGISTRAR_NOT_LISTED, naming it. A
+	// registration lets the pane proving one key trade under one session name, the role's, with
+	// no machine token, as a sandbox session's trade gets it. Refused at start, naming the setting
+	// and the entry: an account of no form this build reads. An account given twice is listed
+	// once. Unset, the broker starts and the route admits no registration. The token exchange
+	// does not read it: a registration written while its entry stood is honoured until it lapses
+	// or its machine releases it, so taking an entry out stops that machine's new registrations
+	// at once and its old ones within 24 hours.
+	PaneRegistrars []identity.Account
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as
 	// ada@example.com=system:serviceaccount:example-ns:ada. The email is the person, in lower
@@ -881,6 +897,14 @@ type Config struct {
 	// pod as it (personPodAccountRefusal). Unset, no pod acts for a person but by
 	// BROKER_POD_OPERATORS.
 	PersonRosters map[string]string
+	// BROKER_PERSON_POD_ATTESTED_AFTER: whitespace-separated namespace=RFC3339 entries of
+	// roster namespaces on the person pods' issuer. An entry starts Sandbox attestation for Pods
+	// created strictly after its cutoff, once controller-only admission of Pod owner references
+	// and watch-only admission of the Sandbox's recorded session are in force: the broker then
+	// reads the Pod's controller Sandbox (BROKER_PERSON_POD_ACCOUNT needs get on
+	// sandboxes.agents.x-k8s.io there) and attests its UID for a trade under the session the watch
+	// recorded on it (podperson.Persons.PersonOfPodForExchange). Unset, the broker attests nothing.
+	PersonPodAttestedAfter map[string]time.Time
 	// BROKER_PERSON_POD_ISSUER: the name, in BROKER_K8S_OIDC_ISSUER, of the issuer of the cluster
 	// a person's pods run on: an account of a namespace BROKER_PERSON_ROSTER_GROUPS names is a
 	// person's pod's only in a token of that issuer, since the same namespace in another cluster
@@ -1517,6 +1541,27 @@ func (cfg *Config) readRestrictedPodServices(value string) error {
 	return nil
 }
 
+// parsePaneRegistrars reads setting's whitespace-separated accounts, BROKER_PANE_REGISTRARS, each
+// as boot.ParseAccount reads a caller's account, and refuses, naming setting and the entry, an
+// account of no form this build reads. An account given twice is listed once, in the place it was
+// first given. No entries answer nil, as an unset setting does.
+func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
+	var registrars []identity.Account
+	for _, text := range strings.Fields(value) {
+		account, err := boot.ParseAccount(setting, text, text)
+		if errors.Is(err, boot.ErrAccountForm) {
+			return nil, fmt.Errorf("%s must be accounts, each %s, got %q", setting, strings.Join(boot.AccountForms(), " or "), text)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(registrars, account) {
+			registrars = append(registrars, account)
+		}
+	}
+	return registrars, nil
+}
+
 func parseSessionAccountPairs(setting, value string) ([][2]string, error) {
 	var pairs [][2]string
 	seen := map[[2]string]string{}
@@ -1921,6 +1966,24 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	rosters, err := podperson.ParseRosters(getenv(podperson.RosterSetting))
 	if err != nil {
 		return err
+	}
+	const attestedSetting = "BROKER_PERSON_POD_ATTESTED_AFTER"
+	for entry := range strings.FieldsSeq(getenv("BROKER_PERSON_POD_ATTESTED_AFTER")) {
+		namespace, stamp, ok := strings.Cut(entry, "=")
+		if !ok || rosters[namespace] == "" {
+			return fmt.Errorf("%s entry %q must name a namespace in %s with namespace=RFC3339", attestedSetting, entry, podperson.RosterSetting)
+		}
+		cutoff, err := time.Parse(time.RFC3339, stamp)
+		if err != nil || cutoff.IsZero() {
+			return fmt.Errorf("%s needs an RFC3339 cutoff for %s, got %q", attestedSetting, namespace, stamp)
+		}
+		if _, duplicate := cfg.PersonPodAttestedAfter[namespace]; duplicate {
+			return fmt.Errorf("%s names %s more than once", attestedSetting, namespace)
+		}
+		if cfg.PersonPodAttestedAfter == nil {
+			cfg.PersonPodAttestedAfter = make(map[string]time.Time)
+		}
+		cfg.PersonPodAttestedAfter[namespace] = cutoff
 	}
 	issuer := strings.TrimSpace(getenv(issuerSetting))
 	api := strings.TrimSpace(getenv(apiSetting))
@@ -3053,6 +3116,9 @@ func Load(getenv func(string) string) (Config, error) {
 		if err := cfg.Identity.PodsServed("BROKER_POD_REGISTRARS"); err != nil {
 			return Config{}, err
 		}
+	}
+	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
+		return Config{}, err
 	}
 	if cfg.PodOperators, err = parsePodOperators("BROKER_POD_OPERATORS", getenv("BROKER_POD_OPERATORS")); err != nil {
 		return Config{}, err

@@ -2184,7 +2184,47 @@ func TestSessionAccountPairsRefuseABadEntry(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// TestPaneRegistrarsAreRead pins BROKER_PANE_REGISTRARS: unset, empty or white space only, it lists
+// no machine; its whitespace-separated accounts are read in the order given; and an account given
+// twice is listed once, since the list only says who may register. An entry of no form the broker
+// reads stops the start, naming the setting and the entry; the same list without it loads.
+func TestPaneRegistrarsAreRead(t *testing.T) {
+	for _, value := range []string{"", " \t\n "} {
+		e := validEnv()
+		e["BROKER_PANE_REGISTRARS"] = value
+		cfg, err := Load(env(e))
+		if err != nil || cfg.PaneRegistrars != nil {
+			t.Errorf("Load(BROKER_PANE_REGISTRARS=%q) = %v, %v; want no refusal and no registrar", value, cfg.PaneRegistrars, err)
+		}
+	}
+	account := func(subject string) identity.Account {
+		t.Helper()
+		read, err := ParseAccount("BROKER_PANE_REGISTRARS", subject, subject)
+		if err != nil {
+			t.Fatalf("ParseAccount(%s): %v", subject, err)
+		}
+		return read
+	}
+	want := []identity.Account{account(sharedWorkerAccount), account(projectWorkerAccount)}
+
+	e := validEnv()
+	e["BROKER_PANE_REGISTRARS"] = " " + sharedWorkerAccount + "\n" + projectWorkerAccount + "\t" + sharedWorkerAccount + " "
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatalf("Load(an account given twice) = %v, want no refusal: the account is listed once", err)
+	}
+	if !slices.Equal(cfg.PaneRegistrars, want) {
+		t.Errorf("PaneRegistrars with an account given twice = %v, want %v, each account once in the order given", cfg.PaneRegistrars, want)
+	}
+
+	const malformed = "example-daemon"
+	e = validEnv()
+	e["BROKER_PANE_REGISTRARS"] = sharedWorkerAccount + " " + malformed + " " + projectWorkerAccount
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PANE_REGISTRARS") || !strings.Contains(err.Error(), malformed) {
+		t.Errorf("Load(BROKER_PANE_REGISTRARS naming %q) = %v, want a refusal naming the setting and the entry", malformed, err)
+	}
+}
+
 func TestLoadRefusesTheRulesFileVariables(t *testing.T) {
 	for name, value := range map[string]string{
 		"BROKER_RULES_FILE":           "/r.yaml",

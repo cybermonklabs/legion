@@ -178,7 +178,7 @@ type Options struct {
 	RepositoryCache                          RepositoryCache
 	CacheRepositories                        func() []ghrepo.Repository
 	RepositoryRenames                        ghrepo.Renames
-	Paused                                   func() (int64, bool)
+	Paused                                   func() bool
 	GitBaseURL                               string
 	GitCA                                    []byte
 	OriginTips                               workspace.OriginTips
