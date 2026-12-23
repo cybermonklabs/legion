@@ -438,9 +438,6 @@ func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {
 	fake.beforeQueueOf = func(ctx context.Context, repo string) {
 		if repo == "acme/widgets" {
 			clock.Advance(windowPassTimeout)
-			// An answer written after the deadline can still reach the client before it reads the
-			// cancellation, and the pass then fails at its next database call rather than at this
-			// request; no answer leaves the request itself to end at the deadline.
 			<-ctx.Done()
 		}
 	}
