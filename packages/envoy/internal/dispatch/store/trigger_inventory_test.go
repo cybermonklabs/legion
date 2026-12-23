@@ -272,6 +272,8 @@ func dispatchTriggers() []triggerListing {
 	// The pull request moves owed, each a head whose key, url or reader names another repository.
 	add("pull_request_heads", "pull_request_moves_owe_insert", "pull_request_moves_owe", "GitHub")
 	add("pull_request_heads", "pull_request_moves_owe_update", "pull_request_moves_owe", "GitHub")
+	// The GitHub rate limit's own write stamps its shared deadline and revision.
+	add("github_rate_limits", "github_rate_limits_write", "github_rate_limits_write", "GitHub")
 	// The wakes of the registry's members, the build announcer and the search items worker.
 	add("server_processes", "server_processes_joined", "server_processes_membership_notify", "fleet")
 	add("server_processes", "server_processes_left", "server_processes_membership_notify", "fleet")
