@@ -37,9 +37,11 @@
 -- A copy of a mention reaches its session outside the outbox's chains - the outbox's relay of
 -- delivery intents (relayIntentLane) and its fallback pass (decideFallbackCopy) - so it is held
 -- behind the earlier events of its owner that still owe a send its session may take
--- (model.MentionCopyHolderSQL), and these columns are what say so: only an outbox batch computes
--- an event's destinations (eventDestinations). An earlier event holds the copy while its
--- owed_keys name a send that session may take, or while its owed_seq is behind the seq of the
+-- (model.MentionCopyHolderSQL), and these columns are what say so: an outbox batch computes what
+-- an event still owes (eventDestinations, owedKeys) and records it here (recordBatch). A write's
+-- answer also selects an event's destinations (outbox.SelectWriteDestinations), but records
+-- nothing. An earlier event holds the copy while its owed_keys name a send that session may take,
+-- or while its owed_seq is behind the seq of the
 -- owner's newest event, until a batch that read the owner's last write records it again. A
 -- pending subscription command is not counted: it makes no session a destination and no batch
 -- reads it. The read walks events_outbox_owner, whose rows are the owner's unpublished events,

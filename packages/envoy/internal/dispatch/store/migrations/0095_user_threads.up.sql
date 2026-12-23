@@ -9,9 +9,11 @@
 -- Triggers keep the rows, so no read scans comments: a write by anyone else (a comment, an issue
 -- message, an answer) moves every other participant's replied_at, and a person's own write moves
 -- their read_through. Only an insert or an answer counts (an edit, a resolution or an anchor
--- refresh changes nothing), authorship is the author's kind and id (a session writing under a
--- person's own token is still a session), and a write whose owner has no project (an agent
--- conversation's file, which no route comments on) makes no row, since it has no page to open.
+-- refresh changes nothing). A comment, an issue message or an ask is its author's, by kind and
+-- id, so a session writing one under a person's own token is still a session. An answer is the
+-- write of the person answer.user names, even when an agent gave it for them (the answer's act
+-- names that agent). A write whose owner has no project (an agent conversation's file, which no
+-- route comments on) makes no row, since it has no page to open.
 --
 -- This migration creates the table and the comment trigger, and defines the login normalizer and
 -- the message trigger's function, which 0097 attaches; 0096 adds the asks trigger, 0098 seeds the

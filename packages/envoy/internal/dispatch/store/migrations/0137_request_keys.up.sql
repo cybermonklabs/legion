@@ -11,8 +11,9 @@
 -- row, so its repeat runs the handler. A repeat is answered the first request's stored status and
 -- body, except where api/request_keys.go answers otherwise. A route of keyedReplays answers from
 -- its recovery point (below): what it made, read now. An upload, one of those routes, replays its
--- kept success as stored instead, and reads its version from the point only when no success is
--- kept. The status change answers what its steps stored (replayStatusChange). A route of
+-- kept success as stored instead, and reads its version from the point only when no replayable
+-- success is kept: none was kept, or a delete ended the kept one (answerEndedByDelete). The status
+-- change answers what its steps stored (replayStatusChange). A route of
 -- keyedRereads reads its post again. A stored success that holds a post deleted since, or a
 -- document version a delete renamed, is never replayed (answerEndedByDelete). The key with another
 -- request is refused 422 KEY_REUSED; a repeat while the first still runs is 409 KEY_IN_FLIGHT.
