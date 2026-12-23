@@ -19,21 +19,13 @@ const (
 
 const connectionProbeTimeout = 1 * time.Second
 
-// relayProbe is what one probe of a session's relay subject heard (probeRelaySubject), or
-// relayUnprobed where none was sent.
 type relayProbe uint8
 
 const (
-	// relayUnprobed: no probe was sent.
 	relayUnprobed relayProbe = iota
-	// relayAnswered: a subscriber replied, as a plugin of the session does.
 	relayAnswered
-	// relaySilent: the server accepted the probe, and its own bound ended with no reply.
 	relaySilent
-	// relayNoResponders: no subscription on this server's cluster holds the subject.
 	relayNoResponders
-	// relayFailed: the probe was never published, or failed any other way, or its caller's
-	// context ended before the probe's own bound did.
 	relayFailed
 )
 
@@ -57,16 +49,8 @@ func probeRelaySubject(ctx context.Context, c clock.Clock, client *bus.Client, r
 	}
 }
 
-// coreRequest is the request a connection probe sends, in bus.Client.RequestCore's shape. A test
-// hands one to listenerDeps.probeRequest or listenerDeliveryHandlerConfig.probeRequest to fail a
-// probe a way a live connection cannot be made to on cue: a reconnect, or a window that ends,
-// after a route's other reads and before its probe is published.
 type coreRequest func(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error)
 
-// stampWhileProbing probes recipient's relay subject (probeRelaySubject) on a goroutine of its own
-// while it stamps item with its sender's registration (senderStamp of stampSession), so the pair
-// spend the one second they share of the send's budget (connectionProbeTimeout), and reports what
-// the probe heard.
 func stampWhileProbing(ctx context.Context, d *listenerDeps, recipient, stampSession string, item *contracts.Envelope) (relayProbe, error) {
 	type probed struct {
 		heard relayProbe

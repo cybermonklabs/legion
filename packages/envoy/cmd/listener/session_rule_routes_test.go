@@ -86,13 +86,6 @@ func TestARunningLegionAgentOfAPrivateProjectIsRefusedToATokenThatDoesNotNameIt(
 	}
 }
 
-// requireProbeFailureAskedAgain walks every route that probes target, a session with no entry
-// within the gone horizon whose known-session record stands and whose probe fails, and requires
-// the answer of a listener that cannot tell whether the session runs, as a store read that did not
-// answer gives: the send is the retryable 503 with Retry-After: 1, its body naming cause, with
-// nothing stored and no wake, and so are GET /v1/registry/<id> asked with include=unresponsive,
-// include=stopped or both and GET /v1/sessions?include=unresponsive. The control is the registry
-// read asked with neither, which probes nothing and answers the 404 it always did.
 func requireProbeFailureAskedAgain(t *testing.T, rig *knownSessionRig, wakes *natsgo.Subscription, target, cause string) {
 	t.Helper()
 	retried := func(what string, recorder *httptest.ResponseRecorder) {
@@ -345,8 +338,6 @@ func TestASessionWithNoEntryRunsWhileItsPluginAnswersTheProbe(t *testing.T) {
 			"topics":       []string{"notifications.team.no-entry"},
 		})
 	}
-	// The clean stops move each record's last_seen past its last heartbeat, so an answer that
-	// names the record's last_seen names the stop.
 	rig.clock.Advance(time.Minute)
 	records := map[string]session.KnownSession{}
 	for _, sessionID := range all {
@@ -793,10 +784,8 @@ func TestAProbeThatWasNeverPublishedIsAskedAgainInEveryRoute(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []struct {
 		name, slug string
-		// err is the probe's error once its bound, ended with ctxErr, has ended.
-		err func(ctxErr error) error
-		// names is the text of err that the 503 and the durable's WARN carry.
-		names string
+		err        func(ctxErr error) error
+		names      string
 	}{
 		{"made while the connection reconnects", "reconnecting", func(ctxErr error) error {
 			return fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, ctxErr)
@@ -932,8 +921,6 @@ func TestAProbeThatWasNeverPublishedIsAskedAgainInEveryRoute(t *testing.T) {
 	}
 }
 
-// sendKeyedMarkedByDispatch is sendMarkedByDispatch of a send that names key as its
-// idempotency_key.
 func sendKeyedMarkedByDispatch(t *testing.T, mux *http.ServeMux, principal, target, role, key string) markedSendAnswer {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{
@@ -953,8 +940,6 @@ func sendKeyedMarkedByDispatch(t *testing.T, mux *http.ServeMux, principal, targ
 	return answer
 }
 
-// keyedRig is a known-session rig whose routes and bus timers are held to the test's give-up, so
-// no probe waits out a bound and no read the row needs ends early.
 func keyedRig(t *testing.T) *knownSessionRig {
 	t.Helper()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))

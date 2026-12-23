@@ -1695,7 +1695,6 @@ func (r *SessionRegistry) GoneIDs() []string {
 	return ids
 }
 
-// lastSeenLocked is LastSeen's answer for sessionID at now. Callers hold r.mu.
 func (r *SessionRegistry) lastSeenLocked(sessionID string, now time.Time) int64 {
 	if cs, ok := r.cache.Get(sessionID); ok {
 		if !cs.expired(now) {

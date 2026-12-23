@@ -42,10 +42,7 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 }
 
 type listenerDeliveryHandlerConfig struct {
-	client *bus.Client
-	// probeRequest sends the connection probe of a session with no record
-	// (decideNoRecordAgentMessage); nil, the client's own RequestCore, unless a test sets it
-	// (coreRequest).
+	client                     *bus.Client
 	probeRequest               coreRequest
 	edge                       *edgeGrant
 	forwardRole                roleForwardStart

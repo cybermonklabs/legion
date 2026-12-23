@@ -884,9 +884,6 @@ func TestSenderLimitCost(t *testing.T) {
 		rig.requireCount(t, sender, true)
 	})
 
-	// A control: a task subagent's address is refused 409 whenever its parent's probe meets no
-	// responders, with or without connected_only, as it was before an entry's unanswered probe read
-	// unresponsive.
 	t.Run("409 for a task subagent's address costs nothing", func(t *testing.T) {
 		rig.limit(4, 1)
 		routes := rig.deps.clock

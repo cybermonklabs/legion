@@ -8,13 +8,8 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// storedUnderIDRollup is the Nats-Rollup value StoredUnderID asks with: neither "sub" nor "all",
-// so no server stores a message that carries it.
 const storedUnderIDRollup = "envoy-lookup"
 
-// jsErrCodeStreamRollupFailed is the server's refusal of a publish's Nats-Rollup header
-// (JSStreamRollupFailedF): "rollup not permitted" on a stream that allows no rollup, and "rollup
-// value invalid" on one that allows them. nats.go names no constant for it.
 const jsErrCodeStreamRollupFailed nats.ErrorCode = 10111
 
 // StoredUnderID asks the stream whether it stored a message under msgID, its Nats-Msg-Id, and

@@ -264,7 +264,6 @@ func TestConcurrentKeyedMarkedSendsKeepTheFirstStoredDestination(t *testing.T) {
 				t.Fatalf("open the claim bucket: %v", err)
 			}
 
-			// Only the second listener crosses this proxy; its claim read follows its absent-ID lookup.
 			held := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket, `"last_by_subj":"$KV.`+bus.RoleClaimBucket+`.`+entry.RoleToken+`"`)
 			t.Cleanup(held.Release)
 			secondRoute := sendHandler(second, logging.New("test"))

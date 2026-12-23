@@ -431,12 +431,7 @@ type SessionInfo struct {
 	PluginVersion    string       `json:"plugin_version,omitempty"`
 	Delivery         string       `json:"delivery"`
 	ClientInstanceID string       `json:"client_instance_id,omitempty"`
-	// FromRecord says the listener built the row from the session's known-session record rather
-	// than from a registry entry: a session with no entry within the gone horizon whose plugin
-	// answers the probe. A row built from an entry leaves it out, and so does every row of a
-	// listener older than the field, which builds no such row, so a reader takes an absent field
-	// as a row built from an entry. A reader older than the field ignores it.
-	FromRecord bool `json:"from_record,omitempty"`
+	FromRecord       bool         `json:"from_record,omitempty"`
 }
 
 // StoppedSessionInfo is what GET /v1/registry/<session_id>?include=unresponsive,stopped answers
@@ -461,10 +456,7 @@ type StoppedSessionInfo struct {
 	Title        string   `json:"title"`
 	Capabilities []string `json:"capabilities"`
 	Topics       []string `json:"topics"`
-	// FromRecord is always set: this answer is built from the known-session record alone
-	// (SessionInfo.FromRecord). A listener older than the field leaves it out, and answers this
-	// shape only for a session it reads stopped.
-	FromRecord bool `json:"from_record"`
+	FromRecord   bool     `json:"from_record"`
 }
 
 // LiveMoveRegistrationView asks for registration evidence only Dispatch may read.

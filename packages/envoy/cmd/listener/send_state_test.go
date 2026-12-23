@@ -256,8 +256,6 @@ func (rig *knownSessionRig) registryRoute(t *testing.T, sessionID, query string)
 	return recorder
 }
 
-// sessionsRoute reads GET /v1/sessions, with query appended as it stands ("" for no selector at
-// all), and answers its rows by session id, failing the test on any answer but a 200.
 func (rig *knownSessionRig) sessionsRoute(t *testing.T, query string) map[string]listenerwire.SessionInfo {
 	t.Helper()
 	recorder := httptest.NewRecorder()

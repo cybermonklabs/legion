@@ -140,8 +140,6 @@ func TestTheListProbesAtMostItsBoundAtOnce(t *testing.T) {
 		}
 	}
 
-	// The context is cut only once the denied probe has ended and the reconnect wait has begun, so
-	// each probe is sent and none is left unsent for want of time.
 	cut, cutAll := context.WithCancel(t.Context())
 	denied, waiting := make(chan struct{}), make(chan struct{})
 	heard, errs := probeEach(cut, []string{"ses_denied", "ses_cut", "ses_reconnecting"}, func(ctx context.Context, id string) (relayProbe, error) {

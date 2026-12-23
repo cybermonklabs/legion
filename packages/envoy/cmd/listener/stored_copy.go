@@ -99,10 +99,6 @@ func publishAndCharge(ctx context.Context, publish storedPublish, record *reques
 	return ack, err
 }
 
-// publishSend is the send route's publish: publishHeld for a send that names no idempotency_key.
-// A keyed send's id is shared with its hand-off, so its duplicate verdict is read through
-// readKeyedCopy, which answers either destination; a hand-off it names is returned for the route
-// to answer as one, and nothing is chosen again.
 func publishSend(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope, keyed bool) (handed *legionHandedOff, duplicate bool, err error) {
 	if !keyed {
 		duplicate, err = publishHeld(ctx, reader, publish, record, sender, item)
@@ -168,7 +164,6 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 	return stored, nil
 }
 
-// notAtSequence is a read of a duplicate verdict's sequence on a subject that holds nothing at it.
 type notAtSequence struct {
 	seq uint64
 	err error
@@ -178,14 +173,6 @@ func (e *notAtSequence) Error() string { return e.err.Error() }
 
 func (e *notAtSequence) Unwrap() error { return e.err }
 
-// keyedSendMsgID is the one message id of a send that names its idempotency_key, whichever
-// destination takes it: its copy on the target's agent subject (bus.PublishAckByKeyWithinKeptFor)
-// and a hand-off to a Legion daemon, from the session route (sendHandler) or the role route
-// (handOffOrKeepRoleSend), whatever the role's claim names by then. It is made of the send's
-// dedupe key, which names the target session and the key (contracts.AgentSendDedupeKey), and of
-// the target's agent subject, both as the sender addressed them, never the session a role resolves
-// to, so every retry under the key takes the same id. A send that names no idempotencyKey has
-// none: empty.
 func keyedSendMsgID(item contracts.Envelope, idempotencyKey string) string {
 	if idempotencyKey == "" {
 		return ""
@@ -193,19 +180,12 @@ func keyedSendMsgID(item contracts.Envelope, idempotencyKey string) string {
 	return bus.ForwardMsgID(item.DedupeKey, item.Topic)
 }
 
-// keyedRepeat is what an earlier send under the same idempotency_key stored, as read back
-// (readKeyedCopy): its copy on the target's agent subject, or, with handoff set, its hand-off.
-// unread is set instead where the stream holds the id but its message could not be read: the
-// route still raises a stopped session's wake, which needs no read of the copy, before it answers
-// that error.
 type keyedRepeat struct {
 	held    contracts.Envelope
 	handoff *legionHandedOff
 	unread  error
 }
 
-// errKeyedLookupFailed wraps a failed lookup of a keyed send's id (bus.Client.StoredUnderID), which
-// published nothing of the message, so writeBusUnavailable answers it the not-sent 503.
 var errKeyedLookupFailed = errors.New("the keyed send lookup failed")
 
 func readKeyedCopy(ctx context.Context, reader storedReader, item contracts.Envelope, seq uint64) (*keyedRepeat, error) {
@@ -234,35 +214,6 @@ func readKeyedCopy(ctx context.Context, reader storedReader, item contracts.Enve
 	return repeat, nil
 }
 
-// lookUpKeyedRepeat asks the stream, before anything is probed or decided, whether keyed, the
-// message id of a send that names its idempotency_key (keyedSendMsgID), already stored a message
-// (bus.Client.StoredUnderID), and reads that message back at its sequence on whatever subject holds
-// it, so a retry keeps the destination its first send took, its copy for the session or its
-// hand-off, and the stream never holds both. A copy a role's kept lane holds is stored under its
-// own id (bus.KeptMsgID) and is no destination this looks up. The route calls it once
-// the sender and the private rule are checked, never before. It answers, and reports answered,
-// two ways: a hand-off to a Legion daemon on its hand-off subject
-// (notifications.legion.<project>.agents.<session>), from either route, is the 200 of that
-// hand-off (handedOffSendResponse); a lookup that did not answer is the not-sent 503, since no
-// message was published (errKeyedLookupFailed). A copy on the agent subject is returned for the
-// route to answer once it has read the session's state, deciding nothing again but a stopped
-// session's wake, which it raises again under the key the stream stores once; so is a message the
-// id names that cannot be read as a copy of this send on the target's agent subject or as its
-// hand-off (keyedRepeat.unread), which the route then answers the retryable 503 under
-// storedCopyUnreadablePrefix. A copy is answered as sender may read it
-// (requestRecord.answerStored, after readKeyedCopy's dedupe-key check), and none of these costs
-// anything (senderCharge.forgive).
-//
-// A refused stream publish still reaches core subscribers of its subject, so the lookup carries an
-// empty body on the exception lane of the target's agent subject (bus.ExceptionTopicPrefix) rather
-// than on the agent subject itself: a host reading the session's messages over core NATS never sees
-// it. The stream keeps one record of ids for all its subjects, every listener's grant may publish
-// that lane (natsgrant.Listener, Edge and Dispatch), and Envoy reads it only from the stream, which
-// stores nothing of a lookup. An empty keyed, a send with no key, looks nothing up. A send whose
-// lane a narrowing took from the deployed stream, as a fresh read of its subjects confirms
-// (bus.Client.UndeployedRefusal), skips the lookup and logs a WARN once per lane: no stream answers
-// a lookup there, and a hand-off's own publish under keyed then tells a repeat by its duplicate
-// verdict.
 func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, keyed string) (repeat *keyedRepeat, answered bool) {
 	if keyed == "" {
 		return nil, false
@@ -296,13 +247,8 @@ func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWrit
 	return nil, true
 }
 
-// lookupLaneWarnings is the set of lookup lanes a narrowing took from the deployed stream that
-// lookUpKeyedRepeat has warned of, so it warns once per lane rather than on every keyed send. The
-// deps hold it by pointer: tests copy listenerDeps by value, and a sync.Map must not be copied.
 type lookupLaneWarnings struct{ lanes sync.Map }
 
-// first records lane and reports whether it was not yet recorded. A nil set records nothing and
-// finds every lane new.
 func (w *lookupLaneWarnings) first(lane string) bool {
 	if w == nil {
 		return true

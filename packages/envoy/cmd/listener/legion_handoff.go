@@ -126,9 +126,6 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
 	oldID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
 	if target.msgID != "" {
-		// Every released listener build up to e6d6f707 stored a keyed hand-off under this
-		// subject-specific id, and the stream keeps that copy and its id for streamDuplicateWindow
-		// (72 hours), so a retry across an upgrade finds it here rather than storing a second.
 		lane := bus.ExceptionTopicPrefix + target.envelope.Topic
 		if h.client.UndeployedRefusal(ctx, lane) == nil {
 			seq, found, err := h.client.StoredUnderID(ctx, lane, oldID)
@@ -189,15 +186,6 @@ func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHand
 	return handed, nil, duplicate, nil
 }
 
-// handOffSend is the send route's hand-off of *item to target, its target session's Legion daemon
-// (handOffForRequest), with the route's answer to each failure, which it reports as answered: an
-// agent of a private project the request's broker token does not name, and the private rule's list
-// it could not read, as a session no listener has heard of or the rule's 503 (refuseHiddenSend);
-// an entry it could not read while the rule may hide anything, the 503 with Retry-After: 1 whatever
-// the read's failure, which the log names apart; and any other failure the bus-unavailable 503.
-// The route makes it twice for a target with no entry: opted out, so the private rule judges the
-// agent before the key's lookup and the probe, and then as the rule's verdict decides, reusing the
-// first call's read of the entry (target.read).
 func (h *legionHandoff) handOffSend(ctx context.Context, w http.ResponseWriter, logger *logging.Logger, record *requestRecord, sender requestSender, item *contracts.Envelope, target legionHandoffTarget) (handed *legionHandedOff, repeat *keyedRepeat, duplicate, answered bool) {
 	handed, repeat, duplicate, err := h.handOffForRequest(ctx, target, record, sender, item)
 	switch {
@@ -206,9 +194,6 @@ func (h *legionHandoff) handOffSend(ctx context.Context, w http.ResponseWriter, 
 	case errors.Is(err, errHiddenAgent), errors.Is(err, errPrivateProjectsUnknown):
 		refuseHiddenSend(w, record, target.session, err)
 	case errors.Is(err, errLegionEntryUnread):
-		// The registry read's own failure - a refused read among them, which the bus answer would
-		// map to 403 - is the log's: the send is the retryable 503 whatever it was, since the entry
-		// that says whose agent the target is could not be read.
 		logger.Warn("listener could not read a send target's Legion agent registry entry for a broker token the private rule holds; the send is answered 503 with nothing stored, handed off or woken",
 			slog.String("target_session", target.session), slog.String("error", err.Error()))
 		w.Header().Set("Retry-After", "1")
@@ -312,8 +297,6 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 	defer cancel()
-	// A read the send route's first hand-off call made, for the private rule before its probe
-	// (handOffSend), is that send's read of the entry, so this call makes no second one.
 	var read legionEntryRead
 	if target.read != nil && target.read.made {
 		read = *target.read

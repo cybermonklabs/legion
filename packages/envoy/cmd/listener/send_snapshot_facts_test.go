@@ -85,7 +85,6 @@ func TestRecordViewsAuthorizeTheSnapshotTheyExpose(t *testing.T) {
 					startSessionStandIn(t, rig.url, target, answerDone)
 					gate := &snapshotReadGate{at: time.Now(), held: make(chan struct{}), release: make(chan struct{})}
 					t.Cleanup(gate.unblock)
-					// A sweep would read the same clock without taking part in the route's snapshots.
 					rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Connection(), gate.now,
 						session.WithKnownSessionTimers(clocktest.New(gate.at)),
 						session.WithKnownSessionTouches(session.KnownSessionTouches{Ready: func(ctx context.Context) error {

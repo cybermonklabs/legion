@@ -152,9 +152,6 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 	}
 }
 
-// decideStoppedAgentMessage decides a message for a stopped session with no record: it offers the
-// message to the session's Legion daemon (offerAgentDeliveryToLegion), and reports the session's
-// wake where no daemon took it (reportNoRecordWake).
 func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
 	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID)
 	if offered {
@@ -177,10 +174,6 @@ func heldForRunningSession(cfg listenerDeliveryHandlerConfig, message deliveryMe
 	message.finalize(false)
 }
 
-// waitsAgain sends a message for a session with no record back for another agent wait where it
-// can: below the stream's last delivery (consumerMaxDeliver), with a wait to take, and with a slot
-// of the deferral cap (unplaceableDeferralCap). It reports whether the message waits. One the cap
-// leaves no slot writes the cap's WARN (agentWaitUnheldLine) once.
 func waitsAgain(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
 	metadata := message.metadata
 	if metadata == nil || metadata.NumDelivered >= consumerMaxDeliver || cfg.agentWait() <= 0 {
@@ -190,8 +183,6 @@ func waitsAgain(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item
 		sendAgentMessageBack(cfg, message, item, sessionID)
 		return true
 	}
-	// A first delivery comes here only after noRecordAgentDelivery found the cap full and wrote
-	// its WARN.
 	if metadata.NumDelivered > 1 {
 		cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
 			slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))

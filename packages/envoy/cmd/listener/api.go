@@ -652,10 +652,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		keep := bus.KeepFor(keepFor, item.DedupeKey)
 		keyed := keyedSendMsgID(item, body.IdempotencyKey)
-		// A marked send is Dispatch's alone (refuseRoleMark), checked in full by now, so its key is
-		// looked up before its role's claim is read; any other send's once the private rule has
-		// judged its target, below (lookUpKeyedRepeat). A key whose copy the target's agent subject
-		// holds keeps that destination, so the route reads no claim and decides nothing again.
 		var repeat *keyedRepeat
 		if item.Role != "" {
 			var answered bool
@@ -756,8 +752,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		// A target with no entry whose known-session record stands is probed, while its sender
-		// stamp is read, before its hand-off is decided, since the rule decides that too.
 		var verdict sessionVerdict
 		if !hasEntry {
 			heard, probeErr := relayUnprobed, error(nil)
@@ -1430,8 +1424,6 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			}
 			result = append(result, info)
 		}
-		// A stopped session's record names no project the edge reads, nor any directory, so the
-		// edge and a list filtered by directory list none.
 		if unresponsive && scope == nil && dirFilter == "" {
 			if result, err = listedWithoutEntry(ctx, d, hold, held, withoutEntry(), entries, result, titleFilter); err != nil {
 				writeListedWithoutEntryError(w, err)

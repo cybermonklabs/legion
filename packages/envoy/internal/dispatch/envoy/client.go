@@ -230,12 +230,7 @@ type Session struct {
 	Title     string `json:"title"`
 	Dir       string `json:"dir"`
 	MachineID string `json:"machine_id"`
-	// Host is where the session process actually runs, as the client reported it
-	// (envoy-client's machineID()); MachineID is always the registering listener's own
-	// machine and keeps its routing meaning. The listener falls back to MachineID when a
-	// session's plugin predates this field, so Host is empty only for a session the listener
-	// answered from its known-session record, which records neither (sessionOf).
-	Host string `json:"host"`
+	Host      string `json:"host"`
 	// MachineLabel is the listener's listenerwire.SessionInfo.MachineLabel. Empty, and no key of an
 	// agents row, for a session that names none and on a role lookup's answer, which carries none.
 	MachineLabel string `json:"machine_label,omitempty"`
@@ -254,14 +249,8 @@ type Session struct {
 	// that predates the field names none, and normalize reads that as StateLive: every session
 	// such a listener answers with is one it holds live, so reading it as anything else would
 	// retire working sessions during a rollout.
-	State string `json:"state"`
-	// FromRecord is the listener's word that it built this answer from the session's
-	// known-session record rather than from a registry entry (listenerwire.SessionInfo.FromRecord):
-	// a session with no entry within the gone horizon, stopped, or unresponsive while its plugin
-	// answers the listener's probe. An answer built from an entry carries none, and so does every
-	// answer of a listener older than the field and a role lookup's, so each reads as built from an
-	// entry. It is no field of Dispatch's own JSON.
-	FromRecord bool `json:"-"`
+	State      string `json:"state"`
+	FromRecord bool   `json:"-"`
 }
 
 // normalize fills in what a listener may leave out: the id of the one session that was asked
@@ -282,11 +271,9 @@ func (s *Session) normalize(sessionID string) {
 }
 
 // sessionOf is Dispatch's reading of a session the listener answered with info (normalize fills
-// in what it left out). A session the listener answers from its known-session record - the
-// registry read's listenerwire.StoppedSessionInfo, stopped or unresponsive, and a list row of a
-// session with no entry whose plugin answered the listener's probe, unresponsive - carries its
-// fields under the same names, so it reads here too, with no Dir, MachineID, Host or TmuxPlace,
-// and with no Roles on the registry read's answer.
+// in what it left out). A stopped session's answer (listenerwire.StoppedSessionInfo) carries its
+// fields under the same names, so it reads here too, with no Dir, MachineID, Host, TmuxPlace or
+// Roles.
 func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 	session := Session{
 		SessionID:    info.SessionID,
@@ -316,14 +303,12 @@ type SendInput struct {
 	// ExpectsReply is what the delivery wants back. It reaches the listener's HTTP body as the
 	// JSON literal false, "optional" or "required", which is what contracts.ExpectsReply writes.
 	ExpectsReply contracts.ExpectsReply
-	// ConnectedOnly asks the listener to refuse a target that is not connected now rather than
-	// store the message for it - a stopped one, one whose registration stands while the listener's
-	// probe of its relay subject meets no responders, and one with no registration that runs while
-	// its known-session record declares no delivery mode - with a 409 whose reason is "the session
-	// is stopped" either way, and nothing stored. Dispatch sets it on every send of a model or
-	// thinking switch the session runs as its own turn (api.isSessionSwitch), whose line would
-	// otherwise apply at an unknown later time, and on every send of a message whose agents-route
-	// request asked for it. Unset, the field is left out of the body.
+	// ConnectedOnly asks the listener to refuse a stopped target rather than store the message
+	// for it: a 409 with the reason "the session is stopped", and nothing stored. Dispatch sets it
+	// on every send of a model or thinking switch the session runs as its own turn
+	// (api.isSessionSwitch), whose line would otherwise apply at an unknown later time, and on
+	// every send of a message whose agents-route request asked for it. Unset, the field is left
+	// out of the body.
 	ConnectedOnly bool
 	// Role is the role a send for a route to a role is sent for: the session TargetSession names
 	// held it when Dispatch resolved the route (resolveDeliveryTarget in internal/dispatch/api).

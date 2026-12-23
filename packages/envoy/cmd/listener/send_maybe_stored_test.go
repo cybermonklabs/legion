@@ -62,8 +62,6 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		if err := plugin.FlushWithContext(ctx); err != nil {
 			t.Fatalf("flush the relay subscription: %v", err)
 		}
-		// The keyed lookup's exception-lane subject ends with the agent subject, so the leading
-		// space keeps the hold on the message's own publish.
 		relay.arm(" "+contracts.LegacyAgentSubject(target)+" ", 1)
 		deadline := fake.Now().Add(sendRequestBudget)
 		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {

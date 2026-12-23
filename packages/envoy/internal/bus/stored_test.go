@@ -119,8 +119,6 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		t.Fatalf("request to a subscriber that keeps silent = %v, want context.DeadlineExceeded with ErrNoReply", err)
 	}
 
-	// The hook holds the request until its window has ended, between its wait for the connection
-	// and its publish.
 	windowEnded := make(chan struct{})
 	unsent, err := Connect([]string{testnats.URL(t)}, withBeforeRequestSend(func() { <-windowEnded }))
 	if err != nil {

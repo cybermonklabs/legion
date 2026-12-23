@@ -75,12 +75,8 @@ type listenerDeps struct {
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
-	// probeRequest sends the connection probes d's routes make (probeRelaySubject); nil, the
-	// client's own RequestCore, unless a test sets it (coreRequest).
-	probeRequest coreRequest
-	// lookupLaneWarnings records each lookup lane lookUpKeyedRepeat has warned is missing from the
-	// deployed stream; nil, which warns on every such send, unless main or a test sets it.
-	lookupLaneWarnings *lookupLaneWarnings
+	probeRequest                 coreRequest
+	lookupLaneWarnings           *lookupLaneWarnings
 }
 
 func (d *listenerDeps) registrationBudgetOr() time.Duration {

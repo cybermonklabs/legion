@@ -301,9 +301,6 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 		}
 	})
 
-	// A probe whose connection is already reconnecting when it starts waits for the connection
-	// until its own second ends, and nothing was sent: that is a probe that failed, naming the
-	// reconnect, never silence, though the caller's context lives on.
 	t.Run("probeRelaySubject while its connection reconnects", func(t *testing.T) {
 		t.Parallel()
 		const sessionID = "ses_probe_reconnecting"
