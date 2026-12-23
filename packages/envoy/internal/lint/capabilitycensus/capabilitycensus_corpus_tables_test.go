@@ -435,6 +435,8 @@ var corpusTables = map[string]corpusTable{
 				Reason: "guardedStepsStatement reads the keys of the table its caller names, a constant, and seeds nothing where its caller passes false"},
 			{"api.readStepsGuardedSeeded", "Exec", 1}: {Code: "50a042866eda7427",
 				Reason: "guardedStepsStatement reads the keys of the table its caller names, a constant"},
+			{"api.readStepsDigested", "Exec", 1}: {Code: "7f8a595ff96c1f88",
+				Reason: "digestedStepsStatement reads a digest of each key of the table its caller names, a constant"},
 		},
 	},
 	"writesformat": {
