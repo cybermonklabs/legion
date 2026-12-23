@@ -28,7 +28,7 @@ diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/
 +				plan, problem := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
 +				ex, resolveErr := s.d.cfg.Executor(s.ctx(), s.workspace.ExecutorID)
 +				if problem == nil && resolveErr == nil {
-+					run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.toolEnv())
++					run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, s.toolEnv())
 +					_ = ex.Run(s.ctx(), run)
 +				}
 +			}

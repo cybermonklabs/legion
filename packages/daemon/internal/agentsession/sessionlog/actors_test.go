@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -504,6 +506,37 @@ func TestWorkspaceOfAnotherOwner(t *testing.T) {
 	createAs(t, l, b, SessionSpec{Workspace: e1s})
 
 	testConcurrentWorkspaceClaims(t, l)
+}
+
+func TestWorkspaceAliasesShareOneClaim(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	a, b := event.Person("a@example.com"), event.Person("b@example.com")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	ws := &event.WorkspaceRef{ExecutorID: "one", Dir: alias + "/./"}
+	sid := createAs(t, l, a, SessionSpec{Workspace: ws})
+	if got := actorHead(t, l, sid).Spec.Workspace.Dir; got != dir {
+		t.Errorf("stored directory = %q, want canonical %q", got, dir)
+	}
+	real := &event.WorkspaceRef{ExecutorID: "one", Dir: dir}
+	if _, err := l.Create(ctx, b, SessionSpec{Workspace: real}); !errors.Is(err, ErrForbidden) {
+		t.Errorf("claim by a second owner through a different spelling: %v; want ErrForbidden", err)
+	}
+	other := createAs(t, l, b, SessionSpec{})
+	ev := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "alias", Workspace: real, Reason: event.WorkspacePause,
+	})
+	if _, _, err := l.AppendInput(ctx, other, b, ev, AppendOpts{}); !errors.Is(err, ErrForbidden) {
+		t.Errorf("switch to a second owner's directory: %v; want ErrForbidden", err)
+	}
 }
 
 func testConcurrentWorkspaceClaims(t *testing.T, l *PG) {

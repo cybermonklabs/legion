@@ -92,6 +92,60 @@ func TestRegisterExecutorMakesANewIncarnation(t *testing.T) {
 	}
 }
 
+func TestExpiredExecutorIsNotRoutableAndIsReaped(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	reg := Executor{ID: "expired", URL: "http://127.0.0.1:1", Token: "test"}
+	old, err := l.RegisterExecutor(ctx, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := l.RegisterExecutor(ctx, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.RenewExecutor(ctx, reg.ID, old); !errors.Is(err, ErrNoExecutor) {
+		t.Fatalf("superseded process renewed: %v", err)
+	}
+	if err := l.RetireExecutor(ctx, reg.ID, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.RenewExecutor(ctx, reg.ID, current); err != nil {
+		t.Fatalf("active executor could not renew: %v", err)
+	}
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`update executors set expires_at = '-infinity' where id = $1`, reg.ID))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ResolveExecutor(ctx, reg.ID); !errors.Is(err, ErrNoExecutor) {
+		t.Errorf("expired endpoint was routable: %v", err)
+	}
+	if got, err := l.ExecutorIncarnations(ctx, []string{reg.ID}); err != nil || len(got) != 0 {
+		t.Errorf("expiry not visible to the driver: %v, %v", got, err)
+	}
+	if err := l.RenewExecutor(ctx, reg.ID, current); !errors.Is(err, ErrNoExecutor) {
+		t.Errorf("expired executor revived its lease: %v", err)
+	}
+	if err := l.reapExecutors(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var remains bool
+		if err := tx.QueryRow(ctx, pg.Read(`select exists(select from executors where id = $1)`, reg.ID)).Scan(&remains); err != nil {
+			return err
+		}
+		if remains {
+			t.Error("expired executor registration still exists")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newSession(t *testing.T, l *PG) uuid.UUID {
 	t.Helper()
 	sid, err := l.Create(testwait.Context(t), testOwner, SessionSpec{Agent: "implementer", AgentDigest: "sha256:test", Tools: []string{"bash"}})

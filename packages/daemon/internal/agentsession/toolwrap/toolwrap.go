@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -149,6 +150,9 @@ type wrapped struct {
 
 // startHeld starts the held child and writes the starting record that names its process group.
 func startHeld(spec *Spec) (*wrapped, error) {
+	if err := adoptToolChildren(); err != nil {
+		return nil, fmt.Errorf("toolwrap: become the tool group's reaper: %w", err)
+	}
 	output, err := os.OpenFile(spec.Output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("toolwrap: output: %w", err)
@@ -166,31 +170,49 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		return nil, fmt.Errorf("toolwrap: gate: %w", err)
 	}
 	defer held.Close()
+	ready, report, err := os.Pipe()
+	if err != nil {
+		_ = gate.Close()
+		return nil, fmt.Errorf("toolwrap: directory handshake: %w", err)
+	}
+	defer ready.Close()
 	mode, argv := ModeExec, spec.Argv
 	if spec.File != "" {
 		mode, argv = ModeFile, []string{spec.File}
 	}
-	args := make([]string, 1, 2+len(argv))
+	args := make([]string, 1, 3+len(argv))
 	args[0] = mode
 	if spec.User != nil {
 		args = append(args, FlagUnprivileged)
 	}
 	// Use the supervisor's running image even if its executable has been replaced on disk.
+	args = append(args, spec.Dir)
 	cmd := exec.Command("/proc/self/exe", append(args, argv...)...)
 	cmd.Args[0] = "legion-toolwrap"
-	cmd.Env, cmd.Dir = spec.Env, spec.Dir
+	cmd.Env = spec.Env
 	cmd.Stdout, cmd.Stderr = output, output
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}
-	cmd.ExtraFiles = []*os.File{held}
+	cmd.ExtraFiles = []*os.File{held, report}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if spec.User != nil {
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: spec.User.UID, Gid: spec.User.GID, Groups: spec.User.Groups}
 	}
-	if err := startDroppingAmbient(cmd); err != nil {
+	err = startDroppingAmbient(cmd)
+	_ = report.Close()
+	if err != nil {
 		_ = gate.Close()
 		return nil, fmt.Errorf("toolwrap: start: %w", err)
+	}
+	answer, err := bufio.NewReader(ready).ReadString('\n')
+	if err != nil || answer != "\n" {
+		_ = gate.Close()
+		_ = cmd.Wait()
+		if err != nil {
+			return nil, fmt.Errorf("toolwrap: enter directory %q: %w", spec.Dir, err)
+		}
+		return nil, fmt.Errorf("toolwrap: enter directory %s", strings.TrimSuffix(answer, "\n"))
 	}
 	w := &wrapped{spec: spec, cmd: cmd, gate: gate}
 	self, _ := StartTime(os.Getpid())
@@ -235,50 +257,59 @@ func (w *wrapped) release() error {
 	return err
 }
 
-// supervise waits for the tool's leader to end, stopping its group on SIGTERM (a cancel) or at
-// the deadline, and records the exit once a stop it began has ended.
+// supervise waits for the leader, stops the process group before recording the result,
+// and requests an early stop on cancel or deadline.
 func (w *wrapped) supervise(terms <-chan os.Signal) {
-	type exit struct {
-		err error
-		run time.Duration
-	}
-	exited := make(chan exit, 1)
-	go func() {
-		err := w.cmd.Wait()
-		exited <- exit{err: err, run: time.Since(w.releasedAt)}
-	}()
+	exited := make(chan error, 1)
+	go func() { exited <- waitToolLeader(w.rec.PID) }()
 	var deadline <-chan time.Time
 	if !w.rec.DeadlineAt.IsZero() {
 		timer := time.NewTimer(time.Until(w.rec.DeadlineAt))
 		defer timer.Stop()
 		deadline = timer.C
 	}
-	var stopped chan struct{}
-	stop := func(why Ending) {
-		if stopped != nil {
-			return
+	var grace <-chan time.Time
+	var stopErr error
+	signal := func(sig syscall.Signal) {
+		if err := syscall.Kill(-w.rec.PGID, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+			stopErr = fmt.Errorf("signal tool group %d with %s: %w", w.rec.PGID, sig, err)
 		}
-		w.rec.Ended = why
-		stopped = make(chan struct{})
-		go func() {
-			StopGroup(w.rec.PGID, time.Duration(w.spec.Grace)*time.Millisecond, KillBound)
-			close(stopped)
-		}()
 	}
-	var waitErr error
-	for done := false; !done; {
+	stop := func(why Ending) {
+		if w.rec.Ended == "" {
+			w.rec.Ended = why
+			signal(syscall.SIGTERM)
+			grace = time.After(time.Duration(w.spec.Grace) * time.Millisecond)
+		}
+	}
+wait:
+	for {
 		select {
-		case end := <-exited:
-			waitErr, w.rec.RunNS = end.err, end.run.Nanoseconds()
-			done = true
+		case err := <-exited:
+			if err != nil {
+				stopErr = fmt.Errorf("wait for tool leader before reaping it: %w", err)
+			} else {
+				// The leader still reserves this ID, so no unrelated group can receive this signal.
+				signal(syscall.SIGKILL)
+			}
+			break wait
 		case <-terms:
 			stop(EndedCancelled)
 		case <-deadline:
 			stop(EndedTimeout)
+		case <-grace:
+			signal(syscall.SIGKILL)
+			grace = nil
 		}
 	}
-	if stopped != nil {
-		<-stopped
+	w.rec.RunNS = time.Since(w.releasedAt).Nanoseconds()
+	waitErr := w.cmd.Wait()
+	if err := waitToolGroup(w.rec.PGID); err != nil {
+		stopErr = errors.Join(stopErr, err)
+	}
+	if stopErr != nil {
+		fmt.Fprintf(os.Stderr, "toolwrap: %v\n", stopErr)
+		w.rec.Ended = EndedLost
 	}
 	w.rec.State = StateExited
 	if state := w.cmd.ProcessState; state != nil {

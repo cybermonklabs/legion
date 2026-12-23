@@ -758,6 +758,92 @@ func TestARenewalSettlementErrorStopsTheSession(t *testing.T) {
 	}
 }
 
+type refusingReconcile struct{ executor.Commander }
+
+func (refusingReconcile) Reconcile(context.Context, executor.Reconcile) (executor.Reconciliation, error) {
+	return executor.Reconciliation{}, errors.New("executor rejected reconciliation")
+}
+
+func TestARejectedAcquireReconcileCannotBlockTheTurn(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("done"), nil }
+	r.start("driver", func(c *Config) {
+		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
+			return refusingReconcile{r.exec}, nil
+		}
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Workspace: r.ws})
+	r.send(sid, "start", "go")
+	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the turn to finish despite the refusal", func() bool {
+		for _, ev := range r.events(sid) {
+			if turnEnded(1)(ev) {
+				return decode[event.TurnEnded](t, ev).Code == event.CodeDone
+			}
+		}
+		return false
+	})
+}
+
+type failedKill struct {
+	executor.Commander
+	calls atomic.Int32
+}
+
+func (e *failedKill) Kill(context.Context, executor.Kill) error {
+	e.calls.Add(1)
+	return errors.New("the executor could not signal the process group")
+}
+
+func TestAnUnconfirmedKillIsRetriedAndEndsTheTurn(t *testing.T) {
+	for _, closeSession := range []bool{false, true} {
+		t.Run(fmt.Sprintf("close=%v", closeSession), func(t *testing.T) {
+			r := newRig(t, rigOptions{})
+			broken := &failedKill{Commander: r.exec}
+			_, sid, started, _ := startCallAcrossRenewals(t, r, sessionlog.Executor{}, func(c *Config) {
+				c.Executor = func(context.Context, string) (executor.Commander, error) { return broken, nil }
+			})
+			ev := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel"})
+			if closeSession {
+				ev = mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close"})
+			}
+			if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, ev, sessionlog.AppendOpts{}); err != nil {
+				t.Fatal(err)
+			}
+			waitForMayHaveRun(t, r, sid, started)
+			if got := broken.calls.Load(); got != 2 {
+				t.Fatalf("Kill attempted %d times, want two", got)
+			}
+			r.await(sid, "the cancelled turn to end", turnEnded(1))
+			if closeSession {
+				r.await(sid, "the closed session to end", kind(event.KindSessionEnded))
+			}
+		})
+	}
+}
+
+func TestAnExpiredExecutorSettlesItsStartedCalls(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
+	_, sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+		c.CurrentExecutor = func(ctx context.Context, id string) (executor.Commander, error) {
+			_, err := r.log.ResolveExecutor(ctx, id)
+			return r.exec, err
+		}
+	})
+	ctx := testwait.Context(t)
+	conn, err := pgxpool.New(ctx, r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(ctx, `update executors set expires_at = '-infinity' where id = $1`, reg.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitForMayHaveRun(t, r, sid, started)
+	r.await(sid, "the turn to end after the expired call", turnEnded(1))
+}
+
 func TestACancelAfterATokenChangeKillsTheTool(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.")
@@ -1701,7 +1787,7 @@ func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
 	if result := decode[event.ToolResult](t, write); result.Status != event.StatusOK || write.Author != event.AuthorExecutor {
 		t.Fatalf("the first write answered %+v by %s, want an executor success", result, write.Author)
 	}
-	if data, err := os.ReadFile(filepath.Join(r.execCfg.Workdir, file)); err != nil || string(data) != "saved before restart" {
+	if data, err := os.ReadFile(filepath.Join(r.ws.Dir, file)); err != nil || string(data) != "saved before restart" {
 		t.Fatalf("the workspace file holds %q (%v), want saved before restart", data, err)
 	}
 	snap, err := r.log.Load(ctx, sid)
@@ -3309,7 +3395,7 @@ func TestADriverStopsAfterStopWithoutARenewal(t *testing.T) {
 func TestReplyActsOnlyAfterCommit(t *testing.T) {
 	r := newRig(t, rigOptions{lease: time.Minute})
 	r.agent("coder", "You code.")
-	marker := filepath.Join(r.execCfg.Workdir, "reply-committed")
+	marker := filepath.Join(r.ws.Dir, "reply-committed")
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if len(req.results()) > 0 {
 			return say("finished"), nil

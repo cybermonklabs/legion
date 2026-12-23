@@ -434,3 +434,25 @@ func TestSkillsIndex(t *testing.T) {
 		t.Errorf("LoadSkills of a skill no directory holds = %v; want an error naming it", err)
 	}
 }
+
+func TestSkillsCannotEscapeTheirRoot(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	inside, outside := filepath.Join(root, "installed"), filepath.Join(root, "private")
+	for _, dir := range []string{inside, outside} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(outside, "SKILL.md"), []byte("---\ndescription: private\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(inside, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"../private", "alias"} {
+		if skill, err := LoadSkills([]string{inside}, []string{name}); err == nil {
+			t.Errorf("%s loaded outside the install root: %+v", name, skill)
+		}
+	}
+}

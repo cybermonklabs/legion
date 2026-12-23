@@ -9,6 +9,7 @@ go_library(
         "pg.go",
         "read.go",
         "registry.go",
+        "stops.go",
         "wake.go",
         "workspace.go",
     ],

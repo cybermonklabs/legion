@@ -94,10 +94,12 @@ const (
 // ToolStarted is the body of KindToolStarted, which the executor writes fenced by its Run's epoch
 // before it starts the process.
 type ToolStarted struct {
-	CallID     string `json:"call_id"`
-	ExecutorID string `json:"executor_id"`
-	PID        int    `json:"pid"`
-	PGID       int    `json:"pgid"`
+	CallID              string `json:"call_id"`
+	ExecutorID          string `json:"executor_id"`
+	PID                 int    `json:"pid"`
+	PGID                int    `json:"pgid"`
+	WorkspaceDir        string `json:"workspace_dir,omitempty"`
+	ExecutorIncarnation string `json:"executor_incarnation,omitempty"`
 }
 
 // ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that
