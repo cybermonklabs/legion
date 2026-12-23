@@ -308,7 +308,12 @@ bun_test(
     srcs = _REPLAY_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
-    data = [label for label in _RIG_DATA if label != "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion"] + [
+    data = [label for label in _RIG_DATA if label not in [
+        "scripts/skill-scenarios/rig.sh",
+        "//:.omp-pin",
+        "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+    ]] + [
         ":repository_parser_docs_sources",
         ":repository_parsers",
         ":served_parsers",
