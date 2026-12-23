@@ -266,7 +266,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case VerdictPass:
 			st.moveOn(ti, carried, ended, worked)
 		case VerdictFail:
-			if st.recordMergedDefects(t, row, r) {
+			if st.recordMergedDefects(t, row) {
 				st.goesOnFailed(ti, carried, ended, worked)
 			} else {
 				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
@@ -274,7 +274,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	case Reviewing:
 		switch {
-		case st.recordMergedDefects(t, row, r):
+		case st.recordMergedDefects(t, row):
 			st.goesOnFailed(ti, carried, ended, worked)
 		case onMain(t) && len(namedFailed(st.s, t, row)) > 0:
 			// No round can send back work on main (rejectedAttestation): the failure returns the
@@ -386,14 +386,8 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	}
 	t := st.s.Tasks[ti]
 	if onMain(t) {
-		// The failure holds no task: its defect is recorded and the row marked, as a failure that
-		// names only work on main is (recordMergedDefects), so no settle rejoins t for it.
 		row := rowAt(st.s.Rows, t.ID, t.At, worked.Role)
-		entry, ran := entryRun(st.s.Runs, t.ID, t.At, worked.Role)
-		st.recordDefect(t, t.At, t.ID, worked.Role, defectHead(carried.Head, t), carried.Summary, worked.Record)
-		row.MainFailureRecorded, row.MainFailureNoRun = true, !ran
-		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
-		st.s.Rows = putRow(st.s.Rows, row)
+		st.recordNamedMergedDefects(t, row, []string{t.ID})
 		st.goesOnFailed(ti, carried, ended, worked)
 		return
 	}

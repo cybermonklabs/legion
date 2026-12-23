@@ -363,6 +363,68 @@ func assertEndedTesterDefect(t *testing.T, h *harness, facts *factRecorder, req 
 	}
 }
 
+// A failure cannot return inputs when their stored evidence is from a later join.
+// If the reporting task already merged, its own failure stands and the route keeps the report.
+func TestMergedAttesterFallbackRecordsItsOwnFailure(t *testing.T) {
+	const key = "LEGION-211"
+	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
+	records := record.NewStore()
+	before := planTasksOf(t, h, key)
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"))
+		if err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50,
+			Branch: branch, Base: "main", HeadSHA: attesterJoinedHead, State: record.PullRequestMerged, Failing: []string{}}); err != nil {
+			return err
+		}
+		for _, id := range []string{"a", "b"} {
+			if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: 1,
+				Task: id, Attester: "c", Position: 1, Entry: 1, Attempt: before["c"].JoinAttempt + 1,
+				SourceHead: "source-" + id, ReadHead: attesterJoinedHead, Verdict: "pass", Report: "later-report"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req.GrantID, req.FailedTasks = tester.grant(t), []string{"a", "b"}
+	if answer := h.complete(req); answer.Code != http.StatusOK {
+		t.Fatalf("merged attester completion = %d %s, want 200", answer.Code, answer.Body)
+	}
+	report := lastCompletion(t, facts).HandoffRecord
+	var kept, verdict string
+	if err := h.store.Pool().QueryRow(t.Context(), `select handoff_record, verdict from phases
+		where issue=$1 and step_task='c' and step_place=1 and role='tester'`, key).Scan(&kept, &verdict); err != nil {
+		t.Fatal(err)
+	}
+	defects := defectRows(t, h, key)
+	if report == "" || kept != report || verdict != "fail" || len(defects) != 1 ||
+		!strings.Contains(defects[0].text, "failed task c,") || !strings.Contains(defects[0].text, report) {
+		t.Fatalf("stored report %q, verdict %q and defects %+v; want failed report %q and C's defect", kept, verdict, defects, report)
+	}
+	after := planTasksOf(t, h, key)
+	for _, id := range []string{"a", "b"} {
+		if after[id].Counts.Pass != before[id].Counts.Pass || after[id].State != before[id].State {
+			t.Fatalf("the fallback returned input %s: before %+v, after %+v", id, before[id], after[id])
+		}
+	}
+	// A join can refresh an attester's inputs without returning work. The step receipt, not
+	// the join counter, says whether the failure returned C to a step.
+	var endsWithoutReturn int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox
+		where issue=$1 and kind='step_record' and payload->>'task'='c'
+		and payload->>'report'=$2 and payload->>'result'='failed' and not (payload ? 'returned_to')`,
+		key, report).Scan(&endsWithoutReturn); err != nil {
+		t.Fatal(err)
+	}
+	if endsWithoutReturn != 1 {
+		t.Fatalf("failed step receipts for C without a return = %d, want 1", endsWithoutReturn)
+	}
+}
+
 // mergeTaskPullRequests records the own pull request of each task of tasks of key, generation 1,
 // merged at the task's passed head, source-<task>.
 func mergeTaskPullRequests(t *testing.T, h *harness, key string, tasks ...string) {

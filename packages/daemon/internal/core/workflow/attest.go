@@ -396,7 +396,7 @@ func stepRole(t Task) string {
 }
 
 // recordMergedDefects records each named task on main and marks a failure that holds no task.
-func (st *stepping) recordMergedDefects(t Task, row Row, _ Report) bool {
+func (st *stepping) recordMergedDefects(t Task, row Row) bool {
 	return st.recordNamedMergedDefects(t, row, namedFailed(st.s, t, row))
 }
 
