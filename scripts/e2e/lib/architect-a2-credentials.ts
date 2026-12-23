@@ -14,7 +14,11 @@ for (const [kind, scope] of [
   const jkt = await jwkThumbprint(publicKey.export({ format: "jwk" }));
   const access_token = fakeBrokerToken({
     active: true,
-    person: "fake-broker-operator@example.com",
+    client_id: "dispatch-token-exchange",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    ...(kind === "runtime"
+      ? { service: "system:serviceaccount:e2e:runtime" }
+      : { person: "fake-broker-operator@example.com" }),
     session: `legion-${kind}:${project}`,
     project_scope: "named",
     projects: [project],
