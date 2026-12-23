@@ -207,7 +207,9 @@ private theorem consecutiveMeters (f : TimedFleet.State) (spent : SessionId → 
   | none => simp [NativeTiming.meters, saved]
   | some a =>
     obtain ⟨k, role, phase⟩ := a
-    cases role <;> cases phase <;> simp only [NativeTiming.meters, saved] <;> first | rfl | omega
+    have cancel (x y : Nat) : x + y - x = y := by omega
+    cases role <;> cases phase <;> simp only [NativeTiming.meters, saved] <;>
+      first | rfl | (simp only [cancel]; exact Nat.add_assoc _ _ _)
 
 private theorem clock (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     ComposedStep (variantRules fault) (view fault merge n).state (view fault merge n).sender

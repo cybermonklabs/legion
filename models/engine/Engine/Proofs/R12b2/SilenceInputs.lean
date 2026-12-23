@@ -419,7 +419,7 @@ theorem matchedSilentReplacement (merge : OpaqueMerge.State) :
     rw [(pair.states 0 (by decide)).1, (pair.states 13 (by decide)).1]
     exact Nat.le_refl 2
   · intro m late
-    have saved := noSilentDischarge pair m late
+    have saved := noSilentDischarge pair m (Nat.le_trans (by decide : 9 ≤ 10) late)
     exact ⟨saved.1.1, saved.2.1, saved.2.2.2.1, saved.2.2.1⟩
   · rw [(pair.states 22 (by decide)).2.1]
     exact mutantRejectsReplacementStop merge 5
