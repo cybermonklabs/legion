@@ -24,16 +24,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// scrum is a session outside every tree; alice, the person, is awaiting_person_answers_test.go's.
 var scrum = dispatch.Actor{Kind: "session", ID: "scrum"}
 
-// parkedRoot records LEGION-ROOT as a root a person parked: out of the workflow, lingering.
 func parkedRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	parkRoot(t, pool, "LEGION-ROOT")
 }
 
-// parkRoot records key as a root a person parked, as parkedRoot records LEGION-ROOT.
 func parkRoot(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	until := fixedNow.Add(72 * time.Hour)
@@ -41,7 +38,6 @@ func parkRoot(t *testing.T, pool *pgxpool.Pool, key string) {
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 }
 
-// parkedDecisionNotices is every parked-decision controller notice in the outbox, oldest first.
 func parkedDecisionNotices(t *testing.T, pool *pgxpool.Pool) []effect {
 	t.Helper()
 	var got []effect
@@ -53,7 +49,6 @@ func parkedDecisionNotices(t *testing.T, pool *pgxpool.Pool) []effect {
 	return got
 }
 
-// architectStartRows is every architect start in the outbox, oldest first.
 func architectStartRows(t *testing.T, pool *pgxpool.Pool) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -65,7 +60,6 @@ func architectStartRows(t *testing.T, pool *pgxpool.Pool) []record.SuperviseRequ
 	return starts
 }
 
-// architectStartTasks is the task of every architect start in the outbox, oldest first.
 func architectStartTasks(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	var tasks []string
@@ -75,13 +69,11 @@ func architectStartTasks(t *testing.T, pool *pgxpool.Pool) []string {
 	return tasks
 }
 
-// readmitRoot sets the parked LEGION-ROOT back to todo, as a person or the controller does.
 func readmitRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	readmit(t, pool, admission, "LEGION-ROOT")
 }
 
-// readmit sets the parked root key back to todo, as readmitRoot does LEGION-ROOT.
 func readmit(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
@@ -260,14 +252,8 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 	}
 }
 
-// tokenRoot is the parked root closedThroughToken's events are on: an issue key of the project, as
-// the decoder takes only such a key (projectIssueKey).
 const tokenRoot = "LEGION-901"
 
-// closedThroughToken is the ask.resolved of tokenRoot's question ask, at seq, as Dispatch writes a
-// resolve or a retract (kind) that actor made: a person's through their token names the person
-// with the agent's session in its act, as an answer through one does, and a session's own close
-// names the session.
 func closedThroughToken(t *testing.T, ask, kind string, seq int64, actor map[string]any) intake.Fact {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{"id": 900 + seq, "issue_key": tokenRoot, "seq": seq, "type": "ask.resolved", "notify": true,
@@ -290,7 +276,6 @@ func closedThroughToken(t *testing.T, ask, kind string, seq int64, actor map[str
 func TestAPersonsCloseThroughTheirTokenIsRelayedOrKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// A broker token scoped to the person: the session it proved and the scopes it held.
 	person := map[string]any{"kind": "user", "id": "alice", "proven": true,
 		"act": map[string]any{"session": "ses-alice-agent", "session_proven": true, "scopes": []string{"person"}}}
 	session := map[string]any{"kind": "session", "id": scrum.ID}
@@ -422,15 +407,10 @@ func TestARetriedRowTellsTheArchitectEachKeptDecisionOnce(t *testing.T) {
 		and payload->>'op' = 'start' and payload->>'role' = 'architect'`).Scan(&id); err != nil {
 		t.Fatalf("read the architect start row: %v", err)
 	}
-	// The lane took the row, waited behind the architect's pending delivery and left it for its
-	// backoff, which is the retry. The row's own counters are written here, because the start
-	// waits behind the issue's branch row and so is claimable by no lease of this test
-	// (record.Store.ClaimRow, over outboxInOrder).
 	if _, err := pool.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $2, last_error = $3,
 		lease_token = '', lease_until = null where id = $1`, id, fixedNow, "a delivery is already pending"); err != nil {
 		t.Fatalf("leave the architect start row for its backoff: %v", err)
 	}
-	// A pass of its own, which admits nothing: the root this one carries is not handed to Legion.
 	apply(t, pool, admission, "another-pass", intake.DispatchIssue{Key: "LEGION-OTHER", ResolvedRepo: "acme/widgets",
 		Seq: 1, Type: "issue.updated", Status: "todo", Title: "not Legion's", Rank: "Z"}, admission.engine)
 
@@ -596,8 +576,6 @@ func TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions(t *test
 	})
 	readmitRoot(t, pool, admission)
 	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, 3, 4)
-	// The start finishes without delivering (its tree parked again first): its row goes, and with
-	// it its claim on the pair.
 	if _, err := pool.Exec(ctx, "delete from outbox"); err != nil {
 		t.Fatalf("finish the first start without delivering: %v", err)
 	}
@@ -644,7 +622,6 @@ func TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis(t *testing.T
 	t.Parallel()
 	basis := record.GateBasis{Issue: "LEGION-UP", ArtifactID: "artifact-up", Version: 3, Approval: record.EventMark{Seq: 40, At: fixedNow},
 		Approver: "user:alice", RegisteredAt: fixedNow}
-	// The person approved version 2 of LEGION-ROOT's primary document; the basis opened version 4.
 	personal := record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(2),
 		ApprovedMark: record.EventMark{Seq: 3, At: fixedNow}}
 	closed := record.CloseBasis(record.OpenOnBasis(personal, basis))
@@ -682,7 +659,6 @@ func TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis(t *testing.T
 	}
 }
 
-// assertGateNotice fails unless key's one notice of kind names actor and ref.
 func assertGateNotice(t *testing.T, pool *pgxpool.Pool, key string, kind record.NoticeKind, actor, ref string) record.Notice {
 	t.Helper()
 	got := gateNotices(t, pool, key, kind)
