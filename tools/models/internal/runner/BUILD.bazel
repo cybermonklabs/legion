@@ -39,7 +39,7 @@ go_library(
 
 go_test(
     name = "runner_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "apalache_fake_test.go",
         "apalache_test.go",
@@ -70,7 +70,7 @@ go_test(
         anchored(["TestActualNestedModelCommand"]),
     ],  # keep
     data = glob(["testdata/**"]),
-    deadline = 120,  # keep
+    deadline = 60,  # keep
     embed = [":runner"],
     tools = ["go"],  # keep
     deps = [

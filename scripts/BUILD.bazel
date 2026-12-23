@@ -14,7 +14,7 @@ live_proofs()
 # keep
 tool_harness_test(
     name = "stage1_skeleton_test",
-    size = "medium",
+    size = "small",
     src = "e2e/stage1-skeleton.sh",
     data = [
         "//packages/daemon/cmd/legion",

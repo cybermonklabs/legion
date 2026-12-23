@@ -14,6 +14,7 @@ go_library(
 
 go_test(
     name = "github_test",
+    size = "small",  # keep
     srcs = ["lists_test.go"],
     embed = [":github"],
 )

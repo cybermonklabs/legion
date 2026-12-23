@@ -68,6 +68,7 @@ bun_output(
 
 bun_script_test(
     name = "lint",
+    size = "small",
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
@@ -79,6 +80,7 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck",
+    size = "small",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -88,6 +90,7 @@ bun_script_test(
 
 bun_script_test(
     name = "verify_build",
+    size = "small",
     bun_args = ["../../../claude-envoy-built.tar"],
     data = _BUILD_DATA,
     script = "verify-build",
@@ -242,6 +245,7 @@ bun_test(
 
 bun_test(
     name = "bun_test_build_inputs",
+    size = "small",
     srcs = [_BUILD_INPUTS_TEST],
     before = _BUILD_READS,
     bun_args = [
@@ -259,6 +263,7 @@ bun_test(
 
 bun_script_test(
     name = "pack",
+    size = "small",
     before = _BUILT,
     command = [
         "bash",
