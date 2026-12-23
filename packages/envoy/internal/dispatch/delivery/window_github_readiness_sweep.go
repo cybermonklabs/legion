@@ -37,6 +37,8 @@ const windowReadinessIdentity = `number state headRefOid baseRefName isDraft mer
 const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
+const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
+
 func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases, first time.Time) {
 	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowReadinessSweepInterval,
 		Pass: func(ctx context.Context) time.Time {
@@ -220,7 +222,7 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
 		selection := windowReadinessIdentity + windowReadinessSelection
 		if len(reviewFences[number].requests) != 0 {
-			selection += ` latestOpinionatedReviews(` + windowReviewArgs + `){nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}}`
+			selection += ` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
 		}
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
 		vars["n"+strconv.Itoa(i)] = number
@@ -267,7 +269,10 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
-				p.verifiedReadinessReviews = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
+				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
+				if !p.ReviewsUnread {
+					p.verifiedReadinessReviews = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
+				}
 			}
 		}
 		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation)
@@ -277,6 +282,8 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		if !covered && incomplete == nil {
 			if observation == nil {
 				incomplete = fmt.Errorf("%w: #%d has no observation for its head and target base", errReadinessIncomplete, p.Number)
+			} else if p.ReviewsUnread {
+				incomplete = fmt.Errorf("%w: #%d: %s", errReadinessIncomplete, p.Number, p.Causes[mergewindow.UnreadReviews])
 			} else {
 				incomplete = fmt.Errorf("%w: evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
 					errReadinessIncomplete, p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)

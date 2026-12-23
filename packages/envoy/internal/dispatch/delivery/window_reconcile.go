@@ -1119,8 +1119,9 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 // writes is such a review (writePull), so it carries write access.
 const windowReviewArgs = `first:20,writersOnly:true`
 
-// windowReviewNodes is what every read of a pull request's opinionated reviews asks of each one.
-const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}`
+const windowReviewPageInfo = `pageInfo{hasNextPage endCursor}`
+
+const windowReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login} commit{oid}}`
 
 // windowPullSelection is what the list and the direct read ask of each pull request where no
 // approval check is configured (WindowReconcile.selection). GraphQL provides the stack
@@ -1731,35 +1732,7 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 // read when this read wrote its row: a row an event reached since started keeps what the event
 // wrote, and its checks wait for the next read.
 func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, error) {
-	var cursor *string
-	var failed error
-	for page := 1; p.Reviews.PageInfo.HasNextPage; page++ {
-		if page >= windowReviewPages {
-			p.ReviewsUnread = true
-			p.leave(mergewindow.UnreadReviews, fmt.Sprintf("GitHub answered more than %d pages of its reviews, the most one read takes", windowReviewPages))
-			break
-		}
-		var err error
-		if cursor, err = nextWindowCursor(cursor, p.Reviews.PageInfo); err != nil {
-			p.ReviewsUnread = true
-			p.leave(mergewindow.UnreadReviews, fmt.Sprintf("GitHub answered page %d of its reviews: %v", page, err))
-			break
-		}
-		var next *windowGitHubPull
-		next, failed = r.nextWindowReviewPage(ctx, repo, p.Number, *cursor, cost)
-		if failed != nil {
-			p.ReviewsUnread = true
-			p.leave(mergewindow.UnreadReviews, fmt.Sprintf("the read of page %d of its reviews failed: %v", page+1, failed))
-			break
-		}
-		if next == nil {
-			p.ReviewsUnread = true
-			p.leave(mergewindow.UnreadReviews, fmt.Sprintf("GitHub answered no pull request for page %d of its reviews", page+1))
-			break
-		}
-		p.Reviews.Nodes = append(p.Reviews.Nodes, next.Reviews.Nodes...)
-		p.Reviews.PageInfo = next.Reviews.PageInfo
-	}
+	failed := r.finishWindowReviews(ctx, repo, &p, "", cost)
 	open := p.State == "" || strings.EqualFold(p.State, "OPEN")
 	// A stack without its number or trunk is no answer about the stack.
 	if p.Stack != nil && (p.Stack.Number <= 0 || p.Stack.BaseRef == "") {
@@ -1810,16 +1783,56 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	return wrote, nil
 }
 
+// finishWindowReviews reads at most windowReviewPages pages in all. If it does not
+// reach the end, it leaves the reviews unread and records the cause on the pull request.
+func (r *WindowReconcile) finishWindowReviews(ctx context.Context, repo windowRepo, p *windowGitHubPull, head string, cost *windowPassCost) error {
+	var cursor *string
+	var failed error
+	for page := 1; p.Reviews.PageInfo.HasNextPage; page++ {
+		if page >= windowReviewPages {
+			p.ReviewsUnread = true
+			p.leave(mergewindow.UnreadReviews, fmt.Sprintf("GitHub answered more than %d pages of its reviews, the most one read takes", windowReviewPages))
+			break
+		}
+		var err error
+		if cursor, err = nextWindowCursor(cursor, p.Reviews.PageInfo); err != nil {
+			p.ReviewsUnread = true
+			p.leave(mergewindow.UnreadReviews, fmt.Sprintf("GitHub answered page %d of its reviews: %v", page, err))
+			break
+		}
+		var next *windowGitHubPull
+		next, failed = r.nextWindowReviewPage(ctx, repo, p.Number, *cursor, head, cost)
+		if failed != nil {
+			p.ReviewsUnread = true
+			p.leave(mergewindow.UnreadReviews, fmt.Sprintf("the read of page %d of its reviews failed: %v", page+1, failed))
+			break
+		}
+		if next == nil {
+			p.ReviewsUnread = true
+			p.leave(mergewindow.UnreadReviews, fmt.Sprintf("GitHub answered no pull request for page %d of its reviews", page+1))
+			break
+		}
+		p.Reviews.Nodes = append(p.Reviews.Nodes, next.Reviews.Nodes...)
+		p.Reviews.PageInfo = next.Reviews.PageInfo
+	}
+	return failed
+}
+
 // nextWindowReviewPage reads the page after cursor of pull request number's opinionated reviews,
 // writers only (windowReviewArgs). It answers the pull request as GitHub answered it, holding
-// that page alone, or nil where GitHub answered no pull request.
-func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowRepo, number int, cursor string, cost *windowPassCost) (*windowGitHubPull, error) {
+// that page alone, or nil where GitHub answered no pull request. A readiness read names
+// its observed head: each page must answer that head and carry the review authors' node IDs.
+func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowRepo, number int, cursor, head string, cost *windowPassCost) (*windowGitHubPull, error) {
+	identity, nodes := "", windowReviewNodes
+	if head != "" {
+		identity, nodes = "headRefOid ", windowReadinessReviewNodes
+	}
 	var data struct {
 		Repository *struct {
 			Pull *windowGitHubPull `json:"pullRequest"`
 		} `json:"repository"`
 	}
-	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+windowReviewNodes+`}}}rateLimit{cost}}`,
+	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){`+identity+`latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+nodes+`}}}rateLimit{cost}}`,
 		map[string]any{"owner": repo.owner, "name": repo.name, "number": number, "cursor": cursor}, &data, cost); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("read reviews of #%d: %w", number, err)
@@ -1828,6 +1841,14 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	}
 	if data.Repository == nil {
 		return nil, nil
+	}
+	if p := data.Repository.Pull; head != "" && p != nil {
+		if p.Head != head {
+			return nil, fmt.Errorf("GitHub answered reviews at head %q, not %q", p.Head, head)
+		}
+		if p.Reviews.Nodes == nil {
+			return nil, errors.New("GitHub answered no review nodes")
+		}
 	}
 	return data.Repository.Pull, nil
 }
