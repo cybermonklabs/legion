@@ -1,29 +1,29 @@
 kind: Fixed
 body: |-
-  Dispatch reads a pull request's whole history past GitHub's 10,000-commit cap, where it refused
-  every history GitHub counts at that cap as never whole. GitHub's
-  comparison counts and lists only the newest 10,000 commits, and keeps the true count as
-  `ahead_by`. For a comparison at 10,000, Dispatch now takes the commits it may have left out from
-  comparisons of the merge base with each unread parent dated no later than the oldest commit
-  listed, reading those parents' dates through GraphQL. It credits the pull request from that history only where it read exactly
-  `ahead_by` distinct commits, the head and every listed commit among them, and otherwise leaves
-  the history unproven as before. A history may hold up to 20,000 commits, its comparisons listing
-  at most 40,000 and its dates read in at most 10 queries. A comparison at 10,000 whose `ahead_by`
-  is smaller or absent stays refused. Each Dispatch process reads such a history itself, in one
-  load of it at a time across histories, which a writer's results read starts and every results
-  read of that history joins within its own deadline, so a reader whose caller leaves or whose
-  deadline passes leaves the load reading. A load keeps each page and date GitHub answered it, so a
-  load its own 40 s deadline ends holds nothing, a 502 whose retry that deadline cut among them,
-  and the next load of that history asks GitHub only for the rest. A load of a parent's pull
-  request reads with tokens of the fork Dispatch reads that pull request through. A lasting failure
-  of a load, a rate limit, and any other failure met before the load's deadline the process holds
-  for an hour, a history whose gap comparisons never add up among them: until the hour is up, the process's reads of that history
-  answer that failure and ask GitHub nothing for it. A read-only caller's read starts no load. A
-  reader with no results read's deadline starts none and joins none: the reconcile's pass over
-  stale heads stamps the row read and incomplete, with no refusal a results read waits out, and
-  asks nothing on its later passes, while an intake's head write on each pull request event, the
-  attribution backfill after its back-off, the closer behind newer work and the hourly read of a
-  parent's pull requests read the pull request again, but no page of its comparison.
+  Dispatch reads a pull request's whole history past GitHub's 10,000-commit cap. It reads the gap
+  through comparisons of the merge base with unread parents, choosing parents by their committer
+  dates. GitHub lists the first 10,000 commits of its walk from the head, not a global date sort.
+  For a gap comparison at the cap, or one that counts more commits than remain unread when its
+  round begins, Dispatch reads only its first and last pages. This avoids listing most of the
+  branch again for merge-group commits dated 2000-01-01. A round's comparisons run side by side.
+  Dispatch credits the pull request only after reading exactly `ahead_by` distinct commits,
+  including the head and every commit in the pull request's list. Histories are bounded at
+  20,000 distinct commits, 40,000 listed commits and 10 GraphQL date queries.
+  Each process runs one load of a capped history at a time. A writer's results read starts it;
+  other results reads join it within their own deadlines, and a read-only caller starts none.
+  A load uses its server's lifetime, its own 40 s deadline and tokens of the repository the reader
+  reads through, including the fork's token for a parent's pull request. Its pages, date queries
+  and token mints count under `commit_history`.
+  Unfinished progress has a 32 MiB per-history bound, twice the bound on a whole history, inside
+  the same memory budget. A later load reuses kept pages and dates and asks only for the rest:
+  the pages interrupted before an answer, and those past the bound, which are not kept. A load
+  interrupted by its deadline or server shutdown holds no failure unless it is lasting or a rate
+  limit. Other failures are held for an hour. A failure the same read would meet again also drops progress, and is retried
+  after the hour. A read holding the base and head meets the hold before any GitHub call; an
+  intake head write without them still reads the commit list and pull request first.
+  Readers without a results deadline start no load and read no comparison page. The stale-heads
+  pass stamps the row read and incomplete. The reconcile's completion of a merged partial pull
+  request leaves it partial and retries on each pass.
 time: 2026-12-23T01:00:00Z
 custom:
   Issue: INFRA-8661

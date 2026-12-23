@@ -604,6 +604,13 @@ func (c *Client) PullRequestCommitList(ctx context.Context, owner, repo string, 
 	return commits, read, err
 }
 
+// ErrComparisonEnds is the answer of CompareCommitList's afterFirst that asks for the comparison's
+// first and last pages alone.
+var ErrComparisonEnds = errors.New("the comparison's first and last pages alone")
+
+// ErrEndsNotAtHead is a comparison whose ends CompareCommitList read do not end at its head.
+var ErrEndsNotAtHead = errors.New("the comparison's ends do not end at its head")
+
 // CompareCommitList reads the commits of base...head (`GET
 // /repos/{owner}/{repo}/compare/{base}...{head}`), oldest first, perPage asked to a page, each page
 // within limit and under a token of its own, and answers them only whole. It decodes only each
@@ -620,7 +627,12 @@ func (c *Client) PullRequestCommitList(ctx context.Context, owner, repo string, 
 // for, with what page 1 says of the comparison and the pages the walk will still read, and an error
 // it answers ends the walk with that error: a caller that holds what page 1 must agree with, or a
 // budget the rest must fit, decides there (a PageRetry sees only one page's raw bytes, so it
-// cannot).
+// cannot). ErrComparisonEnds is the one answer that ends no walk: the walk then reads only the last
+// page, past page 1, and answers page 1's commits and the last page's, which are not the whole
+// comparison and are not checked to add up to it. GitHub lists the commits its walk from head
+// reached first last, so a caller that wants those, head among them, asks for the ends. They must
+// end at head, and the last page must count page 1's total; else the walk fails, wrapping
+// ErrEndsNotAtHead where they do not end at head.
 //
 // The walk fails, answering no commit, where a page's total differs from page 1's; where page 1's
 // total passes maxCommits, after page 1 and before afterFirst, with a wrapped
@@ -634,8 +646,9 @@ func (c *Client) PullRequestCommitList(ctx context.Context, owner, repo string, 
 // made: it includes a page that failed to read, a cut one among them, but not a token mint that
 // failed before it.
 //
-// kept, where it is not nil, keeps each page the walk decoded, page 1 once afterFirst accepts it,
-// and a later page once its total is page 1's, and answers a page it holds in place of asking
+// kept, where it is not nil, keeps each page the walk decoded, page 1 once afterFirst accepts it or
+// asks for the ends, the last page of the ends once they end at head, and a later page once its
+// total is page 1's, and answers a page it holds in place of asking
 // GitHub for it, counting no call: the commits of base...head are GitHub's answer for those two
 // commits, so a later walk of the same comparison asks only for the pages kept holds none of. A
 // walk whose pages do not add up, a later page's total that is not page 1's or commits that pass
@@ -721,12 +734,36 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 		}
 		pages = (total + len(first.Commits) - 1) / len(first.Commits)
 	}
+	ends := false
 	if afterFirst != nil {
 		if err := afterFirst(first.Head, pages-1); err != nil {
-			return nil, int(read.Load()), err
+			if !errors.Is(err, ErrComparisonEnds) {
+				return nil, int(read.Load()), err
+			}
+			ends = true
 		}
 	}
 	keep(1, first)
+	if ends {
+		commits := slices.Clone(first.Commits)
+		var last ComparisonPage
+		if pages > 1 {
+			if last, err = readPage(ctx, pages); err != nil {
+				return nil, int(read.Load()), err
+			}
+			if last.Head.Total != total {
+				return nil, int(read.Load()), dropped(fmt.Errorf("%s counts %d commits on page %d, and counted %d on page 1", what, last.Head.Total, pages, total))
+			}
+			commits = append(commits, last.Commits...)
+		}
+		if len(commits) == 0 || commits[len(commits)-1].SHA != head {
+			return nil, int(read.Load()), dropped(fmt.Errorf("%s's last page does not end at %s: %w", what, head, ErrEndsNotAtHead))
+		}
+		if pages > 1 {
+			keep(pages, last)
+		}
+		return commits, int(read.Load()), nil
+	}
 	later := make([][]ComparedCommit, pages-1)
 	err = readPagesSideBySide(ctx, 2, pages, width, func(ctx context.Context, page int) error {
 		comparison, err := readPage(ctx, page)

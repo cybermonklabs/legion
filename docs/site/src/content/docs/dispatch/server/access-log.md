@@ -42,7 +42,8 @@ Delivery's `dispatch delivery: a pull request head is attributed without its com
 Delivery's `dispatch delivery: a read stamps a pull request head it could not complete`, with the `repo`, the `number` and the `cause`, which a read writes where it stamps a pull request's head row incomplete with its own id for a cause other than its history read; a read-only caller's read stamps only its own answer, so no stored row holds that stamp;
 and the merge window reconcile's summary lines, `dispatch: merge window refresh` and `dispatch: merge window reconcile pass`, with their pass's id.
 The id is a results read's `log_id`, the id a merge bot gate read makes, a result's record's `log_id`, an intake's GitHub delivery id, or the id of a delivery reconcile pass, which its close step shares, or of a merge window refresh or reconcile pass.
-An `earlier_log_id` is one of these ids or a load's `load_id`, so the lines that carry it as `log_id`, `read_id` or `load_id` are that earlier read's.
+An `earlier_log_id` is one of these ids or a load's `load_id`.
+The earlier read's own lines carry its id as `log_id` or `read_id`; a load's end line carries its id as `load_id`, and the readers that met that load also carry that id as described below.
 
 Delivery's `dispatch delivery: a load of a history at GitHub's commit cap ended`, at INFO, is the line the process's load of such a history writes as it ends: `load_id`, the id it made for itself, its `repo`, `number` and `head`, `calls`, the pages and queries it asked GitHub for, `outcome` (`whole`, `held`, `ran out`, `stopped` or `replaced`) and `error`.
 A read that waited on the load or took its held failure names that id as `earlier_log_id` on its cause lines, and as `load_id` on its history stop line and on delivery's `dispatch delivery: a pull request's history was read`.

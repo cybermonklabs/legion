@@ -528,6 +528,116 @@ func TestACompareListingIsWholeOrFails(t *testing.T) {
 	}
 }
 
+// TestACompareListingAnswersItsEndsAlone: an afterFirst that answers ErrComparisonEnds has
+// CompareCommitList read page 1 and the last page alone, the last by the pages page 1's total
+// sizes, never by ahead_by, and answer their commits, page 1's first, which must end at head. It
+// keeps both pages, so a second walk asks nothing. Ends that do not end at head, or a last page whose
+// total is not page 1's, fail, and the walk keeps no page of the comparison.
+func TestACompareListingAnswersItsEndsAlone(t *testing.T) {
+	t.Parallel()
+	// ahead is page with GitHub's ahead_by beside its total.
+	ahead := func(page string, aheadBy int) string {
+		var answer map[string]any
+		if err := json.Unmarshal([]byte(page), &answer); err != nil {
+			t.Fatal(err)
+		}
+		answer["ahead_by"] = aheadBy
+		body, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	capped := comparePages(t, 10_000, 250)
+	for index := range capped {
+		capped[index] = ahead(capped[index], 10_847)
+	}
+	sha := func(n int) string { return fmt.Sprintf("%040d", n) }
+	// lastOf is the last count numbers up to total.
+	lastOf := func(total, count int) []int {
+		numbers := make([]int, count)
+		for i := range numbers {
+			numbers[i] = total - count + 1 + i
+		}
+		return numbers
+	}
+	for _, row := range []struct {
+		name  string
+		pages []string
+		head  string
+		// commits is the commits the ends hold, by comparePage's numbers; failed names the failure
+		// of ends that fail, "" for none.
+		commits []int
+		failed  string
+		asked   []int
+		kept    []int
+	}{
+		{name: "a comparison at the cap whose ahead_by counts past it", pages: capped, head: sha(10_000),
+			commits: append(pageNumbers(250), lastOf(10_000, 250)...), asked: []int{1, 40}, kept: []int{1, 40}},
+		{name: "a comparison of one page", pages: comparePages(t, 3, 250), head: sha(3), commits: pageNumbers(3), asked: []int{1}, kept: []int{1}},
+		{name: "ends that do not end at the head", pages: comparePages(t, 300, 250), head: sha(299),
+			failed: "last page does not end at " + sha(299), asked: []int{1, 2}},
+		{name: "a last page whose total is not page 1's", pages: []string{comparePage(t, 300, 1, 250, 0), comparePage(t, 301, 251, 50, 0)}, head: sha(300),
+			failed: "counts 301 commits on page 2, and counted 300 on page 1", asked: []int{1, 2}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			path := "/repos/acme/widgets/compare/b0a5e..." + row.head
+			var mu sync.Mutex
+			var asked []int
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				page, err := strconv.Atoi(r.URL.Query().Get("page"))
+				if r.URL.Path != path || err != nil || page < 1 || page > len(row.pages) {
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				mu.Lock()
+				asked = append(asked, page)
+				mu.Unlock()
+				_, _ = fmt.Fprint(w, row.pages[page-1])
+			}})
+			kept := &keptComparison{}
+			walk := func() ([]ComparedCommit, int, error) {
+				return pageTestClient(t, base).CompareCommitList(t.Context(), "acme", "widgets", "b0a5e", row.head, 250, 10_000, 4, 16<<20,
+					func() (string, error) { return "token", nil }, nil, func(ComparisonHead, int) error { return ErrComparisonEnds }, kept)
+			}
+			commits, read, err := walk()
+			if row.failed != "" {
+				if err == nil || !strings.Contains(err.Error(), row.failed) || commits != nil {
+					t.Fatalf("the ends answered %d commits and %v, want none and an error naming %q", len(commits), err, row.failed)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("the ends answered %v, want page 1's and the last page's commits", err)
+				}
+				got := make([]int, len(commits))
+				for index, commit := range commits {
+					if got[index], err = strconv.Atoi(commit.SHA); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !slices.Equal(got, row.commits) {
+					t.Fatalf("the ends answered commits %v ... %v (%d), want %v ... %v (%d)", got[:min(3, len(got))], got[max(0, len(got)-3):], len(got),
+						row.commits[:min(3, len(row.commits))], row.commits[max(0, len(row.commits)-3):], len(row.commits))
+				}
+			}
+			if !slices.Equal(asked, row.asked) || read != len(row.asked) {
+				t.Errorf("the ends asked pages %v and counted %d, want %v", asked, read, row.asked)
+			}
+			if got := kept.numbers(); !slices.Equal(got, row.kept) {
+				t.Errorf("the ends kept pages %v, want %v", got, row.kept)
+			}
+			if row.failed != "" {
+				return
+			}
+			before := len(asked)
+			if again, read, err := walk(); err != nil || read != 0 || len(asked) != before || len(again) != len(row.commits) {
+				t.Fatalf("a second walk answered %d commits and %v after %d calls, want them from the kept pages with none", len(again), err, len(asked)-before)
+			}
+		})
+	}
+}
+
 // keptComparison keeps the pages of one comparison (ComparisonPages) by their numbers.
 type keptComparison struct {
 	mu    sync.Mutex

@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -113,31 +116,44 @@ func comparisonPastCap(first githubapp.ComparisonHead) (bool, error) {
 }
 
 // readPastCap answers the whole history of a pull request past GitHub's cap, from window, the
-// newest commits its head's comparison listed (oldest first), and head, what that comparison's
-// page 1 said: the commits the window left out are read through comparisons of head's merge base
-// M with each edge of what has been read, until no edge is left.
+// commits its head's comparison listed (oldest first), and head, what that comparison's page 1
+// said: the commits the window left out are read, round by round, through comparisons of head's
+// merge base M with each edge of what has been read, until no edge is left.
 //
-// An edge is a parent of a read commit that has not been read, other than M. GitHub left out the
-// oldest commits by committer date, so only an edge dated no later than the window's oldest commit
-// is compared, newest first; the edges' dates come from GraphQL, gapDatesPerQuery at a time. The
-// comparison M...edge names the merge base of M and the edge, an older commit of M's where the
-// edge comes before the branch's later merges of M's history; with one merge base it lists exactly
-// the commits of the edge that M does not hold, which are commits of the head that M does not
-// hold. So reading exactly head.AheadBy distinct commits, M's own count of them, reads them all.
+// GitHub lists the first 10,000 commits of its walk of the history from the comparison's tip,
+// which takes the newest by committer date first and a parent only after its child, so where the
+// dates agree with the history the window is its newest 10,000, and the commits it leaves out are
+// the oldest, as of the window's oldest commit or older. An edge is a parent of a read commit that
+// has not been read, other than M; only an edge dated no later than the window's oldest commit is
+// compared, and the edges' dates come from GraphQL, gapDatesPerQuery at a time. The comparison
+// M...edge names the merge base of M and the edge, an older commit of M's where the edge comes
+// before the branch's later merges of M's history; with one merge base it lists exactly the
+// commits of the edge that M does not hold, which are commits of the head that M does not hold.
+//
+// A round compares its edges side by side, comparePagesWide at a time, and reads a comparison
+// whole where its page 1 counts no more commits than were still unread as the round began
+// (head.AheadBy less those read). Of one that counts more, or is at GitHub's cap, it reads only
+// page 1 and the last page (githubapp.ErrComparisonEnds): such a comparison lists again commits
+// already read, and the last page holds the commits GitHub's walk reached first from the edge, the
+// edge itself and the commits behind it that a misleading date leaves out of the window, as a
+// chain of merge-group commits dated 2000-01-01 is. Every commit a comparison lists is a commit of
+// its edge that M's merge base with it does not hold.
+//
 // Where M and an edge have a second merge base, its comparison can also list commits M holds, so
-// no read stops on reaching that count: every picked edge is compared, and the history is whole
+// no read stops on reaching head.AheadBy: every picked edge is compared, and the history is whole
 // only where the count read once no edge is left is exactly head.AheadBy. A date only picks the
-// edges to compare; one that misleads leaves the count short, and the history is refused.
+// edges to compare, and a count only chooses between a whole comparison and its ends; one that
+// misleads leaves the count short or over, and the history is refused.
 //
 // The history is laid out as an uncut comparison orders it: the commits read past the window by
 // committer date, then the window as GitHub listed it. The commits the comparisons list, the
 // window's and the gap's, stay within maxHistoryListed; past that bound, or maxGapDateQueries, the
 // history is errHistoryTooLong. A window that lists a commit twice, a commit GitHub names no date
 // for, or a count that does not add up is incomplete through lasting, which the caller makes an
-// answer the same head's read meets again (commitListIncompleteError.Final), since the
-// comparisons of that merge base and head do not change. The calls it answers are its comparison
-// pages and its queries, none for a page or a date kept holds, which keeps each page and date it
-// reads (historyProgress).
+// answer the same head's read meets again (commitListIncompleteError.Final), since the comparisons
+// of that merge base and head do not change. The calls it answers are its comparison pages and its
+// queries, none for a page or a date kept holds, which keeps each page and date it reads
+// (historyProgress).
 func readPastCap(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), retry githubapp.PageRetry, owner, repo string, head githubapp.ComparisonHead, window []githubapp.ComparedCommit, lasting func(got int, reason string) error, kept *historyProgress) ([]githubapp.ComparedCommit, int, error) {
 	read := make(map[string]struct{}, head.AheadBy)
 	cut := window[0].CommittedAt
@@ -150,7 +166,8 @@ func readPastCap(ctx context.Context, waits pageClock, client *githubapp.Client,
 			cut = commit.CommittedAt
 		}
 	}
-	listedAll := len(window)
+	var listedAll atomic.Int64
+	listedAll.Store(int64(len(window)))
 	read[head.MergeBase] = struct{}{}
 	edges := unreadParents(window, read)
 	dated := map[string]time.Time{}
@@ -187,24 +204,17 @@ func readPastCap(ctx context.Context, waits pageClock, client *githubapp.Client,
 				kept.keepDate(edge, date)
 			}
 		}
-		picked := slices.DeleteFunc(slices.Clone(edges), func(edge string) bool { return dated[edge].After(cut) })
+		picked := slices.DeleteFunc(slices.Clone(edges), func(edge string) bool { _, done := read[edge]; return done || dated[edge].After(cut) })
 		slices.SortFunc(picked, func(a, b string) int { return cmp.Or(dated[b].Compare(dated[a]), strings.Compare(a, b)) })
+		unread := max(head.AheadBy-(len(read)-1), 0)
+		refused := func(reason string) error { return lasting(len(read), reason) }
+		compared, pages, err := compareEdges(ctx, client, token, retry, owner, repo, head.MergeBase, picked, unread, &listedAll, refused, kept)
+		calls += pages
+		if err != nil {
+			return nil, calls, err
+		}
 		var listed []githubapp.ComparedCommit
-		for _, edge := range picked {
-			if _, done := read[edge]; done {
-				continue
-			}
-			commits, pages, err := client.CompareCommitList(ctx, owner, repo, head.MergeBase, edge, comparePageSize, maxHistoryCommits, comparePagesWide(ctx), commitPageLimit,
-				token, retry, func(first githubapp.ComparisonHead, _ int) error {
-					if listedAll += first.Total; listedAll > maxHistoryListed {
-						return fmt.Errorf("the read past GitHub's commit cap lists more than %d commits: %w", maxHistoryListed, errHistoryTooLong)
-					}
-					return nil
-				}, kept.comparisonPages())
-			calls += pages
-			if err != nil {
-				return nil, calls, err
-			}
+		for _, commits := range compared {
 			for _, commit := range commits {
 				if _, done := read[commit.SHA]; !done {
 					read[commit.SHA] = struct{}{}
@@ -221,6 +231,61 @@ func readPastCap(ctx context.Context, waits pageClock, client *githubapp.Client,
 	}
 	slices.SortStableFunc(gap, func(a, b githubapp.ComparedCommit) int { return a.CommittedAt.Compare(b.CommittedAt) })
 	return append(gap, window...), calls, nil
+}
+
+// compareEdges compares mergeBase...edge for each of edges, comparePagesWide at a time, and
+// answers each comparison's commits, by the edge's place in edges, and the pages they took. A
+// comparison whose page 1 is at GitHub's cap or counts more than unread commits answers its first
+// and last pages alone (githubapp.ErrComparisonEnds); each comparison adds the commits it lists to
+// listedAll. Each choice rests on unread alone, so the answers are the same whatever order the
+// comparisons end in. Ends that do not end at their edge are refused through refused, since the
+// comparisons of that merge base and edge do not change. The first comparison that fails, or
+// listedAll passing maxHistoryListed, ends the others and is the error.
+func compareEdges(ctx context.Context, client *githubapp.Client, token func() (string, error), retry githubapp.PageRetry, owner, repo, mergeBase string, edges []string, unread int, listedAll *atomic.Int64, refused func(reason string) error, kept *historyProgress) ([][]githubapp.ComparedCommit, int, error) {
+	compared := make([][]githubapp.ComparedCommit, len(edges))
+	tooMany := fmt.Errorf("the read past GitHub's commit cap lists more than %d commits: %w", maxHistoryListed, errHistoryTooLong)
+	var pages, next atomic.Int64
+	walk, cut := context.WithCancelCause(ctx)
+	defer cut(nil)
+	var readers sync.WaitGroup
+	for range min(comparePagesWide(ctx), len(edges)) {
+		readers.Go(func() {
+			for walk.Err() == nil {
+				index := int(next.Add(1) - 1)
+				if index >= len(edges) {
+					return
+				}
+				ends := false
+				commits, asked, err := client.CompareCommitList(walk, owner, repo, mergeBase, edges[index], comparePageSize, maxHistoryCommits, comparePagesWide(walk), commitPageLimit,
+					token, retry, func(first githubapp.ComparisonHead, _ int) error {
+						if first.Total >= githubCommitCap || first.Total > unread {
+							ends = true
+							return githubapp.ErrComparisonEnds
+						}
+						if listedAll.Add(int64(first.Total)) > maxHistoryListed {
+							return tooMany
+						}
+						return nil
+					}, kept.comparisonPages())
+				pages.Add(int64(asked))
+				switch {
+				case errors.Is(err, githubapp.ErrEndsNotAtHead):
+					cut(refused(err.Error()))
+				case err != nil:
+					cut(err)
+				case ends && listedAll.Add(int64(len(commits))) > maxHistoryListed:
+					cut(tooMany)
+				default:
+					compared[index] = commits
+				}
+			}
+		})
+	}
+	readers.Wait()
+	if err := context.Cause(walk); err != nil {
+		return nil, int(pages.Load()), err
+	}
+	return compared, int(pages.Load()), nil
 }
 
 // unreadParents is the parents of commits that read does not hold, each once, in the order the

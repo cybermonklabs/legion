@@ -181,6 +181,12 @@ const commitHistoryMemoFloor = 64 << 20
 // maxHistoryCommits, or that holds 256 messages at GitHub's 65,536-character cut, passes it.
 const commitHistoryReadBytes = 16 << 20
 
+// historyProgressBytes bounds what the memo keeps of the unfinished loads of one history
+// (historyProgress): twice commitHistoryReadBytes, since a kept page holds each commit's parents
+// and date beside its message, and a load's comparisons can list a commit more than once. A page
+// past it is not kept, and the next load asks GitHub for it again.
+const historyProgressBytes = 2 * commitHistoryReadBytes
+
 // commitHistoryEntryBytes is what one kept history costs beside its messages (its key, the map's
 // slot and the list's element), and commitMessageHeaderBytes what each message costs beside its
 // bytes, its string header.
@@ -196,9 +202,10 @@ const (
 // which every results read of that history joins, waiting for it within its own deadline. Beside
 // the histories it keeps what each unfinished load of one read of GitHub's answers
 // (historyProgress), and for CommitPullSettledFor each load's failure that is not the end of its
-// deadline (holdPastCap), keyed as a history is. It keeps no history or progress past its bound on
-// one history (commitHistoryReadBytes), and drops the entry it kept longest ago first once it
-// holds more than its bound. A nil memo keeps and holds nothing.
+// deadline (holdPastCap), keyed as a history is. It keeps no history past its bound on one history
+// (commitHistoryReadBytes) and no progress past its own (historyProgressBytes), and drops the entry
+// it kept longest ago first, history or progress, once it holds more than its bound. A nil memo
+// keeps and holds nothing.
 type CommitHistories struct {
 	mu        sync.Mutex
 	held      map[commitHistoryKey]*list.Element // of *commitHistory
@@ -207,6 +214,9 @@ type CommitHistories struct {
 	size      int64
 	bound     int64
 	readBound int64
+	// progressBound is what m keeps of the loads of one history, twice readBound
+	// (historyProgressBytes).
+	progressBound int64
 	// loads is each load under way or waiting for its turn, turnTaken whether a load holds the
 	// turn, and turns the loads waiting for it, first in first out (takeTurn).
 	loads       map[commitHistoryKey]*historyLoad
@@ -233,10 +243,10 @@ func NewCommitHistories() *CommitHistories {
 	return newCommitHistories(memorybudget.Share(memorybudget.Limit(), commitHistoryMemoFloor, memorybudget.Ceiling), commitHistoryReadBytes)
 }
 
-// newCommitHistories is a memo of whole histories that holds bound bytes in all, and none past
-// readBound on one history.
+// newCommitHistories is a memo of whole histories that holds bound bytes in all, no history past
+// readBound and no load's progress of one past twice that.
 func newCommitHistories(bound, readBound int64) *CommitHistories {
-	return &CommitHistories{bound: bound, readBound: readBound}
+	return &CommitHistories{bound: bound, readBound: readBound, progressBound: 2 * readBound}
 }
 
 // historyMemoSize is what CommitHistories counts a history of messages at: each message's bytes and

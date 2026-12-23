@@ -647,6 +647,15 @@ export const historyTitles: Readonly<Record<HistoryRole, string>> = {
 
 export const comparePageCommits = 250;
 
+/** The most commits GitHub counts or lists of a pull request or a comparison: a pull request's
+ *  `commits` and a comparison's `total_commits` stop there, and the comparison keeps the true
+ *  count as `ahead_by`. */
+export const githubCommitCap = 10_000;
+
+/** The most distinct commits the head reads as one pull request's whole history (delivery's
+ *  `maxHistoryCommits`). */
+export const maxHistoryCommits = 20_000;
+
 const sizedCommits = 6_829;
 
 const earlierPageBytes = [
@@ -699,6 +708,7 @@ export interface HistoryShape {
   readonly base_sha: string;
   readonly commits?: number;
   readonly total_commits?: number;
+  readonly ahead_by?: number;
   readonly status?: string;
   readonly files?: number;
   readonly page_bytes?: readonly number[];
@@ -860,6 +870,11 @@ export function historyCaseOf(keys: HistoryKeys): HistoryCase {
       title: `Shared work ${index + 1}`,
     })
   );
+  const pastTheBound = {
+    ahead_by: maxHistoryCommits + 1,
+    commits: githubCommitCap,
+    total_commits: githubCommitCap,
+  };
   const pulls: HistoryPull[] = [
     merged31,
     long("long_a", 10241, sizedCommits, { files: 19, page_bytes: sizedPageBytes }),
@@ -871,10 +886,7 @@ export function historyCaseOf(keys: HistoryKeys): HistoryCase {
     cut("a4", 12004, "cell", keys.y4, null),
     cut("a5", 12005, "cell", null, keys.x5),
     cut("a7", 12007, "never", keys.y7, keys.held_newest, { files: 300, page_bytes: [1_200_000] }),
-    cut("a10", 12010, "never", keys.y10, keys.held_newest, {
-      commits: 10_001,
-      total_commits: 10_001,
-    }),
+    cut("a10", 12010, "never", keys.y10, keys.held_newest, pastTheBound),
     cut("a15", 12015, "cell", keys.y15, keys.held_newest),
     open("width", 12020, "cell", {
       body: "A change in the history repository.",
@@ -888,10 +900,7 @@ export function historyCaseOf(keys: HistoryKeys): HistoryCase {
       state: "closed",
     },
     {
-      ...cut("closed_a10", 12110, "never", keys.w10, keys.held_newest, {
-        commits: 10_001,
-        total_commits: 10_001,
-      }),
+      ...cut("closed_a10", 12110, "never", keys.w10, keys.held_newest, pastTheBound),
       state: "closed",
     },
     cut("seeded", 12200, "prior", keys.x_seeded, keys.y_seeded),

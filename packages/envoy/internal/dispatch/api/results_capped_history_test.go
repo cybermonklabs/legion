@@ -37,6 +37,8 @@ type cappedPull struct {
 	heads, pages atomic.Int32
 	// seen, where set, sees the key of each request before it is answered.
 	seen func(key string)
+	// gapCut is sent to where holdGap's held comparison ends with its request rather than at free.
+	gapCut chan struct{}
 }
 
 const cappedBase = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
@@ -162,12 +164,14 @@ func cappedJSON(t *testing.T, body any) discoveryAnswer {
 func (p *cappedPull) holdGap(free <-chan struct{}) <-chan struct{} {
 	var once sync.Once
 	gapAsked := make(chan struct{})
+	p.gapCut = make(chan struct{}, 1)
 	p.gap = func(r *http.Request) {
 		once.Do(func() {
 			close(gapAsked)
 			select {
 			case <-free:
 			case <-r.Context().Done():
+				p.gapCut <- struct{}{}
 			}
 		})
 	}
@@ -457,7 +461,9 @@ func TestAReadOnlyResultsReadAtGitHubsCapStartsNoLoad(t *testing.T) {
 // takes none of the server's eight results slots (takeResultsRead). Eight writers' results reads
 // of a result at an older commit of such a pull request fill every slot, each waiting on the one
 // load of its history, and the load still reads the history, so all eight answer the pass
-// standing. Its control is a load that takes a results slot.
+// standing. While they wait, none of them holds a database connection, so the reads that wait on
+// a load do not keep other requests off the pool. Its controls are a load that takes a results
+// slot, and a writer that holds a connection while it waits.
 func TestEightWritersWaitingOnALoadAtGitHubsCapLeaveItToRun(t *testing.T) {
 	t.Parallel()
 	rig := newDiscoveryRigWith(t, fixtureAppPEM(t), "FCE", func(options *testServerOptions) {
@@ -494,9 +500,7 @@ func TestEightWritersWaitingOnALoadAtGitHubsCapLeaveItToRun(t *testing.T) {
 	<-served.resultsReads
 	// Each read waits, inside its slot and before it asks GitHub for the commit's pull requests, by
 	// its prefetch (resultsFetchRefused) or its walk (resultsReadingThrough), until all eight hold
-	// one, so no load starts before every slot is taken. The row holds no GitHub answer instead:
-	// the reads waiting on one keep the database's connections, and the later reads, finding none,
-	// answer 503 before they take a slot.
+	// one, so no load starts before every slot is taken.
 	waitAllIn := func() {
 		select {
 		case <-allIn:
@@ -508,13 +512,45 @@ func TestEightWritersWaitingOnALoadAtGitHubsCapLeaveItToRun(t *testing.T) {
 		return false
 	}
 	served.resultsReadingThrough = func(context.Context, string, string) { waitAllIn() }
+	// Each read spends its DPoP proof within that one statement's bound (dpopreplay's
+	// proofSpendTimeout), and on a busy machine a connection the pool must open for it can take
+	// longer, so the pool opens the reads' connections before they start.
+	pool := rig.stack.rig.database.Pool
+	opened := make([]interface{ Release() }, 2*resultsComputationConcurrency)
+	for index := range opened {
+		connection, err := pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatalf("open the pool's connection %d: %v", index+1, err)
+		}
+		opened[index] = connection
+	}
+	for _, connection := range opened {
+		connection.Release()
+	}
+	// Each read starts once the one before holds its slot, and one that answers first fails the row.
 	reads := make([]<-chan *httptest.ResponseRecorder, resultsComputationConcurrency)
 	for index := range reads {
 		reads[index] = rig.startNow(t, t.Context(), discoveryWriter)
+		var early *httptest.ResponseRecorder
+		testwait.Eventually(t, fmt.Sprintf("writer's read %d to hold a results slot", index+1), func() bool {
+			select {
+			case early = <-reads[index]:
+				return true
+			default:
+				return len(served.resultsReads) == index+1
+			}
+		})
+		if early != nil {
+			t.Fatalf("writer's read %d answered before it held a results slot: status=%d body=%s", index+1, early.Code, early.Body.String())
+		}
 	}
-	testwait.Eventually(t, "the eight reads to hold every results slot", func() bool { return len(served.resultsReads) == resultsComputationConcurrency })
 	close(allIn)
 	testwait.Receive(t, "the load to ask for the history's gap", gapAsked)
+	testwait.UntilBeforeAnswer(t, "every database connection given back while eight reads wait on the load",
+		"the load's held gap comparison, which its GitHub client's request timeout cut,", pull.gapCut, func() (int32, bool) {
+			acquired := pool.Stat().AcquiredConns()
+			return acquired, acquired == 0
+		})
 	close(free)
 	for index, response := range reads {
 		what := fmt.Sprintf("writer's read %d", index+1)

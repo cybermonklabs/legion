@@ -68,7 +68,6 @@ import {
   linkedHeadReadProblems,
   logFieldsOf,
   logLinesOf,
-  maxHistoryCommits,
   mergedOnlyFaultProblems,
   mergedOnlyHealthyProblems,
   namesPullHead,
@@ -120,6 +119,7 @@ import {
   installations,
   type Manifest,
   manifestOf,
+  maxHistoryCommits,
   own,
   project,
   pullsOf,
@@ -3035,15 +3035,12 @@ function historyVerdict(
       const a10Row = evidence?.rows.a10 ?? null;
       if (a10Row === null || a10Row.complete) {
         problems.push(
-          `#${a10.number}'s head row is ${a10Row === null ? "not stored" : "complete"}, want stored incomplete: its compare's total passes ${maxHistoryCommits} commits`
+          `#${a10.number}'s head row is ${a10Row === null ? "not stored" : "complete"}, want stored incomplete: its compare's ahead_by passes ${maxHistoryCommits} commits`
         );
       }
-      const pages = pagesOf(first, "compare_history", a10.compare_key);
-      if (pages.join(",") !== "1") {
-        problems.push(
-          `#${a10.number}'s compare was read at pages ${pages.join(",") || "none"}, want page 1 alone`
-        );
-      }
+      problems.push(
+        ...pageOneAloneProblems(a10.number, pagesOf(first, "compare_history", a10.compare_key))
+      );
       diagnosed.push(
         diagnosedOf(first, "read", { names: { number: String(a10.number) }, repo: h.repo })
       );
@@ -4227,6 +4224,29 @@ function negativeControls(
       (problem) => problem.includes("nothing shows that deadline stopped its history read"),
     ],
   ]);
+  const pastBoundCell = "c9e-a10-head";
+  const pastBound = manifest.history.pulls.a10;
+  const pastBoundRecord = loadCell(pastBoundCell)?.reads[0];
+  const pastBoundPages =
+    pastBoundRecord === undefined
+      ? undefined
+      : Object.keys(
+          objectOf(
+            objectOf(
+              objectOf(routesOf(cellDirOf(pastBoundCell), pastBoundRecord).compare_history)[
+                pastBound.compare_key ?? ""
+              ]
+            ).pages
+          )
+        );
+  plant(
+    `${pastBoundCell}'s GitHub counts with #${pastBound.number}'s compare read at page 2 too`,
+    [pastBoundCell],
+    pastBoundPages === undefined ? undefined : [...pastBoundPages, "2"],
+    (value) =>
+      pageOneAloneProblems(pastBound.number, Array.isArray(value) ? value.map(textOf) : []),
+    (problem) => problem.endsWith("want page 1 alone")
+  );
   const formsCell = "c5i-head-full";
   const formsRead = firstReadOf(formsCell);
   const formsRule = readFailedWordsRuleOf("5i", manifest);
@@ -4243,6 +4263,14 @@ function negativeControls(
     (problem) => problem.startsWith(`${formsRule.check}: the head's client prints`)
   );
   return { controls: out, skipped };
+}
+
+/** A history whose compare page 1 names an `ahead_by` past `maxHistoryCommits` is refused there,
+ *  so its read asks GitHub for no later page. */
+function pageOneAloneProblems(number: number, pages: readonly string[]): string[] {
+  return pages.join(",") === "1"
+    ? []
+    : [`#${number}'s compare was read at pages ${pages.join(",") || "none"}, want page 1 alone`];
 }
 
 function withBareTally(text: string, check: string): string | undefined {

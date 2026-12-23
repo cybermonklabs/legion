@@ -149,6 +149,9 @@ interface FakeHistory {
   /** What each compare page answers as `total_commits`; the count of `messages` when unset. The
    *  pages hold `messages` whatever it says. */
   readonly total_commits?: number;
+  /** What each compare page answers as `ahead_by`, the count GitHub keeps past the 10,000 its
+   *  `total_commits` and a pull request's `commits` stop at; `total_commits` when unset. */
+  readonly ahead_by?: number;
   /** What each compare page answers as `status`; `ahead` when unset. */
   readonly status?: string;
   /** How many files compare page 1 lists; no later page lists any. None when unset. */
@@ -399,7 +402,7 @@ function historyCompare(
     base_commit: { sha: history.base_sha },
     merge_base_commit: { sha: history.base_sha },
     status: history.status ?? "ahead",
-    ahead_by: total,
+    ahead_by: history.ahead_by ?? total,
     behind_by: 0,
     total_commits: total,
     commits: page,

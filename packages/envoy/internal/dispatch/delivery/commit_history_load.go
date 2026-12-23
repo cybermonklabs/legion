@@ -276,7 +276,8 @@ func (m *CommitHistories) finish(load *historyLoad, messages []string, err error
 // whole (comparisonRead.whole) on loads' lifetime, under its own GitHub deadline from its turn and
 // its own id, its pages under historyCaller and on calls of loads' pool, Width at a time, and the
 // installation token each waits for asked of the reader's client for the repository the reader's
-// own token is of (comparisonRead.tokenRepo), outside both. A whole history m keeps (keep). A
+// own token is of (comparisonRead.tokenRepo), under historyCaller too, since no reader's kind is
+// the load's, and outside the pool. A whole history m keeps (keep). A
 // failure the same read meets again (commitReadRefusedForGood), a rate limit, and any other
 // failure met while its deadline and its server's lifetime still run, such as an answer GitHub
 // failed, m holds for CommitPullSettledFor (holdPastCap), and the readers are answered the hold.
@@ -313,7 +314,7 @@ func (m *CommitHistories) runLoad(loads *HistoryLoads, load *historyLoad, read c
 	ctx := WithCallSlots(githubrate.WithCaller(bounded, historyCaller), loads.Calls, loads.Width)
 	progress := m.progressOf(load.key)
 	var readErr error
-	messages, calls, readErr = read.whole(ctx, tokenFor(bounded, read.client, read.tokenRepo), pageRetry(read.waits), nil, progress)
+	messages, calls, readErr = read.whole(ctx, tokenFor(githubrate.WithCaller(bounded, historyCaller), read.client, read.tokenRepo), pageRetry(read.waits), nil, progress)
 	_, rateLimited := githubapp.AsRateLimit(readErr)
 	switch {
 	case readErr == nil:
@@ -547,10 +548,10 @@ func (m *CommitHistories) progressOf(key commitHistoryKey) *historyProgress {
 
 // growLocked counts size more of p, the newest of m's entries now, and drops the entries m kept
 // longest ago past its bound, and reports whether p is still part of m: false, counting nothing,
-// where p was dropped already or size takes it past m's bound on one history. The caller holds
-// m.mu.
+// where p was dropped already or size takes it past m's bound on one history's progress
+// (progressBound). The caller holds m.mu.
 func (m *CommitHistories) growLocked(p *historyProgress, size int64) bool {
-	if p.dropped || p.size+size-commitHistoryEntryBytes > m.readBound {
+	if p.dropped || p.size+size-commitHistoryEntryBytes > m.progressBound {
 		return false
 	}
 	p.size += size
