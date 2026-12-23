@@ -8,3 +8,4 @@ import Engine.Proofs.R12b.ReplayHistory
 import Engine.Proofs.R12b.EarlyAnswer
 import Engine.Proofs.R12b.ReplayMailbox
 import Engine.Proofs.R12b.ReplayScript
+import Engine.Proofs.R12b.ReplayPair
