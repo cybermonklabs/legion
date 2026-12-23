@@ -201,7 +201,11 @@ bun_build(
 bun_script_test(
     name = "typecheck_app",
     size = "small",
-    before = "chmod u+w packages/dispatch/typecheck_app_checkpoint/app.tsbuildinfo",
+    before = """
+cd packages/dispatch
+chmod u+w typecheck_app_checkpoint/app.tsbuildinfo
+bun scripts/rebase-app-checkpoint.mjs
+""",
     command = [
         "bun",
         "x",
@@ -215,7 +219,6 @@ bun_script_test(
     ],
     data = _TYPECHECK_WEB_DATA + [":typecheck_app_checkpoint"],
     overlay = API_GENERATED,
-    store_in_copy = True,
     tags = ["resources:memory:2700"],
 )
 
