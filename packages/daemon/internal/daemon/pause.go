@@ -40,8 +40,8 @@ import (
 //   - the boot's read of the flag before any claim is restored, and its pass over the claims a
 //     restart finds live while paused (supervision.start, decision 18 and R5);
 //   - the outbox's `pause_stop` executor (outbox.pauseStop, decision 4);
-//   - the flag the Kubernetes runtime's repository cache sweep reads, which keeps no cache while
-//     the project is paused (pauseFlag, sandbox.Options.Paused).
+//   - the flag that stops the Kubernetes runtime's repository cache sweep during a project pause
+//     (pauseFlag, sandbox.Options.Paused).
 
 // pauseStopWait is how long a `pause_stop` row waits before it asks its claim again while the
 // claim holds the stop for its turn or its launch (ErrSuspendHeld), or a launch whose outcome is
@@ -124,9 +124,8 @@ func newProjectPause(ctx context.Context, cfg config.Config, st *store.Store, to
 // pauseFlag is the seam between the Kubernetes runtime, which prepareSandbox builds before the
 // workflow opens, and the pause's flag (pause.Service.Paused), which exists only once the pause is
 // built with the workflow (newProjectPause): prepareSandbox makes one and hands its paused to the
-// runtime (sandbox.Options.Paused), whose repository cache sweep keeps no cache while the project
-// is paused, and the boot hands it to newProjectPause, which fills it the moment the pause is built
-// (plan.pauseFlag, daemon.run). A holder nothing filled reads the project as running, as a daemon
+// runtime (sandbox.Options.Paused), and the boot hands it to newProjectPause, which fills it
+// once the pause is built (plan.pauseFlag, daemon.run). An unbound holder reads the project as running, as a daemon
 // with no workflow, which has no pause, always runs.
 //
 // It is filled once, in the boot's own goroutine, before the runtime is built and so before any

@@ -1582,8 +1582,7 @@ func (r *pauseRig) declineRelease(role claim.Role) {
 // pause once the boot has built the daemon's pause with it (newProjectPause, daemon.run) and
 // loaded the pause's flag (supervision.start): the project running while the store holds no pause,
 // and paused, with the pause's id, once it holds one. A holder the build left unbound reads the
-// project running whatever the store holds, so the sweep would keep every cache of a paused
-// project.
+// project running whatever the store holds, so the cache sweep would run during a pause.
 func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

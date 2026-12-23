@@ -1252,6 +1252,22 @@ func TestThePausedSweepPreservesRepositoryCaches(t *testing.T) {
 			t.Fatalf("SweepRepositoryCaches %s: %v", what, err)
 		}
 	}
+	sweepAcrossPause := func(what string) {
+		t.Helper()
+		g.clearActions()
+		paused.Store(false)
+		if err := cacheSweeper(t, g.r).SweepRepositoryCaches(cacheTurnPause{Context: g.ctx, paused: &paused}); err != nil {
+			t.Fatalf("SweepRepositoryCaches across pause, %s: %v", what, err)
+		}
+		if !paused.Load() {
+			t.Fatalf("the sweep did not reach a pod's launch turn, %s", what)
+		}
+		if writes := g.sandboxWrites(); len(writes) != 0 {
+			t.Fatalf("the sweep reached a cache's launch turn after the pause, %s, and wrote %q", what, writes)
+		}
+	}
+	sweepAcrossPause("with no existing cache")
+	paused.Store(false)
 	for _, repo := range []ghrepo.Repository{cacheRepo, unused} {
 		if err := g.r.EnsureRepositoryCache(g.ctx, repo); err != nil {
 			t.Fatalf("make the cache of %s: %v", repo, err)
@@ -1287,16 +1303,7 @@ func TestThePausedSweepPreservesRepositoryCaches(t *testing.T) {
 		t.Fatalf("the paused sweep wrote %q; want no cache creation, replacement, or retirement", writes)
 	}
 
-	paused.Store(false)
-	if err := cacheSweeper(t, g.r).SweepRepositoryCaches(cacheTurnPause{Context: g.ctx, paused: &paused}); err != nil {
-		t.Fatalf("SweepRepositoryCaches across pause: %v", err)
-	}
-	if !paused.Load() {
-		t.Fatal("the sweep did not reach a pod's launch turn")
-	}
-	if writes := g.sandboxWrites(); len(writes) != 0 {
-		t.Fatalf("a sweep that reached its first cache's launch turn after the pause wrote %q", writes)
-	}
+	sweepAcrossPause("with an expired cache")
 
 	paused.Store(false)
 	sweep("after resume")
