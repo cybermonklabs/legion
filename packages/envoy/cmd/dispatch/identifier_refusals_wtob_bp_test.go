@@ -884,7 +884,8 @@ func wtobWB62Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if wtobWB62Names(c.Request.Body) {
 		return nil
 	}
-	if identifierWToBRoute(c, "", wtobWB62Patterns...) && wtobFxSucceeded(c.B) {
+	record, _ := identifierDecodedBody(c.B).(map[string]any)
+	if _, held := record["status_session"]; held && identifierWToBRoute(c, "", wtobWB62Patterns...) && wtobFxSucceeded(c.B) {
 		out.Paths = append(out.Paths, wtobFxPath("WB-62", "$", wtobWB62Pair("controller answer", [][2]string{{"status_session", "session"}}, false)))
 	}
 	if _, b, ok := wtobFxObserved(c); ok {

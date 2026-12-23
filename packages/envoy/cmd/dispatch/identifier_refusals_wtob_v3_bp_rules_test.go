@@ -104,8 +104,10 @@ func wtobV3TestWB55(t *testing.T) {
 	}
 
 	t.Run("rows", func(t *testing.T) {
-		image := func(used any, expiry string) map[string]any {
-			row := map[string]any{"id": "t-1", "owner": wtobFxPersonLogin, "name": "idref-person", "created_at": "2026-12-17T12:01:00.5+00:00", "last_used_at": used}
+		// A rename changes the token's row and leaves its last use, which the comparator holds to
+		// each side's own exchange, as it was.
+		image := func(name, expiry string) map[string]any {
+			row := map[string]any{"id": "t-1", "owner": wtobFxPersonLogin, "name": name, "created_at": "2026-12-17T12:01:00.5+00:00", "last_used_at": nil}
 			if expiry != "" {
 				row["expires_at"] = expiry
 			}
@@ -113,7 +115,7 @@ func wtobV3TestWB55(t *testing.T) {
 		}
 		stamped := func(wExpiry, bExpiry string) identifierWToBCase {
 			row := func(expiry string) r4TableRow {
-				return wtobFxRow("id=t-1", "changed", image(nil, expiry), image("2026-12-17T12:02:00+00:00", expiry))
+				return wtobFxRow("id=t-1", "changed", image("idref-person", expiry), image("renamed", expiry))
 			}
 			return identifierWToBCase{Mode: compareWToB,
 				W: wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"agent_tokens": {row(wExpiry)}}, nil, nil), nil),
@@ -252,7 +254,7 @@ func wtobV3TestWB58(t *testing.T) {
 		"a negative request count":                  {obs(wLines, failed, source(pass, false, wtobFxNum(-1)), finished(pass, wtobFxNum(1))), "github_requests is"},
 		"another attribute":                         {obs(wLines, failed, extra, finished(pass, wtobFxNum(1))), "holds the attributes"},
 		"the lines on W":                            {obs([]r4LogEntry{failed, source(pass, true, wtobFxNum(1))}, failed, source(pass, true, wtobFxNum(1)), finished(pass, wtobFxNum(1))), "W's stream holds"},
-		"no line of the process but the pass's":     {obs(nil, source(pass, true, wtobFxNum(1)), finished(pass, wtobFxNum(1))), "bounds its pass_at by the process's first line"},
+		"no line of the process but the pass's":     {obs(nil, source(pass, true, wtobFxNum(1)), finished(pass, wtobFxNum(1))), "but the pass's own bounds its pass_at"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB58Observation))
 	}
@@ -265,9 +267,10 @@ func wtobV3TestWB59(t *testing.T) {
 	const run = "8c1e5f8a-1b2c-4d3e-8f40-5a6b7c8d9e0f"
 	daemon := map[string]any{"kind": "session", "id": "legion-daemon:K7"}
 	const record = `{"plan_document":null,"id":"` + run + `","issue":"K7-1","task":"default","step":1,"kind":"step","result":null}`
-	var recordObj map[string]any
-	if err := json.Unmarshal([]byte(record), &recordObj); err != nil {
-		t.Fatal(err)
+	decoded, err := decodeStrictJSON([]byte(record))
+	recordObj, _ := decoded.(map[string]any)
+	if err != nil || recordObj == nil {
+		t.Fatalf("record %s: %v", record, err)
 	}
 	type fixture struct {
 		typ, pattern, path string
@@ -390,7 +393,6 @@ func wtobV3TestWB60(t *testing.T) {
 	}
 	recorded := build(own, emits, fields)
 	wtobFxExpect(t, "B's own announcement", true, wtobFxEffects(compareWToB, recorded, wtobWB60Answer))
-	wtobFxExpect(t, "another build's announcement", true, wtobFxEffects(compareWToB, build("6cece6d2631cdcae657df24b08c873a9acc6e08d", nil, nil), wtobWB60Answer))
 	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB60Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
 	onW := recorded

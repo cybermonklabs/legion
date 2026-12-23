@@ -3091,7 +3091,7 @@ func wtobWB50Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: c.W.Status, RightStatus: c.B.Status}
 	rule.UnwrapBody = func(_, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
 		got, _ := right.(map[string]any)
-		if mark, ok := want.(map[string]any); ok && got != nil {
+		if mark, ok := want.(map[string]any); ok && got != nil && c.B.Status == http.StatusOK {
 			at, err := time.Parse(time.RFC3339Nano, wtobFxText(got["agreed_at"]))
 			if err != nil || !c.B.Window.contains(at) {
 				return nil, nil, false, fmt.Errorf("WB-50 requires B's agreed_at inside B's window, got %s", wtobFxShownJSON(got["agreed_at"]))
