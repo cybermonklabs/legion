@@ -36,9 +36,9 @@ Every package calls `all_files()` of `bazel/go/defs.bzl`, which declares its `al
 A package that does not fails the load of the aggregate above it with `no such target '//<package>:tree'`.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
-A Go test holds its package's `test_files` by default: every file of the package but its BUILD file and its top-level `*.md` documents (`TEST_EXCLUDED` in `bazel/go/defs.bzl`).
-So the bytes of those files are no input of a Go test of the package that does not name them in `data`: an edit to a document, or to a part of the BUILD file no rule of the test reads (a comment, another target), changes no such test's key, and a pull request selects none of them for it; an edit to the test's own attributes (its args, deps or data) still changes its key, and an `external` test still runs on every route that requests it.
-A Go test that reads its BUILD file or a top-level document names it in `data`.
+A Go test's default `test_files` are the package's `.go` files and the files under its `testdata/` directory (`bazel/go/defs.bzl`).
+Declare any other file the test opens, such as an adjacent extract or the package's `BUILD.bazel`, in that target's `data`.
+An edit to an undeclared file does not invalidate the test; an edit to the test's own attributes, such as its arguments, dependencies or data, still does.
 One that lists the directory it runs in lists only the files it reads (`filepath.Glob("*.go")` for its Go files, which `test_files` holds), since a listing of everything would see fewer files there and could pass having read less.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.

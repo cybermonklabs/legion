@@ -76,8 +76,9 @@ import (
 //     on past it holds its key a lease longer at most. Clients wait for this same shared limit.
 //   - The handler runs on a writer that keeps its answer (keyedAnswer). A 2xx, a 4xx and
 //     503 CHECK_STATES_UNSETTLED, a verdict rather than an outage (storedAnswer), are stored and
-//     the row finished in one statement. Other 5xx, a 401 (a session that lapsed mid-write), a 408,
-//     a 429 and a panic release the key, so the next attempt runs the handler again, unless the
+//     the row finished in one statement. Other 5xx, a 401 (a session that lapsed mid-write), a
+//     403 ISSUE_CREATE_SCOPE_REQUIRED (a grant the deployment can still turn on), a 408, a 429
+//     and a panic release the key, so the next attempt runs the handler again, unless the
 //     request committed a write (below) or its run kept its failure (keepKeyedFailure). A run that
 //     has done what a repeat must not do again and no commit records, a Define's model call, keeps
 //     a 5xx it answers from there as its key's answer, stored as a 4xx is. A repeat is answered
@@ -99,7 +100,8 @@ import (
 //     first request ended: the single-session send, the broadcast, an issue message and a comment,
 //     whose mentions deliver it. Their first answer shows deliveries the repeat must report as they
 //     stand now. A delivery a dead process owed is made once whether anyone asks again or not: the
-//     delivery sweep resumes it (resumeOwedDeliveries), and a repeat only sooner.
+//     outbox's relay sends the intent its write committed, or the one its adoption gives an
+//     attempt an older build left, and a repeat only reads it sooner.
 //   - An upload keeps its artifact id and version number in its recovery point. A repeat
 //     returns the kept answer byte for byte, or reads that version if the answer is unavailable.
 //   - A Define keeps its definition's id in its recovery point, bound in the transaction that
@@ -1731,16 +1733,29 @@ func storedStatus(status int, keepsFailure bool) bool {
 // states. That verdict is kept so a repeat under the key, which a client sends after its attempt
 // fell silent, is answered the refusal again and never writes the handoff once the states settle
 // later. The caller writes it again under a new key. Other 503s release the key unless the run kept
-// its failure.
+// its failure. A 403 ISSUE_CREATE_SCOPE_REQUIRED is no key's answer either: it wrote nothing, and
+// the grant it lacked can be turned on while the key is kept (a project's outage grant,
+// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS, or a credential's issue-create), so the next attempt under
+// the key, such as the Legion daemon's repeat of its outage join, runs the create again.
 func storedAnswer(status int, body []byte, keepsFailure bool) bool {
-	if storedStatus(status, keepsFailure) {
-		return true
+	switch status {
+	case http.StatusForbidden:
+		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
+	case http.StatusServiceUnavailable:
+		if !keepsFailure {
+			return keptRefusalCode(body) == contracts.CheckStatesUnsettled
+		}
 	}
-	if status != http.StatusServiceUnavailable {
-		return false
-	}
+	return storedStatus(status, keepsFailure)
+}
+
+// keptRefusalCode is the code of a refusal's kept body, and "" for a body that is no refusal.
+func keptRefusalCode(body []byte) string {
 	var refusal errorBody
-	return json.Unmarshal(body, &refusal) == nil && refusal.Code == contracts.CheckStatesUnsettled
+	if json.Unmarshal(body, &refusal) != nil {
+		return ""
+	}
+	return refusal.Code
 }
 
 // settleRequestKey records what claim's handler answered: a stored answer (storedAnswer) finishes
