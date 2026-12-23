@@ -52,7 +52,6 @@ def _dispatch_checkout_builds_impl(ctx):
             "GOOS": toolchain.default_goos,
             "PATH": "/usr/bin:/bin",
         },
-        # CI's linux-sandbox gives an action with block-network a network namespace of its own.
         execution_requirements = {"block-network": "1"},
         mnemonic = "DispatchCheckoutBuilds",
         resource_set = checkout_builds_resources,

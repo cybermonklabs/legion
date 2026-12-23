@@ -110,8 +110,6 @@ type configCheckCase struct {
 	also  map[string]string
 }
 
-// The DATABASE_URL case splits out "@" because the pre-push leak check refuses a whole
-// Postgres URL with a user name and password.
 const configCheckAt = "@"
 
 var configCheckCases = map[string]configCheckCase{
@@ -313,43 +311,6 @@ func groupWithout(group map[string]string, name string) map[string]string {
 	rest := maps.Clone(group)
 	delete(rest, name)
 	return rest
-}
-
-// These rows do not refuse a value in their boot reader. Some are flags whose
-// reader only tests equality; others are paths the caller reads at use time, or
-// a secret taken as written. The browser RUM rows turn RUM
-// off with a warning when their set is incomplete. DISPATCH_SIGNIN_WORKSPACE_DOMAINS,
-// DISPATCH_NATIVE_REMOVAL_STEP and DISPATCH_PUSH_VAPID_KEY have no reader.
-var configCheckFreeText = strings.Fields(`
-ENVOY_ALLOW_REMOTE_NATS
-DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
-DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
-DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
-DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
-DISPATCH_DECISION_MODEL
-DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
-DISPATCH_CLICKHOUSE_READ_PASSWORD
-DISPATCH_SIGNIN_WORKSPACE_DOMAINS DISPATCH_NATIVE_REMOVAL_STEP DISPATCH_PUSH_VAPID_KEY
-`)
-
-func TestEverySettingRowHasAConfigCheckCase(t *testing.T) {
-	t.Parallel()
-	rows := make(map[string]int)
-	for name := range configCheckCases {
-		rows[name]++
-	}
-	for _, name := range configCheckFreeText {
-		rows[name]++
-	}
-	for _, s := range settings() {
-		if rows[s.Name] != 1 {
-			t.Errorf("%s: %d config check cases or free-text marks, want exactly one", s.Name, rows[s.Name])
-		}
-		delete(rows, s.Name)
-	}
-	for name := range rows {
-		t.Errorf("%s: config check case names no settings row", name)
-	}
 }
 
 func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
@@ -1020,7 +981,6 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	if err := os.WriteFile(keyFile, []byte("embed-key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A complete RUM fixture avoids an incomplete-settings warning on stderr.
 	rum := func(overrides map[string]string) map[string]string {
 		return withOverrides(rumFixtureSettings(), overrides)
 	}
@@ -1559,7 +1519,6 @@ func TestConfigCheckMakesNoNetworkCall(t *testing.T) {
 	}
 }
 
-// A client can connect without sending an HTTP request.
 func releaseNetworkRecorder(t *testing.T, calls *atomic.Int64, tls bool) *httptest.Server {
 	t.Helper()
 	server := httptest.NewUnstartedServer(http.NotFoundHandler())

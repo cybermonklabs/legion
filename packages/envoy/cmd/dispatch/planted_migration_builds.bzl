@@ -62,7 +62,6 @@ def _dispatch_planted_migration_builds_impl(ctx):
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [out],
-        # No requires-network: the modules come from the declared tree alone.
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchPlantedMigrationBuilds",
         resource_set = checkout_builds_resources,

@@ -18,9 +18,6 @@ import (
 
 var _ = declareSettingReaderCases(writingSettingCases())
 
-// writingSettingCases are the cases TestEverySettingReachesItsReader runs for the rows of Rewrite
-// and Define, their model group, the deployments' quotas and the test models: each hands its row
-// to resolveWritingSettings through the table.
 func writingSettingCases() map[string]func(t *testing.T) {
 	cases := map[string]func(t *testing.T){
 		"DISPATCH_REVIEWER_RULES": func(t *testing.T) {
@@ -48,13 +45,9 @@ func writingSettingCases() map[string]func(t *testing.T) {
 				t.Errorf("TestModelURL = %q", got)
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
-			// A value that is no absolute http or https URL with a host is named through
-			// redact.URL, which prints none of a value that is no plain http(s) URL.
 			for _, bad := range []string{"127.0.0.1:9040", "ftp://127.0.0.1:9040", "http:///v1"} {
 				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": bad}, "DISPATCH_TEST_MODEL_URL="+strconv.Quote(redact.URL(bad)))
 			}
-			// A value that can carry a credential is refused by the setting alone, and the
-			// refusal holds no part of it (credentialURLRefusal). A made-up token stands in each.
 			const token = "madeUpStandInToken0123"
 			at := "@"
 			for value, refusal := range map[string]string{
@@ -128,8 +121,6 @@ func writingSettingCases() map[string]func(t *testing.T) {
 		},
 	}
 	maps.Copy(cases, modelGroupCases(rewriteDefineModel, rewriteDefineGroup))
-	// With none of the group's settings set, the server main builds boots with no Rewrite and no
-	// Define, and their routes say no model group is set.
 	kind := cases[rewriteDefineModel+"KIND"]
 	cases[rewriteDefineModel+"KIND"] = func(t *testing.T) {
 		kind(t)
@@ -158,7 +149,6 @@ func writingSettingCases() map[string]func(t *testing.T) {
 	return cases
 }
 
-// modelGroupCases are the cases of one model group's seven rows.
 func modelGroupCases(prefix string, groupOf func(writingSettings) modelGroup) map[string]func(t *testing.T) {
 	group := func(t *testing.T, env map[string]string) modelGroup {
 		t.Helper()
@@ -176,7 +166,6 @@ func modelGroupCases(prefix string, groupOf func(writingSettings) modelGroup) ma
 				t.Errorf("unset: %+v, want no model", got)
 			}
 			refusedWith(t, azureGroup(prefix, map[string]string{prefix + "KIND": "openai"}), prefix+`KIND="openai" (expected azure or anthropic)`)
-			// An azure group alone reads the shared sign-in; an anthropic group does not.
 			refusedWith(t, anthropicGroup(prefix, azureFederated), "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE set, but DISPATCH_EMBEDDER is not azure and no model group's kind is azure")
 			refusedWith(t, azureGroup(prefix, map[string]string{"DISPATCH_AZURE_CLIENT_ID": ""}), "DISPATCH_AZURE_CLIENT_ID missing")
 			refusedWith(t, azureGroup(prefix, noAzureSignIn), prefix+"KIND=azure needs the keyless Azure sign-in")
@@ -188,7 +177,6 @@ func modelGroupCases(prefix string, groupOf func(writingSettings) modelGroup) ma
 			if got := group(t, anthropicGroup(prefix, map[string]string{prefix + "ENDPOINT": "https://gateway.example"})).Endpoint; got != "https://gateway.example" {
 				t.Errorf("Endpoint = %q", got)
 			}
-			// Plain HTTP is an anthropic gateway's alone.
 			refusedWith(t, azureGroup(prefix, map[string]string{prefix + "ENDPOINT": "http://models.example/models"}), prefix+`ENDPOINT="http://models.example/models" (expected an absolute https URL`)
 			refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + "ENDPOINT": "http://gateway.example?x=1"}),
 				prefix+"ENDPOINT cannot be read: it holds a query or a fragment, which an endpoint's URL has none of")

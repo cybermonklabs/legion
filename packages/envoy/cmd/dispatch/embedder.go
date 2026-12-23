@@ -15,29 +15,14 @@ import (
 )
 
 const (
-	// defaultAzureDeployment is DISPATCH_AZURE_EMBED_DEPLOYMENT when it is unset.
-	defaultAzureDeployment = "embed-v-4-0"
-	// azureEmbedSettingPrefix begins the name of every setting only DISPATCH_EMBEDDER=azure
-	// reads; the shared Azure sign-in is three rows of its own, which an azure model group reads too.
-	azureEmbedSettingPrefix = "DISPATCH_AZURE_EMBED_"
-	// azureEmbedEndpointSetting names the setting that holds the base URL of the Azure
-	// deployment's embeddings route.
+	defaultAzureDeployment    = "embed-v-4-0"
+	azureEmbedSettingPrefix   = "DISPATCH_AZURE_EMBED_"
 	azureEmbedEndpointSetting = "DISPATCH_AZURE_EMBED_ENDPOINT"
-	// azureEmbedQuotaSetting names the setting that holds the Azure deployment's tokens-per-minute
-	// quota.
-	azureEmbedQuotaSetting = "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"
-	// azureKeyNames is the key form of Azure credential, as a refusal names it.
-	azureKeyNames = "DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_EMBED_KEY"
-	// azureKeylessNames is the keyless form of Azure credential, as a refusal names it.
-	azureKeylessNames = "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE"
+	azureEmbedQuotaSetting    = "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"
+	azureKeyNames             = "DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_EMBED_KEY"
+	azureKeylessNames         = "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE"
 )
 
-// embedderConfig is where meaning search embeds text, as resolveEmbedder checked it. Place is
-// embed.PlaceBedrock (DISPATCH_EMBEDDER unset or bedrock), embed.PlaceAzure, or embed.PlaceDev
-// (DISPATCH_DEV_EMBEDDER=1, a local harness); the rest is Azure's alone, empty under the other
-// two. Under Azure exactly one credential is set: AzureKey, or the keyless trio AzureTenantID,
-// AzureClientID and AzureTokenFile, all three. Place is "" where a refused setting leaves open
-// whether a fix makes the place azure (refuseAzureEmbedValues).
 type embedderConfig struct {
 	Place                string
 	AzureEndpoint        string
@@ -47,13 +32,10 @@ type embedderConfig struct {
 	AzureTenantID        string
 	AzureClientID        string
 	AzureTokenFile       string
-	// Every judgment reuses this read, so a changing credential file cannot give one run two answers.
 	key   *azureKeyRead
 	group *togetherGroup
 }
 
-// azureKeyRead is DISPATCH_AZURE_EMBED_KEY as fileSetting read it: its value, or the refusal of
-// the file DISPATCH_AZURE_EMBED_KEY_FILE names.
 type azureKeyRead struct {
 	value string
 	err   *settingFileError
@@ -64,8 +46,6 @@ func readAzureEmbedKey(env settingValues) *azureKeyRead {
 	return &azureKeyRead{value: value, err: err}
 }
 
-// A refused embedder choice leaves Azure-only settings open. Their own syntax and file
-// judgments still apply, but no companion can be required until a choice is accepted.
 func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfig {
 	flag := strings.TrimSpace(env.get("DISPATCH_DEV_EMBEDDER"))
 	devRefused := flag != "" && flag != "1"
@@ -114,8 +94,6 @@ func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfi
 	return cfg
 }
 
-// Neither another embedder place nor Azure accepts malformed Azure-only values. A key beside
-// the shared sign-in is likewise refused by every place, even while the place is open.
 func refuseAzureEmbedValues(env settingValues, problems *settingProblems) embedderConfig {
 	_, err := azureEmbedEndpoint(env)
 	problems.invalid(azureEmbedEndpointSetting, err)
@@ -137,10 +115,6 @@ func azureCredentialConflict(key string, signIn azureSignIn) error {
 	return fmt.Errorf("%s set beside the keyless Azure sign-in (%s set): DISPATCH_EMBEDDER=azure takes one credential, and every other place reads no key", key, strings.Join(signIn.set, ", "))
 }
 
-// azureEmbedKey is the setting that holds DISPATCH_EMBEDDER=azure's key, its _FILE form where that
-// is set, and whether every fix of the two leaves a key, judged from key, the one read of it. A
-// key file fileSetting refuses is refused itself, and its fix to unset leaves
-// DISPATCH_AZURE_EMBED_KEY's own value, so it counts only beside one.
 func azureEmbedKey(env settingValues, key *azureKeyRead) (string, bool) {
 	const name = "DISPATCH_AZURE_EMBED_KEY"
 	if strings.TrimSpace(env.get(name+"_FILE")) != "" {
@@ -149,10 +123,6 @@ func azureEmbedKey(env settingValues, key *azureKeyRead) (string, bool) {
 	return name, key.value != ""
 }
 
-// azureEmbedEndpoint is DISPATCH_AZURE_EMBED_ENDPOINT trimmed, or why its value is refused: one
-// credentialURLRefusal refuses, or one that is no absolute https URL with a host and no query or
-// fragment, the base URL the embeddings route is appended to. Unset, it is "" and no refusal,
-// since only the azure place needs it.
 func azureEmbedEndpoint(env settingValues) (string, error) {
 	endpoint := strings.TrimSpace(env.get(azureEmbedEndpointSetting))
 	if endpoint == "" {
@@ -167,9 +137,6 @@ func azureEmbedEndpoint(env settingValues) (string, error) {
 	return endpoint, nil
 }
 
-// tokensPerMinute is the deployment's tokens-per-minute quota the setting name holds, or why its
-// value is refused: one that is no positive integer. Unset, it is 0 and no refusal, since only
-// the place that reads it needs it.
 func tokensPerMinute(env settingValues, name string) (int, error) {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
@@ -182,9 +149,6 @@ func tokensPerMinute(env settingValues, name string) (int, error) {
 	return n, nil
 }
 
-// settingsSet names each variable of one group env sets, in table order: every row whose name
-// begins with prefix, a row's _FILE form included. A refusal lists them, so an operator sees
-// every setting the place it chose would have ignored.
 func settingsSet(env settingValues, prefix string) []string {
 	var set []string
 	for _, row := range settings() {
@@ -204,9 +168,6 @@ func settingsSet(env settingValues, prefix string) []string {
 	return set
 }
 
-// azureSignIn is the Azure sign-in both model services take, as readAzureSignIn found it: the
-// three values, and the names of the rows the deployment set and of those it left unset, in
-// table order, which is the order every refusal of the group names them in.
 type azureSignIn struct {
 	TenantID  string
 	ClientID  string
@@ -215,11 +176,6 @@ type azureSignIn struct {
 	missing   []string
 }
 
-// readAzureSignIn reads the three rows of the shared Azure sign-in. They are named rows rather
-// than a prefix because the embedder's own settings begin with DISPATCH_AZURE_ too, and an azure
-// embedder and each azure model group read these three. One reader, because the embedder's
-// resolution, a group's and the refusal of the sign-in with no reader must all read the same rows
-// in the same order, and a second table could drift from the first.
 func readAzureSignIn(env settingValues) azureSignIn {
 	var signIn azureSignIn
 	for _, row := range []struct {
@@ -240,7 +196,6 @@ func readAzureSignIn(env settingValues) azureSignIn {
 	return signIn
 }
 
-// An accepted row can require the other keyless rows only when something reads this sign-in.
 func (s azureSignIn) require(problems *settingProblems, enabled func(func(string) bool) bool, unsetWhole error) {
 	members := []togetherMember{
 		member("DISPATCH_AZURE_TENANT_ID", s.TenantID != ""),
@@ -305,14 +260,6 @@ func collectAzureEmbedder(env settingValues, problems *settingProblems) embedder
 	return cfg
 }
 
-// newEmbedder builds the embedder cfg names, or nil when meaning search is off. The dev
-// embedder is built first and calls nothing, since it is nothing but a hash of the text's
-// words. Bedrock is built as it always was: with no AWS region reaching the process (a CI job,
-// a devbox with no AWS_REGION) embed.NewBedrock fails, which is a warning and keyword-only
-// search, never a refusal to boot. Azure is built from settings resolveEmbedder has already
-// checked, so an error here is a shape that check missed; it calls nothing, so Azure or Entra
-// being down fails an embedding later, never the boot. The Azure line it logs names the place
-// and the identity, never the key.
 func newEmbedder(ctx context.Context, cfg embedderConfig) (embed.Embedder, error) {
 	if cfg.Place == embed.PlaceDev {
 		client := embed.NewDev()

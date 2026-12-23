@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// TestTheSignInPromptPrintsTheIssuersPageOnlyWhereItIsAPlainURL: a verification page that carries
-// a user, a password or a query prints as redact.NotPrinted, and a user code with a line break in
-// it prints Go-quoted, so neither a credential nor a forged line reaches the terminal. Control:
-// Google's own page and code print as they came.
 func TestTheSignInPromptPrintsTheIssuersPageOnlyWhereItIsAPlainURL(t *testing.T) {
 	t.Parallel()
 	planted := "hunter2pw-" + "signinpage-" + "8e2b"

@@ -25,12 +25,8 @@ var _ = declareSettingGroup(settingGroup{
 	},
 })
 
-// brokerSettings are the merge bot's broker settings in the order a refusal names them.
 var brokerSettings = []string{"DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE"}
 
-// Every GitHub call and git push uses the airlock's authority, so a broker URL alone cannot
-// configure a writer. Companion requirements wait until all settings have been judged: fixing
-// a refused or open member may unset it, while an accepted writing mode still needs the broker.
 func mergeBotBroker(env settingValues, testHooksEnabled bool, writes func(accepted func(string) bool) bool, problems *settingProblems) brokertokens.Config {
 	values := make([]string, len(brokerSettings))
 	for i, name := range brokerSettings {
@@ -79,8 +75,6 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool, writes func(accept
 	return cfg
 }
 
-// brokerURLSetting is DISPATCH_BROKER_URL's value as the broker session takes it, or why it is
-// refused.
 func brokerURLSetting(raw string) (string, error) {
 	broker, err := httpURLSetting("DISPATCH_BROKER_URL", "the secrets broker's URL", raw)
 	if err != nil {
@@ -89,15 +83,12 @@ func brokerURLSetting(raw string) (string, error) {
 	if !cipherclient.TrustedBrokerURL(broker) {
 		return "", errors.New("DISPATCH_BROKER_URL must be an https URL, or http on a loopback host: Dispatch sends its identity token there")
 	}
-	// The session builds every broker route, and the audience its identity token is minted for, on
-	// this URL, so a path would break every request.
 	if parsed, err := url.Parse(broker); err != nil || parsed.Path != "" {
 		return "", fmt.Errorf("DISPATCH_BROKER_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(broker))
 	}
 	return broker, nil
 }
 
-// brokerCAFileRefusal is why DISPATCH_BROKER_CA_FILE's file is refused, or nil, naming no path.
 func brokerCAFileRefusal(path string) error {
 	if _, _, err := brokertokens.ReadCertificates(path); err != nil {
 		if errors.Is(err, brokertokens.ErrNoCertificate) {

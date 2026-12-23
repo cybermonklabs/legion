@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
-	// Rewrite and Define support Anthropic model groups, whose SDK this registers (agentloop/doc.go).
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -21,30 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// writing_settings.go reads the settings of a person's Rewrite and Define and of the command bar's
-// card: the rule sets Rewrite and Define apply, the model groups they and the card call, the
-// deployments' quotas, and a test process's stand-in model and test models. It reads them into
-// writingSettings, and a model group into the model it calls and its share of the pacer
-// (modelGroup.agentloopModel, modelGroup.pace); it calls nothing and reads no file, so a model
-// service that is down, or a key file not written yet, never refuses boot.
-
-// The kinds of a model group.
 const (
-	// modelKindAzure is a chat deployment of an Azure AI Foundry resource, signed in to with the
-	// shared Azure sign-in.
-	modelKindAzure = "azure"
-	// modelKindAnthropic is an Anthropic Messages service, such as the operator's model gateway,
-	// which takes the key a file holds.
+	modelKindAzure     = "azure"
 	modelKindAnthropic = "anthropic"
 )
 
-// modelGroupSpec is one model group's settings: the prefix of its settings, whose group it is and
-// what its calls are, as a refusal names them, and what each of its calls is charged on the pacer
-// at the least (modelpace.Charge), which a minute's quota must be more than
-// (refuseQuotaNoCallFits): the reply bound of its calls, the most tokens one reply may hold, and
-// the shortest system prompt of the calls it sends under the rule sets of DISPATCH_REVIEWER_RULES
-// (leastPrompt). soleKind is the one kind a group takes, empty for a group that takes either, and
-// listed says a list that names the group (DISPATCH_TEST_MODELS) requires it (resolveModelGroup).
 type modelGroupSpec struct {
 	prefix, whose, calls string
 	replyBound           int
@@ -53,42 +33,28 @@ type modelGroupSpec struct {
 	listed               bool
 }
 
-// rewriteDefineModelSpec is Rewrite and Define's model group, which sends rewrites and
-// definitions.
 var rewriteDefineModelSpec = modelGroupSpec{
 	prefix: "DISPATCH_REWRITE_DEFINE_MODEL_", whose: "Rewrite and Define's", calls: "rewrites and definitions",
 	replyBound: reviewer.DefaultOutputTokens, leastPrompt: reviewerPrompts(reviewer.PurposeRewrite, reviewer.PurposeDefine),
 }
 
-// commandBarModelSpec is the command bar's model group, which the card's short answers call. Its
-// calls have no reply bound: each reserves what every call of a card's run sends, the rules and
-// the seed's frame (going.LeastCallChars), and settles to its reported usage after the call. The
-// card's calls carry cache marks only on the Anthropic protocol (agentloop/doc.go), so it takes
-// anthropic alone.
 var commandBarModelSpec = modelGroupSpec{
 	prefix: "DISPATCH_COMMAND_BAR_MODEL_", whose: "the command bar's", calls: "short answers",
 	leastPrompt: func([]reviewer.RuleSet) (int, error) { return going.LeastCallChars(), nil }, soleKind: modelKindAnthropic,
 }
 
-// reviewerPrompts is the shortest system prompt of the reviewer package's calls of purposes under
-// rules (reviewer.LeastSystemPromptRunes).
 func reviewerPrompts(purposes ...string) func([]reviewer.RuleSet) (int, error) {
 	return func(rules []reviewer.RuleSet) (int, error) {
 		return reviewer.LeastSystemPromptRunes(rules, purposes...)
 	}
 }
 
-// testModelSpec is the spec of the test models of kind (DISPATCH_TEST_MODELS_<KIND>_*). A test
-// model is named in place of Rewrite and Define's group, so it sends rewrites and definitions too,
-// and DISPATCH_TEST_MODELS, which lists the kind, requires its group.
 func testModelSpec(kind string) modelGroupSpec {
 	spec := rewriteDefineModelSpec
 	spec.prefix, spec.whose, spec.soleKind, spec.listed = testModelPrefixes[kind], testModelsWhose(kind), kind, true
 	return spec
 }
 
-// leastCharge is the least any call of the group is charged on the pacer under rules: its
-// shortest system prompt and its reply bound (modelpace.Charge).
 func (s modelGroupSpec) leastCharge(rules []reviewer.RuleSet) (int, error) {
 	least, err := s.leastPrompt(rules)
 	if err != nil {
@@ -97,10 +63,6 @@ func (s modelGroupSpec) leastCharge(rules []reviewer.RuleSet) (int, error) {
 	return modelpace.Charge(least, s.replyBound), nil
 }
 
-// leastChargeUnderAnyRules is the least any call of the group is charged under any list
-// DISPATCH_REVIEWER_RULES may name: the least leastCharge of every subset of reviewer.AllRuleSets,
-// the empty one included, which a list of commas alone names (listSetting). An unset list is
-// reviewer.DefaultRules, one of those subsets, and the order of a list changes no prompt.
 func (s modelGroupSpec) leastChargeUnderAnyRules() (int, error) {
 	sets := reviewer.AllRuleSets
 	rules := make([]reviewer.RuleSet, 0, len(sets))
@@ -123,9 +85,6 @@ func (s modelGroupSpec) leastChargeUnderAnyRules() (int, error) {
 	return least, nil
 }
 
-// The reply bound of Rewrite and Define's calls, and the least the calls of their group, of the
-// test models and of the command bar's group are charged under the default rule sets, as the
-// settings table's descriptions state them.
 var (
 	rewriteDefineReplyBound  = strconv.Itoa(rewriteDefineModelSpec.replyBound)
 	rewriteDefineLeastCharge = leastChargeText(rewriteDefineModelSpec)
@@ -133,16 +92,12 @@ var (
 	commandBarLeastCharge    = leastChargeText(commandBarModelSpec)
 )
 
-// quotaServesNoCall is why a minute's quota no larger than the least a call is charged is refused.
 const quotaServesNoCall = "each call is charged its prompt's estimated tokens and its whole reply bound before it is sent, so a minute's quota no larger could serve no call"
 
-// ceilingServesNoCall is the refusal of tokens, the ceiling or quota the setting holds, where it is
-// not more than charged, the least the calls it paces are charged, as a refusal names it.
 func ceilingServesNoCall(setting string, tokens int, charged string) error {
 	return fmt.Errorf("%s=%d is not more than %s: %s", setting, tokens, charged, quotaServesNoCall)
 }
 
-// leastChargeText is the least the calls of spec are charged under reviewer.DefaultRules.
 func leastChargeText(spec modelGroupSpec) string {
 	charge, err := spec.leastCharge(reviewer.DefaultRules)
 	if err != nil {
@@ -151,7 +106,6 @@ func leastChargeText(spec modelGroupSpec) string {
 	return strconv.Itoa(charge)
 }
 
-// ruleSetNames is the names of sets, as a setting spells them.
 func ruleSetNames(sets ...reviewer.RuleSet) []string {
 	names := make([]string, len(sets))
 	for i, set := range sets {
@@ -160,77 +114,34 @@ func ruleSetNames(sets ...reviewer.RuleSet) []string {
 	return names
 }
 
-// writingSettings are the settings of Rewrite and Define, as resolveWritingSettings checked them.
-// Every default keeps them off: their model group is unset.
 type writingSettings struct {
-	// ReviewerRules are the rule sets Rewrite and Define apply (DISPATCH_REVIEWER_RULES).
-	ReviewerRules []reviewer.RuleSet
-	// RewriteDefineModel is Rewrite and Define's model group (DISPATCH_REWRITE_DEFINE_MODEL_*),
-	// the zero modelGroup where it is unset: no model.
+	ReviewerRules      []reviewer.RuleSet
 	RewriteDefineModel modelGroup
-	// CommandBarModel is the model group the command bar's card answers with
-	// (DISPATCH_COMMAND_BAR_MODEL_*), anthropic alone. Its Kind is "" where it is unset: no model,
-	// and the card says so.
-	CommandBarModel modelGroup
-	// DeploymentQuotas is each deployment's tokens-per-minute quota by its name
-	// (DISPATCH_MODEL_DEPLOYMENT_QUOTAS), which the process's pacer (modelpace) takes.
-	DeploymentQuotas map[string]int
-	// TestModelURL is DISPATCH_TEST_MODEL_URL, read only under the test hooks: the stand-in
-	// model every set group's Endpoint is.
-	TestModelURL string
-	// TestModels are the models a test request may name in its Dispatch-Test-Model header
-	// (DISPATCH_TEST_MODELS), read only under the test hooks, by name: each is the group of its
-	// kind's DISPATCH_TEST_MODELS_<KIND>_* settings with the name's id as its Deployment and the
-	// name's effort, if it names one, as its Effort. A refused list retains ceilings alone for
-	// the independent quota judgment.
-	TestModels   map[string]modelGroup
-	standIn      standInModel
-	signInGroups []modelSignInGroup
+	CommandBarModel    modelGroup
+	DeploymentQuotas   map[string]int
+	TestModelURL       string
+	TestModels         map[string]modelGroup
+	standIn            standInModel
+	signInGroups       []modelSignInGroup
 }
 
-// A refused run never builds its model clients. Partial groups retain the parsed ceiling and
-// deployment so quota judgments do not depend on whether their other settings were accepted.
 type modelGroup struct {
-	Kind string
-	// Endpoint is the base URL the kind's route is appended to: the group's own, or the stand-in
-	// model's (StandIn).
-	Endpoint string
-	// Deployment is what each request names as its model: the Azure deployment's name or the
-	// Anthropic model's id.
-	Deployment string
-	// APIVersion is the api-version query value of an azure group's requests, "" for none.
-	APIVersion string
-	// Scope is the token scope an azure group's sign-in asks for.
-	Scope string
-	// KeyFile is the file holding an anthropic group's key, read on each call.
-	KeyFile string
-	// TokensPerMinute is the group's ceiling on its share of its deployment's quota.
+	Kind            string
+	Endpoint        string
+	Deployment      string
+	APIVersion      string
+	Scope           string
+	KeyFile         string
 	TokensPerMinute int
-	// TenantID, ClientID and FederatedToken are the shared Azure sign-in an azure group signs in
-	// with.
-	TenantID       string
-	ClientID       string
-	FederatedToken string
-	// StandIn says Endpoint is DISPATCH_TEST_MODEL_URL's stand-in, called with no credential.
-	StandIn bool
-	// Effort is the reasoning effort a test model's name asks for (`<id>:<effort>`,
-	// DISPATCH_TEST_MODELS), one of testModelEfforts. It is "" for a model group and for a test
-	// model named by its id alone, which ask for their kind's own (agentloopModel).
-	Effort string
+	TenantID        string
+	ClientID        string
+	FederatedToken  string
+	StandIn         bool
+	Effort          string
 }
 
-// standInToken is the credential every call to the stand-in model presents (DISPATCH_TEST_MODEL_URL),
-// which reads none.
 const standInToken = "stand-in"
 
-// agentloopModel is the model a set group calls through agentloop: an azure group's chat
-// deployment (agentloop.OpenAIChat), its api-version on every request and a token of the shared
-// Azure sign-in at its scope; an anthropic group's Messages service (agentloop.AnthropicMessages),
-// its key file read on each call, so a key rewritten under the process is the next call's. A group
-// beside the stand-in model presents no credential of its own. An anthropic group asks for no
-// thinking (effort "off"). An azure group sends no reasoning effort at all. A
-// test model whose name asks for an effort (`<id>:<effort>`, DISPATCH_TEST_MODELS) asks for that
-// one on either kind. It reads no file and calls nothing.
 func (g modelGroup) agentloopModel() (agentloop.Model, error) {
 	var token func(context.Context) (string, error)
 	switch {
@@ -262,9 +173,6 @@ func (g modelGroup) agentloopModel() (agentloop.Model, error) {
 		if g.APIVersion != "" {
 			endpoint.Query = url.Values{"api-version": {g.APIVersion}}
 		}
-		// agentloop sends the effort "off" as `none` on Chat Completions, and a Foundry chat
-		// deployment refuses `none` (measured on grok-4.7), so an azure group sends no reasoning
-		// effort at all.
 		effort = ""
 	case modelKindAnthropic:
 		endpoint.Kind = agentloop.AnthropicMessages
@@ -278,10 +186,6 @@ func (g modelGroup) agentloopModel() (agentloop.Model, error) {
 	return agentloop.Model{Endpoint: endpoint, ID: g.Deployment, Effort: effort}, nil
 }
 
-// share is what the group asks of its deployment on the pacer: the deployment as the pacer keys
-// it (pacedDeployment), with the group's tokens-per-minute setting the ceiling on its share. The
-// boot weighs this same share against the least the group's calls are charged
-// (refuseQuotaNoCallFits).
 func (g modelGroup) share() (modelpace.Share, error) {
 	deployment, err := pacedDeployment(g.Kind, g.Endpoint, g.Deployment)
 	if err != nil {
@@ -290,8 +194,6 @@ func (g modelGroup) share() (modelpace.Share, error) {
 	return modelpace.Share{Deployment: deployment, TokensPerMinute: g.TokensPerMinute}, nil
 }
 
-// pace is the group's share of its deployment on pacer, the process's one pacer (modelpace): its
-// tokens-per-minute setting is the ceiling on that share.
 func (g modelGroup) pace(pacer *modelpace.Pacer) (*modelpace.Caller, error) {
 	share, err := g.share()
 	if err != nil {
@@ -300,14 +202,11 @@ func (g modelGroup) pace(pacer *modelpace.Pacer) (*modelpace.Caller, error) {
 	return pacer.Join(share), nil
 }
 
-// A malformed stand-in URL leaves endpoint and credential use open: fixing it may replace them
-// with a stand-in, or leave the stand-in unset.
 type standInModel struct {
 	URL     string
 	Unknown bool
 }
 
-// Model credentials are read on use, not at boot, so a projected key file need not exist yet.
 func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *settingProblems) writingSettings {
 	var cfg writingSettings
 	refused := testHookURL(env, "DISPATCH_TEST_MODEL_URL", testHooksEnabled, &cfg.TestModelURL)
@@ -330,8 +229,6 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *
 	return cfg
 }
 
-// A quota must exceed the least call charge because every call also holds some user text.
-// Refused rule sets leave only the lower bound shared by every possible rule-set choice.
 func refuseQuotaNoCallFits(cfg writingSettings, problems *settingProblems) {
 	rulesRefused := problems.has("DISPATCH_REVIEWER_RULES")
 	refuse := func(spec modelGroupSpec, groups []modelGroup, deployment string) {
@@ -384,9 +281,6 @@ func refuseQuotaNoCallFits(cfg writingSettings, problems *settingProblems) {
 	}
 }
 
-// pacedDeployment is a caller's deployment as the pacer keys it: the caller's kind, the host of
-// its endpoint and the deployment's name or the model's id. Every model group builds its key here
-// (modelGroup.share), so two callers share one limiter exactly where their keys are equal.
 func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil {
@@ -401,8 +295,6 @@ type modelSignInGroup struct {
 	kindSetting string
 }
 
-// Sign-in readers are decided after every outside fence and quota judgment. A refused or open
-// choice may become Azure when fixed, but cannot require any sign-in companion in this run.
 func signInHasNoReader(env settingValues, embedder embedderConfig, writing writingSettings, problems *settingProblems) {
 	accepted := problems.accepted()
 	reads, needs := false, false
@@ -483,9 +375,6 @@ func signInHasNoReader(env settingValues, embedder embedderConfig, writing writi
 	}
 }
 
-// modelKinds is what each kind of model group reads: the schemes its endpoint may have, the route
-// its client appends to the endpoint, and the settings of a group it takes no value from, with
-// why.
 var modelKinds = map[string]struct {
 	schemes []string
 	route   string
@@ -494,8 +383,6 @@ var modelKinds = map[string]struct {
 }{
 	modelKindAzure: {schemes: []string{"https"}, route: "/chat/completions", notRead: []string{"KEY_FILE"},
 		why: "an azure group signs in with the shared Azure sign-in and presents no key"},
-	// The model gateway serves plain HTTP inside the cluster: http is taken for a cluster-local
-	// host alone (embed.ClusterLocalHost).
 	modelKindAnthropic: {schemes: []string{"http", "https"}, route: "/v1/messages", notRead: []string{"API_VERSION", "SCOPE"},
 		why: "an anthropic group sends no api-version and asks for no Azure token"},
 }
@@ -505,9 +392,6 @@ type groupReading struct {
 	listed  bool
 }
 
-// Endpoint syntax common to both kinds is judged without the kind. Azure's stricter scheme
-// check rests on KIND, while endpoint and credential use rest on a stand-in that may replace
-// them. This keeps independent refusals without accepting a value beside a refused choice.
 func resolveModelGroup(env settingValues, spec modelGroupSpec, reading groupReading, problems *settingProblems) (modelGroup, modelSignInGroup) {
 	prefix, whose, standIn := spec.prefix, spec.whose, reading.standIn
 	set := settingsSet(env, prefix)
@@ -648,36 +532,23 @@ func resolveModelGroup(env settingValues, spec modelGroupSpec, reading groupRead
 	return group, signIn
 }
 
-// testModelsSetting lists the models a test request may name in its Dispatch-Test-Model header.
 const testModelsSetting = "DISPATCH_TEST_MODELS"
 
-// testModelPrefixes are the prefixes of the settings of the test models of each kind
-// (DISPATCH_TEST_MODELS_<KIND>_*): where a test model of the kind is called, with what credential,
-// and the ceiling of its share of its deployment.
 var testModelPrefixes = map[string]string{
 	modelKindAzure:     "DISPATCH_TEST_MODELS_AZURE_",
 	modelKindAnthropic: "DISPATCH_TEST_MODELS_ANTHROPIC_",
 }
 
-// testModelsWhose is whose group the test models of kind are, as a refusal names it.
 func testModelsWhose(kind string) string {
 	return "the " + kind + " test models'"
 }
 
-// testModelEfforts are the reasoning efforts a test model's name may ask for: the words agentloop
-// reads on each protocol it speaks. off asks for no reasoning (OpenAI's protocols send it as
-// `none`, Anthropic's turn thinking off), minimal is Anthropic's low, and low, medium and high are
-// each provider's own.
 var testModelEfforts = []string{"off", "minimal", "low", "medium", "high"}
 
-// testModelEntry is one entry of DISPATCH_TEST_MODELS, name=kind: the model's name, the id and the
-// effort the name holds (`<id>` or `<id>:<effort>`), and its kind.
 type testModelEntry struct {
 	name, id, effort, kind string
 }
 
-// A model name may ask for an effort on either protocol; the list is parsed whole before any
-// listed kind can enable companion requirements.
 func parseTestModelEntry(entry string, seen map[string]bool) (testModelEntry, error) {
 	name, kind, found := strings.Cut(entry, "=")
 	name, kind = strings.TrimSpace(name), strings.TrimSpace(kind)
@@ -696,8 +567,6 @@ func parseTestModelEntry(entry string, seen map[string]bool) (testModelEntry, er
 	return testModelEntry{name: name, id: id, effort: effort, kind: kind}, nil
 }
 
-// A malformed list may omit either kind when fixed. Its groups keep only independent value
-// judgments and ceilings; no entry from a valid prefix of the list enables a requirement.
 func resolveTestModels(env settingValues, testHooksEnabled bool, reading groupReading, problems *settingProblems) (map[string]modelGroup, []modelSignInGroup) {
 	raw := strings.TrimSpace(env.get(testModelsSetting))
 	if raw != "" && !testHooksEnabled {
@@ -754,8 +623,6 @@ func resolveTestModels(env settingValues, testHooksEnabled bool, reading groupRe
 	return models, readers
 }
 
-// refuseUnlistedTestModelKinds refuses the settings set of each kind of test model that listed
-// does not hold, which no listed model reads.
 func refuseUnlistedTestModelKinds(env settingValues, listed map[string]modelGroup, problems *settingProblems) {
 	for _, kind := range slices.Sorted(maps.Keys(testModelPrefixes)) {
 		if _, ok := listed[kind]; ok {
@@ -767,12 +634,8 @@ func refuseUnlistedTestModelKinds(env settingValues, listed map[string]modelGrou
 	}
 }
 
-// deploymentQuotasSetting gives each deployment's tokens-per-minute quota, by the deployment's
-// name.
 const deploymentQuotasSetting = "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"
 
-// deploymentQuotas reads DISPATCH_MODEL_DEPLOYMENT_QUOTAS: a comma list of name=tokens_per_minute,
-// each name once, each quota a positive integer. Unset, it is nil.
 func deploymentQuotas(env settingValues) (map[string]int, error) {
 	raw := strings.TrimSpace(env.get(deploymentQuotasSetting))
 	if raw == "" {
@@ -798,8 +661,6 @@ func deploymentQuotas(env settingValues) (map[string]int, error) {
 	return quotas, nil
 }
 
-// listSetting reads a comma list of rule sets from known, each once in the order given; unset or
-// empty, it is fallback.
 func listSetting(env settingValues, name string, known, fallback []reviewer.RuleSet) ([]reviewer.RuleSet, error) {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {

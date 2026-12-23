@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
 )
 
-// DISPATCH_MERGE_WINDOW_REPOS as the boot reads it: empty turns the window off; each name is
-// trimmed, lowercased and taken once, in the order given. A name the worker would refuse stops
-// startup, as does any list beside DISPATCH_NATS_DISABLED=1, since the facts come through NATS.
 func TestMergeWindowRepositoriesSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -52,9 +49,6 @@ func TestMergeWindowRepositoriesSetting(t *testing.T) {
 	}
 }
 
-// DISPATCH_MERGE_WINDOW_WORKER_URL as the boot reads it: required beside a repository, an
-// absolute http(s) URL with no credential, and kept with no trailing slash; with the window off
-// it may be unset.
 func TestMergeWindowWorkerURLSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -83,10 +77,6 @@ func TestMergeWindowWorkerURLSetting(t *testing.T) {
 	}
 }
 
-// DISPATCH_MERGE_WINDOW_QUEUE_CAPS as the boot reads it: unset, no repository has a cap; each
-// entry names a repository of DISPATCH_MERGE_WINDOW_REPOS, its name compared without regard to
-// case, once, with a cap of at least 1, and anything else stops startup, naming the setting and
-// the entry.
 func TestMergeWindowQueueCapsSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -127,10 +117,6 @@ func TestMergeWindowQueueCapsSetting(t *testing.T) {
 	}
 }
 
-// DISPATCH_MERGE_BOT_MODES as the boot reads it: unset, every repository's merge bot is off; each
-// entry names a repository of DISPATCH_MERGE_WINDOW_REPOS, its name compared without regard to
-// case, once, with the mode off, print, stage, drain or land, and anything else stops startup, naming the setting and
-// the entry.
 func TestMergeBotModesSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

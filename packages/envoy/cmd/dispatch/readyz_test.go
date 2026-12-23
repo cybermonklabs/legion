@@ -93,8 +93,6 @@ func requireStartingRoutes(t *testing.T, p *dispatchProcess) {
 	if body := p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent); len(body) != 0 {
 		t.Fatalf("/livez body = %q, want no content", body)
 	}
-	// The starting handler serves the one registry that the boot's later parts add collectors to,
-	// so a scrape before the gate reads each collector registered so far.
 	p.call(t, http.MethodGet, "/metrics", "", http.StatusOK)
 	body := p.call(t, http.MethodGet, releaseAssetPath, "", http.StatusServiceUnavailable)
 	var refusal struct{ Code string }
@@ -125,8 +123,6 @@ func stepPostgresProxy(t *testing.T, env map[string]string, blocked *atomic.Bool
 		t.Fatal("the test database URL does not parse")
 	}
 	dsn.Host = blackholePostgres(t, dsn.Host, blocked)
-	// Bound the black-holed connection attempt itself, not just the call to pgxpool.Acquire.
-	// The pool closes after a failed Open and waits for such attempts to finish.
 	env["DATABASE_URL"] = releaseDSN(t, dsn.String(), "connect_timeout", "2")
 	t.Cleanup(func() { blocked.Store(false) })
 }
@@ -294,9 +290,6 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 		}
 		link.serve(client, upstream)
 	})
-	// Do not inherit the test database URL's connect_timeout, which storetest sets through
-	// testdb.WithConnectDeadline: the replacement health connection must stay silent through
-	// several readiness polls.
 	query := dsn.Query()
 	query.Del("connect_timeout")
 	dsn.RawQuery = query.Encode()
@@ -305,8 +298,6 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	waitReadyz(t, p, "registry")
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
 
-	// Drop the registration connection, then keep every replacement unanswered so
-	// another quick refusal cannot restore the diagnostic a no-I/O poll erased.
 	blocked.Store(true)
 	link.cut()
 	p.awaitLog(t, `msg="dispatch: database connection failed during registration; retrying"`)
@@ -330,16 +321,12 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	}
 }
 
-// postgresLink is a proxy in front of a test database that can drop every connection it carries.
 type postgresLink struct {
 	mu     sync.Mutex
 	cutOff bool
 	open   map[net.Conn]struct{}
 }
 
-// cuttablePostgres puts a postgresLink in front of the database env names and points env at it.
-// cut closes every connection the link holds and refuses new ones until restore, so a client
-// reads an end of stream on a connection it already holds, which a black-holed link never sends.
 func cuttablePostgres(t *testing.T, env map[string]string) *postgresLink {
 	t.Helper()
 	dsn, err := url.Parse(env["DATABASE_URL"])
@@ -420,8 +407,6 @@ func TestReadyzNamesThisBuildsAssetsPrunedWhileItWaitsToRegister(t *testing.T) {
 	migrateSQL(t, db, `delete from dashboard_builds`)
 	waitReadyz(t, p, "registry", "assets")
 	requireStartingRoutes(t, p)
-	// The current migrate command also prunes, which needs the registry lock we still hold.
-	// Republish just the assets so /readyz observes their return before admission can continue.
 	if _, err := dashboard.Publish(t.Context(), db.Pool, env["DISPATCH_WEB_DIST"]); err != nil {
 		t.Fatal(err)
 	}
@@ -578,11 +563,6 @@ func TestReadyzAnswersWithinASecondWhileTheFileStoreProbeIsHeld(t *testing.T) {
 	}
 }
 
-// /readyz answers while every connection of the shared pool is held, as /healthz does
-// (TestHealthzAnswersWhileEveryPooledConnectionIsHeld): writers queued on one row's lock can
-// legitimately hold every shared connection, and a readiness probe queued behind them would take
-// a serving pod out of its Service. The ready handler reads `select 1` on the health pool alone.
-// The shared pool here holds four connections, for the reason the /healthz test gives.
 func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -620,7 +600,6 @@ func TestReadyzRecoversOnTheNextProbeWhileTheTimedOutConnectionIsHeld(t *testing
 		t.Cleanup(link.Hold(t, conn))
 		connections <- conn
 	})
-	// The client allows the server to return its database diagnostic at its own bound.
 	requireReadyz(t, server.URL, 2*time.Second, "database")
 	testwait.Receive(t, "the failed readiness probe's health connection", connections)
 	requireReadyz(t, server.URL, time.Second)
@@ -652,7 +631,6 @@ func TestAReadyServerTurnsNotReadyWhileTheDatabaseIsUnreachable(t *testing.T) {
 func checkReadyzDatabaseLoss(t *testing.T, p *dispatchProcess, blocked *atomic.Bool) {
 	t.Helper()
 	blocked.Store(true)
-	// Allow transport overhead beyond the server's one-second statement deadline.
 	requireReadyz(t, p.url(""), 1200*time.Millisecond, "database")
 	blocked.Store(false)
 	waitReadyz(t, p)
@@ -682,9 +660,6 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	readScans := func() map[string]int64 {
 		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, tables)
 	}
-	// Only the Dispatch backend can force its own flush. Give its idle connections time
-	// to publish their boot reads before taking the baseline. This window also spans at
-	// least three two-second poll periods.
 	waitForPostgresStats(t)
 	before := readScans()
 	for _, table := range tables {

@@ -27,13 +27,11 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// settingProblem separates the public name and class from the boot error, which may hold a value.
 type settingProblem struct {
 	Name, Class string
 	err         error
-	replacement string // Fixed guidance from removedSettings, never from the environment.
-	// Cross-check dependencies distinguish an open setting from an accepted one.
-	bases []string
+	replacement string
+	bases       []string
 }
 
 func (p settingProblem) rank() int {
@@ -46,10 +44,6 @@ func (p settingProblem) rank() int {
 	return 1
 }
 
-// settingProblems collects every refusal of a run in two passes. The first judges each setting's
-// own value, and each check of a setting against others (beside), as each reader goes. The second,
-// settle, runs once they are all filed, and judges each group set together (setTogether) from what
-// the first pass accepted, so that no judgment depends on the order the readers ran in.
 type settingProblems struct {
 	found   []settingProblem
 	logger  *slog.Logger
@@ -300,7 +294,6 @@ func configCommand(_ context.Context, args []string, env settingValues, stdout, 
 	return 0
 }
 
-// printCommandOutput reports a failed write even when the command is already exiting nonzero.
 func printCommandOutput(out io.Writer, format string, args ...any) bool {
 	if _, err := fmt.Fprintf(out, format, args...); err != nil {
 		slog.Error("dispatch: write command output", "error", err)
@@ -309,7 +302,6 @@ func printCommandOutput(out io.Writer, format string, args ...any) bool {
 	return true
 }
 
-// Never print a problem's underlying error: it may hold a value or credential path.
 func printConfigCheck(problems []settingProblem, stdout, stderr io.Writer) bool {
 	if len(problems) == 0 {
 		return printCommandOutput(stdout, "config check: OK\n")
@@ -330,7 +322,6 @@ func printConfigCheck(problems []settingProblem, stdout, stderr io.Writer) bool 
 	return false
 }
 
-// Own-value refusals precede cross-checks and requirements so operators see the cause first.
 func reported(problems []settingProblem) []settingProblem {
 	byName := make(map[string]settingProblem, len(problems))
 	for _, problem := range problems {
@@ -346,8 +337,6 @@ func reported(problems []settingProblem) []settingProblem {
 	return ordered
 }
 
-// collectConfig checks the settings and the local files the boot reads, without starting a client.
-// Migrate uses the resulting configuration rather than reading those settings and files twice.
 func collectConfig(env settingValues, names []string) (bootConfig, *config.EnvoyConfig, []settingProblem) {
 	return collectConfigLogged(env, names, slog.New(slog.DiscardHandler))
 }
@@ -368,19 +357,19 @@ func collectConfigLogged(env settingValues, names []string, logger *slog.Logger)
 	boot := collectBootConfig(env, &problems)
 	for _, row := range settings() {
 		if !row.File || (row.Name == "DISPATCH_AZURE_EMBED_KEY" && boot.Embedder.key != nil) {
-			continue // resolveEmbedder read the key, and named its file's refusal, where a place reads it.
+			continue
 		}
 		if row.Name == "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD" && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {
-			continue // clickHouseConfig already read the password beside a URL.
+			continue
 		}
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_USER" {
-			continue // clickHouseConfig reads the read user whatever else is set.
+			continue
 		}
 		if row.Name == natscred.NkeySeedEnvVar && !boot.NATSDisabled {
-			continue // collectNATSSettings reads the seed file once, and names its refusal.
+			continue
 		}
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_PASSWORD" && clickHouseReadPasswordRead(env, &problems) {
-			continue // clickHouseConfig already read the read password beside a URL and a read user.
+			continue
 		}
 		if _, set := env.lookup(row.fileVariable()); set {
 			if _, err := fileSetting(env, row.Name); err != nil {
@@ -401,7 +390,6 @@ func collectConfigLogged(env settingValues, names []string, logger *slog.Logger)
 		problems.invalid("DISPATCH_FILE_STORE_BUCKET", files.CheckGCSBucket(bucket))
 	}
 	if boot.SpecRoots != "" {
-		// NewSpecForm only parses the roots and sets a gate on this unused document service.
 		_, err := api.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
 		problems.invalid("DISPATCH_SPEC_ROOTS", err)
 	}
@@ -411,8 +399,6 @@ func collectConfigLogged(env settingValues, names []string, logger *slog.Logger)
 		serverURL = cfg.Dispatch.ServerURL
 	}
 	collectServedOrigins(boot, serverURL, &problems)
-	// The sites that may frame the conversation page are judged beside the same addresses, as the
-	// boot judges them once the canonical origin resolves (checkAddresses).
 	if !problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
 		problems.beside(conversationFrameSetting, "conflict", checkConversationFrameOrigins(boot, serverURL), "DISPATCH_SERVER_URL", "XDG_CONFIG_HOME", "DISPATCH_SERVED_ORIGINS", "DISPATCH_FORMER_ORIGINS")
 	}
@@ -429,9 +415,6 @@ func collectConfigLogged(env settingValues, names []string, logger *slog.Logger)
 	return boot, cfg, problems.found
 }
 
-// clickHouseReadPasswordRead is whether clickHouseConfig read DISPATCH_CLICKHOUSE_READ_PASSWORD,
-// which it does beside a URL once it holds a read user: the file's text where
-// DISPATCH_CLICKHOUSE_READ_USER_FILE is set and was read without a problem, else the variable's.
 func clickHouseReadPasswordRead(env settingValues, problems *settingProblems) bool {
 	if strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) == "" {
 		return false
@@ -442,9 +425,6 @@ func clickHouseReadPasswordRead(env settingValues, problems *settingProblems) bo
 	return strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_READ_USER")) != ""
 }
 
-// collectEnvoyConfig reuses the same loader and overrides as boot, but suppresses its warnings
-// and retries only after an override is refused. A bad config file prevents reading the file's
-// settings, not validating independently set overrides.
 func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.EnvoyConfig {
 	var dropped []string
 	var options config.LoadOptions
@@ -465,8 +445,6 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 			if options.CWD != "" {
 				return nil
 			}
-			// Both paths constructed by the loader are under a non-directory. This pass
-			// can validate the overrides without retrying the bad file or reading another.
 			options = config.LoadOptions{CWD: os.DevNull, HomeDir: os.DevNull}
 			dropped = append(dropped, "XDG_CONFIG_HOME")
 			continue
@@ -514,8 +492,6 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 	}
 }
 
-// settingErrorPrefix attributes errors from parsers that name the setting at the start of their
-// message but do not provide a typed error. The message itself never becomes public output.
 func settingErrorPrefix(err error, lead string, names ...string) string {
 	message, ok := strings.CutPrefix(err.Error(), lead)
 	if ok {
@@ -550,11 +526,6 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 			}
 		}
 	}
-	// A credential whose own value is refused is named alone: unsetting it may leave one
-	// credential. The conflict names the credentials whose own values are taken, when two or more
-	// remain. Credentials reads the credential files but builds nothing, and no description holding
-	// a path is printed. The seed file is read there alone (collectConfig leaves it to that read),
-	// and a file that cannot be read or is empty is classed as fileSetting classes a file row's.
 	credentials := natscred.Credentials(env.lookup)
 	var taken []string
 	takenCredentials := 0
