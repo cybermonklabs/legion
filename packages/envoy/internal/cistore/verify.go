@@ -108,18 +108,12 @@ import (
 // only for a failure no later read mends (cireconcile's verifyRetryAfter and
 // permanentVerifyFailure).
 //
-// Dispatch also gives up an episode it will not answer, of a head that is no longer its pull
-// request's head, without a delete that would reach the give-up's ERROR: it writes the give-up's
-// own transition on the record (Writer.RetireVerify, stopEpisode), guarded on the request's
-// episode and the claim ID it names, and deletes the request only once the stop has committed or
-// the episode is found ended (Retirement).
-// The waiting listener then finds its claim gone and drops its wait with no log, and the head is
-// stopped as after its own give-up. A listener whose cache still holds the claim when it finds the
-// request deleted gives the episode up, finds the record no longer carries its claim, and writes
-// and logs nothing (giveUp). A stopped record carries its head no more (Writer.CarriesHead), so
-// Dispatch reads the head again, and where the head is its pull request's head again, Dispatch
-// clears the stop it read (Writer.ClearVerifyStop), which ends the stop at once; the head is
-// claimed again as any other head is, once it is ready and quiet (due).
+// Dispatch retires an episode of a head that is no longer its pull request's head. It removes the
+// claim with Writer.RetireVerify before deleting the request, so the listener drops its wait
+// without a give-up ERROR. Unlike a listener give-up, a retirement does not schedule a retry.
+// A new observation that changes the snapshot or a guarded clear of the stop can start a new
+// episode. If the cache still holds the claim when the listener finds the request deleted,
+// giveUp reads the record, finds its claim gone, and writes and logs nothing.
 const (
 	// verifyKeyPrefix begins every verify request's key: verifyKeyPrefix, then the head's record
 	// key. A record key always has four tokens (Key), so a request key has five, and no record of
@@ -340,23 +334,18 @@ func (s *Store) stopVerify(key string, generation uint64, hash, claimID string, 
 		if !state.Claim.sameHolder(claimID, generation, claimedAt) || state.Claim.Hash != hash || state.Generation != generation {
 			return false, nil
 		}
-		stopEpisode(state, s.ttl, now)
+		stopEpisode(state)
+		if s.ttl <= 0 || now-state.LastEventAt < s.ttl.Milliseconds() {
+			state.VerifyRetryAt = now + verifyBackoffAfter(state.VerifyStops).Milliseconds()
+		}
 		return true, nil
 	})
 }
 
-// stopEpisode is the give-up's transition of state at now, the one transition every stop of an
-// episode writes (stopVerify, Writer.RetireVerify): it lets the claim go, moves Generation past the
-// claim's episode (bumpGeneration), so no answer to its request authorizes anything and no
-// holder of the claim refreshes it, and marks the record stopped. VerifyStopped is the snapshot
-// the claim carries, as the listener that claimed it computed it, and never a hash of the record
-// taken here: a listener holds a head stopped only while the record hashes to VerifyStopped by its
-// own snapshot (verifyStopped), and a listener of another release computes the snapshot
-// otherwise. VerifyStops counts the stops of that snapshot in a row, and VerifyRetryAt is when
-// its backoff runs out (verifyBackoffAfter), or zero where the head's last observation is ttl old
-// at now, ttl being the bucket's (zero for none). Nothing else of the record changes. state
-// carries a claim.
-func stopEpisode(state *State, ttl time.Duration, now int64) {
+// stopEpisode moves the generation past the claim's episode and stops the snapshot the claim
+// carries, rather than rehashing a record another listener build may hash differently.
+// Only stopVerify adds a retry time after this transition.
+func stopEpisode(state *State) {
 	hash := state.Claim.Hash
 	state.Claim = nil
 	bumpGeneration(state)
@@ -366,9 +355,6 @@ func stopEpisode(state *State, ttl time.Duration, now int64) {
 		state.VerifyStopped, state.VerifyStops = hash, 1
 	}
 	state.VerifyRetryAt = 0
-	if ttl <= 0 || now-state.LastEventAt < ttl.Milliseconds() {
-		state.VerifyRetryAt = now + verifyBackoffAfter(state.VerifyStops).Milliseconds()
-	}
 }
 
 // streamIdentity is the identity of the stream kv's bucket is held in: its creation time in Unix
@@ -506,8 +492,7 @@ const (
 	// record's claim carries another, or is no verify claim, or is of another generation than the
 	// request's episode, or the record is settled. RetireVerify wrote nothing.
 	RetirementRefused Retirement = iota
-	// RetirementStopped is a stop that committed: the episode is given up as the listener's own
-	// give-up gives it up (stopEpisode), and RetireVerify answers the revision the stop got.
+	// RetirementStopped is a final stop that committed. RetireVerify returns its revision.
 	RetirementStopped
 	// RetirementEnded is an episode that had ended already: the bucket holds no record of the head,
 	// or the record carries no claim, or its Generation has moved past the episode's. No claim
@@ -524,37 +509,35 @@ const (
 // answer could authorize publication; deleting an unanswered request without a stop would reach
 // the listener's give-up ERROR instead. The stop removes the claim, so the listener drops its wait.
 //
-// It first refuses a stream mismatch (errStreamChanged), as MarkVerified does, and reads the
-// bucket's TTL in that same stream read. A request with no ClaimID keeps its hold, so listeners
-// that mint no claim ID retain their existing behavior.
+// It first refuses a stream mismatch (errStreamChanged), as MarkVerified does.
+// A request with no ClaimID keeps its hold, so listeners that mint no claim ID retain their
+// existing behavior.
 //
 // Each compare-and-swap attempt requires an unsettled record with a verify claim, both at
 // request.Episode, with no answer at or past request.Revision in request.Stream. The claim's ID
 // must equal request.ClaimID: deleting and recreating a record may repeat its generation, but not
 // its claim ID. Refresh and takeover preserve the ID, so neither prevents retirement.
 //
-// The effect is stopVerify's transition (stopEpisode), using the stored Claim.Hash, never a
-// rehash of the record. It answers a Retirement and the committed stop's KV revision, zero for
+// The stop uses the stored Claim.Hash, not a rehash of the record. Unlike a listener give-up,
+// retirement has no retry time: another timer cannot make the obsolete snapshot settle.
+// RetireVerify returns a Retirement and the committed stop's KV revision, zero for
 // every other outcome. The caller may delete request only after RetirementStopped or
 // RetirementEnded. An answered or refused request, or an error, keeps its hold.
 func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyRequest) (Retirement, uint64, error) {
 	kv := w.store.kv()
-	// The stream's MaxAge is the bucket's TTL, read in the same read as its identity.
-	stream, err := w.checkStream(ctx, kv, request.Stream)
-	if err != nil {
+	if _, err := w.checkStream(ctx, kv, request.Stream); err != nil {
 		return RetirementRefused, 0, err
 	}
 	if request.ClaimID == "" {
 		return RetirementRefused, 0, nil
 	}
-	now := w.store.clock.Now().UnixMilli()
 	outcome := RetirementRefused
 	_, revision, stopped, err := w.casHead(ctx, kv, request.Head, func(state *State) (bool, error) {
 		outcome = retirementOf(*state, request)
 		if outcome != RetirementStopped {
 			return false, nil
 		}
-		stopEpisode(state, stream.MaxAge, now)
+		stopEpisode(state)
 		return true, nil
 	})
 	switch {
