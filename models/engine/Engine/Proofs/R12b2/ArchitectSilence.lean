@@ -1,5 +1,6 @@
 import Engine.Proofs.R12b2.Cascade
 import Engine.Proofs.R12b2.WorkReplay
+import Engine.Proofs.R12b2.WorkStop
 
 namespace Engine.V7.Proofs.R12b2.ArchitectSilence
 
@@ -8,9 +9,9 @@ open RuleRunner (grantLaunchState)
 
 private def key : EscalationKey := ⟨0, 0⟩
 private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
-private def owed : OwedRecord := ⟨key, 0, 1⟩
-private def nudgeLabel : TimedFleet.Event := .base (.engine (.engine (.nudgeArchitect 9)))
-private def silentRules : Rules := { fleet := .dropsSilentReplacement }
+def owed : OwedRecord := ⟨key, 0, 1⟩
+def nudgeLabel : TimedFleet.Event := .base (.engine (.engine (.nudgeArchitect 9)))
+def silentRules : Rules := { fleet := .dropsSilentReplacement }
 
 private theorem noChoiceWithoutAuthority {f : TimedFleet.State}
     (missing : (NativeChoice.world f).daemon.architectAuthority key = none) : ¬ NativeChoice.ready f key := by
@@ -212,6 +213,28 @@ private theorem replace (merge : OpaqueMerge.State) :
 def silentOriginalPrefix (merge : OpaqueMerge.State) : Prefix Original 14 :=
   Contracts.Proofs.R12b2.appendNative (replacementPrefix merge) .daemon (.replaceSilent 9 3)
     (replaced merge) (replace merge) (Or.inr (Or.inl trivial))
+
+private def silentMutantTickPrefix (merge : OpaqueMerge.State) : Prefix silentRules 14 :=
+  let p := silentMutantPrefix merge
+  Contracts.Proofs.R12b2.appendNative p .daemon (.fleet .tick) (ticked (p.state 13))
+    (sharedWorkStep .silence (.fleet _) (tickStep rfl rfl rfl rfl)) (Or.inr (Or.inl trivial))
+
+def silenceVariant : Bool → Audit.Variant
+  | false => .original
+  | true => .dropsSilentReplacement
+
+private def silenceSelected (fault : Bool) (merge : OpaqueMerge.State) : Prefix { fleet := silenceVariant fault } 14 :=
+  match fault with
+  | false => silentOriginalPrefix merge
+  | true => silentMutantTickPrefix merge
+
+def silenceReceiptedPrefix (fault : Bool) (merge : OpaqueMerge.State) :
+    Prefix { fleet := silenceVariant fault } 17 :=
+  WorkStop.appendReceipt (silenceVariant fault) (silenceSelected fault merge) (.grant 3) (.grant (.committed ⟨0, 2⟩))
+    (by intro id h; cases h) (by cases fault <;> intro h <;> cases h) (by cases fault <;> rfl)
+    (by cases fault <;> rfl) (by cases fault <;> rfl) (by cases fault <;> rfl) (by cases fault <;> rfl)
+
+#print axioms silenceReceiptedPrefix
 
 #print axioms silentMutantPrefix
 #print axioms silentOriginalPrefix

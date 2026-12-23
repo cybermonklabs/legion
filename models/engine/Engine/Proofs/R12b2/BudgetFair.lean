@@ -329,6 +329,7 @@ private theorem noDuty (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (dut
   rintro ⟨⟨_, _, _, delivered, _⟩, _⟩
   obtain ⟨_, _, _, openDuty, _, current, fresh, _, rfl, _⟩ := delivered.deliveryExactly
   have saved := current.2
+  rw [NativeDuties.deliver_current] at saved
   rw [attempts] at saved
   have same : id = 3 := by
     split at saved
