@@ -9871,6 +9871,9 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 				scopedCompat:   scoped,
 				effect:         cfg.effect,
 			}
+			if table[strings.LastIndex(table, "|")+1:] == "request_keys" {
+				rowCfg.TimestampPaths = identifierStoredTokenExpiryPaths(rowRoot, lRow.Columns, rRow.Columns, rowCfg.TimestampPaths)
+			}
 			lObs := identifierObservedAnswer{Window: left.Window}
 			rObs := identifierObservedAnswer{Window: right.Window}
 			compareJSONValues(rowRoot, lRow.Columns, rRow.Columns, lObs, rObs, rowCfg, tablePerms[table], res)
@@ -9888,6 +9891,77 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 				Kind: "table-row", Location: fmt.Sprintf("table:%s[%s]", table, extra), Detail: "unexpected extra row on right",
 				Left: identifierFactPresence(false, nil), Right: identifierFactOf(rByKey[extra].Columns),
 			})
+		}
+	}
+}
+
+// identifierStoredTokenExpiryPaths is times with storedTokenExpiry at the Dispatch-Token-Expires
+// that a request_keys row of each side, at root, stored with its answer's headers (keyedAnswer.Header,
+// api/request_keys.go:2030-2035 at B ccd91893), where both rows hold it and times binds no other.
+func identifierStoredTokenExpiryPaths(root string, l, r map[string]any, times map[string]identifierTimestampBinding) map[string]identifierTimestampBinding {
+	lHeaders, _ := l["headers"].(map[string]any)
+	rHeaders, _ := r["headers"].(map[string]any)
+	for name := range lHeaders {
+		path := root + ".headers." + name + "[0]"
+		if _, both := rHeaders[name]; !both || http.CanonicalHeaderKey(name) != identifierTokenExpiresHeader {
+			continue
+		}
+		if _, bound := times[path]; bound {
+			continue
+		}
+		if times == nil {
+			times = map[string]identifierTimestampBinding{}
+		}
+		times[path] = identifierTimestampBinding{Derived: storedTokenExpiry}
+	}
+	return times
+}
+
+// TestR4StoredTokenExpiryBindsToEachSidesOwnFixtureToken holds the Dispatch-Token-Expires an R4
+// observation's own request_keys row stored with its answer's headers, as run
+// 20261223T060900Z-3d1195491db5-69e4 recorded it in r4/architecture-failure/keyed (B
+// 2027-03-23T06:43:46.107978Z, H 2027-03-23T06:43:49.834368Z) and, under a form's prefix, in
+// r4/broadcast-title: each side's value binds where it is the expiry of one fixture token of one
+// name, minted on its own stack (storedTokenExpiry). Another token's expiry and a value on one side
+// alone stay differences.
+func TestR4StoredTokenExpiryBindsToEachSidesOwnFixtureToken(t *testing.T) {
+	t.Parallel()
+	const person, read = "r4-stored-expiry-person", "r4-stored-expiry-read"
+	bPerson := time.Date(2097, 3, 23, 6, 43, 46, 107978000, time.UTC)
+	hPerson, hRead := bPerson.Add(3726390*time.Microsecond), bPerson.Add(4*time.Second)
+	identifierTokenExpiries.note(bPerson, "B-r4-stored", person)
+	identifierTokenExpiries.note(hPerson, "H-r4-stored", person)
+	identifierTokenExpiries.note(hRead, "H-r4-stored", read)
+	observe := func(table string, expires ...time.Time) r4Observation {
+		headers := map[string]any{"Content-Type": []any{"application/json"}}
+		for _, at := range expires {
+			headers[identifierTokenExpiresHeader] = []any{at.Format(time.RFC3339Nano)}
+		}
+		return r4Observation{Answers: map[string]identifierObservedAnswer{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+			Tables: map[string][]r4TableRow{table: {{Key: "idempotency_key=r4p-arch-fail-key", Columns: map[string]any{"status": json.Number("200"), "headers": headers}}}}}
+	}
+	for _, table := range []string{"request_keys", "v0|request_keys"} {
+		path := "table:" + table + "[idempotency_key=r4p-arch-fail-key].headers." + identifierTokenExpiresHeader + "[0]"
+		compare := func(l, r r4Observation) identifierComparisonResult {
+			return compareR4ObservationsUnrecorded(l, r, r4ComparisonConfig{Mode: compareBToH, IDBinder: newIdentifierIDBinder()})
+		}
+		res := compare(observe(table, bPerson), observe(table, hPerson))
+		if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == path && b.Kind == "token-expiry" }) {
+			t.Fatalf("%s: each side's own stored expiry must bind %s: %v %v", table, path, res.Differences, res.Bindings)
+		}
+		for _, c := range []struct {
+			name string
+			r    r4Observation
+			want string
+		}{
+			{"another-token's-expiry", observe(table, hRead), path + " "},
+			{"the-expiry-on-one-side-alone", observe(table), "table:" + table + "[idempotency_key=r4p-arch-fail-key].headers." + identifierTokenExpiresHeader},
+		} {
+			got := compare(observe(table, bPerson), c.r)
+			if got.Equal || !slices.ContainsFunc(got.Differences, func(d string) bool { return strings.HasPrefix(d, c.want) }) {
+				t.Fatalf("%s %s must stay a difference at %s: %v", table, c.name, c.want, got.Differences)
+			}
+			t.Logf("must-fail control %s %s: %v", table, c.name, got.Differences)
 		}
 	}
 }
