@@ -31,10 +31,18 @@ func personOrStatusRepair(writer issueWriter) bool {
 }
 
 func readStatusController(ctx context.Context, q queryer, writer issueWriter, project string) (bool, error) {
+	return statusControllerForIssueWrite(ctx, q, writer, project, controllerStatusSessionSelect)
+}
+
+func lockStatusControllerForIssueWrite(ctx context.Context, tx pgx.Tx, writer issueWriter, project string) (bool, error) {
+	return statusControllerForIssueWrite(ctx, tx, writer, project, controllerStatusSessionSelect+` for share`)
+}
+
+func statusControllerForIssueWrite(ctx context.Context, q queryer, writer issueWriter, project, statement string) (bool, error) {
 	if personOrStatusRepair(writer) || writer.provesProjectDaemon(project) {
 		return false, nil
 	}
-	return projectStatusControllerMatches(ctx, q, writer, project)
+	return projectControllerMatches(ctx, q, writer, project, statement)
 }
 
 func statusWriteRefusal(reason string) error {

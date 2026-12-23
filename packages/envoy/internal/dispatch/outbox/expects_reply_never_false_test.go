@@ -2,12 +2,9 @@ package outbox
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
-	"regexp"
-	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -17,11 +14,9 @@ import (
 // a server rolled ahead of the listeners of its deployment must say nothing about a reply rather
 // than say false, until every listener of a deployment is at or after #2903.
 //
-// This test reads every event type the outbox can build an envelope for, taken from the
-// contract's own DispatchEvent union (packages/contracts/src/dispatch-api-events.ts), so a type
-// added there is covered here without an edit. Each is built as an issue's event and as a
-// document's, the two owners envelope() has, marshalled as the bus marshals it, and refused if the
-// field is present as anything but "optional" or "required".
+// The test reads the generated Dispatch event roster and builds an issue and a document
+// envelope for each type. It marshals them as the bus does and refuses expects_reply
+// values other than an omitted field, "optional", or "required".
 //
 // The server's own source is the code-rule analyzer expectsreply's (internal/lint/expectsreply):
 // no non-test file under internal/dispatch names ExpectsReplyNone, the one value that marshals to
@@ -32,8 +27,7 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 	t.Parallel()
 	t.Run("no envelope the outbox builds carries false", func(t *testing.T) {
 		t.Parallel()
-		types := dispatchEventTypes(t)
-		for _, eventType := range types {
+		for _, eventType := range contracts.DispatchEventTypes {
 			for _, owner := range []struct {
 				name  string
 				event model.Event
@@ -80,72 +74,4 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 			}
 		}
 	})
-}
-
-// dispatchEventTypes are the event types of the contract's DispatchEvent union, the one list of
-// what an event's type may be. Reading the TypeScript is reading the source of truth: Go holds no
-// enumeration of its own, and a type added to the union is one the outbox will be handed.
-//
-// The union is looked for in every module of the contract rather than in `dispatch-api.ts`, which
-// is the re-export barrel over the modules the contract is split into: the union lives in
-// `dispatch-api-events.ts` today, and a later split that moves it again must not make this test
-// read an empty list and pass.
-func dispatchEventTypes(t *testing.T) []string {
-	t.Helper()
-	const contractDir = "../../../../contracts/src"
-	modules, err := filepath.Glob(filepath.Join(contractDir, "dispatch-api*.ts"))
-	if err != nil {
-		t.Fatalf("list %s: %v", contractDir, err)
-	}
-	var lines []string
-	start := -1
-	var contract string
-	for _, module := range modules {
-		if strings.HasSuffix(module, ".test.ts") {
-			continue
-		}
-		source, err := os.ReadFile(module)
-		if err != nil {
-			t.Fatalf("read %s: %v", module, err)
-		}
-		moduleLines := strings.Split(string(source), "\n")
-		for index, line := range moduleLines {
-			if strings.HasPrefix(line, "export type DispatchEvent =") {
-				if start >= 0 {
-					t.Fatalf("%s and %s both declare the DispatchEvent union", contract, module)
-				}
-				contract, lines, start = module, moduleLines, index+1
-				break
-			}
-		}
-	}
-	if start < 0 {
-		t.Fatalf("no module of %s declares a DispatchEvent union", contractDir)
-	}
-	pattern := regexp.MustCompile(`readonly type: "([a-z_.]+)"`)
-	seen := map[string]bool{}
-	var types []string
-	for _, line := range lines[start:] {
-		// The next top-level declaration ends the union.
-		if strings.HasPrefix(line, "export ") {
-			break
-		}
-		match := pattern.FindStringSubmatch(line)
-		if match == nil {
-			continue
-		}
-		if seen[match[1]] {
-			continue
-		}
-		seen[match[1]] = true
-		types = append(types, match[1])
-	}
-	// The two types this workaround is about, so a union this stopped reading fails here rather
-	// than passing over an empty list.
-	for _, required := range []string{"ask.answered", "artifact.approved"} {
-		if !seen[required] {
-			t.Fatalf("read %d event types from %s, none of them %s", len(types), contract, required)
-		}
-	}
-	return types
 }

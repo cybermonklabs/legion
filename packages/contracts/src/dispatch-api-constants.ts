@@ -991,7 +991,7 @@ export async function retryNoRoute<T>(
 }
 
 /**
- * Every event type Dispatch writes to its log, sorted: the members of the `DispatchEvent` union,
+ * Recognized event types, sorted: the members of the `DispatchEvent` union,
  * held to it by `EVENT_TYPE_MEMBERS`. `scripts/gen-go.ts` writes it into envoy's
  * `internal/contracts` as `DispatchEventTypes`, so a Go reader that sorts every type, as the
  * keyword fill's inventory test does, learns of a new one from the same list.

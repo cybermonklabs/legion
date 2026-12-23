@@ -162,7 +162,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 			return unitOpen, "", err
 		}
 		pulls[i] = pull
-		layers[i] = MergeLayer{Number: m.Number, Head: m.Head, Commit: pull.MergeCommit, LandedAt: pull.MergedAt}
+		layers[i] = MergeLayer{Number: m.Number, Head: m.Head, Commit: pull.MergeCommit, LandedAt: pull.MergedAt, BaseRef: pull.Base}
 		if pull.Merged {
 			merged++
 		}
@@ -370,7 +370,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	if err != nil {
 		return false, "", err
 	}
-	if err := l.store.ConfirmMerge(ctx, id, []MergeLayer{{Number: top.Number, Head: top.Head, Commit: commit, LandedAt: squash.CommittedAt}}, false); err != nil {
+	if err := l.store.ConfirmMerge(ctx, id, []MergeLayer{{Number: top.Number, Head: top.Head, Commit: commit, LandedAt: squash.CommittedAt, BaseRef: seen.snapshot.DefaultBranch}}, false); err != nil {
 		return false, "", err
 	}
 	if reason != "" {
@@ -636,7 +636,7 @@ func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeActio
 		if err != nil {
 			return nil, nil, err
 		}
-		layers[i] = MergeLayer{Number: layer.Number, Head: layer.Head}
+		layers[i] = MergeLayer{Number: layer.Number, Head: layer.Head, BaseRef: pull.Base}
 		if pull.Merged && pull.Head == layer.Head {
 			layers[i].Commit, layers[i].LandedAt = pull.MergeCommit, pull.MergedAt
 			continue

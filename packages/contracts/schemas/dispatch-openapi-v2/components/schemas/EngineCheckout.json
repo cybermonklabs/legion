@@ -1,0 +1,44 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "copy_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "pod_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ref": {
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "ref",
+    "commit",
+    "base",
+    "copy_key",
+    "pod_key"
+  ],
+  "type": "object"
+}

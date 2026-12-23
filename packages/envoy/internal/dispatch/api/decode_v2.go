@@ -89,6 +89,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -310,8 +311,9 @@ func (route apiRoute) decoded() bool {
 
 // v2Decoder is a route's query and body declarations, read once when the route is mounted.
 type v2Decoder struct {
-	route apiRoute
-	query v2QuerySchema
+	route        apiRoute
+	query        v2QuerySchema
+	validateBody func([]byte) error
 }
 
 // newV2Decoder reads route's declarations, and refuses one the decoder cannot read: the error
@@ -333,7 +335,14 @@ func newV2Decoder(route apiRoute) (*v2Decoder, error) {
 	if route.BodyLimit.TooLarge == nil {
 		route.BodyLimit = route.bodyLimit()
 	}
-	return &v2Decoder{route: route, query: query}, nil
+	decoder := &v2Decoder{route: route, query: query}
+	if route.Body.Kind == bodyJSON {
+		decoder.validateBody, err = engineevent.RequestValidator(reflect.TypeOf(route.Body.Type))
+		if err != nil {
+			return nil, fmt.Errorf("its engine body: %w", err)
+		}
+	}
+	return decoder, nil
 }
 
 // mustV2Decoder is newV2Decoder for a route register mounts, whose declarations undecodableRoutes
@@ -1053,6 +1062,11 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	}
 	if _, err := read(r, value.Interface(), d.route.BodyLimit.Bytes, d.route.BodyLimit.TooLarge); err != nil {
 		return err
+	}
+	if d.validateBody != nil {
+		if err := d.validateBody(data); err != nil {
+			return errorf(apicode.InvalidBody, "%v", err)
+		}
 	}
 	logUndeclaredMembers(r, value.Interface(), data)
 	r.Body = io.NopCloser(bytes.NewReader(data))

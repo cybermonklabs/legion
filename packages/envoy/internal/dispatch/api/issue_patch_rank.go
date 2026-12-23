@@ -26,7 +26,7 @@ const rankMoveAttempts = 3
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
 	if move == nil {
-		return s.writeIssueAttempt(ctx, call)
+		return s.writeStandaloneIssueAttempt(ctx, call)
 	}
 	for _, neighbour := range []*string{move.After, move.Before} {
 		if neighbour != nil {
@@ -49,7 +49,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	changed := 0
 	for {
-		written, err := s.writeIssueAttempt(ctx, call)
+		written, err := s.writeStandaloneIssueAttempt(ctx, call)
 		var contended *boardrank.Contended
 		switch {
 		case errors.As(err, &contended):
@@ -64,6 +64,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return written, err
 		}
 	}
+}
+
+func (s *server) writeStandaloneIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	written, err := s.writeIssueAttempt(ctx, call, s.settleIssueBeforeClose)
+	if err == nil && written.closed && (call.step == nil || !call.step.sweepsLater) {
+		s.sweepClosedIssueAsks(call.outliving, call.key, written.withdrawn, call.writer.actor)
+	}
+	return written, err
 }
 
 // probeEqualMove is the rollout refusal (boardrank.ProbeOlderRelease) of a move that closes the

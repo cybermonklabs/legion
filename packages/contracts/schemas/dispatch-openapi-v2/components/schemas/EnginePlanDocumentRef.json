@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "version": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "version"
+  ],
+  "type": "object"
+}

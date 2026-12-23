@@ -249,10 +249,11 @@ type Service struct {
 	origins     text.Origins
 	// formGate is the form gate of The Spec that each carry of an approval asks (SetFormGate),
 	// nil until api.NewSpecForm sets it: a carry with no gate writes nothing (writeCarriedReview).
-	formGate          atomic.Pointer[FormGate]
-	settle            time.Duration
-	markWait          time.Duration
-	unrecordedMarkTTL time.Duration
+	formGate            atomic.Pointer[FormGate]
+	verificationRefresh atomic.Pointer[VerificationRefresh]
+	settle              time.Duration
+	markWait            time.Duration
+	unrecordedMarkTTL   time.Duration
 	// editNoticeQuiet is Deps.EditNoticeQuiet, with its default applied.
 	editNoticeQuiet time.Duration
 	// shutdownDrain is Deps.ShutdownDrainDeadline.

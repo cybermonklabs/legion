@@ -290,7 +290,8 @@ type Caller struct {
 	// The broker grants that scope to a Legion daemon's own token alone. This package reads the
 	// word and decides nothing with it: the reader decides what it allows (Dispatch,
 	// brokerTokenActor). A reader that ignores it reads the token as it reads one without it.
-	LegionStatus bool
+	LegionStatus  bool
+	LegionRuntime bool
 	// IssueCreate is true when the broker's answer's Scope holds the word ScopeIssueCreate on an
 	// ordinary (non-consented) token. The broker grants it only to the configured pod proving
 	// the key on its live registration. This package reads the word and decides nothing with
@@ -364,7 +365,8 @@ type Options struct {
 	// it admits the token on the approve list's routes and caller-introspection routes.
 	ServesApproveOnly bool
 	// ServesDelegation requires the service to restrict delegated writes and retain both identities.
-	ServesDelegation bool
+	ServesDelegation    bool
+	ServesLegionRuntime bool
 }
 
 // Verifier decides callers presenting a broker-issued DPoP token. It is safe for concurrent use
@@ -389,10 +391,11 @@ type Verifier struct {
 	arm WaitArm
 
 	// Each opt-in stays explicit so SessionCaller and existing services refuse new token shapes.
-	servesReadOnly    bool
-	servesResults     bool
-	servesApproveOnly bool
-	servesDelegation  bool
+	servesReadOnly      bool
+	servesResults       bool
+	servesApproveOnly   bool
+	servesDelegation    bool
+	servesLegionRuntime bool
 }
 
 // proofOrigin is one origin of Options.Origins as the verifier keeps it.
@@ -478,10 +481,11 @@ func New(options Options) (*Verifier, error) {
 		now:       now,
 		logger:    logger,
 
-		servesReadOnly:    options.ServesReadOnly,
-		servesResults:     options.ServesResults,
-		servesApproveOnly: options.ServesApproveOnly,
-		servesDelegation:  options.ServesDelegation,
+		servesReadOnly:      options.ServesReadOnly,
+		servesResults:       options.ServesResults,
+		servesApproveOnly:   options.ServesApproveOnly,
+		servesDelegation:    options.ServesDelegation,
+		servesLegionRuntime: options.ServesLegionRuntime,
 	}, nil
 }
 
@@ -605,7 +609,7 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 	if err != nil {
 		return "", cachedAnswer{}, Caller{}, err
 	}
-	caller, err := sessionCaller(entry.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
+	caller, err := sessionCaller(entry.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation, v.servesLegionRuntime)
 	if err != nil {
 		return "", cachedAnswer{}, Caller{}, err
 	}
@@ -615,12 +619,12 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 // SessionCaller keeps every limited-token switch off because the NATS auth service has no
 // route policy for those tokens. Whoever calls it checks the proof against answer.Thumbprint.
 func SessionCaller(answer Introspection) (Caller, error) {
-	return sessionCaller(answer, false, false, false, false)
+	return sessionCaller(answer, false, false, false, false, false)
 }
 
 // sessionCaller applies each opt-in before producing a Caller, so every verifier entry point
 // and the NATS auth service use the same fail-closed interpretation.
-func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation bool) (Caller, error) {
+func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation, servesLegionRuntime bool) (Caller, error) {
 	if !answer.Active {
 		return Caller{}, ErrNotActive
 	}
@@ -669,6 +673,7 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 		shape == shapeNotASession || (shape == shapeReadOnly && !servesReadOnly) ||
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
 		(shape == shapeDelegated && !servesDelegation) ||
+		(shape == shapeLegionRuntime && !servesLegionRuntime) ||
 		(named && len(answer.Projects) > 1) ||
 		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
 		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||

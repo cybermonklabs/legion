@@ -401,8 +401,10 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		refusal.retryAfter = 1
 		return model.Actor{}, false, refusal
 	}
-	if err := s.recordSessionToken(r.Context(), caller); err != nil {
-		return model.Actor{}, false, err
+	if !caller.LegionRuntime {
+		if err := s.recordSessionToken(r.Context(), caller); err != nil {
+			return model.Actor{}, false, err
+		}
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do.
@@ -471,6 +473,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
 	switch {
+	case caller.LegionRuntime:
+		scopes = legionRuntimeScopes
 	case caller.ApproveOnly:
 		scopes = brokerApproveOnlyScopes
 	case caller.Approve:

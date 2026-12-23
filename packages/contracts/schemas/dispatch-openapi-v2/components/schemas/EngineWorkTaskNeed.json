@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "needed_delivery": {
+      "type": "string"
+    },
+    "needed_state": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue_key",
+    "task_id",
+    "needed_state",
+    "needed_delivery"
+  ],
+  "type": "object"
+}

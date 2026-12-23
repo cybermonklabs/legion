@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -361,6 +362,52 @@ func TestRunPublishesAskAnswerEnvelope(t *testing.T) {
 	}
 	if err := item.Validate(); err != nil {
 		t.Fatalf("published envelope does not validate: %v", err)
+	}
+}
+
+func TestEngineProjectionUsesTheStoredIdentityWithoutOwnerPayload(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	var projection engineevent.IssueLabelsChangedEngine
+	projection.RunEpoch, projection.Mode, projection.ModeEpoch = 1, "a1", 1
+	projection.Payload.Legion = true
+	row := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "issue.labels_changed", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"labels": []string{"legion", "owner-only-label"}, "legion": true},
+		Engine: projection,
+	})
+	publisher := &recordingPublisher{}
+	stop := run(t, database, publisher, broker)
+	defer stop()
+	waitFor(t, "engine and owner projections published", func() bool {
+		return publishedAt(t, database, row.ID) != nil
+	})
+	var foundEngine, foundOwner int
+	for _, item := range publisher.all() {
+		if item.EventID != fmt.Sprintf("dispatch-%d", row.ID) {
+			t.Errorf("outbox identity %s does not match stored id %d", item.EventID, row.ID)
+		}
+		switch item.Topic {
+		case "notifications.dispatch.engine.TT.T-1.issue.labels_changed":
+			foundEngine++
+			var got engineevent.IssueLabelsChangedEngine
+			if err := json.Unmarshal([]byte(item.Payload), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.EventID != item.EventID || got.EventSeq != 1 || !got.Payload.Legion || strings.Contains(item.Payload, "owner-only-label") {
+				t.Errorf("engine projection = %s", item.Payload)
+			}
+		case "notifications.dispatch.issue.TT.T-1.issue.labels_changed":
+			foundOwner++
+			if !strings.Contains(item.Payload, "owner-only-label") {
+				t.Errorf("ordinary issue topic lost its labels: %s", item.Payload)
+			}
+		}
+	}
+	if foundEngine != 1 || foundOwner != 1 {
+		t.Fatalf("published %d engine and %d project issue projections; want one each", foundEngine, foundOwner)
 	}
 }
 

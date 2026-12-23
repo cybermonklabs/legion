@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "head"
+  ],
+  "type": "object"
+}

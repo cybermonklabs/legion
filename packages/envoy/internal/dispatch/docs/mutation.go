@@ -3639,6 +3639,11 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err != nil {
 		return versionWriteResult{}, err
 	}
+	if ledger := ledgerFrom(ctx); ledger != nil {
+		if err := ledger.RefreshVerification(artifactID, actor); err != nil {
+			return versionWriteResult{}, err
+		}
+	}
 	// The version's tree is the one the issue's task counts are read from, so they are written
 	// with it (LEGION-542).
 	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {

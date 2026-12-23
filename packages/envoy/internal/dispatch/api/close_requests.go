@@ -1,0 +1,217 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type refusedCloseContextKey struct{}
+
+type refusedEngineClose struct {
+	issue engineIssue
+	basis engineCloseBasis
+}
+
+func (s *server) saveEngineCloseBasis(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, basis engineCloseBasis) error {
+	return s.persistEngineCloseBasis(ctx, tx, issue, actor, basis, true)
+}
+
+func (s *server) persistEngineCloseBasis(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, basis engineCloseBasis, force bool) error {
+	var revision int64
+	holds := len(basis.Unmet) == 0
+	err := tx.QueryRow(ctx, `insert into issue_close_basis
+		(issue_key,basis_revision,work_record_revision,verification_version,holds,unmet)
+		values ($1,1,$2,$3,$4,$5)
+		on conflict (issue_key) do update set basis_revision=issue_close_basis.basis_revision+1,
+			work_record_revision=excluded.work_record_revision, verification_version=excluded.verification_version,
+			holds=excluded.holds, unmet=excluded.unmet
+		where $6 or (issue_close_basis.work_record_revision, issue_close_basis.verification_version, issue_close_basis.holds, issue_close_basis.unmet)
+		    is distinct from (excluded.work_record_revision, excluded.verification_version, excluded.holds, excluded.unmet)
+		returning basis_revision`, issue.Key, basis.RecordRevision, basis.VerificationVersion, holds, basis.Unmet, force).Scan(&revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	architect := engineevent.IssueCloseBasisArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+	payload := &architect.Payload
+	payload.Holds, payload.BasisRevision, payload.Unmet = holds, revision, basis.Unmet
+	payload.WorkRecordRevision, payload.VerificationVersion = basis.RecordRevision, basis.VerificationVersion
+	projected := engineevent.IssueCloseBasisEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+	projected.Payload.Holds, projected.Payload.BasisRevision, projected.Payload.VerificationVersion = holds, revision, basis.VerificationVersion
+	return s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventIssueCloseBasis, architect, projected)
+}
+
+func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, request, result string, revision int64, canCommit bool) (engineevent.EngineHTTPAnswer, error) {
+	var zero engineevent.EngineHTTPAnswer
+	closeWork := ctx.Value(engineCloseRequestKey{}).(*engineCloseRequestContext)
+	fact := issueCloseCoreFact{requestID: request, reason: "close", issue: issue}
+	before, err := s.loadIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return zero, err
+	}
+	if before.Status == "done" {
+		return committedWorkResult(engineevent.EngineRequestCloseRequestResult{Revision: int64(before.LastSeq)})
+	}
+	var conflict *parentStatusConflict
+	if s.deps.ParentStatusRule.holds(issue.Project) {
+		plan := issueWritePlan{steps: []issueWriteStep{{
+			key: issue.Key, title: before.Title, project: issue.Project, parentBefore: before.Parent,
+			statusBefore: before.Status, statusAfter: new("done"),
+		}}}
+		conflict, err = parentStatusConflictOf(ctx, tx, plan, s.deps.ParentStatusRule.holds, projectOfWorkActor(actor))
+		if err != nil {
+			return zero, err
+		}
+	}
+	if result == "verified" || conflict != nil {
+		basis, err := s.engineCloseBasisWithPlacement(ctx, tx, issue, revision, closeWork.placement[issue.Key])
+		if err != nil {
+			return zero, err
+		}
+		if conflict != nil {
+			if len(conflict.issues) == 0 {
+				// Report the blocked close without disclosing hidden descendants.
+				basis.miss("open_child", issue.Key)
+			}
+			for _, child := range conflict.issues {
+				basis.miss("open_child", child.Key)
+			}
+		}
+		if len(basis.Unmet) != 0 {
+			if refused, ok := ctx.Value(refusedCloseContextKey{}).(*refusedEngineClose); ok {
+				*refused = refusedEngineClose{issue, basis}
+			}
+			answer := engineAnswerRefused("close_basis_unmet")
+			answer.Result, err = encodeJSON(engineevent.EngineRequestCloseBasisUnmetResult{Unmet: basis.Unmet})
+			return answer, err
+		}
+		if !canCommit {
+			return engineAnswerRefused("writer_not_permitted"), nil
+		}
+		fact.basis = &basis
+	}
+	if result == "cancelled" {
+		fact.reason = "cancelled_by_parent"
+	}
+	sequence, appended, err := s.applyEngineIssueClose(ctx, tx, &closeWork.closes, before, actor, fact)
+	if err != nil {
+		return zero, err
+	}
+	if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
+		*pending = append(*pending, appended...)
+	}
+	return committedWorkResult(engineevent.EngineRequestCloseRequestResult{Revision: sequence})
+}
+
+func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIssue, actor model.Actor, decision engineevent.EngineWorkDecision, raw json.RawMessage) (engineevent.EngineHTTPAnswer, error) {
+	var action engineevent.EngineCloseAction
+	if err := json.Unmarshal(raw, &action); err != nil || action.TargetIssue == "" || (action.Result != "verified" && action.Result != "cancelled") {
+		return engineevent.EngineHTTPAnswer{}, errorf(apicode.StatusWriteInput, "close needs target_issue and result")
+	}
+	target, revision := origin, decision.RecordRevision-1
+	if action.TargetIssue != origin.Key {
+		if caller := projectOfWorkActor(actor); caller != "" {
+			project, private, err := issueProject(ctx, tx, action.TargetIssue)
+			if err != nil {
+				return engineevent.EngineHTTPAnswer{}, err
+			}
+			if project == "" || !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
+				return engineevent.EngineHTTPAnswer{}, outsideProjectScopeError(caller)
+			}
+		}
+		var parent *string
+		if err := tx.QueryRow(ctx, `select parent_key from issues where key=$1`, action.TargetIssue).Scan(&parent); err != nil || parent == nil || *parent != origin.Key {
+			return engineAnswerRefused("writer_not_permitted"), nil
+		}
+		var err error
+		target, err = scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key=$1`, action.TargetIssue))
+		if err != nil {
+			return engineevent.EngineHTTPAnswer{}, err
+		}
+		if err := tx.QueryRow(ctx, `select coalesce((select record_revision from work_records where issue_key=$1),0)`, target.Key).Scan(&revision); err != nil {
+			return engineevent.EngineHTTPAnswer{}, err
+		}
+	}
+	if action.Result == "cancelled" && (target.Key == origin.Key || action.Reason == nil || strings.TrimSpace(*action.Reason) == "") {
+		return engineAnswerRefused("writer_not_permitted"), nil
+	}
+	return s.tryEngineClose(ctx, tx, target, actor, decision.DecisionID, action.Result, revision, origin.Mode == "a2" || target.Key != origin.Key)
+}
+
+func (s *server) preloadWorkDecisionCloses(r *http.Request, request engineevent.EngineWorkDecisionRequest, targets []string, verify map[string]bool) (map[string]*closeCheckPlacement, error) {
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	ctx := r.Context()
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		return nil, err
+	}
+	pool := s.deps.Store.Pool
+	origin := r.PathValue("key")
+	var allowed bool
+	err = pool.QueryRow(ctx, `select exists (
+		select 1 from issues i where i.key=$1 and i.claimed_by->>'kind'='session' and i.claimed_by->>'id'=$2
+		and i.run_epoch=$4 and i.mode_epoch=$5
+	) and not exists (select 1 from engine_requests where request_id=$3)`, origin, actor.ID, request.RequestID, request.RunEpoch, request.ModeEpoch).Scan(&allowed)
+	if err != nil || !allowed {
+		return nil, err
+	}
+	placements := make(map[string]*closeCheckPlacement, len(targets))
+	var settled []string
+	for _, target := range targets {
+		if _, seen := placements[target]; seen {
+			continue
+		}
+		if target == origin && !verify[target] {
+			continue
+		}
+		var parent *string
+		if target != origin {
+			err := pool.QueryRow(ctx, `select parent_key from issues where key=$1`, target).Scan(&parent)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if parent == nil || *parent != origin {
+				continue
+			}
+			if caller := projectOfWorkActor(actor); caller != "" {
+				project, private, err := issueProject(ctx, pool, target)
+				if err != nil {
+					return nil, err
+				}
+				if project == "" || !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
+					continue
+				}
+			}
+		}
+		s.settleIssueBeforeClose(outlivingTheClient(r), target)
+		placements[target] = nil
+		settled = append(settled, target)
+	}
+	for _, target := range settled {
+		if !verify[target] {
+			continue
+		}
+		placement, err := s.preloadEngineCloseChecks(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		placements[target] = placement
+	}
+	return placements, nil
+}

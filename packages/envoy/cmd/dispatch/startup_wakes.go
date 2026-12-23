@@ -105,6 +105,7 @@ func (state *startupState) configureWakes() {
 	// The deploy fan-out's wake: a deploy write that owes deploy.recorded events signals it at
 	// its commit, and each process's worker takes the deploys that owe them (delivery.RunDeployFanOut).
 	deployFanOutWake := listenerHub.Wake(delivery.DeployFanOutChannel)
+	protectedBaseReadsWake := listenerHub.Wake(delivery.ProtectedBaseReadsChannel)
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
 	// channel of its own with one buffered signal, which one reader takes, so the fill registers
@@ -148,6 +149,7 @@ func (state *startupState) configureWakes() {
 		mergeWindow:            mergeWindowWakes,
 		mergeGroupCancel:       mergeGroupCancelWake,
 		deployFanOut:           deployFanOutWake,
+		protectedBaseReads:     protectedBaseReadsWake,
 		textVersionsEvents:     textVersionsEventsWake,
 		textVersionsReleased:   textVersionsReleasedWake,
 		searchItemsEvents:      searchItemsEventsWake,

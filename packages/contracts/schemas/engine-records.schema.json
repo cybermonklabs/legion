@@ -589,11 +589,12 @@
     "EngineWorkDeliverySet": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["record_revision", "verification_version", "delivers", "pull_requests"],
+      "required": ["record_revision", "verification_version", "delivers", "pull_requests", "obsolete"],
       "properties": {
         "record_revision": { "type": "integer", "minimum": 0 },
         "verification_version": { "type": "integer", "minimum": 1 },
         "delivers": { "enum": ["repository", "no_repository_change"] },
+        "obsolete": { "type": "boolean" },
         "pull_requests": {
           "type": "array",
           "items": { "$ref": "engine-requests.schema.json#/$defs/EngineDeliveryPullRequest" }

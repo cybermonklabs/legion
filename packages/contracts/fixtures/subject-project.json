@@ -4,6 +4,7 @@
     "notifications.dispatch.document.>",
     "notifications.dispatch.project.>",
     "notifications.dispatch.record.>",
+    "notifications.dispatch.engine.>",
     "notifications.dispatch.server.>",
     "notifications.agent.>",
     "notifications.role.>",
@@ -110,6 +111,18 @@
     { "role": "legion-ßk-controller", "project": "_" }
   ],
   "subjectProject": [
+    {
+      "subject": "notifications.dispatch.engine.INFRA.project.rank.committed",
+      "project": "INFRA",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.dispatch.engine.INFRA.INFRA-12.issue.status_changed",
+      "project": "INFRA",
+      "repo": "",
+      "ok": true
+    },
     {
       "subject": "notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
       "project": "PRIV",

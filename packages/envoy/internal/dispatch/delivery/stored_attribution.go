@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -103,6 +104,18 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		for i := range judged {
 			moved = append(moved, judged[i].moveEvents()...)
 		}
+		var repositories []string
+		for _, j := range judged {
+			if j.write == writeMoveHead {
+				repositories = append(repositories, strings.ToLower(j.head.repo))
+			}
+		}
+		slices.Sort(repositories)
+		for _, repo := range slices.Compact(repositories) {
+			if err := lockRepositoryProtection(ctx, tx, repo); err != nil {
+				return 0, err
+			}
+		}
 	}
 	writes := storedWrites(judged)
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
@@ -118,10 +131,31 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 					j.head.repo, j.number, issue, string(source))
 			}
 		}
-		batch.Queue("write the stored rows", writeStoredRows,
-			writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt)
 		return nil
 	}); err != nil {
+		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+	}
+	if broker != nil {
+		for _, j := range judged {
+			if j.write != writeMoveHead {
+				continue
+			}
+			resolved, err := readFinalization(ctx, tx, j.head.repo, j.number)
+			if err != nil {
+				return 0, err
+			}
+			if resolved.bound {
+				continue
+			}
+			finalized, err := writeFinalization(ctx, tx, broker, strings.ToLower(j.head.repo), j.number, resolved)
+			if err != nil {
+				return 0, err
+			}
+			moved = append(moved, finalized...)
+		}
+	}
+	if _, err := tx.Exec(ctx, writeStoredRows,
+		writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -80,6 +80,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   listProjects: (client) => client.listProjects(),
   turnOnProvenSessions: (client) => client.turnOnProvenSessions("DSP", { actor }),
   turnOffProvenSessions: (client) => client.turnOffProvenSessions("DSP"),
+  updateProjectDefaultMode: (client) => client.updateProjectDefaultMode("DSP", "a2"),
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),
   syncArchitectureSources: (client) => client.syncArchitectureSources("DSP"),
   syncArchitectureSource: (client) => client.syncArchitectureSource("DSP", "acme/infra"),

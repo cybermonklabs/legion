@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_key": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "session",
+    "agent_key"
+  ],
+  "type": "object"
+}

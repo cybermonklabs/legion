@@ -886,8 +886,8 @@ func parseEventIDs(raw string) ([]int64, error) {
 }
 
 // parseEventExcludeTypes reads an event list's exclude_types: at most 50 comma-separated event
-// types, each one Dispatch writes (contracts.DispatchEventTypes), which the page leaves out. A
-// blank value leaves out none; an empty item or a type Dispatch does not write is refused 400
+// types, each from contracts.DispatchEventTypes, which the page leaves out. A
+// blank value leaves out none; an empty or unrecognized type is refused 400
 // INVALID_QUERY. The types come back sorted with no repeat, so every spelling of one set is read,
 // and hashed into the feed's ETag, as the same list.
 func parseEventExcludeTypes(raw string) ([]string, error) {

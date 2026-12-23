@@ -41,6 +41,7 @@ import {
   planApproveCommand,
   requestApprovalCommand,
 } from "./documents";
+import { engineEventsCommand } from "./engine";
 import { handoffReadCommand, handoffWriteCommand } from "./handoffs";
 import {
   claimCommand,
@@ -81,6 +82,13 @@ import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./se
 import { specFormCommand } from "./spec-form";
 import { specSourceCommand } from "./spec-source";
 import { stepsCommand } from "./steps";
+import {
+  workCloseCommand,
+  workDecideCommand,
+  workDeliverySetCommand,
+  workReadCommand,
+  workReportCommand,
+} from "./work";
 
 /** Every command the contract names, so a command added there without a handler here fails to
  *  type-check (`__tests__/dispatch-command-table.test.ts` holds the proof). */
@@ -198,6 +206,12 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),
   dispatch_project_update: acting(projectUpdateCommand),
+  dispatch_work_read: { ...acting(workReadCommand), hostless: "any session" },
+  dispatch_work_decide: acting(workDecideCommand),
+  dispatch_work_delivery_set: acting(workDeliverySetCommand),
+  dispatch_work_report: acting(workReportCommand),
+  dispatch_work_close: acting(workCloseCommand),
+  dispatch_engine_events: { ...acting(engineEventsCommand), hostless: "any session" },
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
   dispatch_architecture_source: acting(architectureSourceCommand),

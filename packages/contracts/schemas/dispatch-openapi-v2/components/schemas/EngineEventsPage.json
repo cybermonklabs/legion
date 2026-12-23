@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "events": {
+      "items": {},
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "next_after": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "events",
+    "next_after"
+  ],
+  "type": "object"
+}

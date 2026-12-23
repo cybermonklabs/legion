@@ -387,6 +387,46 @@ for (const [branch, event] of [
   });
 }
 
+test("a pull request finalization advances the cursor without refreshing the issue or asking for Reload", async () => {
+  const type = "pull_request.finalized";
+  const event = {
+    type,
+    issue_key: "CORE-1",
+    project: "CORE",
+    actor: { kind: "system", id: "delivery-timeline" },
+    created_at: "2026-09-09T00:00:00Z",
+    payload: {
+      event_id: "dispatch-8",
+      event_seq: 8,
+      type,
+      issue_key: "CORE-1",
+      project: "CORE",
+      revision: 8,
+      run_epoch: 1,
+      mode: "a1",
+      mode_epoch: 1,
+      committed_at: "2026-09-09T00:00:00Z",
+      payload: {
+        repo: "acme/widgets",
+        number: 31,
+        task_id: null,
+        outcome: "merged",
+        unread_reason: null,
+        merged_commit: "e323fce1720181330ddc17df8fa4e73a4f368ebd",
+        base_ref: "main",
+        protected_base: true,
+        in_delivery_set: false,
+        obligation_id: null,
+      },
+    },
+  };
+  expect(await deliverToFeed(event, { completeReplay: true })).toEqual({
+    logKept: true,
+    refreshed: [],
+    reload: false,
+  });
+});
+
 test("an unknown type a complete replay delivers refreshes only the reads its ids name", async () => {
   const event = { type: "future.event", issue_key: "CORE-1", project: "CORE", payload: {} };
   expect(await deliverToFeed(event, { completeReplay: true })).toEqual({

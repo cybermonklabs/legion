@@ -389,6 +389,21 @@
       "later": []
     },
     {
+      "id": "G23",
+      "reads": "engine close reads the approved verification under the issue lock and compares it with the revision used for check placement; the held issue writer carries the document ledger but does not project the full review",
+      "anchors": [
+        ["envoy/internal/dispatch/api/close_basis.go", "func (s *server) engineCloseBasisWithPlacement("],
+        ["envoy/internal/dispatch/api/close_check_placement.go", "func (s *server) preloadEngineCloseChecks("],
+        ["envoy/internal/dispatch/api/engine_requests.go", "type engineCloseRequestContext struct {"],
+        ["envoy/internal/dispatch/api/issue_close_core.go", "type issueCloseCoreAttempt struct {"],
+        ["envoy/internal/dispatch/api/issue_close_core.go", "type issueCloseCoreCommit struct {"],
+        ["envoy/internal/dispatch/api/issue_patch.go", "type issueWriteCall struct {"]
+      ],
+      "mode": "go typed",
+      "held": [],
+      "later": ["api#TestVerifiedCloseUsesCheckPlacement"]
+    },
+    {
       "id": "D1",
       "reads": "HTTPClient.Approval, GET /api/v1/artifacts/{id} with no query and no added header",
       "anchors": [

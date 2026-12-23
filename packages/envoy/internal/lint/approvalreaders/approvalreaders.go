@@ -157,6 +157,12 @@ var Anchors = []Anchor{
 	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) queueApprovalReviews("},
 	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) openApprovalAsk("},
 	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) recordPlanReview("},
+	{"G23", "envoy/internal/dispatch/api/close_basis.go", "func (s *server) engineCloseBasisWithPlacement("},
+	{"G23", "envoy/internal/dispatch/api/close_check_placement.go", "func (s *server) preloadEngineCloseChecks("},
+	{"G23", "envoy/internal/dispatch/api/engine_requests.go", "type engineCloseRequestContext struct {"},
+	{"G23", "envoy/internal/dispatch/api/issue_close_core.go", "type issueCloseCoreAttempt struct {"},
+	{"G23", "envoy/internal/dispatch/api/issue_close_core.go", "type issueCloseCoreCommit struct {"},
+	{"G23", "envoy/internal/dispatch/api/issue_patch.go", "type issueWriteCall struct {"},
 	{"C9", "envoy/internal/dispatch/api/openapi.go", "additionalProperties"},
 	{"T12", "envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"},
 }
