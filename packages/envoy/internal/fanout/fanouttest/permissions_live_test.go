@@ -19,10 +19,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Fan-out's storage user holds only its grant. On a rig whose stores Stores made, the server
-// refuses the user's publish into the agent-input family, into a role's mailbox, on the
-// sender-notice lane, notifications.envoy.kept.session.<project>.<sid>, on the shared wake lane,
-// bus.LegionWakeTopic, on catch-up's witness in ENVOY_CONTROL,
+// Fan-out's storage user holds only its grant. On a rig whose stores Stores and ContextHeads
+// made, the server refuses the user's publish into the agent-input family, into a role's mailbox,
+// on the sender-notice lane, notifications.envoy.kept.session.<project>.<sid>, on the shared wake
+// lane, bus.LegionWakeTopic, on catch-up's witness in ENVOY_CONTROL,
 // notifications.envoy.control.catchup.witness, and on a subject under fan-out's own part of
 // ENVOY_CONTROL other than its control fence and its pass subject, which its grant names each
 // literally, while its account's import of that part is lane-wide; on a context's head subject in
@@ -36,7 +36,9 @@ import (
 // publishes, in the order the connection sent them.
 func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
-	fanouttest.Stores(t, rig.ConnectOperators(t, 0), fanouttest.Options{})
+	ops := rig.ConnectOperators(t, 0)
+	fanouttest.Stores(t, ops, fanouttest.Options{})
+	fanouttest.ContextHeads(t, ops)
 	conn, proxy := rig.ConnectFanout(t, 1)
 
 	const sid = "ses_fanout_grant"
