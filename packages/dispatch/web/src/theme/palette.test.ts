@@ -26,7 +26,7 @@ describe("dark-mode palette contrast", () => {
   // gate, and `no-raw-colors.test.ts` guarantees a component cannot introduce a color pairing
   // that bypasses classes.ts in the first place.
   test.each(CONTRAST_CHECKS.map((check) => [check.description, check] as const))(
-    "%s meets its WCAG AA threshold in both color schemes",
+    "%s meets its WCAG AA threshold in both color schemes (contrast check %#)",
     (_description, check) => {
       const lightRatio = contrastRatio(check.foreground.light.oklch, check.background.light.oklch);
       const darkRatio = contrastRatio(check.foreground.dark.oklch, check.background.dark.oklch);

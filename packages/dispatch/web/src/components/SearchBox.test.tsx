@@ -229,7 +229,7 @@ test("a search box given a hint draws it inside its box and keeps data-control o
   }
 });
 
-test.each([false, true])("only a bar search paints a separate field (inBar=%s)", (inBar) => {
+test.each([false, true])("only a bar search paints a separate field (inBar=%j)", (inBar) => {
   const view = render(
     <SearchBox inBar={inBar} label="Search" onChange={() => undefined} value="" />
   );

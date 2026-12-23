@@ -3011,7 +3011,7 @@ describe("every mount of a component that hands its prop on as a record hands it
 });
 
 describe("every mount of the renderer or the projection on a stored text hands it the text's tree", () => {
-  test.each(TREE_MOUNTS.map((mount) => [mount.at, mount] as const))("%s", (at, mount) => {
+  test.each(TREE_MOUNTS.map((mount) => [mount.at, mount] as const))("%s (mount %#)", (at, mount) => {
     expect(mount.complaint ?? at).toBe(at);
   });
   test.each(UNTREED_ROWS.map((row) => [row.surface] as const))(
@@ -3056,7 +3056,7 @@ describe("every stored text the contract's scan cannot name keeps what its entry
 });
 
 describe("no stored text is drawn as its characters outside a construct and the list", () => {
-  test.each(RAW_DRAWS.map((draw) => [drawLabel(draw), draw] as const))("%s", (label, draw) => {
+  test.each(RAW_DRAWS.map((draw) => [drawLabel(draw), draw] as const))("%s (draw %#)", (label, draw) => {
     expect(drawComplaint(draw, TEXT_BY_FILE.get(draw.file) ?? "")).toBe(label);
   });
 });
