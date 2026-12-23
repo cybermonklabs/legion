@@ -258,7 +258,13 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		}
 		spawned := make(chan spawnResult, 1)
 		go func() { loc, err := g.r.Spawn(g.ctx, spec); spawned <- spawnResult{loc, err} }()
-		testwait.Receive(t, "a second read of the Sandbox being deleted", read)
+		select {
+		case <-read:
+		case result := <-spawned:
+			t.Fatalf("Spawn = %+v, %v before it read the Sandbox being deleted a second time, want it waiting for that Sandbox to go", result.loc, result.err)
+		case <-testwait.Context(t).Done():
+			t.Fatal("the launch never read the Sandbox being deleted a second time")
+		}
 		if writes := steps(t, g.writes(), name); len(writes) != 0 {
 			t.Fatalf("wrote %v over the Sandbox being deleted, want nothing written before it is gone", writes)
 		}
@@ -1456,6 +1462,7 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 	t.Parallel()
 	for _, launches := range []int{1, 2} {
 		t.Run(fmt.Sprintf("launch %d", launches), func(t *testing.T) {
+			t.Parallel()
 			g := newRig(t, nil, withLaggingSandboxInformer(300*time.Millisecond))
 			name := SandboxName(workerToken)
 			var loc runtime.Locator
@@ -1936,6 +1943,7 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newRig(t, nil, withTestBootTimeout())
 			spec := workerSpec(t)
 			machine, _, _ := supervisedSandboxMachine(t, g, spec)
