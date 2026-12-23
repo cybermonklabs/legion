@@ -1824,6 +1824,7 @@ ARG GO_VERSION
 ARG GOPLS_VERSION
 ARG BAZELISK_VERSION
 ARG BAZEL_VERSION
+ARG GITLEAKS_VERSION
 COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json

@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   The worker image pins `leak-check-v69` and ships gitleaks 8.30.1, so the checker does not need network access to download its scanner.
 
-  Update `leak_check.manifest_sha256` (or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) with the worker image. Starting with `leak-check-v69`, the manifest covers `gitleaks.toml` as its fifth file. From the tagged `leak-check` directory, run `sha256sum public-leak-check.sh public_leak_check.py README.md must-pass-lines.txt gitleaks.toml | sha256sum` and use the digest it prints. Pods with the old digest cannot start agents on the new image.
+  Update `leak_check.manifest_sha256` (or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) with the worker image. Starting with `leak-check-v69`, the manifest includes `gitleaks.toml` after `must-pass-lines.txt`. From the tagged `leak-check` directory, run `sha256sum public-leak-check.sh public_leak_check.py README.md must-pass-lines.txt gitleaks.toml | sha256sum` and use the digest it prints. Pods with the old digest cannot start agents on the new image.
 time: 2026-12-23T03:09:07Z
 custom:
   Issue: INFRA-3355

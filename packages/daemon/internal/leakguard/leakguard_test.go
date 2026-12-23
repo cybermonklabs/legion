@@ -976,12 +976,9 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 	}
 }
 
-// The manifest digest is what the check's own install procedure records and an operator computes
-// with one shell line: `(cd <dir> && sha256sum public-leak-check.sh public_leak_check.py README.md
-// must-pass-lines.txt) | sha256sum`. sha256sumLineDigest is a portable oracle for those exact
-// lines, so this test runs on a host with no sha256sum binary and still holds the Go digest to the
-// documented formula; a reordering of the files, a missing file and an edit of any one of them
-// each change the digest or refuse it.
+// The manifest digest hashes the ordered sha256sum lines for the tag's home
+// files. sha256sumLineDigest computes those lines without a sha256sum binary.
+// The test also checks reordering, edits and missing files.
 func TestTheManifestDigestIsWhatSha256sumPrintsOfTheCheck(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
