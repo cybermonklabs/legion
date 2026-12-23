@@ -31,7 +31,6 @@ export function checkDispatchHarnessImports(path: string, bytes: Buffer): Writte
   const read = new Set(parsed.map(({ specifier }) => specifier));
   for (const found of writtenImports(text)) {
     if (read.has(found.specifier) || !relative.test(found.specifier)) continue;
-    // An embedded command can run from the repository root or an intermediate directory.
     for (let cwd = directory; ; cwd = posix.dirname(cwd)) {
       if (resolvesIntoHarness(cwd, found.specifier)) {
         hits.push(found);

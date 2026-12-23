@@ -85,7 +85,3 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 ## Benchmarks a gate reads
 
 [Run the benchmarks a verification check reads](bazel-test-benchmarks.md).
-
-## Compiled types for a test that type-checks Go source
-
-[Use Bazel's compiled Go type information in a test](bazel-go-export-data.md).

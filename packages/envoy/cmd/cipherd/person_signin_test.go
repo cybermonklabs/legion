@@ -21,27 +21,11 @@ import (
 )
 
 const (
-	// deviceAudience is the OAuth client id of the device-flow client `agent-secrets login` runs
-	// Google's device grant as, which BROKER_SIGNIN_DEVICE_AUDIENCE names and a person's own ID
-	// token carries in its `aud`. It is an audience of its own beside machineAudience, so
-	// neither token is spendable where the other is.
 	deviceAudience = "example-device-client.apps.googleusercontent.example"
-	// signInDomain is the Workspace domain BROKER_SIGNIN_DOMAIN gives, which person belongs to;
-	// outsider is a sound Google account of any other domain.
-	signInDomain = "example.com"
-	outsider     = "mallory@other.example"
+	signInDomain   = "example.com"
+	outsider       = "mallory@other.example"
 )
 
-// TestTheBinaryTakesAPersonsSignInOnAMachine is the live proof of the sign-in grant: the real
-// binary on a fresh schema, a person's own Google identity token presented with the machine's as
-// the actor token and a proof of the box key `agent-secrets login` made, answered a DPoP-bound
-// access token that the listed caller reads back as that person on that machine, held to no one
-// project; the four refusals the spec names, each with its own message; and the revoke —
-// relayed by the dispatch caller through the route Dispatch's page calls — after which that
-// box's next trade is refused naming the sign-in command while the person's second box trades
-// on.
-//
-// It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestTheBinaryTakesAPersonsSignInOnAMachine(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -223,8 +207,6 @@ func TestTheBinaryTakesAPersonsSignInOnAMachine(t *testing.T) {
 	})
 }
 
-// TestTheBinaryGivesASignInApproveOnlyThroughDispatchsBrowserFlag trades a real sign-in
-// through the compiled broker and confirms its box key through the browser relay routes.
 func TestTheBinaryGivesASignInApproveOnlyThroughDispatchsBrowserFlag(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -307,12 +289,6 @@ func TestTheBinaryGivesASignInApproveOnlyThroughDispatchsBrowserFlag(t *testing.
 	}
 }
 
-// TestASignInTradeNamesTheProjectsItsSessionWorksOn is the outcome D1 names, on the surface a
-// signed-in person's session uses: the real binary, a person's own Google identity token with the
-// machine's as the actor, and the projects the session was started with in the form's projects
-// parameter, as the TypeScript sign-in client sends AGENT_SECRETS_PROJECTS. A project its person
-// may see comes back from introspection as exactly that list under the person scope; one they may
-// not see is refused, naming it.
 func TestASignInTradeNamesTheProjectsItsSessionWorksOn(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -360,9 +336,6 @@ func TestASignInTradeNamesTheProjectsItsSessionWorksOn(t *testing.T) {
 	t.Logf("the refusal: %s", description)
 }
 
-// mintPersonToken is a person's own Google identity token as the device grant answers one: the
-// account it was minted for, the audience of the device-flow client, whether Google holds the
-// address verified, and the Workspace domain in `hd`.
 func mintPersonToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, login, audience string, verified any, domain string) string {
 	t.Helper()
 	claims := google.Claims("109"+login, audience)
@@ -374,9 +347,6 @@ func mintPersonToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, l
 	return google.Mint(t, key, claims)
 }
 
-// signInForm is a complete RFC 8693 token exchange request as a signed-in person's client makes
-// one: the exchange client with no credential of its own, the person's own Google identity token
-// as the subject, the machine's as the actor, and the session name the box asks to write under.
 func signInForm(personToken, machineToken, session string) url.Values {
 	form := exchangeForm(personToken, session)
 	form.Set("subject_token_type", oauthwire.SubjectTokenTypePerson)

@@ -1,7 +1,3 @@
-// project_access_unavailable_test.go pins what the routes answer while the broker cannot ask
-// Dispatch about a project (requests.ErrProjectAccessUnavailable): a session reads one fixed
-// sentence naming no project, with the detail in the broker's log, and an approver's pending list
-// leaves out only the request Dispatch could not answer for.
 package api_test
 
 import (
@@ -18,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// downDispatch is a Dispatch stand-in that fails every question, as one the broker cannot reach.
 func downDispatch(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	down := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
@@ -26,11 +21,6 @@ func downDispatch(t *testing.T) *projectaccesstest.Server {
 	return down
 }
 
-// projectsDownDispatch is a Dispatch stand-in that fails every question about a project while its
-// person route answers, every person a full member's "none": the outage of a project read for a
-// session whose person's member kind is known. While the person route fails too, every request
-// and release of a person's session is refused 503 MEMBER_KIND_UNCHECKABLE before any project is
-// read (requests.Machine.restrictedOperator).
 func projectsDownDispatch(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	down := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
@@ -110,10 +100,6 @@ func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
 	}
 }
 
-// TestThePendingListLeavesOutOnlyTheRequestDispatchCannotAnswerFor: nothing is tagged and
-// Dispatch cannot answer for a project. GET /v1/pending answers 200 and lists the shared secret's
-// request whose reason names no issue; the one whose reason names INFRA-12, whose project Dispatch
-// could not be asked about, is left out of that list alone rather than failing it.
 func TestThePendingListLeavesOutOnlyTheRequestDispatchCannotAnswerFor(t *testing.T) {
 	t.Parallel()
 	down := projectsDownDispatch(t)

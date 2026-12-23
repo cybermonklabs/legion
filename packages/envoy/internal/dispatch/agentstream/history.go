@@ -9,14 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// ValidHistoryCursor applies the wire limit without interpreting or normalizing the cursor.
 func ValidHistoryCursor(cursor string) bool {
 	return len(cursor) > 0 && len(cursor) <= contracts.AgentStreamHistoryCursorBytes && utf8.ValidString(cursor)
 }
 
-// ValidHistoryPage checks the envelope and its bounds. It does not decode individual frames.
 func ValidHistoryPage(frame Frame, sessionID string) bool {
-	// Core NATS caps the entire envelope. The host's smaller history budget applies to the array.
 	if len(frame) == 0 || len(frame) > 1<<20 || !utf8.Valid(frame) {
 		return false
 	}
@@ -36,8 +33,6 @@ var errHistoryFrames = errors.New("history frames must be an array within the pa
 type historyFrames bool
 
 func (frames *historyFrames) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	// Older publishers can leave a lone surrogate escape in a frame. Allow it only in
-	// the array. ValidHistoryPage still rejects invalid literal UTF-8 bytes.
 	return jsonv2.UnmarshalDecode(dec, (*historyFrameArray)(frames), jsontext.AllowInvalidUTF8(true))
 }
 

@@ -355,7 +355,7 @@ def _nogo_findings_impl(ctx):
     findings = go.archive(go, new_go_info(go, ctx.attr)).data._nogo_diagnostics
     if not findings:
         fail("%s: no nogo ran on the package" % ctx.label)
-    return [DefaultInfo(files = depset([findings]))]
+    return [DefaultInfo(files = depset([findings]), runfiles = ctx.runfiles(files = [findings]))]
 
 nogo_findings = go_rule(
     _nogo_findings_impl,
