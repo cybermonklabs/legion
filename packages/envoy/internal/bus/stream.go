@@ -1225,7 +1225,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 // ErrStreamNotMade is a stream or a bucket a process with StreamsOperatorMadeEnvVar set found
 // missing: such a process makes no store, since another step makes each one. Every such error is a
 // *StoreNotMadeError, which names the store and that step (MissingStore).
-var ErrStreamNotMade = errors.New(StreamsOperatorMadeEnvVar + "=1 makes no store")
+var ErrStreamNotMade = errors.New(StreamsOperatorMadeEnvVar + "=1 makes no store: run envoy-infra streams update")
 
 // Repair is the step a message names for a missing store: the one that makes it
 // (MissingStoreRepair). Its String is the words a message names it in.
