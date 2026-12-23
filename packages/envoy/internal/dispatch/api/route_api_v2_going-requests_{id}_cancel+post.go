@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/going-requests/{id}/cancel", Auth: authAny, Versions: onlyV2,
+		Sight:       sightOwn,
 		Description: "Stop a read-only answer owned by the calling credential. Set reason to superseded when a new question replaces it. A completed answer keeps its ending.",
 		Handler:     s.cancelGoingRequest,
 		Resource:    "cancel", Kind: kindSingleton,
