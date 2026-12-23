@@ -21,6 +21,13 @@ inductive Ingress where
   | ready (attempt : SessionId)
   | stopFeed (receipt : StopReceipt)
 
+structure ReleaseDebt where
+  architect : Nat → EscalationKey → Prop := fun _ _ => False
+  worker : Nat → EscalationKey → SessionId → Prop := fun _ _ _ => False
+  -- History of IDs that inherited gap protection. Settled IDs cannot pass
+  -- the pending/unsent guards on queue expiry and are never reused.
+  issued : SessionId → Prop := fun _ => False
+
 structure NativeState where
   readyAt : Table SessionId Nat := fun _ => none
   stopAt : Table StopReceipt Nat := fun _ => none
@@ -36,6 +43,7 @@ structure NativeState where
   releasePending : Table SessionId (Nat × StartClock) := fun _ => none
   blockers : IssueId → List IssueId := fun _ => []
   lastVerdict : Table IssueId Nat := fun _ => none
+  releaseDebt : ReleaseDebt := {}
 
 def NativeState.recordReleaseEnd (s : NativeState) (release : Fleet.Release) (episode : Nat) : NativeState :=
   if release = .active episode then { s with releaseEnds := put s.releaseEnds episode (some ()) }
@@ -73,12 +81,43 @@ theorem NativeState.captureReleasePendingQuiet (s : NativeState) (before : Timed
     s.captureReleasePending before .tick = s.releasePending :=
   s.captureReleasePendingQuiet before .tick
 
+private def NativeState.captureReleaseDebt (s : NativeState) (before : TimedFleet.State)
+    (event : TimedFleet.Event) : ReleaseDebt :=
+  let debt := s.releaseDebt
+  match s.limits, event with
+  | some _, .finishRelease episode =>
+    { debt with
+      architect := fun gap key => gap = episode ∧ before.fleet.release = .active episode ∧
+        before.fleet.admission.wanted key ∧ ¬ LiveOrReplacing before.fleet.engine.world key
+      worker := fun gap key id => gap = episode ∧ before.fleet.release = .active episode ∧
+        before.current key ∧ before.fleet.hasAdmittedSlot key ∧
+        before.fleet.engine.world.daemon.attempts id = none ∧
+        ∃ req work, before.fleet.engine.world.dispatch.work key.issue req = some work ∧
+          req.runEpoch = key.epoch ∧ work.worker = id }
+  | some _, .start key id =>
+    { debt with issued := fun j => debt.issued j ∨
+      j = id ∧ ∃ gap, before.fleet.release = .ready gap ∧ debt.architect gap key }
+  | some _, .worker key id =>
+    { debt with issued := fun j => debt.issued j ∨
+      j = id ∧ ∃ gap, before.fleet.release = .ready gap ∧ debt.worker gap key id }
+  | _, _ => debt
+
+theorem NativeState.captureReleaseDebtQuiet (s : NativeState) (before : TimedFleet.State)
+    {event : TimedFleet.Event} (quiet : NativeDrain.NoAuthoring event) :
+    s.captureReleaseDebt before event = s.releaseDebt := by
+  cases quiet <;> cases cfg : s.limits <;> simp [NativeState.captureReleaseDebt, cfg]
+
+@[simp] theorem NativeState.captureReleaseDebtTick (s : NativeState) (before : TimedFleet.State) :
+    s.captureReleaseDebt before .tick = s.releaseDebt :=
+  s.captureReleaseDebtQuiet before .tick
+
 def NativeState.captureFleet (s : NativeState) (before : TimedFleet.State) (event : TimedFleet.Event)
     (after : TimedFleet.State) : NativeState :=
   { s.afterFleet before after with
     drain := if s.limits.isSome then s.drain.afterFleet before event after else s.drain
     duties := if s.limits.isSome then s.duties.captureFleet before after event else s.duties
-    releasePending := s.captureReleasePending before event }
+    releasePending := s.captureReleasePending before event
+    releaseDebt := s.captureReleaseDebt before event }
 
 def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event : GapControls.Event)
     (after : TimedFleet.State) : NativeState :=
@@ -612,7 +651,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
   | expireQueue (s : State) (id : SessionId) (ticket : StartClock)
       (priority : rules.allowsNormal s.native) (openRelease : s.fleet.fleet.startsOpen)
       (pending : s.fleet.pending id ticket) (unsent : s.fleet.sent id = none)
-      (outsideOrderedGap : s.native.releasePending id = none)
+      (outsideOrderedGap : s.native.releasePending id = none ∧ ¬ s.native.releaseDebt.issued id)
       (current : s.fleet.current ticket.key) (due : ticket.dueAt ≤ s.fleet.now) :
       Step rules s .daemon (.queueExpired id) (expireQueueState s id ticket)
   | workerClock (s : State) {p event workers next} (limits : NativeTiming.Limits)
