@@ -280,7 +280,7 @@ func (state *startupState) serve() {
 	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
 	exitAfterIntakes, leases := state.exitAfterIntakes, state.leases
 	documentService, appCtx := state.documentService, state.appCtx
-	registered := &state.registered
+	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts, waitCancel := state.waitIntakes, state.waitFill, state.waitCounts, state.waitCancel
 	outboxStopped := state.outboxStopped
@@ -289,16 +289,14 @@ func (state *startupState) serve() {
 	decisionStep := state.decisionStep
 	// /healthz names each GitHub read this process runs, from the copy of the record
 	// startGitHubLoops keeps. A loop this process did not start, for want of NATS or of the App's
-	// private key, is a read it does not run, and no process runs the CI reconcile read, whose
-	// member the answer still carries.
+	// private key, is a read it does not run.
 	var reads *gitHubReads
 	if appCfg != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
 			githubreads.WebhookRedelivery:  sweeper != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
 			githubreads.DeliveryReconcile:  reconcile.HasApp(),
-			githubreads.CIReconcile:        false,
-		}}
+		}, ciReconcileActive: state.ciPollingActive.Load}
 	}
 	var release *readiness.Build
 	if !boot.MigrateStep {
@@ -340,6 +338,8 @@ func (state *startupState) serve() {
 	// read the numbers and before the installer could reach the registration.
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
+	// Each CI reconcile pass from here records its counts under this process's row.
+	ciInstance.set(registration.ID)
 	// The embedding queue starts only now, with this process's row live, and never before: it
 	// embeds and drops only while its embedder's identity is the active one, which every process
 	// decides from the live registry rows and, when no live row carries an identity, takes as its

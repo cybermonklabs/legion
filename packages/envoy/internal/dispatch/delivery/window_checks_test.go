@@ -2,11 +2,13 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -25,7 +27,7 @@ func windowChecksRowOfSeven(t *testing.T, ctx context.Context, pool *store.Pool)
 	var source string
 	var generation int64
 	if err := pool.QueryRow(ctx, `select failed_checks, coalesce(settlement->>'source', ''), (settlement->>'generation')::bigint
-		from pull_request_window_checks where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`).Scan(&failed, &source, &generation); err != nil {
+		from pull_request_event_window_checks where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`).Scan(&failed, &source, &generation); err != nil {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("failed=%v source=%s generation=%d", failed, source, generation)
@@ -100,11 +102,41 @@ func TestAnOlderBuildsViewIsReplacedByTheFirstLaneView(t *testing.T) {
 	}
 }
 
-// The window reads a checks row an older build wrote from the listener's record as no view: the
-// head's checks unread, with the cause that names it, and no name passed or failed there, until a
-// view of the record replaces it. Mutant: the row read as a view of the record (ChecksHead h1,
-// nothing unread; fails).
-func TestAnOlderBuildsCheckViewReadsUnread(t *testing.T) {
+func TestEventWindowViewLeavesLegacyChecksUntouched(t *testing.T) {
+	pool, ctx := deliveryTestPool(t)
+	seedOlderBuildsView(t, ctx, pool)
+	if wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, "h1", windowBuildView(51, "success"), nil); err != nil || !wrote {
+		t.Fatalf("write the event view: wrote=%t err=%v", wrote, err)
+	}
+	var unchanged bool
+	err := pool.QueryRow(ctx, `select settlement = $1::jsonb and failed_checks = '{build}'::text[] and not unread
+		from pull_request_window_checks where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`,
+		windowOlderBuildsView).Scan(&unchanged)
+	if err != nil || !unchanged {
+		t.Fatalf("event projection touched the row the previous release reads: unchanged=%t err=%v", unchanged, err)
+	}
+}
+
+func TestEventWindowViewOrdersEpochBeforeSequence(t *testing.T) {
+	pool, ctx := deliveryTestPool(t)
+	record := func(epoch, seq uint64, conclusion string, want bool) {
+		t.Helper()
+		view := windowBuildView(seq, conclusion)
+		if err := json.Unmarshal(fmt.Appendf(nil, `{"stream_epoch":%d}`, epoch), &view); err != nil {
+			t.Fatal(err)
+		}
+		wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, "h1", view, nil)
+		if err != nil || wrote != want {
+			t.Errorf("write %d/%d (%s): wrote=%t, err=%v; want wrote=%t", epoch, seq, conclusion, wrote, err, want)
+		}
+	}
+	record(100, 500, "success", true)
+	record(200, 1, "failure", true)
+	record(100, 501, "success", false)
+}
+
+// Neither selecting an event view nor falling back to legacy treats the other source as evidence.
+func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedWindowRepository(t, ctx, pool)
@@ -123,10 +155,13 @@ func TestAnOlderBuildsCheckViewReadsUnread(t *testing.T) {
 		return read.PullRequests[i].Facts
 	}
 	older := facts()
-	if older.ChecksHead != "" || len(older.FailedChecks) != 0 || !slices.Contains(older.Unread, mergewindow.UnreadChecks) ||
-		older.UnreadCauses[mergewindow.UnreadChecks] != windowOlderChecksView {
-		t.Fatalf("#7 over an older build's view reads checks at %q, failed %v, unread %v, causes %v; want no view, checks unread for %q",
-			older.ChecksHead, older.FailedChecks, older.Unread, older.UnreadCauses, windowOlderChecksView)
+	if older.ChecksHead != "h1" || !slices.Equal(older.FailedChecks, []string{"build"}) {
+		t.Fatalf("legacy mode does not read the legacy failure: %+v", older)
+	}
+	cieventstest.ServeForTest(t, pool)
+	if missing := facts(); missing.ChecksHead != "" || len(missing.FailedChecks) != 0 ||
+		!slices.Contains(missing.Unread, mergewindow.UnreadChecks) {
+		t.Fatalf("event mode fell back to legacy without an event view: %+v", missing)
 	}
 	recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"ci-ok", 1, "success"}))
 	lane := facts()

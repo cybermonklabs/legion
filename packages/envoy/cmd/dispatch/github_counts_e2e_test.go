@@ -357,6 +357,7 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			t.Fatalf("connect to the process's database to seed its CI record: %v", err)
 		}
 		defer pool.Close()
+		cieventstest.ServeForTest(t, store.NewPool(pool))
 		cieventstest.New(t, store.NewPool(pool)).Head(cieventstest.Run{
 			Repo: "acme/results", SHA: countsHeadSHA, Name: countsCICheck, ID: 9001, SuiteID: 9101, Conclusion: "success",
 			URL: "https://github.com/acme/results/runs/9001", Title: "go-checks passed", Summary: "Every check passed.",

@@ -128,10 +128,8 @@ func precedingChecksAnswerWrite(ctx context.Context, tx pgx.Tx, number int, head
 	return precedingChecksObservationWrite(ctx, tx, number, head, windowViewOf(windowGreenRecord))
 }
 
-// The preceding build names no version or unread_causes column, so only the database can make
-// its writes participate in the current build's compare-and-set and reason clearing. Its rule is
-// this build's (recordWindowObservation), so a row the two builds write differs only in those
-// columns.
+// Simulate an observation writer that does not name the version or unread-causes columns.
+// The database supplies the version and clears the event read's cause at commit.
 func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int, head string, in cievents.WindowChecks) error {
 	encoded, err := json.Marshal(in)
 	if err != nil {
@@ -139,7 +137,7 @@ func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int,
 	}
 	failed, _, _, _ := windowCheckLists(in)
 	tag, err := tx.Exec(ctx, `
-		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
+		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
 		on conflict (repo, number, head_sha) do nothing`, "acme/widgets", number, head, encoded, failed)
 	if err != nil {
 		return fmt.Errorf("the earlier build's insert of #%d's checks at %s: %w", number, head, err)
@@ -150,7 +148,7 @@ func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int,
 	var raw []byte
 	var unread bool
 	if err := tx.QueryRow(ctx, `
-		select settlement, unread from pull_request_window_checks
+		select settlement, unread from pull_request_event_window_checks
 		where repo = $1 and number = $2 and head_sha = $3 for update`, "acme/widgets", number, head).Scan(&raw, &unread); err != nil {
 		return err
 	}
@@ -167,11 +165,11 @@ func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int,
 	switch {
 	case replace:
 		_, err = tx.Exec(ctx, `
-			update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
+			update pull_request_event_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
 			where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head, encoded, failed)
 	case unread:
 		_, err = tx.Exec(ctx, `
-			update pull_request_window_checks set unread = false, updated_at = now()
+			update pull_request_event_window_checks set unread = false, updated_at = now()
 			where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head)
 	}
 	if err != nil {
@@ -208,7 +206,7 @@ func precedingChecksMark(t *testing.T, r *WindowReconcile, number int, head stri
 		t.Fatal(err)
 	}
 	tag, err := r.pool.Exec(t.Context(), `
-			update pull_request_window_checks set unread = true
+			update pull_request_event_window_checks set unread = true
 			where repo = $1 and number = $2 and head_sha = $3 and updated_at < $4 and not unread`,
 		"acme/widgets", number, head, started)
 	if err != nil || tag.RowsAffected() != 1 {
@@ -426,7 +424,7 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 				t.Errorf("readiness after the earlier build's answer at another head = %+v, want head-7's checks unread for %q", ready, failedWindowChecksRead)
 			}
 			precedingChecksAnswer(t, r, 7, "head-7")
-			if cause := storedUnreadCause(t, r, 7, "checks@head-7"); cause != nil {
+			if cause := storedUnreadCause(t, r, 7, "event-checks@head-7"); cause != nil {
 				t.Errorf("the earlier build's answer of the checks at head-7 kept the failure: %q", *cause)
 			}
 			precedingChecksMark(t, r, 7, "head-7")
@@ -458,7 +456,7 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if cause := storedUnreadCause(t, r, 7, "checks@head-7"); cause == nil || *cause != failedWindowChecksRead {
+		if cause := storedUnreadCause(t, r, 7, "event-checks@head-7"); cause == nil || *cause != failedWindowChecksRead {
 			t.Errorf("head-7's stored reason after its failed read = %v, want %q", windowValue(cause), failedWindowChecksRead)
 		}
 		facts := windowOpenFactsOf(t, r, 7)

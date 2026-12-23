@@ -65,6 +65,11 @@ type CIRecorder interface {
 	RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error)
 }
 
+type ciSuiteNotes interface {
+	NoteDroppedRun(context.Context, contracts.CIObservation) error
+	NoteJobAttempt(context.Context, contracts.JobAttempt) error
+}
+
 // MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
 // (mergestate.Listener.Observe). Its error fails the delivery, so GitHub's redelivery records the
 // read that a push owed again.
@@ -245,6 +250,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 			log.Print(line)
 		}
+		notes, _ := ci.(ciSuiteNotes)
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
 			recorded := 0
 			for _, o := range obs {
@@ -258,6 +264,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					continue
 				}
 				if !githubVerdictKept(o, verdictAppID) {
+					if notes != nil {
+						if err := notes.NoteDroppedRun(answer, o); err != nil && !errors.Is(err, bus.ErrRefused) {
+							failures.deliveryFailed(w, "github dropped CI run note", err, failedOn{delivery: delivery, event: event})
+							return
+						}
+					}
 					continue
 				}
 				if err := ci.Record(answer, o); err != nil {
@@ -329,6 +341,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return true
 			}
 			return false
+		}
+		if notes != nil {
+			if job, ok := contracts.GithubJobAttempt(event, payload); ok && heldFailed("github CI job attempt", notes.NoteJobAttempt(answer, job)) {
+				return
+			}
+			if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && o.CheckName != "" &&
+				!githubVerdictKept(o, verdictAppID) && heldFailed("github dropped CI run note", notes.NoteDroppedRun(answer, o)) {
+				return
+			}
 		}
 		// A CI delivery that names no pull request goes onto every record the store already holds
 		// of its commit (contracts.GithubCIUnattributed): GitHub lists only open pull requests on

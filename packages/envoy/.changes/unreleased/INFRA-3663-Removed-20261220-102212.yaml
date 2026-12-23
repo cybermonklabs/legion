@@ -1,35 +1,22 @@
-kind: Removed
+kind: Changed
 body: |-
-  Breaking: Dispatch no longer runs the CI reconcile (lease `ci-reconcile`) or the CI verify loop
-  (lease `ci-verify`). It reads no pull request head's check runs, check suites or commit statuses
-  from GitHub on a timer, writes nothing to the listener's CI bucket (`envoy_ci_state`), and
-  answers none of the listener's verify or read requests, so a listener run with
-  `ENVOY_CI_VERIFY=on` publishes no settlement. Dispatch's CI record comes from GitHub's CI events,
-  and its CI repair reads the one object a later event proves the record owes.
+  `envoy-dispatch ci-lane serve --generation N` stops CI reconcile and verify polling after the full
+  backfill of that activation. The verification and reconcile-history routes remain available.
+  `envoy-dispatch ci-lane legacy` restores polling without clearing the event record.
   The CI-results repair, which reads each run of `ci-results.yaml` and `ci-results-push.yaml` that
   no `workflow_run` event brought and names once an hour each default repository the App is not
   installed on, now runs in each pass of the delivery reconcile, under the `delivery-reconcile`
   lease and before the pass reads the delivery settings, within one fifth of the pass's bound. Its
   calls count under the caller kind `ci_results_repair`, its log lines start `dispatch: CI-results
   repair` (one INFO line a pass, `dispatch: CI-results repair pass`), and its failures are noted on
-  `/healthz`'s `github.delivery_reconcile`. `/healthz` reports `github.ci_reconcile` as `off`.
-  The merge window takes a head's checks from Dispatch's CI record and no longer from the
-  listener's settlements: each check name's newest run across workflows and Apps decides, as
-  GitHub decides a required check, each context's newest commit status in any state counts, and a
-  name that a gap of the record touches reads unread. The CI intake records the window's view of
-  each head a batch changed, and asks the approval check's direct read of the pull request where
-  the view holds a new run of that check.
-  `GET /api/v1/ci-verification` and `GET /api/v2/ci-verification` are removed.
-  `GET /api/v1/ci-reconcile/passes` and `GET /api/v2/ci-reconcile-passes` still answer, from rows
-  no process writes.
+  `/healthz`'s `github.delivery_reconcile`. `/healthz` also reports whether the CI reconcile is running.
+  In event mode the merge window takes checks and statuses from Dispatch's stored CI evidence.
+  A gap makes each check it touches unread. In legacy mode it still reads listener settlements.
   `DISPATCH_REVIEWER_APP_ID` is no longer read: a start where it is set logs a warning, and the
   verdict App is `DISPATCH_VERDICT_APP_ID` alone, so set that where only the former name was set.
   The compose file gives Dispatch the listener's `ENVOY_REVIEWER_APP_ID` as
   `DISPATCH_VERDICT_APP_ID` where neither `DISPATCH_VERDICT_APP_ID` nor `ENVOY_VERDICT_APP_ID` is
-  set. The test settings `DISPATCH_TEST_CI_RECONCILE_INTERVAL`, `DISPATCH_TEST_CI_RECONCILE_AT_START`
-  and `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` are removed;
-  `DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE` bounds a test process's CI-results repair.
-  The lease pool holds 36 connections, and a server process opens at most 128.
+  set. `DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE` bounds a test process's CI-results repair.
 time: 2026-12-20T10:22:12Z
 custom:
   Issue: INFRA-3663

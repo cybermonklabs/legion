@@ -320,8 +320,7 @@ func markHeadNotStored(err error) error {
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
 // itself, with one update.
 //
-// ci_read_sha, ci_gave_up_sha and ci_read_whole_sha are columns no process writes any more; no
-// write here names them, and a row keeps what an older build left in them.
+// This write leaves the CI reconcile's ci_read_sha and ci_gave_up_sha alone.
 //
 // Every write, applied or refused by the event-time guard, ends the holds of its head commit:
 // right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads

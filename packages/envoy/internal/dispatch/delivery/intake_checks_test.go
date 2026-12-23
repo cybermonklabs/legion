@@ -182,11 +182,11 @@ func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 }
 
 // windowCheckRows is how many rows of the merge window's checks repo's pull request number holds
-// at head (pull_request_window_checks, recordWindowObservation).
+// at head in the event projection. A listener settlement can only write the legacy projection.
 func windowCheckRows(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, head string) int {
 	t.Helper()
 	var rows int
-	if err := pool.QueryRow(ctx, `select count(*) from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+	if err := pool.QueryRow(ctx, `select count(*) from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3`,
 		repo, number, head).Scan(&rows); err != nil {
 		t.Fatalf("read the window's checks of %s#%d: %v", repo, number, err)
 	}

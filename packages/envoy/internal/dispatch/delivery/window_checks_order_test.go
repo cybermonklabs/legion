@@ -142,7 +142,7 @@ func testWindowChecksOrders(t *testing.T) {
 				raise exception 'the answer of head-7''s checks failed';
 			end;
 			$$`,
-			`create trigger fail_window_checks_answer before update on pull_request_window_checks
+			`create trigger fail_window_checks_answer before update on pull_request_event_window_checks
 				for each row when (old.unread and not new.unread) execute function fail_window_checks_answer()`,
 		} {
 			if _, err := r.pool.Exec(t.Context(), statement); err != nil {
@@ -174,7 +174,7 @@ func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *wind
 	recordGreenChecks(t, t.Context(), r.pool, 7, "head-7")
 	switch before {
 	case "":
-		if _, err := r.pool.Exec(t.Context(), `delete from pull_request_window_checks
+		if _, err := r.pool.Exec(t.Context(), `delete from pull_request_event_window_checks
 			where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`); err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +237,7 @@ func newWindowChecksSettlement(t *testing.T, pool *store.Pool, w windowChecksWri
 		// BEGIN can precede capture without holding a row lock if the first INSERT is not sent.
 		gate := storetest.NewStatementGate()
 		gate.Arm(func(data pgx.TraceQueryStartData) bool {
-			return strings.Contains(data.SQL, "insert into pull_request_window_checks")
+			return strings.Contains(data.SQL, "insert into pull_request_event_window_checks")
 		}, func(ctx context.Context, _ *pgx.Conn) {
 			close(s.writeReached)
 			select {
@@ -425,7 +425,7 @@ func parkWindowChecksReason(t *testing.T, pool *store.Pool) (unpark func(), pid 
 		end;
 		$$`,
 		`create trigger park_window_checks_reason after update of unread_causes on pull_request_window_facts
-			for each row when (new.unread_causes ? 'checks@head-7' and not coalesce(old.unread_causes ? 'checks@head-7', false))
+			for each row when (new.unread_causes ? 'event-checks@head-7' and not coalesce(old.unread_causes ? 'event-checks@head-7', false))
 			execute function park_window_checks_reason()`,
 	} {
 		if _, err := pool.Exec(t.Context(), statement); err != nil {
@@ -546,7 +546,7 @@ func testWindowChecksOrder(t *testing.T, w windowChecksWriter, a windowChecksAns
 				s.observe()
 			}
 			if wait := waitForWindowChecksBackend(t, r.pool, s.pid, readPID, s.done, s.reached); wait.Finished || wait.Reached ||
-				!strings.Contains(wait.Statement, "pull_request_window_checks") {
+				!strings.Contains(wait.Statement, "pull_request_event_window_checks") {
 				t.Errorf("the settlement %+v, want it waiting on the checks row the read holds", wait)
 			}
 		}
@@ -585,7 +585,7 @@ func windowStoredChecks(t *testing.T, r *WindowReconcile) windowChecksStored {
 	t.Helper()
 	var row windowChecksStored
 	var raw []byte
-	err := r.pool.QueryRow(t.Context(), `select unread, version, settlement from pull_request_window_checks
+	err := r.pool.QueryRow(t.Context(), `select unread, version, settlement from pull_request_event_window_checks
 		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`).Scan(&row.unread, &row.version, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row
@@ -603,7 +603,7 @@ func windowStoredChecks(t *testing.T, r *WindowReconcile) windowChecksStored {
 func assertWindowChecksState(t *testing.T, r *WindowReconcile, present, unread bool, cause string, changed bool) {
 	t.Helper()
 	row := windowStoredChecks(t, r)
-	stored := storedUnreadCause(t, r, 7, "checks@head-7")
+	stored := storedUnreadCause(t, r, 7, "event-checks@head-7")
 	if row.found != present || row.found && row.unread != unread {
 		t.Errorf("checks row there %t, unread %t; want there %t, unread %t", row.found, row.unread, present, unread)
 	}
@@ -646,9 +646,9 @@ func testWindowChecksVersions(t *testing.T) {
 			t.Parallel()
 			r, ci := seedWindowChecksOrder(t, "read")
 			for _, statement := range []string{
-				`alter table pull_request_window_checks disable trigger user`,
-				`update pull_request_window_checks set version = null where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`,
-				`alter table pull_request_window_checks enable trigger user`,
+				`alter table pull_request_event_window_checks disable trigger user`,
+				`update pull_request_event_window_checks set version = null where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`,
+				`alter table pull_request_event_window_checks enable trigger user`,
 			} {
 				if _, err := r.pool.Exec(t.Context(), statement); err != nil {
 					t.Fatal(err)
@@ -682,7 +682,7 @@ func testWindowChecksVersions(t *testing.T) {
 			before := windowStoredChecks(t, r)
 			ci.during = func() {
 				precedingChecksCommit(t, r, func(ctx context.Context, tx pgx.Tx, number int, head string) error {
-					if _, err := tx.Exec(ctx, `delete from pull_request_window_checks
+					if _, err := tx.Exec(ctx, `delete from pull_request_event_window_checks
 						where repo = 'acme/widgets' and number = $1 and head_sha = $2`, number, head); err != nil || !again {
 						return err
 					}
@@ -701,7 +701,7 @@ func testWindowChecksVersions(t *testing.T) {
 		r, ci := seedWindowChecksOrder(t, "read")
 		before := windowStoredChecks(t, r).version
 		ci.during = func() {
-			if _, err := r.pool.Exec(t.Context(), `update pull_request_window_checks
+			if _, err := r.pool.Exec(t.Context(), `update pull_request_event_window_checks
 				set settlement = settlement, unread = false, updated_at = updated_at
 				where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`); err != nil {
 				t.Fatal(err)

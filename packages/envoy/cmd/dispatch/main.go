@@ -19,7 +19,8 @@ func main() {
 func runDispatch(startup *startupState) {
 	defer startup.stopSignals()
 	defer startup.cancel()
-	// Defer both NATS closes here so a boot return also cleans up what it opened: close the
+	// Defer the watch end and both NATS closes here so a boot return also cleans up what it
+	// opened. End the watch while its publisher can still delete the consumer, then close the
 	// agent-stream connection, then the publisher.
 	closeStream, closeNATS := startup.connectMessageBus()
 	defer closeNATS()
@@ -52,7 +53,8 @@ func runDispatch(startup *startupState) {
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
 	defer closePrivateProjects()
-	startup.startGitHubLoops()
+	stopGitHubLoops := startup.startGitHubLoops()
+	defer stopGitHubLoops()
 	waitIntakes := startup.startDelivery()
 	if startup.natsClient != nil {
 		// A stop before serving (the admission wait in serve, below) returns without shutdown, and

@@ -80,7 +80,7 @@ type windowEvent struct {
 //
 // A row the journal holds is not written again (writeWindowEvent). The check runs of a required
 // check come from Dispatch's CI record instead (journalWindowCheckRuns).
-func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
+func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string, legacy ...CIRecords) error {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok {
 		return nil
@@ -95,6 +95,16 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 		journal, err = windowPullRequestEvents(ctx, github, e, formerBase)
 	case "review":
 		journal, err = windowReviewEvents(e)
+	case "checks":
+		if len(legacy) > 0 && legacy[0] != nil {
+			event, modeErr := cievents.Serving(ctx, pool)
+			if modeErr != nil {
+				return modeErr
+			}
+			if !event {
+				return journalLegacyWindowChecks(ctx, pool, e, legacy[0])
+			}
+		}
 	case "push":
 		journal, err = windowMainPush(ctx, pool, e)
 	}
@@ -104,6 +114,55 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 		}
 	}
 	return err
+}
+
+func journalLegacyWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope, reader CIRecords) error {
+	number, err := e.number()
+	if err != nil {
+		return err
+	}
+	view, err := decodeLegacyWindowSettlement(e.fields)
+	if err != nil {
+		return err
+	}
+	var required []string
+	head := e.p["sha"]
+	if err := pool.QueryRow(ctx, `
+		select w.required_checks from merge_window_repositories w
+		join pull_request_window_facts f on f.repo = w.repo
+		where w.repo = $1 and f.number = $2 and f.head_sha = $3
+			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
+		e.repo, number, head).Scan(&required); errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	owner, repo, err := refs.SplitGitHubRepo(e.p["repo"])
+	if err != nil {
+		return err
+	}
+	state, _, readErr := reader.Head(ctx, owner, repo, e.p["number"], head)
+	completed := make(map[uint64]*time.Time)
+	for _, run := range state.Checks {
+		if run.Status == "completed" {
+			completed[uint64(run.CheckRunID)] = envelopeTime(run.ObservedAt)
+		}
+	}
+	for _, apps := range state.ChecksByApp {
+		for _, run := range apps {
+			if run.Status == "completed" {
+				completed[uint64(run.CheckRunID)] = envelopeTime(run.ObservedAt)
+			}
+		}
+	}
+	for _, run := range windowAppRuns(view) {
+		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputCheck(run.Name) {
+			if err := writeWindowEvent(ctx, pool, e.repo, windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatUint(run.ID, 10), at: completed[run.ID]}); err != nil {
+				return errors.Join(err, readErr)
+			}
+		}
+	}
+	return readErr
 }
 
 // windowRepoOf is repo as repos names it, compared without case as GitHub compares names, and

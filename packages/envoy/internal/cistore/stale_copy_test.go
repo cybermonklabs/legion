@@ -1,7 +1,7 @@
 package cistore
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"math"
 	"strings"
@@ -12,7 +12,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -79,7 +78,7 @@ func passMinutes(z *summarizer, pub Publisher, logger *logging.Logger, fake *clo
 	start := fake.Now()
 	for i := range n {
 		fake.Set(start.Add(time.Duration(i) * time.Minute))
-		z.pass(pub, logger, fake.Now().UnixMilli())
+		z.pass(context.Background(), pub, logger, fake.Now().UnixMilli())
 	}
 }
 
@@ -339,61 +338,5 @@ func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 	}
 	if want := "github.checks." + owner + "/" + repo + ".pr." + number + "." + finishedSHA + ".g"; len(published[0].DedupeKey) < len(want) || published[0].DedupeKey[:len(want)] != want {
 		t.Fatalf("the restart published %s, want the finished head %s", published[0].DedupeKey, finishedSHA)
-	}
-}
-
-// The listener's head reader sees the completed run after a held-record write, even when a
-// direct get would return the preceding, still-running revision. A direct get through the
-// same handle also proves that a read sent to the copy would keep the head from settling.
-func TestAHeadReadFromTheLeaderIsNotAnsweredByACopyBehind(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	listener := openStore(t, conn)
-	h := head{owner: "example-org", repo: "example-repo", number: "46", sha: "4646464646464646464646464646464646464646"}
-	const runID = 801
-	putRecord(t, listener, h, func(st *State) {
-		st.Checks["build"] = Check{Name: "build", CheckRunID: runID, Status: "in_progress", ObservedAt: "2026-11-22T01:00:00Z"}
-	})
-	ctx := testnats.Context(t)
-	bucket := listener.watcher.KV()
-	running, err := bucket.WatchHandle().Get(ctx, h.key())
-	if err != nil {
-		t.Fatalf("read the record that holds the run in progress: %v", err)
-	}
-	heads, err := listener.RecordHeld(ctx, contracts.CIObservation{
-		Owner: h.owner, Repo: h.repo, SHA: h.sha, CheckName: "build", CheckRunID: runID,
-		Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:01:00Z",
-	})
-	if err != nil || len(heads) != 1 || heads[0].Number != h.number {
-		t.Fatalf("record the completed run on #%s: got %+v, %v", h.number, heads, err)
-	}
-
-	copyBehind := &staleOnceKV{KeyValue: bucket.Legacy(), key: h.key()}
-	copyBehind.arm(legacyEntry{running})
-	reader := Reader{bucket: bus.NewKeyValue(copyBehind, bucket.WatchHandle(), bucket.Streams())}
-	record, found, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha)
-	if err != nil || !found {
-		t.Fatalf("read the listener's head record: found %t, error %v", found, err)
-	}
-	if build := record.Checks["build"]; build.CheckRunID != runID || build.Status != "completed" || build.Conclusion != "success" || !SettlementReady(record) {
-		t.Fatalf("leader read got build %+v; want run %d completed successfully and the head ready to settle", build, runID)
-	}
-	if got := copyBehind.staleReads(); got != 0 {
-		t.Fatalf("the copy behind answered %d leader reads, want none", got)
-	}
-
-	entry, err := reader.bucket.Get(h.key())
-	if err != nil {
-		t.Fatalf("control: read the head from the copy behind: %v", err)
-	}
-	var stale State
-	if err := json.Unmarshal(entry.Value(), &stale); err != nil {
-		t.Fatalf("control: decode the record from the copy behind: %v", err)
-	}
-	if build := stale.Checks["build"]; build.CheckRunID != runID || build.Status != "in_progress" || SettlementReady(stale) {
-		t.Fatalf("control: direct get got build %+v; want run %d still in progress and the head not ready to settle", build, runID)
-	}
-	if got := copyBehind.staleReads(); got != 1 {
-		t.Fatalf("the copy behind answered %d direct reads, want one", got)
 	}
 }

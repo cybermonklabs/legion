@@ -105,6 +105,12 @@ func webhookListener(grant Permissions, table []topology.Store) Permissions {
 			grant.Publish = append(grant.Publish, declaredConsumerCalls(store)...)
 		}
 	}
+	grant.Publish = append(grant.Publish,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ListenerCIRepairsDurable,
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+bus.ListenerCIRepairsDurable,
+		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.ListenerCIRepairsDurable,
+		jsAck+bus.Stream+"."+bus.ListenerCIRepairsDurable+".>",
+	)
 	return grant
 }
 

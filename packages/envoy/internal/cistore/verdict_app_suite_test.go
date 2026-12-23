@@ -12,7 +12,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -377,11 +376,13 @@ func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
 // The legion-verdict run is the Legion daemon's own output, not a CI result, so the listener's CI
 // store leaves it out of the head's settlement, whichever App created it: the verdict App's run is
 // its own, and another App's is an untrusted verdict. A failure written after a reviewer's changes
-// therefore wakes no implementer a second time.
+// therefore wakes no implementer a second time. GitHub Actions' suite of the build run is
+// completed first, as GitHub sends it, since a run whose suite the record lacks holds its head.
 func TestLegionVerdictRunIsLeftOutOfTheSettlement(t *testing.T) {
 	l := newVerdictListener(t)
-	l.run(2, checknames.LegionVerdictCheck, "failure", verdictApp)
-	l.run(3, checknames.LegionVerdictCheck, "failure", otherApp)
+	l.run(2, contracts.LegionVerdictCheck, "failure", verdictApp)
+	l.run(3, contracts.LegionVerdictCheck, "failure", otherApp)
+	l.suite(900, "completed", "completed", "success", actionsApp)
 	l.run(1, "build", "success", actionsApp)
 	settled := l.settlement("a settlement that omits both legion-verdict runs")
 	if len(settled.CheckRuns) != 1 || settled.CheckRuns[0].Name != "build" {

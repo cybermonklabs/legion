@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"gopkg.in/yaml.v3"
 )
 
@@ -574,7 +576,20 @@ func (h *mergeBotRuntime) pullFile(number int) string {
 // nothing there of a pull request the scenario names in NoRecordRow.
 func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 	t := h.t
-	record := cieventstest.New(t, h.database.Pool)
+	bustest.ProvisionURL(t, h.nats, 1)
+	bustest.ProvisionStream(t, []string{h.nats}, testnatsstream.Settings{})
+	conn := testnats.Connect(t, h.nats)
+	defer conn.Close()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := cieventstest.New(t, h.database.Pool).OnStream(bus.StreamEpoch(stream.Created))
+	cieventstest.ServeForTest(t, h.database.Pool)
 	for _, p := range h.pulls {
 		number := strconv.Itoa(p.Number)
 		checks := []string{"ci-ok", "pr-title"}

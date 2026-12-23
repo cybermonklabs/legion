@@ -339,27 +339,12 @@ func TestARunStoredBeforeItsPullRequestServesOnceTheHeadExists(t *testing.T) {
 	}
 }
 
-// ciWholeReadsAsked is how many pull request head rows in database ask the CI reconcile for a whole
-// read of a head (pull_request_heads.ci_read_whole_sha).
-func ciWholeReadsAsked(t *testing.T, database *store.Store) int {
-	t.Helper()
-	var asked int
-	if err := database.Pool.QueryRow(t.Context(),
-		`select count(*) from pull_request_heads where ci_read_whole_sha is not null`).Scan(&asked); err != nil {
-		t.Fatalf("count the whole-read requests: %v", err)
-	}
-	return asked
-}
-
 // TestTheSettlerSetsNoListingRequest: #70 of the rig's repository is open at H1, whose record holds
 // acme-unit's success in GitHub Actions suite 9001 and nothing else of the suite: a gap that touches
 // k3's name, so the record of H1 is not whole. A settler whose server's GitHub keeps each request
 // with the kind of CI read it is (githubtest.Counter, its client probed so the counter is known to
 // see it) settles ACME-1 and publishes k3 at H1 unknown for read_failed. The settle sends GitHub no
-// check-run, check-suite, status, rollup or workflow-run request, and no pull request head row asks a
-// whole read of a head (ci_read_whole_sha). Control: once #70's request is set by hand, the same
-// count reads one row, so it can see a request. Mutant: the settler setting #70's ci_read_whole_sha
-// at a head whose record is not whole (#70's request set; fails).
+// check-run, check-suite, status, rollup or workflow-run request.
 func TestTheSettlerSetsNoListingRequest(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
@@ -376,14 +361,6 @@ func TestTheSettlerSetsNoListingRequest(t *testing.T) {
 	wantEvents(t, "k3 at a head whose record is not whole", eventsOfCheck(settleOwedBy(t, rig.database, settler), "k3", eachHeadH1),
 		stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
 	requireNoCIReadOfGitHub(t, github, "the settle of a head whose record is not whole")
-	if asked := ciWholeReadsAsked(t, rig.database); asked != 0 {
-		t.Fatalf("after the settle %d pull request head rows ask a whole read, want none", asked)
-	}
-
-	rig.exec(t, `update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = 70`, ciJobRepository)
-	if asked := ciWholeReadsAsked(t, rig.database); asked != 1 {
-		t.Fatalf("with #70's request set by hand the count reads %d rows, want 1: it cannot see a request", asked)
-	}
 }
 
 // TestTheMergeBotGateReadsTheOneSelection: the merge bot's read at a head (GateReader.ResultsAt)

@@ -154,6 +154,7 @@ type AppContextOptions struct {
 	GitHubLink  GitHubLink
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
+	CIStamps api.CIStamps
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -285,6 +286,9 @@ type AppContextOptions struct {
 	// OutboxPublishes is that an outbox publishes this deployment's events (cmd/dispatch: every
 	// deployment but DISPATCH_NATS_DISABLED=1's); see api.Deps.OutboxPublishes.
 	OutboxPublishes bool
+	StagedCI bool
+	CIRecords api.CIRecords
+	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cmd/dispatch: dispatchChecks, of
 	// DISPATCH_VERDICT_APP_ID and the approval check); see api.Deps.DispatchChecks.
 	DispatchChecks cievents.DispatchChecks
@@ -381,6 +385,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Identity:                 opts.Identity,
 		IdentityCache:            opts.IdentityCache,
 		AgentTokens:              opts.AgentTokens,
+		CIStamps:                 opts.CIStamps,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,
@@ -433,6 +438,9 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
 		OutboxPublishes:          opts.OutboxPublishes,
+		StagedCI:                 opts.StagedCI,
+		CIRecords:                opts.CIRecords,
+		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 		DispatchChecks:           opts.DispatchChecks,
 		Metrics:                  opts.Metrics,
 		AnswersLatency:           opts.AnswersLatency,

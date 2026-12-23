@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,7 +33,7 @@ func windowRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
 			|| ' stack=' || f.stack_head || '/' || f.stack_base || ':' || coalesce(f.stack_number::text, '<nil>') || '/' || coalesce(f.stack_base_ref, '<nil>')
 			|| ' unread=[' || array_to_string(f.unread, ' ') || ']'
 		from pull_request_window_facts f
-		left join pull_request_window_checks c on (c.repo, c.number, c.head_sha) = (f.repo, f.number, f.head_sha)
+		left join pull_request_serving_window_checks c on (c.repo, c.number, c.head_sha) = (f.repo, f.number, f.head_sha)
 		union all select 'review ' || reviewer || ' ' || review_id || ' ' || state || ' ' || commit_sha
 			|| case when write_access then ' writer' else '' end from pull_request_reviews
 		union all select 'group ' || head_sha || ' ' || head_ref || ' ' || base_sha || case when destroyed_at is null then '' else ' destroyed' end
@@ -328,6 +329,7 @@ func TestALateSettlementLeavesTheHeadsChecksUnread(t *testing.T) {
 // error.
 func recordWindowView(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, record cievents.Head, statuses ...cievents.WindowStatus) {
 	t.Helper()
+	cieventstest.ServeForTest(t, pool)
 	view := windowViewOf(record)
 	if len(statuses) > 0 {
 		view.MergeStatuses(statuses)
@@ -588,7 +590,7 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 			seedApprovedSeven(t, ctx, pool, "h1")
 			recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"ci-ok", 100, ok}))
 			tag, err := pool.Exec(ctx, `
-				update pull_request_window_checks set failed_checks = '{ci-ok}'
+				update pull_request_event_window_checks set failed_checks = '{ci-ok}'
 				where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`)
 			if err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("store a failed_checks the view does not hold: %v, %v", tag, err)

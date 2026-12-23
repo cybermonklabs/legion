@@ -34,11 +34,11 @@ const (
 	loopTick     = time.Second
 )
 
-// loopClock is the fake clock a row's CI store and its summary loop run on (cistore.WithClock),
-// and the counter of the passes that loop ended (cistore.SummaryPasses, for
-// cistore.WithSummaryObserver). It stands at start, a whole second, until the row moves it, so
-// each record written before the row moves it is stamped at start, where the loop's grid starts
-// too.
+// loopClock is the fake clock a row's CI store, the writers beside it and its summary loop run on
+// (cistore.WithClock, cistore.WithWriterClock), and the counter of the passes that loop ended
+// (cistore.SummaryPasses, for cistore.WithSummaryObserver). It stands at start, a whole second,
+// until the row moves it, so each record written before the row moves it is stamped at start,
+// where the loop's grid starts too.
 type loopClock struct {
 	fake   *clocktest.Fake
 	start  time.Time
@@ -288,12 +288,21 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 	postEvent("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": 126934155799, "name": "ci-ok", "status": "completed", "conclusion": "failure",
-			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q,
+			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q, "app": {"id": 15368},
 			"check_suite": {"id": 900, "head_branch": "refs/pull/42/head"},
 			"pull_requests": []},
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
 	}`, sha), "d1")
+	// GitHub Actions' suite completes after its one run, as GitHub sends it to every App.
+	postEvent("check_suite", fmt.Sprintf(`{
+		"action": "completed",
+		"check_suite": {"id": 900, "head_sha": %q, "head_branch": "refs/pull/42/head", "status": "completed",
+			"conclusion": "failure", "updated_at": "2026-09-07T03:01:00Z", "app": {"id": 15368},
+			"latest_check_runs_count": 1, "pull_requests": []},
+		"sender": {"login": "ci", "type": "Bot"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
+	}`, sha), "d1-suite")
 
 	c.settle(t, store, client.Conn, cistore.Key("example-org", "example-repo", "42", sha))
 	msg := nextMsg(t, sub, "the settlement of the pull request the head branch names")
@@ -450,8 +459,8 @@ func startHeldE2E(t *testing.T) *heldE2E {
 	}}
 }
 
-// openPullRequest posts the pull request's opened delivery and the completed check run of name at
-// sha that lists it.
+// openPullRequest posts the pull request's opened delivery, the completed GitHub Actions check run
+// of name at sha that lists it, and its suite 900's completion, which GitHub sends every App.
 func (r *heldE2E) openPullRequest(t *testing.T, number, sha, name string, runID int, delivery string) {
 	t.Helper()
 	r.post("pull_request", fmt.Sprintf(`{
@@ -462,26 +471,43 @@ func (r *heldE2E) openPullRequest(t *testing.T, number, sha, name string, runID 
 	r.post("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": "success",
-			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q,
+			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q, "app": {"id": 15368},
 			"check_suite": {"id": 900, "head_branch": "feature/x"},
 			"pull_requests": [{"number": %s}]},
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
 	}`, runID, name, sha, number), delivery)
+	r.post("check_suite", fmt.Sprintf(`{
+		"action": "completed",
+		"check_suite": {"id": 900, "head_sha": %q, "head_branch": "feature/x", "status": "completed",
+			"conclusion": "success", "updated_at": "2026-09-07T03:01:00Z", "app": {"id": 15368},
+			"latest_check_runs_count": 1, "pull_requests": [{"number": %s}]},
+		"sender": {"login": "ci", "type": "Bot"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
+	}`, sha, number), delivery+"-suite")
 }
 
-// postUnattributed posts the completed check run of name at sha as GitHub sends one of a merged
-// pull request's head: no pull request listed, and the check suite's head branch the branch's own.
+// postUnattributed posts the completed GitHub Actions check run of name at sha as GitHub sends one
+// of a merged pull request's head, no pull request listed and the check suite's head branch the
+// branch's own, and its suite 901's completion, which lists no pull request either.
 func (r *heldE2E) postUnattributed(name, sha string, runID int, delivery string) {
 	r.post("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": "failure",
-			"completed_at": "2026-09-07T03:02:00Z", "head_sha": %q,
+			"completed_at": "2026-09-07T03:02:00Z", "head_sha": %q, "app": {"id": 15368},
 			"check_suite": {"id": 901, "head_branch": "feature/x"},
 			"pull_requests": []},
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
 	}`, runID, name, sha), delivery)
+	r.post("check_suite", fmt.Sprintf(`{
+		"action": "completed",
+		"check_suite": {"id": 901, "head_sha": %q, "head_branch": "feature/x", "status": "completed",
+			"conclusion": "failure", "updated_at": "2026-09-07T03:02:00Z", "app": {"id": 15368},
+			"latest_check_runs_count": 1, "pull_requests": []},
+		"sender": {"login": "ci", "type": "Bot"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
+	}`, sha), delivery+"-suite")
 }
 
 // settlement is the subject and the summary of the next settlement on the rig's subscription.
@@ -563,66 +589,6 @@ func TestEndToEndACheckRunNamingNoPullRequestAtAnUnheldCommitRecordsNothing(t *t
 	r.c.runTo(t, posted.Add(2*loopDebounce))
 	if msg, err := r.checks.NextMsg(10 * time.Millisecond); err == nil {
 		t.Fatalf("the loop published %s after a delivery at a commit no record names, want no settlement", msg.Subject)
-	}
-}
-
-func TestEndToEndAWorkflowRunNamingNoPullRequestFoldsIntoHeldRecords(t *testing.T) {
-	r := startHeldE2E(t)
-	held, other, unheld := strings.Repeat("ab", 32), strings.Repeat("cd", 32), strings.Repeat("ef", 32)
-	r.openPullRequest(t, "42", held, "build", 1, "d1")
-	r.openPullRequest(t, "43", held, "lint", 2, "d2")
-	r.openPullRequest(t, "44", other, "test", 3, "d3")
-	keys := []string{
-		cistore.Key("example-org", "example-repo", "42", held),
-		cistore.Key("example-org", "example-repo", "43", held),
-		cistore.Key("example-org", "example-repo", "44", other),
-	}
-	for _, key := range keys {
-		awaitCachedAsStored(t, r.store, r.conn, key)
-	}
-	postWorkflow := func(sha, delivery string) {
-		r.post("workflow_run", fmt.Sprintf(`{
-			"action": "completed",
-			"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"},
-			"workflow_run": {"id": 500, "name": "CI", "check_suite_id": 900, "head_sha": %q,
-				"event": "pull_request", "path": ".github/workflows/ci.yml", "run_attempt": 2,
-				"run_started_at": "2026-09-07T03:00:00Z", "status": "completed", "conclusion": "success",
-				"pull_requests": []}
-		}`, sha), delivery)
-	}
-	postWorkflow(held, "d4")
-	bucket := ciBucket(t, r.conn)
-	wantAttempt := cistore.Attempt{Number: 2, StartedAt: "2026-09-07T03:00:00Z"}
-	for _, key := range keys {
-		entry, err := bucket.Get(testnats.Context(t), key)
-		if err != nil {
-			t.Fatalf("read %s: %v", key, err)
-		}
-		var state cistore.State
-		if err := json.Unmarshal(entry.Value(), &state); err != nil {
-			t.Fatalf("decode %s: %v", key, err)
-		}
-		facts, ok := state.SuiteFacts["900"]
-		if key == keys[2] {
-			if ok {
-				t.Fatalf("workflow run at %s changed the record of another commit: %+v", held, facts)
-			}
-			continue
-		}
-		if !ok || facts.Path != ".github/workflows/ci.yml" || facts.Event != "pull_request" ||
-			facts.RunID != "500" || len(facts.Attempts) != 1 || facts.Attempts[0] != wantAttempt {
-			t.Fatalf("%s stored suite facts %+v, want pull_request run 500 of ci.yml at attempt %+v", key, facts, wantAttempt)
-		}
-	}
-	postWorkflow(unheld, "d5")
-	allKeys, err := bucket.Keys(testnats.Context(t))
-	if err != nil {
-		t.Fatalf("list records after workflow delivery at an unheld commit: %v", err)
-	}
-	for _, key := range allKeys {
-		if strings.HasSuffix(key, "."+unheld) {
-			t.Fatalf("workflow delivery at an unheld commit created record %s", key)
-		}
 	}
 }
 

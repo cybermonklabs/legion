@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -121,15 +122,22 @@ type Check struct {
 	SuiteID     string `json:"suite_id,omitempty"`
 	StartedAt   string `json:"started_at,omitempty"`
 	CompletedAt string `json:"completed_at,omitempty"`
+	// RunAttempt is the attempt of its suite's workflow run the run is placed in by a repair answer
+	// of Dispatch's read of the suite's newest-attempt runs (contracts.CIObservation.RunAttempt),
+	// and 0 where no such answer placed it. A later write of the run that places it nowhere keeps
+	// it. It moves neither the settlement nor the quiet period, and only decides whether a re-run
+	// suite is whole (suitesWhole).
+	RunAttempt int `json:"run_attempt,omitempty"`
 	// MergeWindow says the listener first wrote this run with the merge window's mark
-	// (mergeWindowRun, WithMergeWindowApp). The run is named checknames.MergeWindowCheck and its
+	// (mergeWindowRun, WithMergeWindowApp). The run is named contracts.MergeWindowCheck and its
 	// App matches that setting. The snapshot (Hash) leaves a marked run out.
 	// Every later write of the same CheckRunID keeps the stored mark, including an unmarked run.
-	// An earlier-release writer drops the mark, after which the same run remains ordinary even
-	// when a configured listener writes it again.
+	// A Writer never first marks a run. A window run it discovers after a lost webhook is ordinary
+	// and can re-arm the head once. An earlier-release writer drops the mark, after which the same
+	// run remains ordinary even when a configured listener writes it again.
 	MergeWindow bool `json:"merge_window,omitempty"`
 	// MergeBot says the listener first wrote this run with the merge bot's mark (mergeBotRun,
-	// WithMergeBotApp): the run is named checknames.MergeBotCheck and its App matches that setting.
+	// WithMergeBotApp): the run is named contracts.MergeBotCheck and its App matches that setting.
 	// The run passes on a head only after the head's group passed, so no settlement waits on it:
 	// the snapshot (Hash) leaves it out and it re-arms nothing (applyCheckRun). The mark follows
 	// its CheckRunID as MergeWindow does, and an earlier-release writer drops it the same way.
@@ -172,22 +180,6 @@ type ConcludedRun struct {
 type CIOKRun struct {
 	ConcludedRun
 	StartedAt string `json:"started_at,omitempty"`
-}
-
-// AppRun is a run that the record keeps beside a check's own run as the newest run of the check's
-// name by another App (State.ChecksByApp): its id, its status, GitHub's conclusion word of it and
-// when the record observed it, which order two observations of one run as they order a check's
-// (observationMayReplace). It is a value, so two records' runs compare whole (keepAppRuns).
-type AppRun struct {
-	CheckRunID checkRunID `json:"check_run_id"`
-	Status     string     `json:"status"`
-	Conclusion string     `json:"conclusion"`
-	ObservedAt string     `json:"observed_at"`
-}
-
-// appRun is c as the newest run of its name by its App (State.ChecksByApp).
-func (c Check) appRun() AppRun {
-	return AppRun{CheckRunID: c.CheckRunID, Status: c.Status, Conclusion: c.Conclusion, ObservedAt: c.ObservedAt}
 }
 
 // UnmarshalJSON reads records written by deployed listeners: their checks
@@ -233,16 +225,24 @@ type Suite struct {
 	// earlier writer wrote completed holds no head on it (suiteHolds); one written waiting holds by
 	// its status, with the field or without it. The snapshot (Hash) leaves it out.
 	NoPullRequest bool `json:"no_pull_request,omitempty"`
+	// LatestRuns is the suite's latest_check_runs_count as its newest observation gave it, how many
+	// check runs its newest attempt holds, and 0 where none gave one. CompletedAttempt is the newest
+	// attempt of the suite the record held when it took that observation completed (newestAttempt),
+	// 0 for an observation that is not completed. Both decide only whether the suite is whole
+	// (suitesWhole), and the snapshot (Hash) leaves them out.
+	LatestRuns       int `json:"latest_runs,omitempty"`
+	CompletedAttempt int `json:"completed_attempt,omitempty"`
 }
 
 // Status is the newest terminal commit status of one context on a commit (applyStatus). A status
 // is an entry of its own kind: a check run of its name is another entry, it never stands for a
 // check run nor for the tester or architect check run that carries a verdict, and it takes no
-// part in whether the head is ready to settle (SettlementReady). The listener records it from a
-// `status` delivery of its App's webhook, onto every record of the commit (Store.RecordStatusHeld).
+// part in whether the head is ready to settle (SettlementReady). Dispatch's CI reconcile records
+// it from GitHub's read of the head (recordStatus), and the listener from a `status` delivery of
+// its App's webhook, onto every record of the commit (Store.RecordStatusHeld).
 type Status struct {
 	// ID is GitHub's decimal id of the status, which orders two statuses created at the same time
-	// (statusMayReplace); empty where the observation carried none.
+	// (statusMayReplace); empty for a status of the reconcile's read, which carries none.
 	ID      string `json:"id,omitempty"`
 	Context string `json:"context"`
 	State   string `json:"state"` // success|failure|error
@@ -264,8 +264,8 @@ const (
 )
 
 // SuiteFacts is what the record knows of one GitHub Actions check suite (State.SuiteFacts): what a
-// workflow_run delivery (Store.RecordSuiteEvent) gave of it, or that a listing of the head's
-// workflow runs did not give it.
+// workflow_run delivery (Store.RecordSuiteEvent) or a listing of the head's workflow runs
+// (Writer.RecordWorkflowRuns) gave of it, or that such a listing did not give it.
 type SuiteFacts struct {
 	// Path is the suite's workflow file, cut to maxSuitePathBytes on a UTF-8 boundary.
 	Path string `json:"path,omitempty"`
@@ -299,18 +299,31 @@ func (f SuiteFacts) Known() bool {
 
 // SettlementClaim is the durable right to publish one settlement snapshot.
 // Claims prevent replicas from publishing the same episode concurrently.
-// ClaimedAt is when the holder wrote the claim, which names the holder within the claim's
-// generation.
+// Verify says the claim waits for a GitHub read before it publishes (verify.go),
+// which gives it a longer life before another replica may reclaim it or take it
+// over (claimWindow). ID identifies that claim across refresh and takeover, even
+// if a deleted record is recreated with the same generation, snapshot and clock.
+// A verify request names that ID and generation; only their surviving claim may
+// adopt it. Claims with no request keep an empty ID. ClaimedAt is when the holder
+// last wrote the claim, at its claim, takeover (TakeOverClaim) or last refresh:
+// a takeover writes a later one to fence the earlier holder out.
+// An older writer drops fields it does not know. A missing ID proves no ownership.
+// ReclaimSettlement moves an unidentified claim's generation before a listener claims it again
+// with a fresh ID and request. With verify on, an older Dispatch that drops IDs settles no head.
 type SettlementClaim struct {
+	ID         string `json:"id,omitempty"`
 	Hash       string `json:"hash"`
 	Generation uint64 `json:"generation"`
 	ClaimedAt  int64  `json:"claimed_at"`
+	Verify     bool   `json:"verify,omitempty"`
 }
 
-// sameHolder reports whether c is the claim of generation as its holder wrote it at claimedAt.
-// Callers add the snapshot and record checks their transition requires.
-func (c *SettlementClaim) sameHolder(generation uint64, claimedAt int64) bool {
-	return c != nil && c.Generation == generation && c.ClaimedAt == claimedAt
+// sameHolder reports whether c is the claim of claimID and generation as its holder last wrote
+// it at claimedAt. The ID names the claim's incarnation and ClaimedAt its holder within that ID,
+// which a refresh or a takeover rewrites. Callers add the snapshot and record checks their
+// transition requires.
+func (c *SettlementClaim) sameHolder(claimID string, generation uint64, claimedAt int64) bool {
+	return c != nil && c.ID == claimID && c.Generation == generation && c.ClaimedAt == claimedAt
 }
 
 // State is the aggregated set of checks, suites and commit statuses for one (owner, repo, PR
@@ -321,23 +334,8 @@ type State struct {
 	Number string           `json:"number"`
 	SHA    string           `json:"sha"`
 	Checks map[string]Check `json:"checks"`
-	Suites map[string]Suite `json:"suites"`
-	// ChecksByApp holds, of each check name, the newest run of each App other than the App of the
-	// name's own run in Checks, keyed by the name and then by the App's id as the run's
-	// observation names it. Checks keeps one run per name, the run of highest id, so without it a
-	// newer run of a name by another App takes the place of the run of the App that a base
-	// branch's rules name for the check; together the two hold the newest run of each check name
-	// per App, which the settlement names in check_runs_by_app (SummaryOf). It holds no run
-	// without an App and no run by the merge window or merge bot that matches that producer's
-	// own check. A same-name run from another App is still kept. A change here moves the
-	// snapshot (Hash) and re-arms the record (applyCheckRun). It is left out where no
-	// name has runs of two Apps, so such a record is written, hashed and settled in the bytes of
-	// the release before it. A listener or a Dispatch of an earlier release ignores it on read and
-	// drops it at its next write of the record, as it drops Check.Concluded, and its settlement
-	// still names each check once in check_runs. This release reads a record without it by Checks
-	// alone, one run per name, and fills it again at its next write of a run of another App; a
-	// rollback leaves Checks as this release wrote it.
 	ChecksByApp map[string]map[string]AppRun `json:"checks_by_app,omitempty"`
+	Suites map[string]Suite `json:"suites"`
 	// Statuses holds the newest terminal commit status of each context, keyed by context
 	// (recordStatus), and is left out of a record that holds none.
 	Statuses       map[string]Status `json:"statuses,omitempty"`
@@ -354,14 +352,25 @@ type State struct {
 	// quiet period.
 	Runs map[string][]Check `json:"runs,omitempty"`
 	// RunsWhole says Runs holds every run a writer of the record saw: a record this build creates
-	// starts whole (update), and every other write leaves it as it found it. A listener or a
+	// starts whole (update), a whole listing of the head's check runs makes it whole
+	// (Writer.RecordHeadRuns), and every other write leaves it as it found it. A listener or a
 	// Dispatch of an earlier release drops Runs and this mark at its next write, so a record it
 	// rewrote reads as not whole, and the runs this build writes after it do not make it whole.
 	RunsWhole bool `json:"runs_whole,omitempty"`
 	// SuiteFacts holds what the record knows of each GitHub Actions check suite, keyed by decimal
-	// suite id (SuiteFacts). It moves neither the settlement nor the quiet period, and an earlier
-	// release drops it at its next write.
+	// suite id (SuiteFacts). It moves no quiet period, and an earlier release drops it at its next
+	// write. The attempts it holds decide whether a re-run suite is whole (suitesWhole).
 	SuiteFacts map[string]SuiteFacts `json:"suite_facts,omitempty"`
+	// JobAttempts holds, under each workflow job's id, which is its check run's id and so a
+	// checkRunID, the attempt of its suite's workflow run the job ran in, from every workflow_job
+	// delivery the listener took while it held this record (Store.NoteJobAttempt). DroppedRuns
+	// holds, under each suite's decimal id, the sorted ids of the suite's check runs the webhook
+	// route did not record by the verdict rule (Store.NoteDroppedRun). Both decide only whether a
+	// suite is whole (suitesWhole): they move neither the snapshot (Hash) nor the quiet period, and
+	// an earlier release drops them at its next write, which holds such a suite back until a repair
+	// answer places its runs.
+	JobAttempts map[checkRunID]int      `json:"job_attempts,omitempty"`
+	DroppedRuns map[string][]checkRunID `json:"dropped_runs,omitempty"`
 	// Overflowed says the listener never settles this head again, because the head is past what it
 	// can publish: a check run or check suite was refused because it would take the record past
 	// maxRecordBytes or the record's settlement past maxSettlementBytes even with no commit status
@@ -370,17 +379,106 @@ type State struct {
 	// the check runs (write). A head that settled before it overflowed keeps its last settlement;
 	// nothing supersedes it.
 	Overflowed bool `json:"overflowed,omitempty"`
+	// Webhook says a webhook has written this record: the listener's webhook route set it
+	// (Store.Record, Store.RecordSuite), and a read of the head written into the record keeps it.
+	// Only a record with it carries its head on by itself (carries), since only then do webhooks
+	// keep it as the head's CI changes. A record without it is read again by Dispatch's pass on a
+	// wait of its own while the pull request is open at that commit, and the listener asks no read
+	// of it (cachedRecord's waiting): one Dispatch's read made, as of a fork's head, whose webhooks
+	// name no pull request and which the listener drops, and one last written by a listener or a
+	// Dispatch that does not know the field, which drops it -- every record in the bucket when this
+	// release is deployed, and one a writer of the release before writes again during the roll. The
+	// snapshot (Hash) leaves it out.
+	Webhook bool `json:"webhook,omitempty"`
+	// WebhookAt is when, in Unix milliseconds on the listener's clock, a listener's webhook last
+	// wrote the record (marked): the time of its mark, which Dispatch's pass tells the listener it
+	// runs beside by (Writer.ReadMarks). A read of Dispatch's written into the record
+	// keeps it, so no read or write of Dispatch's makes a mark newer. A listener that marks records
+	// but predates the field writes the mark without it and drops it at each write;
+	// such a record's mark is as old as its last event (LastEventAt), and the next read
+	// Dispatch writes into it keeps that time here before the write moves the last event. The
+	// snapshot (Hash) leaves it out.
+	WebhookAt int64 `json:"webhook_at,omitempty"`
 	// Schema is recordSchema on every record this listener writes (encodeRecord). A record last
 	// written by a listener that settled only a pull request's head has none (legacyBacklog). An
-	// older listener ignores the field, and its own writes drop it.
+	// older listener ignores the field, and its own writes drop it. A listener of a release before
+	// commit statuses drops Statuses the same way, at its next write of the record, and the
+	// reconcile writes them back only once GitHub's answer for the head changes, since a pass
+	// writes nothing while the head's fingerprint holds.
 	Schema int `json:"schema,omitempty"`
+	// VerifiedRev is the newest revision of this head's verify request (verifyKey) that Dispatch's
+	// CI reconcile answered: it read the request at that revision, then read the head from GitHub
+	// whole, wrote what it read into this record, and then wrote VerifiedRev (Writer.MarkVerified).
+	// VerifiedStream is the identity of the bucket's stream that revision is of (streamIdentity),
+	// since a bucket deleted and created again numbers its revisions from 1 again. Within one
+	// stream VerifiedRev only grows. A listener that asked with ENVOY_CI_VERIFY on publishes only
+	// once both answer its own request in the stream the bucket is held in (ClaimStillHeld). Hash
+	// takes neither: an answer moves no snapshot. A listener of an earlier release drops both at
+	// its next write of the record, as it drops Schema, which costs at most one more verify read.
+	VerifiedRev    uint64 `json:"verified_rev,omitempty"`
+	VerifiedStream int64  `json:"verified_stream,omitempty"`
+	// VerifyHeldRev is the newest revision of this head's verify request that Dispatch's CI
+	// reconcile held its answer to: it read the head from GitHub whole, wrote what it read, and
+	// found a check suite GitHub still runs, so it wrote no answer and reads the head again
+	// (Writer.MarkHeld, cireconcile's judgeSuites). VerifyHeldStream is the identity of the stream
+	// that revision is of, as VerifiedStream is for an answer: a hold of another stream does not
+	// compare with it, the next hold replaces it whatever its revision, and a listener's wait counts
+	// only a hold of the stream its own request is of (verifyWait.stream). VerifyHeldAt is when
+	// Dispatch last held it, in Unix milliseconds on Dispatch's clock. The listener compares
+	// VerifyHeldAt only with an earlier value of its own reading, never with its own clock: a wait
+	// counts a verifyTimeout towards its ERROR only where Dispatch neither answered nor held its
+	// request since its last look (checkVerify). A hold is no answer, and Hash takes none of the
+	// three. A listener of an earlier release ignores them and drops them at its next write of the
+	// record.
+	VerifyHeldRev    uint64 `json:"verify_held_rev,omitempty"`
+	VerifyHeldStream int64  `json:"verify_held_stream,omitempty"`
+	VerifyHeldAt     int64  `json:"verify_held_at,omitempty"`
+	// VerifyStopped is the snapshot (Hash) of the last settlement episode given up: by the summary
+	// loop (giveUp), its request deleted by Dispatch unanswered or its head's last observation the
+	// bucket's TTL old, or by Dispatch (Writer.RetireVerify), which writes the same transition
+	// (stopEpisode) with the snapshot its claim carries. VerifyStops is how many episodes of that
+	// snapshot were given up in a row, and
+	// VerifyRetryAt the millisecond from which a listener claims the head again: the give-up's
+	// backoff, verifyBackoff doubled at each give-up of the snapshot after its first, up to
+	// verifyBackoffMax (verifyBackoffAfter). VerifyRetryAt is zero for a give-up made once the
+	// head's last observation was the bucket's TTL old: that head is given up for good, and its
+	// record expires. While the record still hashes to VerifyStopped and VerifyRetryAt has not
+	// come, no listener claims the head (verifyStopped); a new observation that moves the snapshot,
+	// which is any but a run of the merge window's or the merge bot's own (Check.MergeWindow,
+	// Check.MergeBot), ends the stop at once, and so does Dispatch's clear of it
+	// (Writer.ClearVerifyStop), which empties all three.
+	// A listener of an earlier release drops all three at its next write.
+	VerifyStopped string `json:"verify_stopped,omitempty"`
+	VerifyStops   int    `json:"verify_stops,omitempty"`
+	VerifyRetryAt int64  `json:"verify_retry_at,omitempty"`
+	// SettledHash is the snapshot (Hash) of a published settlement verified by Dispatch.
+	// MarkSettled writes it after a Verify claim and preserves it across resettlements of that
+	// snapshot. A publication with verify off cannot establish it.
+	// Each of these changes clears it, whether or not the change re-arms anything: an ordinary
+	// check run, a suite or commit status change that re-arms the record, and any write that moves
+	// the snapshot (sealRecord). A change and its return therefore cannot preserve verification.
+	// A marked merge-window or merge-bot run keeps it, as do writes that change neither the
+	// snapshot nor the settlement: a claim, a verify answer, a run's App alone, a suite's listing
+	// alone, or a commit status's newer time in the same state. While SettledHash equals Hash, the
+	// summary loop can settle the head again without a verify request (resettles).
+	// An earlier-release writer drops it, which costs the next settlement a verify read.
+	SettledHash string `json:"settled_hash,omitempty"`
+	// ExpiresAt, LastExpiresAt and MultiKey are what one read of a head through a settler's Reader
+	// found of the keys it folded into this state (Reader.Head, WithSettlerLookup): when the first
+	// of those keys leaves the bucket, its earliest put plus the bucket's MaxAge, when the last of
+	// them does, its latest put plus the MaxAge, both zero where the bucket has no MaxAge, and
+	// whether more than one key was folded. The bucket's own expiry decides them, so no record
+	// carries them: they are never written, never decoded and never part of the snapshot (Hash).
+	ExpiresAt     time.Time `json:"-"`
+	LastExpiresAt time.Time `json:"-"`
+	MultiKey      bool      `json:"-"`
 }
 
 // recordSchema stamps every record this listener writes.
 const recordSchema = 1
 
 // encodeRecord stamps st with recordSchema and encodes an observation's write. casState stamps
-// listener transitions too.
+// listener transitions too. The writer's guarded stop and clear preserve the existing schema.
 func encodeRecord(st *State) ([]byte, error) {
 	st.Schema = recordSchema
 	return json.Marshal(st)
@@ -411,10 +509,12 @@ func legacyBacklog(r cachedRecord, now int64, debounce time.Duration) bool {
 	return r.Schema == 0 && now-r.LastEventAt >= (debounce+handoverGrace).Milliseconds()
 }
 
-// due reports whether r is waiting to settle at now: unsettled, ready (SettlementReady), quiet for
-// debounce since its last event, and not a head-gated listener's leftover (legacyBacklog).
+// due reports whether r is waiting to settle at now: unsettled, not given up at now
+// (verifyStopped), ready (SettlementReady), quiet for debounce since its last event, and not a
+// head-gated listener's leftover (legacyBacklog).
 func due(r cachedRecord, now int64, debounce time.Duration) bool {
 	return !r.SettledEmitted &&
+		!verifyStopped(r, now) &&
 		r.ready &&
 		now-r.LastEventAt >= debounce.Milliseconds() &&
 		!legacyBacklog(r, now, debounce)
@@ -463,16 +563,13 @@ func Key(owner, repo, number, sha string) string {
 // before the record held statuses. For included checks it includes the concluded run
 // (Check.Concluded), its id and conclusion, only where the check keeps one, so a
 // new concluded run moves the snapshot and a record that keeps none hashes as it
-// did before checks kept one. It includes each run of another App the record keeps
-// beside a check's own (State.ChecksByApp), its name, App, id, status and
-// conclusion, so such a run that arrives, or that moves on, moves the snapshot, and
-// a record that keeps none hashes as it did before the record kept them.
+// did before checks kept one.
 //
 // It leaves out every run of the merge window's own (Check.MergeWindow) and of the
-// merge bot's (Check.MergeBot): the snapshot is the head's CI runs, apart from the runs
-// the window and the bot post about them, so such a run moves neither the snapshot nor,
-// through sealRecord, the Generation, and a record with no such run hashes as it did
-// before the record marked them.
+// merge bot's (Check.MergeBot): the snapshot is the CI runs a verify answer verified,
+// apart from the runs the window and the bot post about them, so such a run moves
+// neither the snapshot nor, through sealRecord, the Generation, and a record with no
+// such run hashes as it did before the record marked them.
 func (s State) Hash() string {
 	snapshot := s.snapshot()
 	return hex.EncodeToString(snapshot[:])
@@ -480,9 +577,10 @@ func (s State) Hash() string {
 
 // snapshot is the fingerprint Hash writes, as its bytes: what the store's copy keeps of the
 // record's runs, suites and statuses (cachedRecord). It takes every check run but the merge
-// window's and the merge bot's own (Check.MergeWindow, Check.MergeBot; Hash says why). Every
-// listener computes it (sealRecord's generation, a claim's hash), so it reads the record alone:
-// the mark the writing store set, never a setting of the store that computes it.
+// window's and the merge bot's own (Check.MergeWindow, Check.MergeBot; Hash says why). The
+// listener and Dispatch both write records and both compute it (sealRecord's generation, a
+// claim's hash), so it reads the record alone: the mark the writing store set, never a setting of
+// the store that computes it.
 func (s State) snapshot() [sha256.Size]byte {
 	h := sha256.New()
 	checkNames := make([]string, 0, len(s.Checks))
@@ -532,7 +630,7 @@ func (s State) head() contracts.CIHead {
 // (contracts.GithubActionsAppID) that a run in Checks or Runs is of, the suite's facts or the
 // listed mark (HoldsSuite). An Actions run that names no suite fails it, since no fact of its
 // suite can be found: a whole read of the head writes the run again with its suite. Dispatch's
-// settler reads a head's record by it.
+// settler and its CI reconcile both read a head's record by it.
 func (s State) HoldsEverySuite() bool {
 	for run := range s.eachRun() {
 		if run.AppID == contracts.GithubActionsAppID && !s.HoldsSuite(run.SuiteID) {
@@ -605,10 +703,11 @@ type Store struct {
 	commits map[string]map[string]struct{}
 
 	// kv is the one seam a store reaches its bucket through: every record read and write takes
-	// its handle from it (write, ClaimStillHeld), and casState takes the same handle with the
-	// epoch it fences on from the watcher itself (kvwatch.Watcher.Handle). It answers the cache
-	// watcher's handle, which Rewatch moves to the new connection on every reconnect, so each
-	// attempt takes the handle installed last.
+	// its handle from it (write, ClaimStillHeld, CarriesHead), and casState takes the same handle
+	// with the epoch it fences on from the watcher itself (kvwatch.Watcher.Handle). The
+	// listener's store (Open) takes the cache watcher's handle, which Rewatch moves to the new
+	// connection on every reconnect, so each attempt takes the handle installed last; a writer
+	// (OpenWriter) has no watcher and holds one bound handle instead.
 	kv func() bus.KeyValue
 
 	// The change feed, guarded by mu. feedAttached says a summary loop consumes it
@@ -636,22 +735,34 @@ type Store struct {
 	logger *logging.Logger
 
 	// clock times the store's RecordWait contexts, write retry budgets and backoffs, and the
-	// summary loop's grid. It also supplies record and claim timestamps. WithClock replaces the
-	// production clock.Real() for tests.
+	// summary loop's grid. It also supplies record and claim timestamps. WithClock and
+	// WithWriterClock replace the production clock.Real() for tests.
 	// Bus-owned request limits and legacy JetStream MaxWait remain separate: ReadStreamState
 	// applies its client's bucket-read limit, and leader reads add that limit when their parent
 	// reports no deadline. The server keeps the bucket's expiry on its own wall clock.
 	clock clock.Clock
-	// mergeWindowApp is the GitHub App whose run named checknames.MergeWindowCheck the listener
-	// marks as the merge window's own (WithMergeWindowApp, applyCheckRun). It is empty in a
-	// listener configured to mark no run.
+	// verify says the summary loop asks Dispatch's CI reconcile for a GitHub read of a head
+	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
+	// soon as it holds the claim, as every listener before ENVOY_CI_VERIFY did.
+	verify bool
+	// mergeWindowApp is the GitHub App whose run named contracts.MergeWindowCheck the listener
+	// marks as the merge window's own (WithMergeWindowApp, applyCheckRun).
+	// It is empty in every Writer and in a listener configured to mark no run.
 	mergeWindowApp string
-	// mergeBotApp is the GitHub App whose run named checknames.MergeBotCheck the listener marks as
-	// the merge bot's own (WithMergeBotApp, applyCheckRun). It is empty in a listener configured
-	// to mark no run.
+	// mergeBotApp is the GitHub App whose run named contracts.MergeBotCheck the listener marks as
+	// the merge bot's own (WithMergeBotApp, applyCheckRun). It is empty in every Writer and in a
+	// listener configured to mark no run.
 	mergeBotApp string
+	// verdictApp is the configured verdict App, whose runs need no suite (WithVerdictApp,
+	// suitesWhole). It is empty in every Writer and in a listener configured with none.
+	verdictApp string
 	// summaryObserver observes the natural summary passes when explicitly configured for a test.
 	summaryObserver SummaryObserver
+	// ttl is the expiry the store opened the bucket with (WithTTL): a verify wait whose head's last
+	// observation is this old is given up at its next verifyTimeout (checkVerify), and a head given
+	// up once its last observation is this old is given up for good (stopVerify). Zero, in a
+	// writer's store, which gives nothing up.
+	ttl time.Duration
 	// maxAge is the MaxAge of the bucket in milliseconds, as the store last read it from the
 	// bucket's status (learnMaxAge, which the expiry sweep runs: keepExpiry), 0 until a read has
 	// answered and maxAgeNone where the bucket has none. The server removes a record that old with
@@ -670,15 +781,20 @@ type Store struct {
 	// run and takes no run for a change: a test waits on it for a caller to have queued
 	// (waitQueued) rather than asking the queue at a pace. Nil in every store but a test's.
 	queueHook func(key string)
+	// pendingJobs holds one mutex for each commit whose pending job attempts this process has
+	// written (pendingLock), so its own writes of one entry do not race each other.
+	pendingJobs sync.Map
 }
 
 type openOpts struct {
 	replicas        int
 	ttl             time.Duration
 	clock           clock.Clock
+	verify          bool
 	summaryObserver SummaryObserver
 	mergeWindowApp  string
 	mergeBotApp     string
+	verdictApp      string
 }
 
 // Option configures Open.
@@ -714,23 +830,41 @@ func WithClock(c clock.Clock) Option {
 	}
 }
 
+// WithVerify turns on the listener's verify-before-announce (ENVOY_CI_VERIFY=on): the summary
+// loop publishes a head's settlement only after Dispatch's CI reconcile has read the head from
+// GitHub after the loop asked (verify.go).
+func WithVerify(on bool) Option {
+	return func(o *openOpts) {
+		o.verify = on
+	}
+}
+
 // WithMergeWindowApp names the GitHub App that posts the merge window's own check run
-// (ENVOY_MERGE_WINDOW_APP_ID): a run named checknames.MergeWindowCheck that this App posted is
+// (ENVOY_MERGE_WINDOW_APP_ID): a run named contracts.MergeWindowCheck that this App posted is
 // written into the head's record marked (Check.MergeWindow), unless the record already holds the
-// same run, which keeps the mark it holds, and it takes no claim away (applyCheckRun). Empty, the
-// default, counts no run as the merge window's, so every run re-arms as it always did.
+// same run, which keeps the mark it holds, and while the head's settlement waits on its verify
+// answer it takes no claim away and starts no verify request (applyCheckRun). Empty, the default,
+// counts no run as the merge window's, so every run re-arms as it always did.
 func WithMergeWindowApp(id string) Option {
 	return func(o *openOpts) { o.mergeWindowApp = id }
 }
 
 // WithMergeBotApp names the GitHub App that posts the merge bot's own check run
-// (ENVOY_MERGE_BOT_APP_ID): a run named checknames.MergeBotCheck that this App posted is written
+// (ENVOY_MERGE_BOT_APP_ID): a run named contracts.MergeBotCheck that this App posted is written
 // into the head's record marked (Check.MergeBot), unless the record already holds the same run,
-// which keeps the mark it holds. Such a run re-arms nothing: it takes no claim away and settles no
-// settled head again (applyCheckRun). Empty, the default, counts no run as the merge bot's, so
-// every run re-arms as it always did.
+// which keeps the mark it holds. Such a run re-arms nothing: it takes no claim away, starts no
+// verify request and settles no settled head again (applyCheckRun). Empty, the default, counts no
+// run as the merge bot's, so every run re-arms as it always did.
 func WithMergeBotApp(id string) Option {
 	return func(o *openOpts) { o.mergeBotApp = id }
+}
+
+// WithVerdictApp names the configured verdict App (ENVOY_REVIEWER_APP_ID), whose completed suites
+// the webhook route and Dispatch's read never record (contracts.VerdictAppsOwnSuite): the
+// whole-suite rule skips its runs, so where that App is GitHub Actions a head whose Actions run
+// names a suite the record lacks still settles (settlementReady). Empty, the default, skips none.
+func WithVerdictApp(id string) Option {
+	return func(o *openOpts) { o.verdictApp = id }
 }
 
 // WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
@@ -769,9 +903,12 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		changedWake:     make(chan struct{}, 1),
 		logger:          logger,
 		clock:           o.clock,
+		verify:          o.verify,
 		summaryObserver: o.summaryObserver,
+		ttl:             o.ttl,
 		mergeWindowApp:  o.mergeWindowApp,
 		mergeBotApp:     o.mergeBotApp,
+		verdictApp:      o.verdictApp,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -782,6 +919,558 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	s.kv = func() bus.KeyValue { return s.watcher.KV() }
 	s.watcher.Start()
 	return s, nil
+}
+
+// Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
+// RecordHeadRuns, RecordWorkflowRuns, RecordSuite, RecordStatus, CarriesHead, ReadHead, HasRecord,
+// MaxAge, ReadMarks, VerifyRequests, MarkVerified, DoneVerifying, RetireVerify, ClearVerifyStop,
+// ReadRequests and DoneReading, and no way
+// to reach the store behind it. Everything else on Store belongs to the listener's store and would
+// panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
+// and the settlement transitions all go through the watcher a writer has not got, so the type a
+// caller is given offers none of them rather than a comment telling it which to leave alone. The
+// one watch a writer reads through is its process's watch of the verify requests (requests,
+// VerifyWatch), which every writer the process binds shares.
+type Writer struct {
+	store    *Store
+	requests *VerifyWatch
+}
+
+type writerOpts struct {
+	clock clock.Clock
+}
+
+// WriterOption configures OpenWriter.
+type WriterOption func(*writerOpts)
+
+// WithWriterClock sets the clock a writer runs on, clock.Real() by default and when c is nil, as
+// WithClock does for Open's store (Store.clock): the moment it stamps on each record it writes
+// (LastEventAt, which the listener's summary loop counts the debounce from) is read on it, and each
+// write's record wait (RecordWait), retry budget and backoff are timed on it. The read and verify
+// requests' RecordWait contexts use it too, independently of the bus's own request limits.
+func WithWriterClock(c clock.Clock) WriterOption {
+	return func(o *writerOpts) {
+		if c != nil {
+			o.clock = c
+		}
+	}
+}
+
+// OpenWriter binds the existing CI state bucket for a process that writes records and reads none
+// of them into a cache: no watcher of the records, no cache, no change feed and no summary loop.
+// It creates nothing. If bus.OpenKeyValue reports that the bucket does not exist, the caller
+// can bind it again later rather than making one of its own.
+//
+// requests is the process's one watch of the verify requests (NewVerifyWatch), which the writer
+// lists them from (VerifyRequests) and takes each one it is done with out of (DoneVerifying): a
+// caller that binds a writer for each pass hands every one the same watch, which lives as long as
+// the process, never as long as a writer.
+//
+// It takes the JetStream context beside the connection, as bus.OpenKeyValue does, so a caller
+// binding through a bus.Client passes natsClient.JS() and natsClient.Connection() and reads both
+// under the client's own lock: the client replaces both when it reconnects a closed connection,
+// and reading either field directly would race that replacement. The two must come from one
+// client, since the handle's watches go through the connection's own jetstream handle
+// (bus.WrapKeyValue).
+//
+// The store behind a writer touches no cached state (only the watcher's hooks, ciCache, and
+// casState write the cache, and a writer reaches neither), so a writer holds nothing per head and
+// grows with nothing.
+// It never calls Rewatch either, so the channel nextRewatch hands its KV calls never closes and a
+// write of its own is never given up on for a rewatch (kvCall); it is given up on only when its
+// caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
+// same *nats.Conn under it.
+//
+// Its options are WriterOptions alone (WithWriterClock). The listener's Open owns the bucket's
+// copies and TTL, verify, the merge-window and merge-bot Apps and the summary observer.
+// No Option of Open's reaches a Writer.
+func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
+	o := writerOpts{clock: clock.Real()}
+	for _, f := range opts {
+		f(&o)
+	}
+	kv, err := bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{
+		combiners: map[string]*keyCombiner{},
+		rewatched: make(chan struct{}),
+		logger:    logger,
+		clock:     o.clock,
+	}
+	// One handle for the store's life: nothing moves it, since a writer has no watcher to
+	// rewatch. The cache stays its zero value, since nothing a writer calls reads or writes it.
+	s.kv = func() bus.KeyValue { return kv }
+	return &Writer{store: s, requests: requests}, nil
+}
+
+// RecordRuns folds every check run of one head into the head's record in one compare-and-swap
+// (recordRuns), and reports whether that changed it: runs the record already holds, or ones its own
+// rules refuse as older, change nothing and are no news for a caller counting what a pass did.
+// Restoring only a dropped AppID writes the record and reports a change without re-arming the
+// head or changing its quiet period.
+// The runs land together or none of them does, so a write that fails never leaves the record
+// holding some of a head's finished runs without the rest.
+func (w *Writer) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
+	return w.store.recordRuns(ctx, observations)
+}
+
+// RecordHeadRuns folds a whole listing of one head's check runs into the head's record in one
+// compare-and-swap, each run by the record's own rules as RecordRuns writes it (Checks keeps the
+// newest run of each name, Runs the others), and marks the record's runs whole (State.RunsWhole),
+// also where the listing holds no run: the listing holds every run GitHub has at the head, so the
+// record then holds each one. It reports whether that changed the record, and refuses, with an
+// error and before it reads anything, a run of another head than head.
+func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) (bool, error) {
+	for _, run := range runs {
+		if run.Owner != head.Owner || run.Repo != head.Repo || run.Number != head.Number || run.SHA != head.SHA {
+			return false, fmt.Errorf("cistore: a check run of %s/%s#%s@%s in the listing of %s/%s#%s@%s; a listing carries the runs of its head",
+				run.Owner, run.Repo, run.Number, run.SHA, head.Owner, head.Repo, head.Number, head.SHA)
+		}
+	}
+	s := w.store
+	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
+		changed := !st.RunsWhole
+		st.RunsWhole = true
+		for _, run := range runs {
+			if s.applyCheckRun(st, run) {
+				changed = true
+			}
+		}
+		return changed
+	}))
+}
+
+// RecordWorkflowRuns folds a whole listing of one head's workflow runs into the head's record in
+// one compare-and-swap: each run's facts of its suite (applySuiteEvent, where an attempt keeps the
+// start the record holds), and the listed mark (SuiteFacts.Listed) of each suite the listing did
+// not give and whose facts the record lacks, of two kinds: each GitHub Actions suite of the
+// record's runs, and each id in suites, the decimal ids of the GitHub Actions suites of the check
+// runs the same read writes, which the record may hold no run of yet. It reports whether that
+// changed the record, and refuses, with an error and before it reads anything, a run of another
+// head than head.
+func (w *Writer) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, runs []contracts.SuiteEventObservation, suites []string) (bool, error) {
+	given := make(map[string]struct{}, len(runs))
+	for _, run := range runs {
+		if run.Owner != head.Owner || run.Repo != head.Repo || run.Number != head.Number || run.SHA != head.SHA {
+			return false, fmt.Errorf("cistore: a workflow run of %s/%s#%s@%s in the listing of %s/%s#%s@%s; a listing carries the runs of its head",
+				run.Owner, run.Repo, run.Number, run.SHA, head.Owner, head.Repo, head.Number, head.SHA)
+		}
+		given[run.SuiteID] = struct{}{}
+	}
+	s := w.store
+	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
+		changed := false
+		for _, run := range runs {
+			if applySuiteEvent(st, run) {
+				changed = true
+			}
+		}
+		list := func(suite string) {
+			if _, listed := given[suite]; listed || suite == "" || st.HoldsSuite(suite) {
+				return
+			}
+			if st.SuiteFacts == nil {
+				st.SuiteFacts = map[string]SuiteFacts{}
+			}
+			facts := st.SuiteFacts[suite]
+			facts.Listed = true
+			st.SuiteFacts[suite] = facts
+			changed = true
+		}
+		for run := range st.eachRun() {
+			if run.AppID == contracts.GithubActionsAppID {
+				list(run.SuiteID)
+			}
+		}
+		for _, suite := range suites {
+			list(suite)
+		}
+		return changed
+	}))
+}
+
+// RecordSuite folds one check_suite observation into the head's record and reports whether that
+// changed it, as RecordRuns does.
+func (w *Writer) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
+	return w.store.recordSuite(ctx, observation, byRead)
+}
+
+// RecordStatus folds one commit status into the head's record and reports whether that changed
+// it, as RecordRuns does (recordStatus). A status the record already holds, an older one than the
+// record keeps for its context, and one the record's bounds refuse (write) change nothing. It
+// refuses, with an error, a status with no context or in a state other than success, failure and
+// error (contracts.TerminalStatusState): contracts.NormalizeStatusObservation maps no other, so a
+// caller that sends one has skipped that mapping.
+func (w *Writer) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
+	return w.store.recordStatus(ctx, observation)
+}
+
+// writeSource says who writes an observation into a record, which decides the record's Webhook
+// mark and its time (WebhookAt): byRead is Dispatch's read of the head (Writer), which leaves the
+// mark as it found it, byWebhook is the listener's webhook of a delivery that names the record's
+// pull request (Store.Record, Store.RecordSuite), which sets it, and byHeld is the listener's
+// webhook of a delivery that names no pull request, written onto each record of its commit
+// (Store.RecordHeld), which leaves the mark as a read does: who carries an open head is the
+// record's own question, and a held write changes none of it.
+type writeSource int
+
+const (
+	byRead writeSource = iota
+	byWebhook
+	byHeld
+)
+
+// marked wraps mutate in what source's write does to the record's Webhook mark and its time. A
+// webhook sets the mark, and the setting is itself a change worth writing, though it moves neither
+// the settlement nor the quiet period: the snapshot (Hash) leaves the mark and its time out, and
+// only mutate's own change re-arms the record. A webhook write that changes the record stamps the
+// mark's time on the store's clock; one that changes nothing writes nothing, so it moves no time.
+// A read leaves the mark as it is, so a record a read made has none and one a webhook wrote keeps
+// it, and its time, through every read written into it. A held write leaves it as a read does
+// (byHeld). A read written into a marked record with no time, which a listener that predates
+// WebhookAt wrote, keeps the record's last event from before the write as the mark's time
+// (State.WebhookAt).
+func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State) bool {
+	if source == byRead || source == byHeld {
+		return func(st *State) bool {
+			last := st.LastEventAt
+			if !mutate(st) {
+				return false
+			}
+			if st.Webhook && st.WebhookAt == 0 {
+				st.WebhookAt = last
+			}
+			return true
+		}
+	}
+	return func(st *State) bool {
+		set := !st.Webhook
+		st.Webhook = true
+		if !mutate(st) && !set {
+			return false
+		}
+		st.WebhookAt = s.clock.Now().UnixMilli()
+		return true
+	}
+}
+
+// Carriage is what the bucket's records of one head say to a reader deciding whether to read the
+// head from GitHub again: of every record of the head together (Writer.CarriesHead), or of one
+// record alone (HeadRecord, Writer.ReadHead).
+type Carriage struct {
+	// Carried says the head is carried on with no one reading GitHub for it again. Of one record
+	// it is that record's own rule (carries): the record overflowed, or a webhook marked it and it
+	// holds a check run or a suite that holds the head. From CarriesHead it is the effective
+	// answer: a record carries the head, unless the head's records folded together (MergeStates)
+	// wait on an end (waitsOnAnEnd) and none of them is a marked record that itself waits on one.
+	// A stopped record is not carried.
+	Carried bool
+	// Overflowed says a record overflowed (State.Overflowed), which no read mends.
+	Overflowed bool
+	// Created is when the newest of the records that carry the head was put, the latest put of
+	// any of their keys, from which the bucket's MaxAge expires that key; zero where Carried is
+	// false.
+	Created time.Time
+	// Stopped says the record's settlement episode is given up and no listener claims the head
+	// while it stays so (stoppedAt): only a new observation, the stop's backoff or Dispatch's clear
+	// of the stop (Writer.ClearVerifyStop) ends it.
+	Stopped bool
+	// Stop is what a clear of the stop is guarded on, as the record held it, and Stream the
+	// identity of the bucket's stream it was read in (streamIdentity); both are zero for a record
+	// that is not stopped.
+	Stop   VerifyStop
+	Stream int64
+}
+
+// CarriesHead answers what the bucket's records of one head say (Carriage). A record carries the
+// head on by itself when a webhook has written it (State.Webhook) and it holds a check run, whose
+// head settles once its runs are terminal and, while one is not, has the listener ask for a read
+// of the head (read requests), or a suite that holds it (suiteHolds), which has the listener ask
+// for reads too, and when it overflowed. A record of commit statuses alone, or of finished suites
+// with no check run, carries nothing: no settlement comes of it and the listener asks no read of
+// it. Neither does a record without the webhook mark, which may be one only Dispatch's reads
+// change.
+//
+// Nor does a stopped record (stoppedAt), whatever it holds: no listener claims the head while the
+// stop lasts, which may be for good, so a head whose pull request is open at it again would wait
+// for a new observation. CarriesHead answers it as stopped, with the values a clear of the stop
+// is guarded on and the stream they were read in, so the reader that reads the head again can
+// end the stop (Writer.ClearVerifyStop).
+//
+// Only a listener that marks records ever writes the mark, so a reader tells by the marks the
+// bucket's records hold (ReadMarks) whether such a listener runs.
+//
+// The listener keys a record by the repository as each webhook spells it, so one head can have a
+// record under each spelling of its repository's name that differs in case alone. CarriesHead
+// reads every one of them (headKeys, then a read of each from the stream's leader, GetFromLeader),
+// never only the key of the spelling it was asked, and answers the latest put among those that
+// carry the head, so an older record under the asked spelling does not hide a newer one under
+// another. It reads the bucket and never a cache, so it answers from what the bucket holds rather
+// than from this process's own writes: the bucket's TTL expires a key under an unchanged head, and
+// a record may be deleted, after which the head must be read in full again. The scan and its reads
+// share one RecordWait on the writer's clock (Store.clock), so a read the bucket does not answer
+// ends with that wait's deadline rather than the handle's RequestTimeout for each key.
+//
+// The record under the asked spelling is read after the bucket's stream identity
+// (streamIdentity), so a stopped one answers its stop with the stream read before its leader read:
+// a stream read after the record could label an old stop with a recreated stream's identity. The
+// stop and its label come from that ordered pair; a recreation between them leaves an older
+// label, which ClearVerifyStop refuses. A stopped record under another spelling carries nothing
+// and answers no stop.
+//
+// Even where a record carries the head, CarriesHead answers nothing carried, with no time, when the
+// head's CI as a settler's Reader folds the head's records (MergeStates) waits on an end
+// (waitsOnAnEnd) and none of those records is one the listener asks Dispatch to read: a record with
+// the webhook mark that itself waits on an end (cachedRecord's waiting), and is not stopped. Dispatch
+// then reads the head itself. A marked record whose run finished beside an unmarked record of a
+// newer run of the same check still running, as a read written under another spelling of the name
+// leaves them, is such a head: the fold holds the running run, and the listener asks no read of the
+// unmarked record. Whether the listener reads at once, or stops, retries or backs off first,
+// changes nothing here; a fold that holds an overflowed record waits on nothing a read could bring.
+// The records folded are those under every spelling of the asked repository's name, the keys a
+// settler's Reader folds. A lone record is judged by itself, with no fold.
+func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
+	ctx, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	kv := w.store.kv()
+	asked := Key(owner, repo, number, sha)
+	scanned, err := headKeys(ctx, w.store.clock, kv, number, sha, asked)
+	if err != nil {
+		return Carriage{}, err
+	}
+	var carriage Carriage
+	var states []State
+	if len(scanned) > 1 {
+		states = make([]State, 0, len(scanned))
+	}
+	// listenerReads says a record read is one the listener asks Dispatch to read (cachedRecord's
+	// waiting), which leaves the carriage as the records decide it.
+	listenerReads := false
+	now := w.store.clock.Now().UnixMilli()
+	for _, found := range scanned {
+		var stream int64
+		if found.Key() == asked {
+			if stream, err = streamIdentity(ctx, kv); err != nil {
+				return Carriage{}, err
+			}
+		}
+		st, created, revision, held, err := leaderRecord(ctx, kv, found.Key())
+		if err != nil {
+			return Carriage{}, err
+		}
+		stopped := held && stoppedAt(st, now)
+		if stopped && found.Key() == asked {
+			carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
+			carriage.Overflowed = carriage.Overflowed || st.Overflowed
+		}
+		if !held {
+			continue
+		}
+		if len(scanned) > 1 {
+			states = append(states, st)
+		}
+		if stopped {
+			continue
+		}
+		carriage.Overflowed = carriage.Overflowed || st.Overflowed
+		if carries(st) {
+			carriage.Carried = true
+			if created.After(carriage.Created) {
+				carriage.Created = created
+			}
+		}
+		listenerReads = listenerReads || (waitsOnAnEnd(st) && st.Webhook)
+	}
+	if !carriage.Carried || carriage.Overflowed || listenerReads {
+		return carriage, nil
+	}
+	if len(states) > 1 && waitsOnAnEnd(MergeStates(states...)) {
+		carriage.Carried, carriage.Created = false, time.Time{}
+	}
+	return carriage, nil
+}
+
+// leaderRecord reads the record under a key a scan found (headKeys) from the stream's leader
+// within ctx, with when it was put and the revision it is at, and answers false where the bucket
+// removed the key since.
+func leaderRecord(ctx context.Context, kv bus.KeyValue, key string) (State, time.Time, uint64, bool, error) {
+	entry, err := kv.GetFromLeader(ctx, key)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return State{}, time.Time{}, 0, false, nil
+	}
+	if err != nil {
+		return State{}, time.Time{}, 0, false, err
+	}
+	var st State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		return State{}, time.Time{}, 0, false, fmt.Errorf("cistore: the record of %s does not decode: %w", entry.Key(), err)
+	}
+	return st, entry.Created(), entry.Revision(), true, nil
+}
+
+// HeadRecord is what one read of the bucket's record of a head under one key says
+// (Writer.ReadHead): what that record alone says of the head (Carriage, by the rule CarriesHead
+// reads each record by, the zero Carriage where the bucket holds no record under the key), whether
+// the bucket holds a record under the head's key at all (Found), the record's snapshot
+// (Snapshot), and whether the record waits on an end (WaitsOnAnEnd).
+type HeadRecord struct {
+	Carriage
+	// Found says the bucket holds a record under the head's key, which may carry nothing; a head
+	// with no record at all has none.
+	Found bool
+	// state is the record as the read decoded it, which Snapshot fingerprints and WaitsOnAnEnd
+	// reads only when a reader asks: a reader that compares the record across a write of its own
+	// takes the snapshot then, and one that asks only whether the record carries its head hashes
+	// nothing.
+	state State
+}
+
+// Snapshot is the record's snapshot (State.Hash) as its bytes: it moves where a check run, a suite
+// or a commit status the settlement reads changes, and not where a write changes only what the
+// snapshot leaves out, such as an App id a write restores, whether GitHub listed a pull request
+// on a suite, a status's time or link, or the webhook mark. A head with no record has the
+// snapshot of an empty one.
+func (r HeadRecord) Snapshot() [sha256.Size]byte {
+	return r.state.snapshot()
+}
+
+// WaitsOnAnEnd reports whether the record holds its head on something GitHub ends (waitsOnAnEnd):
+// a check run that has not finished, or a suite that holds the head. A reader that finds the end
+// in GitHub's answers knows the record lacks it, whether or not the record carries the head. A
+// head with no record waits on nothing.
+func (r HeadRecord) WaitsOnAnEnd() bool {
+	return waitsOnAnEnd(r.state)
+}
+
+// HoldsEverySuite is State.HoldsEverySuite of the record: true for a head with no record, which
+// holds no run.
+func (r HeadRecord) HoldsEverySuite() bool {
+	return r.state.HoldsEverySuite()
+}
+
+// HoldsSuite is State.HoldsSuite of the record: false for a head with no record.
+func (r HeadRecord) HoldsSuite(suiteID string) bool {
+	return r.state.HoldsSuite(suiteID)
+}
+
+// ReadHead reads the bucket's record of one head under the key of the spelling it is asked alone
+// (Key(owner, repo, number, sha)), with one KV Get, and for a stopped record the stream identity
+// and then the record again from the leader (CarriesHead), and answers what CarriesHead leaves out
+// (HeadRecord): whether the bucket holds a record under the key at all (Found), which tells a
+// missing record from one that carries nothing, the record's snapshot (HeadRecord.Snapshot) and
+// whether it waits on an end (HeadRecord.WaitsOnAnEnd). Its Carriage is what that one record says
+// by CarriesHead's rule (carries), with the record's put as Created where it carries the head, or
+// the stop of a stopped record; CarriesHead answers the same of the records under every spelling
+// of the repository's name together, so a record under another spelling may carry a head this one
+// leaves uncarried, and leaves a head uncarried where their fold waits on an end no listener asks
+// a read for, though this one record carries it. It writes nothing. An error is a read that failed
+// or a value that does not decode, never an absent record.
+func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
+	key := Key(owner, repo, number, sha)
+	kv := w.store.kv()
+	entry, err := kv.Get(key)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return HeadRecord{}, nil
+	}
+	if err != nil {
+		return HeadRecord{}, err
+	}
+	var st State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		return HeadRecord{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
+	}
+	if !stoppedAt(st, w.store.clock.Now().UnixMilli()) {
+		return unstoppedRecord(st, entry.Created()), nil
+	}
+	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	stream, err := streamIdentity(read, kv)
+	if err != nil {
+		return HeadRecord{}, err
+	}
+	entry, err = kv.GetFromLeader(read, key)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return HeadRecord{}, nil
+	}
+	if err != nil {
+		return HeadRecord{}, err
+	}
+	var current State
+	if err := json.Unmarshal(entry.Value(), &current); err != nil {
+		return HeadRecord{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
+	}
+	if !stoppedAt(current, w.store.clock.Now().UnixMilli()) {
+		return unstoppedRecord(current, entry.Created()), nil
+	}
+	return HeadRecord{
+		Carriage: Carriage{Overflowed: current.Overflowed, Stopped: true, Stop: stopOf(current, entry.Revision()), Stream: stream},
+		Found:    true,
+		state:    current,
+	}, nil
+}
+
+// unstoppedRecord is what one record that is not stopped says of its head (ReadHead): its own
+// carriage by CarriesHead's rule (carries), with created, when it was put, as Created where it
+// carries the head.
+func unstoppedRecord(st State, created time.Time) HeadRecord {
+	record := HeadRecord{
+		Carriage: Carriage{Carried: carries(st), Overflowed: st.Overflowed},
+		Found:    true,
+		state:    st,
+	}
+	if record.Carried {
+		record.Created = created
+	}
+	return record
+}
+
+// HasRecord answers whether the bucket holds a record of one head under any spelling of its
+// repository's name that differs in case alone, and when the newest of them was put: the latest
+// put of any of their keys, from which the bucket's MaxAge expires that key. It reads the keys
+// alone (headKeys), within ctx and RecordWait on the writer's clock (Store.clock), and asks GitHub
+// nothing.
+func (w *Writer) HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error) {
+	scanned, err := headKeys(ctx, w.store.clock, w.store.kv(), number, sha, Key(owner, repo, number, sha))
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	for _, entry := range scanned {
+		if entry.Created().After(created) {
+			created = entry.Created()
+		}
+	}
+	return len(scanned) > 0, created, nil
+}
+
+// MaxAge answers the bucket's MaxAge, read now from its status (learnMaxAge), after which the
+// server removes a key its last put has not renewed; 0 where the bucket has none.
+func (w *Writer) MaxAge() (time.Duration, error) {
+	if err := w.store.learnMaxAge(); err != nil {
+		return 0, err
+	}
+	return max(time.Duration(w.store.maxAge.Load())*time.Millisecond, 0), nil
+}
+
+// carries reports whether st carries its head on by itself (Writer.CarriesHead): it overflowed,
+// which no read mends, or it holds the webhook mark and a check run or a suite that holds it.
+func carries(st State) bool {
+	if st.Overflowed {
+		return true
+	}
+	if !st.Webhook {
+		return false
+	}
+	if len(st.Checks) > 0 {
+		return true
+	}
+	for _, suite := range st.Suites {
+		if suiteHolds(suite) {
+			return true
+		}
+	}
+	return false
 }
 
 // Ping verifies the KV bucket is reachable and its cache watcher is alive.
@@ -828,8 +1517,13 @@ func (c ciCache) BeginRead(read kvwatch.Read) {
 
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a value it could not
 // decode, which evicted the record. A record that moves the copy on and that the copy keeps is a
-// change for the summary loop (markStoredLocked); a removal reports itself (removedLocked).
+// change for the summary loop (markStoredLocked); a removal reports itself (removedLocked). A
+// verify request (verifyKey) or a read request (readKey) is Dispatch's to read, and the copy keeps
+// no entry of it (isRequestKey).
 func (c ciCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
+	if isRequestKey(entry.Key) {
+		return
+	}
 	s := c.s
 	s.mu.Lock()
 	moved := s.movedLocked(read.Epoch, entry.Key, entry.Revision)
@@ -861,20 +1555,21 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 // loop hears of each once, and the commit index drops the key with it. Every row it stores comes
 // through Stored, which indexes the key under its commit.
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: decodeRecord, Stored: s.storedLocked, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: func(entry kvwatch.Entry) (cachedRecord, bool, error) { return decodeRecord(entry, s.verdictApp) }, Stored: s.storedLocked, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
-// (decodeRecord), and whether it leaves one. A retired head record, and a state stored under a key
-// other than the one its identity builds, are not kept: the summary loop addresses a record by the
-// key its identity builds, so a record stored under any other key could never be claimed, and it
-// waits out its TTL uncached. It is exported for a reader of the bucket's watch in another
-// package, which reads each put as the listener's own copy reads it.
+// (decodeRecord), and whether it leaves one. A retired head record, a commit's pending job attempts
+// (pendingJobsKind), and a state stored under a key other than the one its identity builds, are
+// not kept: the summary loop addresses a record by the key its identity builds, so a record stored
+// under any other key could never be claimed, and it waits out its TTL uncached. It is exported
+// for a reader of the bucket's watch in another package, which reads each put as the listener's
+// own copy reads it.
 func DecodeState(entry kvwatch.Entry) (State, bool, error) {
 	var marker struct {
 		Kind string `json:"kind"`
 	}
-	if err := json.Unmarshal(entry.Value, &marker); err == nil && marker.Kind == retiredHeadKind {
+	if err := json.Unmarshal(entry.Value, &marker); err == nil && (marker.Kind == retiredHeadKind || marker.Kind == pendingJobsKind) {
 		return State{}, false, nil
 	}
 	var st State
@@ -1027,7 +1722,8 @@ const maxAgeNone = -1
 
 // cached returns key's row, and whether the cache holds one. A row whose record the bucket's MaxAge
 // has expired (expired) is no row: cached takes it out of the copy and marks the key changed, so
-// the summary loop files it again and finds nothing, and no held line or settlement acts on it.
+// the summary loop files it again and finds nothing, and no held line, verify answer or settlement
+// acts on it.
 func (s *Store) cached(key string) (cachedRecord, bool) {
 	s.mu.RLock()
 	row, ok := s.cache.Get(key)
@@ -1152,13 +1848,13 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 }
 
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
-// it no longer than ctx allows (update). It answers the error alone, which is the shape
-// webhook.CIRecorder takes and all the webhook handler has a use for. A write that first marks a
-// run the merge bot's (mergeBotRun) logs mergeBotRunMarked with the head and the run's id, so an
-// operator can see which runs no settlement waits on.
+// it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
+// the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a
+// use for. A write that first marks a run the merge bot's (mergeBotRun) logs mergeBotRunMarked
+// with the head and the run's id, so an operator can see which runs no settlement waits on.
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
 	var markedBot bool
-	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", func(st *State) bool {
+	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
 		if !s.mergeBotRun(observation) {
 			return s.applyCheckRun(st, observation)
 		}
@@ -1167,7 +1863,7 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 		after := st.Checks[observation.CheckName]
 		markedBot = applied && after.MergeBot && !(held && before.CheckRunID == after.CheckRunID)
 		return applied
-	})
+	}))
 	if err == nil && changed && markedBot {
 		s.logger.Info(mergeBotRunMarked,
 			slog.String("owner", observation.Owner),
@@ -1199,8 +1895,9 @@ const mergeBotRunMarked = "merge bot run marked"
 //
 // Each write is the attributed path's own rule, with the record's own owner, repository and
 // number in the observation's place: a run through applyCheckRun, a check suite through
-// applySuite. Only the record's content arrives sooner, and the write re-arms the record as any
-// other change does, so the summary loop settles each record it changed.
+// applySuite. It keeps the record's webhook mark as it finds it (byHeld), so who carries an open
+// head does not change and only the record's content arrives sooner, and it re-arms the record as
+// any other change does, so the summary loop settles each record it changed.
 //
 // It answers only while the copy can be served (kvwatch.Watcher.Servable), waiting within
 // RecordWait for its first read: from the listener's start until that read completes, the commit
@@ -1232,10 +1929,10 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 // RecordStatusHeld folds observation, the commit status of a `status` delivery, which names no
 // pull request (contracts.GithubStatusEventObservation), into every record the store already
 // holds of its commit, as RecordHeld folds a check run, and answers how many records it changed.
-// Each write is the record's own rule (applyStatus): the record keeps the newest terminal status
-// of each context, and a new context, or a newer status in another state, re-arms the record. It
-// makes no record, and at the record's bounds the status gives way (write), as RecordHeld's write
-// does.
+// Each write is the read's own rule (applyStatus): the record keeps the newest terminal status of
+// each context, and a new context, or a newer status in another state, re-arms the record. It
+// keeps the record's webhook mark as it finds it (byHeld), makes no record, and at the record's
+// bounds the status gives way (write), as RecordHeld's write does.
 //
 // A status in a state the record does not keep (contracts.TerminalStatusState), pending among
 // them, changes no record and is no error, nor is one whose delivery lists branches that contain
@@ -1273,7 +1970,7 @@ func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string,
 	written := make([]contracts.CIHead, 0, len(heads))
 	var refused error
 	for _, head := range heads {
-		changed, err := s.updateHeld(ctx, head.Owner, head.Repo, head.Number, sha, status, write(head))
+		changed, err := s.updateHeld(ctx, head.Owner, head.Repo, head.Number, sha, status, s.marked(byHeld, write(head)))
 		if errors.Is(err, bus.ErrTooLarge) {
 			if refused == nil {
 				refused = err
@@ -1345,7 +2042,7 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 				head.Owner, head.Repo, head.Number, head.SHA, observation.Owner, observation.Repo, observation.Number, observation.SHA)
 		}
 	}
-	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", func(st *State) bool {
+	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
 		changed := false
 		for _, observation := range observations {
 			if s.applyCheckRun(st, observation) {
@@ -1353,7 +2050,7 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 			}
 		}
 		return changed
-	})
+	}))
 }
 
 // applyCheckRun folds one check run into st and reports whether that changed it. Checks holds the
@@ -1369,12 +2066,13 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 //
 // A change of Checks stamps the record's LastEventAt on the store's clock; a change of Runs alone
 // is written and moves neither the settlement nor the quiet period, which the listener takes from
-// Checks. The record keeps the App that posted each run (Check.AppID), and its suite, start and
-// end. An observation that differs from the held run only in those is written and moves neither
-// the settlement nor the quiet period, as a suite's listing alone does (recordSuite): none is a
-// new fact of the head's CI. A record written before the record kept them holds none, and a
-// listener of an earlier release drops them at each write, so a later write brings the same run back with
-// them, which must take no claim away.
+// Checks. The record keeps the App that posted each run (Check.AppID), its suite, start and end,
+// and the attempt a repair answer placed it in (Check.RunAttempt), which a write that places it
+// nowhere keeps. An observation that differs from the held run only in those is written and moves
+// neither the settlement nor the quiet period, as a suite's listing alone does (recordSuite):
+// none is a new fact of the head's CI. A record written before the record kept them holds none,
+// and a writer of an earlier release drops them at each write, so a read writes the same run back
+// with them, which must take no claim away.
 //
 // A check of ci-ok's keeps the newest run of its name the record observed completed and started
 // before contracts.CIOKEvidenceEnd, beside a later own run (Check.BeforeCIOKEnd,
@@ -1384,102 +2082,59 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // re-arms the record twice for one run.
 //
 // A run already held under the same CheckRunID keeps its stored marks (Check.MergeWindow,
-// Check.MergeBot). Only a new run takes the store's mark (mergeWindowRun, mergeBotRun).
-// The snapshot leaves marked runs out, so changing a stored mark at each listener's configuration
-// would move the snapshot and Generation and take a held claim away.
+// Check.MergeBot). Only a new run takes the store's mark (mergeWindowRun, mergeBotRun), and a
+// Writer marks no new run.
+// A window run first found by Dispatch therefore counts as ordinary and can re-arm the head once.
+// The snapshot leaves marked runs out, so changing a stored mark at each writer's configuration
+// would move the snapshot and Generation and invalidate a waiting claim.
 // A configured listener therefore keeps an unmarked run unmarked, including a run whose mark an
-// earlier-release writer dropped.
+// earlier-release writer dropped. Losing that mark costs at most one more verify round per run.
 //
 // A run of the merge window's own (mergeWindowRun, marked Check.MergeWindow) that takes the place
 // of no run or of an earlier run of the window's is written and re-arms nothing but a settled
-// record: the snapshot leaves both out (Hash), so the run moves no Generation and takes no claim
-// away, and the settlement a held claim publishes is built from the record as it then stands
-// (ClaimStillHeld), which names the window's newest run. On a settled head the run re-arms the
-// record, so the loop settles it again, naming the new run so a merger held by the window wakes
-// on that settlement.
+// record: the snapshot leaves both out (Hash), so the CI runs an answer verified stand. While the
+// head's settlement waits on its verify answer, the run takes no claim away and starts no new
+// verify request: the claim, its snapshot and its one request stay, and the settlement the answer
+// publishes is built from the record as it then stands (ClaimStillHeld), which names the window's
+// newest run. On a settled head the run re-arms the record but keeps SettledHash.
+// If the earlier settlement was verified, the loop settles again without a verify request
+// (resettles), naming the new run so a merger held by the window wakes on that settlement.
 //
 // A run of the merge bot's own (mergeBotRun, marked Check.MergeBot) that takes the place of no run
 // or of an earlier run of the bot's is written and re-arms nothing, a settled record included: the
 // snapshot leaves both out, and nothing waits on the run, which passes only after the head's group
-// passed. It takes no claim away and publishes no settlement again.
+// passed. It takes no claim away, starts no verify request, keeps SettledHash and publishes no
+// settlement again.
 //
 // Every other change -- a run that is neither the merge window's nor the merge bot's, and such a
 // run in the place of a run of its name that was not (a run of that name from another App, or an
 // earlier run that holds no mark), whose snapshot moves -- re-arms the record (rearm), which takes
-// a held claim away.
-//
-// Beside the run of its name, the record keeps the newest run of each other App of that name
-// (State.ChecksByApp): a run of another App that is older than the name's own run, which the
-// rules above leave out, is kept there where it is the newest of its App's runs of the name, and
-// so is the run a newer run of another App takes the place of. Such a run, or a later observation
-// of one (as a run that completes after a newer run of another App's), moves the snapshot, so it
-// re-arms the record as any other change does. A run whose observation names no App is kept there
-// for no App. The configured App or a mark on the held run identifies the publisher of the merge
-// window's or merge bot's own check, including for an unconfigured writer that rereads an older
-// run from the same App.
-func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
-	name := observation.CheckName
-	current := st.Checks[name]
-	id := checkRunID(observation.CheckRunID)
-	// A null App in a later observation does not erase the publisher of the same run.
-	if observation.AppID == "" && id != 0 {
-		if current.CheckRunID == id {
+// a held claim away, and clears SettledHash, whether or not rearm acted.
+func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (changed bool) {
+	if st.Checks == nil {
+		st.Checks = map[string]Check{}
+	}
+	key := observation.CheckName
+	current, held := st.Checks[key]
+	if observation.AppID == "" {
+		if current.CheckRunID == checkRunID(observation.CheckRunID) {
 			observation.AppID = current.AppID
 		} else {
-			for app, run := range st.ChecksByApp[name] {
-				if run.CheckRunID == id {
+			for app, run := range st.ChecksByApp[key] {
+				if run.CheckRunID == checkRunID(observation.CheckRunID) {
 					observation.AppID = app
 					break
 				}
 			}
 		}
 	}
-	marked := current.MergeWindow || current.MergeBot
-	ownApp := s.ownCheckApp(name)
-	if ownApp == "" && marked {
-		ownApp = current.AppID
-	}
-	owned := ownApp != "" && observation.AppID == ownApp ||
-		current.CheckRunID == id && marked
-	if owned && len(st.ChecksByApp[name]) == 0 &&
-		(current.CheckRunID >= id || current.AppID == "" || marked) {
-		return s.applyNamedRun(st, observation)
-	}
-	runs := appRunsOf(st, name, ownApp)
-	changed := s.applyNamedRun(st, observation)
-	if !owned {
-		run := AppRun{CheckRunID: id, Status: observation.Status, Conclusion: observation.Conclusion, ObservedAt: observation.ObservedAt}
-		runs = foldAppRun(runs, observation.AppID, run, appRunMayReplace)
-	}
-	if !keepAppRuns(st, name, runs) {
-		return changed
-	}
-	st.LastEventAt = s.clock.Now().UnixMilli()
-	rearm(st)
-	return true
-}
-
-// ownCheckApp is the configured publisher of one of our own checks. A check name alone does not
-// identify its publisher.
-func (s *Store) ownCheckApp(name string) string {
-	switch name {
-	case checknames.MergeWindowCheck:
-		return s.mergeWindowApp
-	case checknames.MergeBotCheck:
-		return s.mergeBotApp
-	default:
-		return ""
-	}
-}
-
-// applyNamedRun folds observation into the run of its name (State.Checks) by applyCheckRun's
-// rules, and reports whether that changed st.
-func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bool {
-	if st.Checks == nil {
-		st.Checks = map[string]Check{}
-	}
-	key := observation.CheckName
-	current, held := st.Checks[key]
+	defer func() {
+		if changed && st.reconcileLegacyApps(key, current) {
+			st.LastEventAt = s.clock.Now().UnixMilli()
+			rearm(st)
+			st.SettledHash = ""
+		}
+	}()
 	next := Check{
 		Name:        observation.CheckName,
 		CheckRunID:  checkRunID(observation.CheckRunID),
@@ -1491,10 +2146,12 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 		SuiteID:     observation.SuiteID,
 		StartedAt:   observation.StartedAt,
 		CompletedAt: observation.CompletedAt,
+		RunAttempt:  observation.RunAttempt,
 	}
 	if held && next.CheckRunID == current.CheckRunID {
 		next.MergeWindow, next.MergeBot = current.MergeWindow, current.MergeBot
 		next.StartedAt = cmp.Or(next.StartedAt, current.StartedAt)
+		next.RunAttempt = cmp.Or(next.RunAttempt, current.RunAttempt)
 	} else {
 		next.MergeWindow, next.MergeBot = s.mergeWindowRun(observation), s.mergeBotRun(observation)
 	}
@@ -1518,6 +2175,7 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 				st.Checks[key] = folded
 				st.LastEventAt = s.clock.Now().UnixMilli()
 				rearm(st)
+				st.SettledHash = ""
 				return true
 			}
 			next = current
@@ -1544,7 +2202,7 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 			return kept
 		}
 		named := current
-		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt
+		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt, next.RunAttempt
 		if named == next {
 			st.Checks[key] = next
 			return true
@@ -1562,6 +2220,7 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 		return true
 	}
 	rearm(st)
+	st.SettledHash = ""
 	return true
 }
 
@@ -1578,6 +2237,7 @@ func (st *State) keepRun(key string, run Check) bool {
 	if found {
 		held := runs[i]
 		run.MergeWindow = held.MergeWindow
+		run.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
 		if run == held || !observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
 			return false
 		}
@@ -1588,80 +2248,6 @@ func (st *State) keepRun(key string, run Check) bool {
 		st.Runs = map[string][]Check{}
 	}
 	st.Runs[key] = slices.Insert(runs, i, run)
-	return true
-}
-
-// appRunsOf is the newest run of each App of the check name that st keeps, keyed as ChecksByApp
-// keys them: the runs of other Apps beside the name's own run, and that run under its App
-// (foldAppRun). A record of the earlier form, which keeps no ChecksByApp, answers its own run
-// alone. The map belongs to the caller. A configured publisher or its existing mark identifies
-// an own check that must not be carried beside the primary run.
-func appRunsOf(st *State, name, ownApp string) map[string]AppRun {
-	runs := maps.Clone(st.ChecksByApp[name])
-	if ownApp != "" {
-		delete(runs, ownApp)
-	}
-	if own, held := st.Checks[name]; held && !own.MergeWindow && !own.MergeBot && own.AppID != ownApp {
-		runs = foldAppRun(runs, own.AppID, own.appRun(), appRunRanksAbove)
-	}
-	return runs
-}
-
-// foldAppRun is runs, the newest run of each App of one check name, with run, a run of the App
-// app, folded in: run is that App's run where runs holds none of that App, or one of a lower id,
-// or, at the same id, one that replaces(run, held) lets run take the place of. A run that names no
-// App ("") can stand for no App's run, since a base branch's rules name an App by its id, and a
-// run with no id is ordered against none of its App's, so neither changes anything: a run that a
-// writer of an earlier release left with no App is kept here once an observation names its App.
-// So the fold keeps the same runs in any order. runs may be nil; one that is not is changed in
-// place.
-func foldAppRun(runs map[string]AppRun, app string, run AppRun, replaces func(run, held AppRun) bool) map[string]AppRun {
-	if run.CheckRunID == 0 || app == "" {
-		return runs
-	}
-	if held, found := runs[app]; found && (run.CheckRunID < held.CheckRunID || run.CheckRunID == held.CheckRunID && !replaces(run, held)) {
-		return runs
-	}
-	if runs == nil {
-		runs = map[string]AppRun{}
-	}
-	runs[app] = run
-	return runs
-}
-
-// appRunMayReplace is whether run, a new observation, may take the place of held, the same run
-// the record keeps, by the rule of two observations of one run (observationMayReplace).
-func appRunMayReplace(run, held AppRun) bool {
-	return observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status)
-}
-
-// appRunRanksAbove is whether run ranks above held, two copies of one run (appRunOrder), the rule
-// by which records fold in any order (MergeStates).
-func appRunRanksAbove(run, held AppRun) bool {
-	return appRunOrder(run, held) > 0
-}
-
-// keepAppRuns stores runs beside the primary run, excluding its App and any copy of its run ID.
-// The ID also identifies duplicates when the record lacks an App. It reports whether the
-// secondary runs changed and leaves out empty maps.
-func keepAppRuns(st *State, name string, runs map[string]AppRun) bool {
-	own := st.Checks[name]
-	delete(runs, own.AppID)
-	maps.DeleteFunc(runs, func(_ string, run AppRun) bool { return run.CheckRunID == own.CheckRunID })
-	if maps.Equal(runs, st.ChecksByApp[name]) {
-		return false
-	}
-	if len(runs) == 0 {
-		delete(st.ChecksByApp, name)
-		if len(st.ChecksByApp) == 0 {
-			st.ChecksByApp = nil
-		}
-		return true
-	}
-	if st.ChecksByApp == nil {
-		st.ChecksByApp = map[string]map[string]AppRun{}
-	}
-	st.ChecksByApp[name] = runs
 	return true
 }
 
@@ -1750,52 +2336,62 @@ func concludedMayReplace(run Check, kept ConcludedRun) bool {
 }
 
 // mergeBotRun reports whether the listener may first mark observation as the merge bot's run: its
-// name is checknames.MergeBotCheck and its App matches WithMergeBotApp. The name alone proves
-// nothing. A listener given no App marks no new run.
+// name is contracts.MergeBotCheck and its App matches WithMergeBotApp. The name alone proves
+// nothing. A Writer or a listener given no App marks no new run.
 func (s *Store) mergeBotRun(observation contracts.CIObservation) bool {
 	return s.mergeBotApp != "" && observation.CheckName == checknames.MergeBotCheck && observation.AppID == s.mergeBotApp
 }
 
 // mergeWindowRun reports whether the listener may first mark observation as the window's run:
-// its name is checknames.MergeWindowCheck and its App matches WithMergeWindowApp.
-// The name alone proves nothing. A listener given no App marks no new run.
+// its name is contracts.MergeWindowCheck and its App matches WithMergeWindowApp.
+// The name alone proves nothing. A Writer or a listener given no App marks no new run.
 func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
 	return s.mergeWindowApp != "" && observation.CheckName == checknames.MergeWindowCheck && observation.AppID == s.mergeWindowApp
 }
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
-// it no longer than ctx allows (update). It answers the error alone, as Record does.
+// it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
+// the error alone, as Record does.
 func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
-	_, err := s.recordSuite(ctx, observation)
+	_, err := s.recordSuite(ctx, observation, byWebhook)
 	return err
 }
 
-// recordSuite is RecordSuite's body, and reports whether the observation changed the head's
-// record (applySuite).
-func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", func(st *State) bool {
+// recordSuite is the one body both forms of RecordSuite share, and reports whether the
+// observation changed the head's record (applySuite).
+func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
+	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
 		return s.applySuite(st, observation)
-	})
+	}))
 }
 
 // applySuite folds one check suite into st and reports whether that changed it: an observation
 // that repeats the stored suite changes nothing. One that differs from the stored suite only in
 // whether GitHub listed a pull request on it (NoPullRequest) is written and moves neither the
 // settlement nor the quiet period, as a newer commit status in the same state does (recordStatus):
-// the snapshot (Hash) leaves that fact out, and a listener of an earlier release writes the record
-// without it, so a write that brings it back after each such write must not re-arm a head that
+// the snapshot (Hash) leaves that fact out, and a listener of the release before writes the record
+// without it, so a Dispatch writing it back after each such write must not re-arm a head that
 // listener has claimed or settled.
-// Every other change re-arms the head and restarts the quiet period.
+// Every other change re-arms the head, clears SettledHash and restarts the quiet period.
 //
-// A workflow run waiting for a person to approve it (awaitsApproval) is written with the status
-// waiting (approvalWaitStatus), its conclusion action_required and NoPullRequest kept. A listener
-// of an earlier release keeps a suite's status and holds GitHub Actions' suite that has not
-// completed, so it holds such a head, where NoPullRequest alone it drops at its next write and
-// settles the head green. An observation is ordered against the stored suite by the status GitHub
-// reported for it (reportedStatus), so the same observation of the suite, written completed at the
-// same updated_at by a writer that knows no waiting status, is replaced by this form, which re-arms
-// the record as any new state of a suite does; and GitHub's approved suite, at a newer updated_at,
-// replaces this form.
+// A workflow run waiting for a person to approve it (awaitsApproval), from either source, is
+// written with the status waiting (approvalWaitStatus), its conclusion action_required and
+// NoPullRequest kept. A listener that writes no mark keeps a suite's status and holds GitHub
+// Actions' suite that has not completed, so it holds such a head, where NoPullRequest alone it
+// drops at its next write and settles the head green. An observation is ordered against the stored
+// suite by the status GitHub reported for it (reportedStatus), so the same observation of the
+// suite, written completed at the same updated_at by a writer that knows no waiting status, is
+// replaced by this form, which re-arms the record as any new state of a suite does; and GitHub's
+// approved suite, at a newer updated_at, replaces this form. A record a listener that writes no
+// mark wrote again holds the form without NoPullRequest, and the next read writes it back as a
+// change of the listing alone.
+//
+// A suite keeps the runs its newest attempt holds (Suite.LatestRuns), and a completed one the
+// newest attempt the record held as it took it (Suite.CompletedAttempt, newestAttempt), which
+// suitesWhole reads. The same observation taken again, at the same updated_at, keeps the larger
+// attempt and the count it held where it gives none, and is written with neither the settlement
+// nor the quiet period moved, as a change of the listing alone is: it states no new fact of the
+// suite, only that the record now knows a later attempt of it.
 func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool {
 	if st.Suites == nil {
 		st.Suites = map[string]Suite{}
@@ -1807,16 +2403,22 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 		Conclusion:    observation.Conclusion,
 		ObservedAt:    observation.ObservedAt,
 		NoPullRequest: observation.SuiteListsNoPullRequest,
+		LatestRuns:    observation.SuiteLatestRuns,
 	}
 	if awaitsApproval(next) {
 		next.Status = approvalWaitStatus
 	}
+	attemptOfSuite(st, &next)
 	if current, ok := st.Suites[observation.SuiteID]; ok {
-		if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) || current == next {
+		if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) {
+			return false
+		}
+		keepSuiteCounts(&next, current)
+		if current == next {
 			return false
 		}
 		relisted := current
-		relisted.NoPullRequest = next.NoPullRequest
+		relisted.NoPullRequest, relisted.LatestRuns, relisted.CompletedAttempt = next.NoPullRequest, next.LatestRuns, next.CompletedAttempt
 		if relisted == next {
 			st.Suites[observation.SuiteID] = next
 			return true
@@ -1824,27 +2426,19 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 	}
 	st.Suites[observation.SuiteID] = next
 	rearm(st)
+	st.SettledHash = ""
 	st.LastEventAt = s.clock.Now().UnixMilli()
 	return true
 }
 
 // RecordSuiteEvent folds what a workflow_run delivery says of its check suite into the head's
-// record (applySuiteEvent), waiting for it no longer than ctx allows (update). It answers the error
-// alone, as Record does.
+// record (applySuiteEvent), waiting for it no longer than ctx allows (update), and sets the
+// record's webhook mark (marked). It answers the error alone, as Record does.
 func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.SuiteEventObservation) error {
-	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", func(st *State) bool {
+	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
 		return applySuiteEvent(st, observation)
-	})
+	}))
 	return err
-}
-
-// RecordSuiteEventHeld folds a workflow run naming no pull request into existing records of its
-// commit. It returns the heads whose suite facts changed and never creates a record.
-func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
-	fold := func(st *State) bool { return applySuiteEvent(st, observation) }
-	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, "", func(contracts.CIHead) func(*State) bool {
-		return fold
-	})
 }
 
 // applySuiteEvent folds what observation says of its suite into st.SuiteFacts and reports whether
@@ -1853,8 +2447,9 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // holds none: GitHub gives one of each for a workflow run. The attempt is added where the record
 // lacks it, the newest maxSuiteAttempts kept, and keeps the first start any write gave it, so a
 // later action of the attempt or a listing that gives another start changes nothing. Facts take
-// the listed mark away. The facts move neither the settlement nor the quiet period, which the
-// listener takes from Checks alone.
+// the listed mark away. The facts move neither the snapshot nor the quiet period, which the
+// listener takes from Checks alone; a new attempt can hold a completed suite back as not whole
+// (suitesWhole).
 func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) bool {
 	if observation.SuiteID == "" || observation.Event == "" {
 		return false
@@ -1911,27 +2506,27 @@ func cutPath(path string) string {
 	return path[:cut]
 }
 
-// recordStatus folds one commit status into the head's record (applyStatus) and reports whether
-// that changed it. At the record's bounds a status gives way and is not recorded (write). A status
-// with no context, or in a state the record does not keep (contracts.TerminalStatusState), is
-// refused before anything is read.
+// recordStatus folds one commit status of a read into the head's record (applyStatus) and reports
+// whether that changed it. At the record's bounds a status gives way and is not recorded (write).
+// A status with no context, or in a state the record does not keep
+// (contracts.TerminalStatusState), is refused before anything is read.
 func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
 	if observation.Context == "" || !contracts.TerminalStatusState(observation.State) {
 		return false, fmt.Errorf("cistore: commit status %q in state %q not recorded: the record keeps a status in success, failure or error alone",
 			observation.Context, observation.State)
 	}
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, observation.Context, func(st *State) bool {
+	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, observation.Context, s.marked(byRead, func(st *State) bool {
 		return s.applyStatus(st, observation)
-	})
+	}))
 }
 
 // applyStatus folds one terminal commit status into st and reports whether that changed it. The
 // record keeps the newest status of each context (statusMayReplace), so an older status than the
 // kept one changes nothing. A new context, or a newer status in another state, re-arms a settled
-// head and restarts its quiet period, as a late check run does, so the head settles again and
-// that settlement names it. A newer status in the same state is recorded, its time, id, link and
-// description replacing the kept ones, and moves neither the snapshot (Hash) nor the quiet period,
-// so no settlement follows it.
+// head, clears SettledHash and restarts its quiet period, as a late check run does, so the head
+// settles again and that settlement names it. A newer status in the same state is recorded, its
+// time, id, link and description replacing the kept ones, and moves neither the snapshot (Hash)
+// nor the quiet period, so no settlement follows it.
 func (s *Store) applyStatus(st *State, observation contracts.StatusObservation) bool {
 	name := observation.Context
 	next := Status{
@@ -1960,6 +2555,7 @@ func (s *Store) applyStatus(st *State, observation contracts.StatusObservation) 
 	st.Statuses[name] = next
 	if !held || current.State != next.State {
 		rearm(st)
+		st.SettledHash = ""
 		st.LastEventAt = now
 	}
 	return true
@@ -1979,7 +2575,7 @@ func statusMayReplace(incoming, stored Status) bool {
 }
 
 // statusIDOrder orders two of GitHub's decimal status ids, above zero where a is the higher, and 0
-// where either is none.
+// where either is none: a status of the reconcile's read carries no id.
 func statusIDOrder(a, b string) int {
 	an, aErr := strconv.ParseUint(a, 10, 64)
 	bn, bErr := strconv.ParseUint(b, 10, 64)
@@ -2043,23 +2639,26 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 }
 
 // MergeStates folds separate records of one commit into one State, and answers the same whatever
-// order they come in: the records of one head held under each spelling of its repository's name,
-// as Dispatch's check states settler reads them. Two records can hold the same run, as the
-// listener copies a run onto each pull request GitHub lists on it, and a record keeps its own
-// revision in the bucket however old its runs are (MarkSettled rewrites one and changes none), so
-// the fold ranks what the records hold and never the order or the revision they were read at.
+// order they come in: the records a settler's Reader finds of one head under each spelling of its
+// repository's name (Reader.Head), and the records of each pull request open at one commit. Two
+// records can hold the same run, as the listener copies a run onto each pull request GitHub lists
+// on it, and a record keeps its own revision in the bucket however old its runs are (MarkSettled
+// rewrites one and changes none), so the fold ranks what the records hold and never the order or
+// the revision they were read at.
 //
-// Each check, each App's newest run of a check's name beside it (State.ChecksByApp), each suite
-// and each commit status is the one the records rank highest (checkOrder, appRunOrder,
+// Each check, suite and commit status is the one the records rank highest (checkOrder,
 // suiteOrder, statusOrder). Runs holds every other run of each name any record holds, in Checks or
 // in Runs, each run once in the copy checkOrder ranks highest, sorted by id; the facts of each
-// suite are every record's together (mergeFacts); and the runs are whole only where each record's
-// are, since a record that is not whole may lack a run no other record holds. The overflow is any
-// record's, and the last event and the schema the greatest any holds. The identity is that of the
-// record whose key sorts first. The rest of a record is about settling that one record (its claim,
-// generation and emitted settlements) and stays out. The listener's own rule for a new observation
-// of one record, which takes the later of two copies of one run read in an order it knows
-// (observationMayReplace), is apart from this one and unchanged.
+// suite are every record's together (mergeFacts), as are their job attempts (the greater where two
+// differ) and their dropped runs; and the runs are whole only where each record's are, since a
+// record that is not whole may lack a run no other record holds. The webhook mark and
+// the overflow are any record's, and the last event, the mark's time and the schema the greatest
+// any holds. The identity is that of the record whose key sorts first. The rest of a record is
+// about settling that one record (its claim, generation, emitted settlements and verify answers)
+// and stays out, as do ExpiresAt, LastExpiresAt and MultiKey, which a read sets on what it
+// answers. The listener's own rule for a new observation of one record, which takes the later of
+// two copies of one run read in an order it knows (observationMayReplace), is apart from this one
+// and unchanged.
 func MergeStates(states ...State) State {
 	if len(states) == 0 {
 		return State{}
@@ -2072,23 +2671,10 @@ func MergeStates(states ...State) State {
 	}
 	merged := State{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA,
 		Checks: map[string]Check{}, Suites: map[string]Suite{}, RunsWhole: true}
-	byApp := map[string]map[string]AppRun{}
 	for _, st := range states {
 		for name, check := range st.Checks {
 			if held, ok := merged.Checks[name]; !ok || checkOrder(check, held) > 0 {
 				merged.Checks[name] = check
-			}
-			if !check.MergeWindow && !check.MergeBot && check.AppID != "" && check.CheckRunID != 0 {
-				byApp[name] = foldAppRun(byApp[name], check.AppID, check.appRun(), appRunRanksAbove)
-			}
-		}
-		for name, appRuns := range st.ChecksByApp {
-			runs := byApp[name]
-			for app, run := range appRuns {
-				runs = foldAppRun(runs, app, run, appRunRanksAbove)
-			}
-			if len(runs) > 0 {
-				byApp[name] = runs
 			}
 		}
 		for id, suite := range st.Suites {
@@ -2110,8 +2696,11 @@ func MergeStates(states ...State) State {
 			}
 			merged.SuiteFacts[id] = mergeFacts(merged.SuiteFacts[id], facts)
 		}
+		mergeNotes(&merged, st)
 		merged.RunsWhole = merged.RunsWhole && st.RunsWhole
+		merged.Webhook = merged.Webhook || st.Webhook
 		merged.Overflowed = merged.Overflowed || st.Overflowed
+		merged.WebhookAt = max(merged.WebhookAt, st.WebhookAt)
 		merged.LastEventAt = max(merged.LastEventAt, st.LastEventAt)
 		merged.Schema = max(merged.Schema, st.Schema)
 	}
@@ -2152,6 +2741,16 @@ func MergeStates(states ...State) State {
 			return cmp.Compare(a.CheckRunID, b.CheckRunID)
 		})
 	}
+	for _, st := range states {
+		for name, appRuns := range st.ChecksByApp {
+			for app, run := range appRuns {
+				merged.keepLegacyApp(name, app, run)
+			}
+		}
+	}
+	for name := range merged.Runs {
+		merged.reconcileLegacyApps(name, Check{})
+	}
 	// A check of ci-ok's keeps the run from before the end that ranks highest among every copy,
 	// each copy's own run and its BeforeCIOKEnd alike (foldBeforeCIOKEnd), so a pull request that
 	// holds only a later run at the commit hides no earlier run another holds there, in any order.
@@ -2166,12 +2765,6 @@ func MergeStates(states ...State) State {
 			}
 		}
 		merged.Checks[name] = check
-	}
-	// Each App's newest run of a name is the copy of that App's runs of the name that the records
-	// rank highest, kept beside the merged check as a record keeps it (keepAppRuns), so a record
-	// that holds only another App's newer run of the name hides no run of the App another holds.
-	for name, runs := range byApp {
-		keepAppRuns(&merged, name, runs)
 	}
 	return merged
 }
@@ -2248,25 +2841,6 @@ func identityOrder(a, b State) int {
 // of one run neither of which carries a time, the one that finished ranks highest, where the
 // listener would keep whichever came last.
 func checkOrder(a, b Check) int {
-	if order := appRunOrder(a.appRun(), b.appRun()); order != 0 {
-		return order
-	}
-	return cmp.Or(
-		strings.Compare(a.URL, b.URL),
-		strings.Compare(a.Name, b.Name),
-		strings.Compare(a.AppID, b.AppID),
-		strings.Compare(a.SuiteID, b.SuiteID),
-		strings.Compare(a.StartedAt, b.StartedAt),
-		strings.Compare(a.CompletedAt, b.CompletedAt),
-		boolOrder(a.MergeWindow, b.MergeWindow))
-}
-
-// appRunOrder ranks two copies of one App's run of a check name for MergeStates, above zero where
-// a ranks higher, as checkOrder ranks two copies of a check: the higher run id, then the later
-// time it was observed at, then the further status, then a conclusion over none, and last the
-// rest of the copy as written, so two copies that differ in anything rank the same way in any
-// order.
-func appRunOrder(a, b AppRun) int {
 	return cmp.Or(
 		cmp.Compare(a.CheckRunID, b.CheckRunID),
 		observedOrder(a.ObservedAt, b.ObservedAt),
@@ -2274,7 +2848,15 @@ func appRunOrder(a, b AppRun) int {
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
-		strings.Compare(a.ObservedAt, b.ObservedAt))
+		strings.Compare(a.ObservedAt, b.ObservedAt),
+		strings.Compare(a.URL, b.URL),
+		strings.Compare(a.Name, b.Name),
+		strings.Compare(a.AppID, b.AppID),
+		strings.Compare(a.SuiteID, b.SuiteID),
+		strings.Compare(a.StartedAt, b.StartedAt),
+		strings.Compare(a.CompletedAt, b.CompletedAt),
+		boolOrder(a.MergeWindow, b.MergeWindow),
+		cmp.Compare(a.RunAttempt, b.RunAttempt))
 }
 
 // suiteOrder ranks two records' copies of one suite as checkOrder ranks a check's, with no run id:
@@ -2289,7 +2871,9 @@ func suiteOrder(a, b Suite) int {
 		strings.Compare(a.Status, b.Status),
 		strings.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.AppID, b.AppID),
-		boolOrder(a.NoPullRequest, b.NoPullRequest))
+		boolOrder(a.NoPullRequest, b.NoPullRequest),
+		cmp.Compare(a.LatestRuns, b.LatestRuns),
+		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt))
 }
 
 // statusOrder ranks two records' copies of one context's commit status for MergeStates: the one
@@ -2355,6 +2939,34 @@ func boolOrder(a, b bool) int {
 	return -1
 }
 
+// ErrRecordOverflowed is what a settler's Reader answers, inside an *OverflowError, for a head one
+// of whose records overflowed (State.Overflowed): the listener settles that record never again and
+// no read mends it, so a reader tells it apart from a read that failed, which a later read may
+// mend, with errors.Is.
+var ErrRecordOverflowed = errors.New("cistore: the CI record overflowed")
+
+// OverflowError is a settler's Reader's answer for a head one of whose records overflowed
+// (Reader.Head, WithSettlerLookup). It wraps ErrRecordOverflowed and carries what the read found of
+// every key of the head it matched, the overflowed ones included, as State does for a record the
+// read answers: when the first of them leaves the bucket (ExpiresAt), when the last does
+// (LastExpiresAt), both zero where the bucket has no MaxAge, and whether it matched more than one
+// (MultiKey). Once an overflowed key expires, a key beside it answers alone.
+type OverflowError struct {
+	Owner, Repo, Number, SHA string
+	ExpiresAt, LastExpiresAt time.Time
+	MultiKey                 bool
+}
+
+func (e *OverflowError) Error() string {
+	return fmt.Sprintf("cistore: a CI record of %s/%s#%s at %s overflowed, so the listener never settles it and no read mends it",
+		e.Owner, e.Repo, e.Number, e.SHA)
+}
+
+// Unwrap is ErrRecordOverflowed, which errors.Is finds.
+func (e *OverflowError) Unwrap() error {
+	return ErrRecordOverflowed
+}
+
 // casBackoff returns a full-jitter, capped-exponential backoff for CAS retries.
 func casBackoff(attempt int) time.Duration {
 	base := time.Millisecond << attempt
@@ -2380,7 +2992,7 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 	if err != nil || !ok {
 		return state, ok, err
 	}
-	written := cachedOf(state, revision)
+	written := cachedOf(state, revision, s.verdictApp)
 	// Stored a moment ago: the update returns no time, so this clock's stands in for it.
 	written.stored = time.Now().UnixMilli()
 	s.mu.Lock()
@@ -2398,7 +3010,8 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 // again on the record read afresh at each retry, so its guard holds of the record the write
 // replaces. It answers the record as written and the revision the write got, or, where apply
 // declined, the record apply declined. It preserves the schema and writes no cache: casState
-// stamps listener transitions and updates their cache.
+// stamps listener transitions and updates their cache, while a Writer uses casRecord alone, with
+// a write under its caller's context (bus.KeyValue.UpdateWithin).
 //
 // The first read is a direct get, which any copy of a replicated bucket near enough to current
 // answers (bus.KeyValue.Get). A write over a copy's stale answer is refused by the compare-and-swap,
@@ -2468,20 +3081,32 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 
 // ClaimSettlement atomically acquires the right to publish a ready state
 // generation without changing that generation, after re-reading the durable
-// state. It applies due to the durable record, not the cache snapshot.
+// state. It applies due to the durable record, not the cache snapshot. A store
+// with verify on marks the claim Verify, so every replica gives it the longer
+// life a claim waiting for a GitHub read needs (claimWindow), unless the claim
+// settles the head again with no read (resettles).
 func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uint64, now int64, debounce time.Duration) (State, bool, error) {
+	var claimID string
 	state, claimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim != nil || state.Generation != expectedGeneration {
 			return false, nil
 		}
-		current := cachedOf(*state, 0)
+		current := cachedOf(*state, 0, s.verdictApp)
 		if current.Hash() != expectedHash || !due(current, now, debounce) {
 			return false, nil
+		}
+		verify := s.verify && !resettles(state.SettledHash, expectedHash)
+		if verify && claimID == "" {
+			claimID = id.New()
 		}
 		state.Claim = &SettlementClaim{
 			Hash:       expectedHash,
 			Generation: expectedGeneration,
 			ClaimedAt:  s.clock.Now().UnixMilli(),
+			Verify:     verify,
+		}
+		if verify {
+			state.Claim.ID = claimID
 		}
 		return true, nil
 	})
@@ -2498,27 +3123,60 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // record still hashes to it, no settlement of it has been marked, and the record is still ready to
 // settle (SettlementReady); and it answers the record it read, which is the record the settlement
 // is built from, so what is published is what the check authorized. Every publication needs that
-// readiness: an overflow writes the record as it stood, marked Overflowed (atBounds), and a run of
-// the merge window's own is left out of the snapshot (Hash), so neither moves the snapshot or the
-// Generation (applyCheckRun), and the claim alone would still authorize a record that overflowed
-// after it was taken, or one holding a run that has not concluded, the window's own among them.
+// readiness, one with no verify request too: an overflow writes the record as it stood, marked
+// Overflowed (atBounds), and a run of the merge window's own is left out of the snapshot (Hash),
+// so neither moves the snapshot or the Generation (applyCheckRun), and the claim alone would
+// still authorize a record that overflowed after it was taken, or one holding a run that has not
+// concluded, the window's own among them.
 // The read is the stream leader's (bus.KeyValue.GetFromLeader): a copy of a replicated
-// bucket that has not applied a reclaim, or a re-arm that replaced the claimed snapshot, would
-// answer that the claim still holds, and the listener would publish a snapshot it no longer has
-// the right to. generation and hash are the claim's, as its holder knows them, never the read
-// record's own, and claimedAt is the claim's ClaimedAt as the holder wrote it at its claim
-// (ClaimSettlement), which names the holder within the claim's generation.
+// bucket that has not applied a reclaim, a takeover, or a re-arm that replaced the claimed
+// snapshot, would answer that the claim still holds, and the listener would publish a snapshot it
+// no longer has the right to. generation, hash and claimID are the claim's, as its holder knows
+// them, never the read record's own: even a claim with the same generation, snapshot and timestamp
+// belongs to another incarnation when its ID differs. A missing ID is not an ownership fallback.
 //
+// claimedAt is the claim's ClaimedAt as the holder last wrote it, at its claim (ClaimSettlement),
+// its takeover or its last refresh (refreshClaim), and names the holder within the claim's
+// ID and generation. A takeover (TakeOverClaim, which holds the rule) writes a later one, so from then on
+// this read refuses the earlier holder, and only the listener that took the claim over publishes
+// the episode.
+//
+// requested is the revision of the one verify request of the claim's episode that the holder waits
+// on (verify.go, verifyWait.requested): the request it wrote under this claim, or the one of the
+// same ID and generation that it found in the bucket when it took the claim (ask). requested is zero where
+// the holder waits on no request: a listener with ENVOY_CI_VERIFY off, and a claim that settles a
+// head again whose only change since its last published settlement is a merge window run
+// (resettles). Such a publication needs the checks above, readiness among them, and no more, and
+// now and debounce are not read.
+// An answer at or past requested authorizes however long after the request it came:
+// Dispatch reads a request's revision before it reads GitHub, so such an answer read GitHub after
+// a request written after the episode's claim was first taken. Anything that read brought that
+// changed the record, but a run of the merge window's own (applyCheckRun), moved its Generation
+// and took the claim away. The episode has that one request: its holder writes it once and holds
+// the claim while it waits, and a claim taken over or taken again waits on it too, so a slow
+// answer is never left below a newer request of the same episode. Within a surviving claim ID,
 // Generation, not the snapshot, carries record changes: rearm moves it at the first record change
 // but a merge window run while a claim of that generation is held, not at later changes after that
 // claim was invalidated. A record whose statuses change and return to what they were is refused,
-// though it hashes as it did. A webhook the listener fails to write after this read, and a run
-// GitHub creates after it, come after the settlement, as a run created after a settlement always
-// did: their observation re-arms the record when it lands, and the head settles again,
-// superseding this one. A merge window run that lands after this read and before the settlement
-// is marked re-arms the record at the mark (MarkSettled).
-func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, claimedAt int64) (State, bool, error) {
-	entry, err := s.kv().GetFromLeader(context.Background(), key)
+// though it hashes as it did. A recreated record instead has a new claim ID, even if its generation
+// and hash equal the earlier record's.
+// A request also needs the claim live at now, with more than claimMargin of its life left
+// (claimLive), so an answer for a claim that has run out authorizes nothing whether or not a
+// replica has reclaimed it or taken it over yet; its holder takes it again before it publishes
+// (checkVerify).
+// It also needs the record's VerifiedRev at or past requested and its VerifiedStream the identity
+// of the stream the bucket is held in now (read fresh, streamIdentity), so Dispatch read the head
+// from GitHub after the claim's request, in the stream the request is of; VerifiedRev below
+// the record's own revision, which holds of every answer of the record's stream, since the
+// answer's write lands after the request it answers. So the readiness every publication needs is
+// read on what that read merged into the record. A webhook the listener fails to write after
+// this read, and a run GitHub creates after it, come after the settlement, as a run created after
+// a settlement always did: their observation re-arms the record when it lands, and the head
+// settles again, superseding this one. A merge window run that lands after this read and before
+// the settlement is marked re-arms the record at the mark (MarkSettled).
+func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID string, claimedAt int64, requested uint64, now int64, debounce time.Duration) (State, bool, error) {
+	kv := s.kv()
+	entry, err := kv.GetFromLeader(context.Background(), key)
 	if err != nil {
 		return State{}, false, err
 	}
@@ -2528,18 +3186,69 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, claim
 	}
 	held := !state.SettledEmitted &&
 		state.Generation == generation &&
-		state.Claim.sameHolder(generation, claimedAt) &&
+		state.Claim.sameHolder(claimID, generation, claimedAt) &&
 		state.Claim.Hash == hash &&
-		SettlementReady(state) &&
+		settlementReady(state, s.verdictApp) &&
 		state.Hash() == hash
-	return state, held, nil
+	if requested == 0 || !held {
+		return state, held, nil
+	}
+	if !claimLive(state.Claim, now, debounce) || state.VerifiedRev < requested || state.VerifiedRev >= entry.Revision() {
+		return state, false, nil
+	}
+	read, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	stream, err := streamIdentity(read, kv)
+	if err != nil {
+		return State{}, false, err
+	}
+	return state, state.VerifiedStream == stream, nil
+}
+
+// TakeOverClaim takes over the claim the record under key carries for generation and the snapshot
+// hash: a claim waiting for a GitHub read (Verify) whose life has run out, its ClaimedAt before
+// staleBefore, which the caller reads from the claim's window (claimWindow). It is a
+// compare-and-swap on the durable record, not the cache snapshot, and takes the claim only where
+// the record is still at that generation and hashes to that snapshot, unsettled and due at now
+// (due). It preserves the claim's ID, generation, hash and Verify, so a request with that same
+// nonempty ID and generation still stands for it (ask). It rejects a legacy claim or one whose ID
+// an older writer dropped. ReclaimSettlement must first move that record's generation so an
+// earlier holder that checks only generation and hash can no longer publish or change its claim.
+// For an identified claim, takeover writes a ClaimedAt later than the one it replaces.
+// The earlier holder's later reads refuse it (ClaimStillHeld, refreshClaim, stopVerify).
+// A publication already authorized can still finish after the takeover; ReleaseClaim and
+// MarkSettled also compare ClaimedAt, so its delayed completion cannot change the successor's
+// claim. It answers the record as written, and false where the record no longer carries such a
+// claim: one its holder refreshed meanwhile, one another listener took over first, or one of a
+// record that has moved on.
+func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleBefore, now int64, debounce time.Duration) (State, bool, error) {
+	state, taken, err := s.casState(key, func(state *State) (bool, error) {
+		claim := state.Claim
+		if claim == nil || claim.ID == "" || !claim.Verify || claim.Generation != generation || claim.Hash != hash ||
+			state.Generation != generation || claim.ClaimedAt >= staleBefore {
+			return false, nil
+		}
+		current := cachedOf(*state, 0, s.verdictApp)
+		if current.Hash() != hash || !due(current, now, debounce) {
+			return false, nil
+		}
+		claim.ClaimedAt = max(s.clock.Now().UnixMilli(), claim.ClaimedAt+1)
+		return true, nil
+	})
+	if err != nil || !taken {
+		return State{}, false, err
+	}
+	return state, true, nil
 }
 
 // ReclaimSettlement releases a claim from a replica that died before publish:
 // a claim of an older generation than the record's, and a claim of the record's
 // own generation whose life has run out, its ClaimedAt before staleBefore, which
-// the caller reads from its configured debounce (claimWindow). It moves the
-// record's Generation, so the record's next claim is a new episode.
+// the caller reads from its configured debounce and the claim's kind
+// (claimWindow). It moves the record's Generation, so the record's next claim is
+// a new episode. A listener with verify on takes an identified claim waiting for a GitHub read
+// over instead (TakeOverClaim), where the record is still at its generation and snapshot.
+// An unidentified claim must be reclaimed to fence an earlier generation-only holder.
 func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int64) (bool, error) {
 	_, reclaimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil ||
@@ -2554,12 +3263,12 @@ func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int
 	return reclaimed, err
 }
 
-// ReleaseClaim clears the claim of generation as its caller wrote it at claimedAt, after a failed
-// publication or a record overflow. A claim taken since carries another ClaimedAt or generation,
-// so a delayed release leaves that claim unchanged.
-func (s *Store) ReleaseClaim(key string, generation uint64, claimedAt int64) (bool, error) {
+// ReleaseClaim clears the claim of generation and claimID as its caller last wrote it at claimedAt,
+// after a failed publication or a record overflow. A takeover or refresh changes ClaimedAt, and a
+// new incarnation changes ID, so a delayed release leaves that claim unchanged.
+func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, claimedAt int64) (bool, error) {
 	_, released, err := s.casState(key, func(state *State) (bool, error) {
-		if !state.Claim.sameHolder(generation, claimedAt) {
+		if !state.Claim.sameHolder(claimID, generation, claimedAt) {
 			return false, nil
 		}
 		state.Claim = nil
@@ -2570,25 +3279,32 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimedAt int64) (bo
 }
 
 // MarkSettled records a successfully published claim only while the durable claim still matches
-// published's claim generation and ClaimedAt. If published has no claim, or the durable claim
+// published's claim ID, generation and ClaimedAt. If published has no claim, or the durable claim
 // belongs to another holder, it leaves the record unchanged. An observation that re-armed the
 // record without replacing its holder keeps its newer snapshot unsettled, but does not erase the
 // fact that the obsolete snapshot emitted. published is the record the settlement was built from
-// (ClaimStillHeld's read), whose Generation is the claim's. A merge-window run that arrived after
-// the authorization read moved no generation, so the mark re-arms the record to include that run
-// in another settlement.
+// (ClaimStillHeld's read), whose Generation is the claim's. A verified claim establishes SettledHash.
+// A no-request publication preserves only an existing SettledHash equal to its claim's Hash.
+// Every other publication clears it. A merge-window run that arrived after the authorization
+// read moved no generation, so the mark re-arms the record to include that run in another
+// settlement. Only an already-verified snapshot can settle again without a verify request.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
 		return false, nil
 	}
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
-		if !state.Claim.sameHolder(generation, published.Claim.ClaimedAt) {
+		if !state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt) {
 			return false, nil
 		}
 		state.EmittedCount++
 		if state.Generation == generation && state.Claim.Hash == state.Hash() {
 			state.SettledEmitted = true
+			if state.Claim.Verify || resettles(state.SettledHash, state.Claim.Hash) {
+				state.SettledHash = state.Claim.Hash
+			} else {
+				state.SettledHash = ""
+			}
 			if !sameMergeWindowRuns(*state, published) {
 				rearm(state)
 			}
@@ -2615,6 +3331,14 @@ func sameMergeWindowRuns(a, b State) bool {
 	return true
 }
 
+// resettles reports whether hash is the verified snapshot retained in State.SettledHash.
+// A marked merge-window run can re-arm a settled record without changing that snapshot.
+// The next settlement then needs no verify request of its own.
+// An unverified publication establishes no SettledHash, and every ordinary CI change clears it.
+func resettles(settledHash, hash string) bool {
+	return settledHash != "" && settledHash == hash
+}
+
 // markOverflowed marks key's record overflowed, so it never settles: NATS refused its settlement,
 // which it would refuse at every attempt.
 func (s *Store) markOverflowed(key string) error {
@@ -2632,8 +3356,8 @@ func (s *Store) markOverflowed(key string) error {
 // (awaitsApproval) is written with (recordSuite): GitHub's own status word for a check that waits
 // on a person or a rule before it runs. GitHub reports that suite completed, with the conclusion
 // action_required; the record keeps that conclusion and NoPullRequest beside this status. A
-// listener of an earlier release keeps a suite's status and holds GitHub Actions' suite that has
-// not completed, so it holds such a head too; with NoPullRequest alone, which it drops at its next
+// listener that writes no mark keeps a suite's status and holds GitHub Actions' suite that has not
+// completed, so it holds such a head too; with NoPullRequest alone, which it drops at its next
 // write, it settles the head green on CI GitHub has not run.
 const approvalWaitStatus = "waiting"
 
@@ -2657,25 +3381,6 @@ func reportedStatus(s Suite) string {
 	return s.Status
 }
 
-// SettlementReady reports whether st can settle: every check it holds is terminal, one check has
-// a run id, no suite holds it (suiteHolds), and the record holds every check of its commit, which
-// an overflowed one does not. It is exported for a reader of the bucket in another package, which
-// tells a record the listener will settle from one it will not by the listener's own rule.
-func SettlementReady(st State) bool {
-	if st.Overflowed || !terminal(st) {
-		return false
-	}
-	if !hasCheckRunID(st) {
-		return false
-	}
-	for _, suite := range st.Suites {
-		if suiteHolds(suite) {
-			return false
-		}
-	}
-	return true
-}
-
 // suiteHolds reports whether suite holds its head from settling, in either of two cases.
 //
 // It is not completed, and it is GitHub Actions' (contracts.GithubSuiteCanHold) or the record names no App
@@ -2686,24 +3391,27 @@ func SettlementReady(st State) bool {
 // App that adds none stays queued for ever. The one suite that is not completed a writer records
 // is a workflow run waiting for approval, written waiting (approvalWaitStatus, below). No other
 // enters a record: the webhook route takes no requested or rerequested check_suite delivery
-// (contracts.GithubCIObservations), which is the only delivery that carries one. So for any other
-// suite this case governs the records written before that, for their seven-day life (WithTTL). A
-// head such a suite held settles at the first summary pass that finds its record in the store's
-// copy (attachSummary, StartSummaryLoop), with no new webhook.
+// (contracts.GithubCIObservations), which is the only delivery that carries one, and Dispatch's CI
+// reconcile records only suites GitHub reports completed. So for any other suite this case
+// governs the records written before that, for their seven-day life (WithTTL). A head such a
+// suite held settles at the first summary pass that finds its record in the store's copy
+// (attachSummary, StartSummaryLoop), with no new webhook.
 //
 // Or it is GitHub Actions' (or names no App), completed, concluded action_required, and GitHub
 // listed no pull request on it (NoPullRequest): a workflow run waiting for a person to approve it,
 // as GitHub holds the runs of a fork's pull request from a first-time contributor and lists no pull
 // request on a fork's suite. Such a suite has no check run yet, and the workflows that need no
 // approval run beside it, so a record of their finished runs would settle green on CI GitHub has
-// not run. The listener writes such a suite with the status waiting (approvalWaitStatus,
-// recordSuite), its conclusion and NoPullRequest kept, so it holds by the first case: a listener
-// of an earlier release keeps the status and holds GitHub Actions' suite that has not completed,
-// so it holds such a head too, where NoPullRequest alone it drops at its next write and settles
-// the head green. This case governs a suite a writer that knows no waiting status wrote completed
-// with NoPullRequest. Held either way, the head waits until the person approves the run -- GitHub
-// then runs the suite, whose runs hold the head until they finish and whose new status and
-// conclusion replace these -- or the pull request moves on.
+// not run. Dispatch and the listener write such a suite with the status waiting
+// (approvalWaitStatus, recordSuite), its conclusion and NoPullRequest kept, so it holds by the
+// first case: a listener that writes no mark keeps the status and holds GitHub Actions' suite that
+// has not completed, so it holds such a head too, where NoPullRequest alone it drops at its next
+// write and settles the head green. This case governs a suite a writer that knows no waiting status
+// wrote completed with NoPullRequest. Held either way, the record waits on that end
+// (waitsOnAnEnd), so the listener asks Dispatch to read the head on its doubling wait (read
+// requests) until the person approves the run -- GitHub then runs the suite, whose runs hold the
+// head until they finish and whose new status and conclusion replace these -- or the pull request
+// moves on.
 //
 // A suite of the same kind that lists its pull request holds nothing: on a head in the pull
 // request's own repository GitHub waits for approval of a run a bot started, such as a workflow

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -285,6 +286,7 @@ func newWindowTestReconcile(t *testing.T, ci cievents.Reader, repos ...string) (
 		repos = []string{"acme/widgets"}
 	}
 	pool, ctx := deliveryTestPool(t)
+	cieventstest.ServeForTest(t, pool)
 	seedWindowHead(t, ctx, pool, "acme/widgets", 7, "main")
 	fake := newFakeGitHub(t)
 	state := &windowTestGitHub{pulls: []map[string]any{windowTestPull(7, "main")}, direct: map[int]map[string]any{}, rest: map[int]map[string]any{},
@@ -620,7 +622,7 @@ func factsRow(t *testing.T, r *WindowReconcile, n int) string {
 			|| ' unread=[' || array_to_string(
 				case when coalesce(c.unread, true) then array_prepend('checks', f.unread) else f.unread end, ' ') || ']'
 		from pull_request_window_facts f
-		left join pull_request_window_checks c on (c.repo, c.number, c.head_sha) = (f.repo, f.number, f.head_sha)
+		left join pull_request_event_window_checks c on (c.repo, c.number, c.head_sha) = (f.repo, f.number, f.head_sha)
 		where f.repo = 'acme/widgets' and f.number = $1`, n).Scan(&row)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read the facts of #%d: %v", n, err)

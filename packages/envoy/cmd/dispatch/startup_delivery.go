@@ -110,7 +110,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// Held duties with a woken settings cache. A test process ends each intake's try to
 		// take its durable at its own give-up (DISPATCH_TEST_INTAKE_TAKE_DEADLINE).
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels, takeDeadline)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels, takeDeadline)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			state.exitBoot()

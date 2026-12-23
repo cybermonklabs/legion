@@ -606,11 +606,9 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	// issue's heads as the read that names no commit does, so its bound is the same. The bound is
 	// not an equality: the base's read also sends statements for each head that its build decides,
 	// among them a read of the shared GitHub rate-limit ledger before each GitHub request
-	// (githubapp's heldLimit), so the head's count is the bound less those. The base's whole-read
-	// request of the setting heads (one statement, an update of ci_read_whole_sha) is code this build
-	// deletes, so the setting read's bound takes it off. Mutants: readCIRecordAt reading each head's
-	// record twice (the proved read sends 24 statements more, past the bound by all but the base's 4
-	// ledger reads; fails); a statement for each name at each head (8 more; fails).
+	// (githubapp's heldLimit), so the head's count is the bound less those.
+	// Mutants: readCIRecordAt reading each head's record twice (24 more statements),
+	// or issuing a separate statement for each name at each head (8 more).
 	t.Run("the head's db_calls are at most the base's for the issue with no CI check, and at most the base's plus one read of the record for each head read, less the base's whole-read request, for the issues whose checks CI proves, also at a commit", func(t *testing.T) {
 		requireRan(t, builds...)
 		for _, step := range []string{costStepNone, costStepNoneAt} {

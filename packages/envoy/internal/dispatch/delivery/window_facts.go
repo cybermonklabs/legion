@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -92,6 +93,8 @@ type WindowFacts struct {
 	PassedChecks          []string
 	RunningChecks         []string
 	SuccessfulChecks      []string
+	StatusContexts        []string
+	EventCIEvidence       bool
 	NotPassedChecks       map[string]string
 	CheckRuns             []mergewindow.CheckRun
 	ChecksHead            string
@@ -118,6 +121,13 @@ func (f *WindowFacts) addCause(fact, cause string) {
 // CI failures and missing records must not be attributed to a different head.
 func windowChecksCauseKey(head string) string {
 	return mergewindow.UnreadChecks + "@" + head
+}
+
+func windowChecksSourceCauseKey(head string, legacy bool) string {
+	if legacy {
+		return windowChecksCauseKey(head)
+	}
+	return "event-checks@" + head
 }
 
 // windowApprovalCheckRead is the reconcile's stored approval check read, nil where it found none.
@@ -309,7 +319,7 @@ func (e windowEnvelope) number() (int, error) {
 // recordWindowFields is RecordWindowEnvelope over a payload already decoded: fields, and p, their
 // flat string map (flatPayload). A repository outside repos records nothing, and so does every
 // other kind, a checks settlement among them.
-func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
+func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p map[string]string, fields map[string]json.RawMessage, approval ...mergewindow.ApprovalCheck) (bool, error) {
 	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
 	if i < 0 {
 		return false, nil
@@ -320,6 +330,12 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p
 		return recordWindowPullRequestEvent(ctx, pool, e)
 	case "review":
 		return recordWindowReview(ctx, pool, e)
+	case "checks":
+		var check mergewindow.ApprovalCheck
+		if len(approval) != 0 {
+			check = approval[0]
+		}
+		return recordLegacyWindowChecks(ctx, pool, e, check)
 	case "merge_group":
 		return recordWindowMergeGroup(ctx, pool, e)
 	case "push":
@@ -975,8 +991,7 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 // facts are its current head's: the checks of the head row's head
 // (pull_request_window_checks), each check's result there from the view the row keeps
 // (windowCheckLists), with that head's checks unread while its last CI read failed or found none,
-// or while the row holds a view an older build took from the listener's record
-// (windowOlderChecksView), the queue place unread while a queue move waits for a read of the queue, and
+// or found none, the queue place unread while a queue move waits for a read of the queue, and
 // GitHub's mergeable answer only where it was given at the head row's head and base. The
 // reconcile's last read of the approval check comes as stored, for windowApprovalCheck to take
 // at the current head alone. The reviews leave out every approval no writers-only read returned.
@@ -1008,7 +1023,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
-			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
+			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision); err != nil {
 			return p, err
 		}
@@ -1034,33 +1049,34 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				f.approvalCheck.run = run
 			}
 		}
-		var olderView bool
 		if checksHead != nil {
-			var held windowHeldView
-			if err := json.Unmarshal(settlement, &held); err != nil {
-				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
-			}
-			olderView = held.Source != cievents.WindowSourceLane
-		}
-		if checksHead != nil && !olderView {
-			var view cievents.WindowChecks
-			if err := json.Unmarshal(settlement, &view); err != nil {
-				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
-			}
 			f.ChecksHead = *checksHead
-			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
-			f.CheckRuns = windowPullRequestCheckRuns(view)
-			f.checkRuns = view.Runs
-			if len(view.NotPassed) > 0 {
+			if f.EventCIEvidence {
+				var view cievents.WindowChecks
+				if err := json.Unmarshal(settlement, &view); err != nil {
+					return p, fmt.Errorf("read event checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
+				}
+				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
+				f.CheckRuns = windowPullRequestCheckRuns(view)
+				f.checkRuns = view.Runs
 				f.NotPassedChecks = view.NotPassed
+			} else {
+				var view cistore.Summary
+				if err := json.Unmarshal(settlement, &view); err != nil {
+					return p, fmt.Errorf("read legacy checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
+				}
+				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
+				f.CheckRuns = legacyWindowCheckRuns(view)
+				f.StatusContexts = windowStatusContexts(view)
+				for _, run := range view.CheckRuns {
+					f.checkRuns = append(f.checkRuns, cievents.RunRef{ID: int64(run.ID), Name: run.Name, Conclusion: run.Conclusion})
+				}
 			}
 		}
-		if checksUnread || olderView {
+		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
-			if cause := causes[windowChecksCauseKey(p.Head.HeadSHA)]; cause != "" {
+			if cause := causes[windowChecksSourceCauseKey(p.Head.HeadSHA, !f.EventCIEvidence)]; cause != "" {
 				f.addCause(mergewindow.UnreadChecks, cause)
-			} else if olderView {
-				f.addCause(mergewindow.UnreadChecks, windowOlderChecksView)
 			}
 		}
 		if queueWaits {
@@ -1154,7 +1170,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
 				else $5::text
 			end, f.mergeable_read_at,
-			c.head_sha, c.settlement, coalesce(c.unread, true),
+			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving,
 			` + linkedFrom + `, ` + claim + `,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
@@ -1163,7 +1179,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
-		left join pull_request_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
+		cross join ci_lane_serving mode
+		left join pull_request_serving_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
 }
 

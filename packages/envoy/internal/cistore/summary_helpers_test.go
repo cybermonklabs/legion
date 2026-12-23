@@ -6,57 +6,11 @@ import (
 	"fmt"
 	"sort"
 	"sync"
-	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// recordRunsKey is the key of recordRunsHead's record.
-var recordRunsKey = Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
-
-// stampFake is the fake clock a row's stores stamp on (stampsOn), standing until the row moves
-// it. Each pass of the row runs at a moment of it, so a claim's window and a record's debounce are
-// judged on moments the row sets, never the wall clock's, and a row that needs one of them past
-// moves the fake past it rather than shortening it.
-func stampFake() *clocktest.Fake {
-	return clocktest.New(time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC))
-}
-
-// openStampingStore is openStore with an hour's TTL, stamping on fake (stampsOn).
-func openStampingStore(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake) *Store {
-	t.Helper()
-	return openStore(t, conn, WithTTL(time.Hour), WithClock(stampsOn(t, fake)))
-}
-
-// readyHead records one finished check of recordRunsHead through s and waits until every store
-// given holds it in its cache, so a summary pass of any of them finds the head ready.
-func readyHead(t *testing.T, s *Store, caches ...*Store) {
-	t.Helper()
-	if err := s.Record(context.Background(), recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
-		t.Fatalf("record: %v", err)
-	}
-	for _, cache := range append([]*Store{s}, caches...) {
-		waitCacheChecks(t, cache, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 1)
-	}
-}
-
-// waitHeadCached waits until each store's cached record of recordRunsHead is one done holds of.
-// The give-up names the record the cache held last, or the zero State when it held none.
-func waitHeadCached(t *testing.T, done func(State) bool, caches ...*Store) {
-	t.Helper()
-	for _, cache := range caches {
-		testwait.Until(t, "the store's cache to hold the record of the head wanted", func() (State, bool) {
-			st, ok := cache.cachedState(recordRunsKey)
-			return st, ok && done(st)
-		})
-	}
-}
 
 // List returns the records the copy holds a row of, each as the bucket stored it at the revision
 // its row was made from (cachedState), sorted by key. A row whose revision a later write has
@@ -125,7 +79,7 @@ var testSummarizers = struct {
 // pass at the wall clock's moment, and on a clocktest.Fake one at the moment the test moved the fake
 // to, the moment the store stamps its records on.
 func runSummaryTick(store *Store, pub Publisher, debounce time.Duration, logger *logging.Logger) int {
-	held, _, _ := testSummarizer(store, debounce).pass(pub, logger, store.clock.Now().UnixMilli())
+	held, _, _ := testSummarizer(store, debounce).pass(context.Background(), pub, logger, store.clock.Now().UnixMilli())
 	return held
 }
 

@@ -15,7 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,6 +26,8 @@ import (
 const ciLaneUsage = `usage: envoy-dispatch ci-lane status
        envoy-dispatch ci-lane suspend --generation N --id ID [--wait 2m]
        envoy-dispatch ci-lane activate --generation N --id ID --evidence FILE [--wait 2m]
+       envoy-dispatch ci-lane serve --generation N
+       envoy-dispatch ci-lane legacy
 Records the CI lane's activations and suspensions (docs/site/src/content/docs/dispatch/server/ci-lane.md).
 status prints every recorded control, newest first, and the lane's state.
 suspend and activate check the control against the record, publish it for the CI intake, which
@@ -30,6 +35,10 @@ alone applies it, and read back what the intake did with it. N is the latest gen
 activate's FILE (- for standard input) is the operator's evidence record, JSON: the operator's own
 attestation, from their infrastructure and Kubernetes reads, of every GitHub webhook receiver path
 and its replicas. The command checks only its shape; it cannot check that it is true or complete.
+serve switches CI evidence and disables legacy CI polling after the full backfill of generation N.
+Before serve, verify every Dispatch replica supports this command, and every listener has the
+suite-completeness guard, a running repair reader, and ENVOY_CI_VERIFY off.
+legacy restores the legacy readers and polling without suspending copying or intake.
 Opens DATABASE_URL, and for suspend and activate NATS as the server does.
 Exit codes: 0 applied (or already applied), 1 a failure before anything was published, 2 refused
 before anything was published, 3 published and not applied, or not known to be applied.
@@ -63,9 +72,44 @@ func runCILane(ctx context.Context, args []string, env settingValues, stdin io.R
 		return ciLaneStatus(ctx, args[1:], env, out, errOut)
 	case contracts.LaneSuspend, contracts.LaneActivate:
 		return ciLaneControl(ctx, args[0], args[1:], env, stdin, out, errOut, beforePublish)
+	case "serve", "legacy":
+		return ciLaneServing(ctx, args[0], args[1:], env, out, errOut)
 	}
 	fmt.Fprintf(errOut, "ci-lane: unknown subcommand %q\n%s", args[0], ciLaneUsage)
 	return 2
+}
+
+func ciLaneServing(ctx context.Context, op string, args []string, env settingValues, out, errOut io.Writer) int {
+	flags := flag.NewFlagSet("ci-lane "+op, flag.ContinueOnError)
+	flags.SetOutput(errOut)
+	var generation int64
+	event := op == "serve"
+	if event {
+		flags.Int64Var(&generation, "generation", 0, "the active lane generation covered by the full backfill")
+	}
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || (event && generation < 1) {
+		fmt.Fprint(errOut, ciLaneUsage)
+		return 2
+	}
+	database, code := openCILaneDatabase(ctx, env, errOut)
+	if database == nil {
+		return code
+	}
+	defer database.Pool.Close()
+	err := cievents.SetServing(ctx, database.Pool, generation, event, delivery.MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	if err != nil {
+		fmt.Fprintf(errOut, "ci-lane %s: %v\n", op, err)
+		if errors.Is(err, cievents.ErrServingRefused) {
+			return 2
+		}
+		return 1
+	}
+	if event {
+		fmt.Fprintf(out, "ci-lane: serving stored CI evidence from activation %d\n", generation)
+	} else {
+		fmt.Fprintln(out, "ci-lane: serving legacy CI evidence")
+	}
+	return 0
 }
 
 // laneControlRow is one ci_lane_controls row as the command reads it.

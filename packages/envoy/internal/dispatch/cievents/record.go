@@ -108,6 +108,7 @@ type Head struct {
 	StatusOnly bool
 	Missing    []Gap
 	Generation uint64
+	StreamEpoch int64
 
 	laneHolds []Gap // the lane's name holds, added to Missing after the record's own gaps (Read)
 	anyBefore bool  // a stored fact of the head was made before the latest activation, by its source time
@@ -373,6 +374,7 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 		head.Missing = append(head.Missing, gap)
 	}
 	head.Generation = uint64(newest.seq)
+	head.StreamEpoch = newest.epoch
 	return head, nil
 }
 

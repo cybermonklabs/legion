@@ -200,6 +200,22 @@ type CIHead struct {
 	SHA    string `json:"sha"`
 }
 
+// CIVerifyRequest identifies the exact listener claim and bucket revision Dispatch must answer.
+type CIVerifyRequest struct {
+	Head     CIHead
+	Revision uint64
+	Episode  uint64
+	Stream   int64
+	ClaimID  string
+}
+
+// CIReadRequest names a quiet head the listener asks Dispatch to read again.
+type CIReadRequest struct {
+	Head     CIHead
+	Revision uint64
+	Created  time.Time
+}
+
 // CIObservation is a per-PR check_run or check_suite fact for the CI state
 // aggregator.
 type CIObservation struct {
@@ -230,6 +246,8 @@ type CIObservation struct {
 	// decides whether a run of ci-ok's proves a check (CIOKRunProves).
 	StartedAt   string
 	CompletedAt string
+	SuiteLatestRuns int
+	RunAttempt int
 }
 
 // GithubCIObservations extracts one CI observation per associated PR. Both check runs and suites
@@ -399,6 +417,7 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 		obs.ObservedAt = cmp.Or(obs.CompletedAt, obs.StartedAt)
 	} else {
 		obs.SuiteID = nestedNumberString(object, "id")
+		obs.SuiteLatestRuns = int(min(githubPositiveUint64(object["latest_check_runs_count"]), math.MaxInt32))
 		if listed, ok := object["pull_requests"].([]any); ok {
 			obs.SuiteListsNoPullRequest = len(listed) == 0
 		}

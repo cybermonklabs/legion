@@ -26,7 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-func (startup *startupState) startGitHubLoops() {
+func (startup *startupState) startGitHubLoops() func() {
+	stopCIPolling := func() {}
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
@@ -37,13 +38,13 @@ func (startup *startupState) startGitHubLoops() {
 	redeliverLeases := leases.redeliver
 	windowReconcileLeases, mergeWindowLeases := leases.windowReconcile, leases.mergeWindow
 	architectureImportLeases := leases.architectureImport
-	// Each of the three loops that read GitHub under a lease - the webhook redelivery sweep and the
-	// architecture import below, and the delivery reconcile startDelivery starts - records its newest
-	// attempt in the record of GitHub reads (githubreads, store.GitHubReadAttempts) when its pass
-	// ends, and this process keeps a copy of the record, loaded at start and again at every write
-	// any process makes (the wake configureWakes registers), which GET /healthz answers from
-	// (gitHubReads), so the probe sends the database nothing. Without the GitHub App no loop reads
-	// GitHub, and there is nothing to record or keep.
+	// Each of the four loops that read GitHub under a lease - the webhook redelivery sweep, the CI
+	// reconcile and the architecture import below, and the delivery reconcile startDelivery starts
+	// - records its newest attempt in the record of GitHub reads (githubreads,
+	// store.GitHubReadAttempts) when its pass ends, and this process keeps a copy of the record,
+	// loaded at start and again at every write any process makes (the wake configureWakes
+	// registers), which GET /healthz answers from (gitHubReads), so the probe sends the database
+	// nothing. Without the GitHub App no loop reads GitHub, and there is nothing to record or keep.
 	var (
 		recordGitHubRead githubreads.Recorder
 		gitHubReadCopy   *githubreads.Copy
@@ -74,6 +75,18 @@ func (startup *startupState) startGitHubLoops() {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
+	if startup.ciPollingAvailable {
+		pollCtx, cancel := context.WithCancel(ctx)
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			startup.runLegacyCIPolling(pollCtx, recordGitHubRead)
+		}()
+		stopCIPolling = func() {
+			cancel()
+			<-stopped
+		}
+	}
 	// GitHub sends no event when a push to the base makes a pull request's head conflict, so the
 	// webhook listener records which pull requests with a subscribed session owe a read of their
 	// merge state (internal/mergestate), and this loop reads them, five to a GraphQL query, and
@@ -99,7 +112,8 @@ func (startup *startupState) startGitHubLoops() {
 	switch {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
-			WithHeads(attributor, broker).WithVerdictApp(boot.VerdictAppID).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
+			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
+			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
 			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
@@ -196,8 +210,8 @@ func (startup *startupState) startGitHubLoops() {
 	// The GitHub rate reading: every 10 minutes, and once in the last minute before each counter
 	// resets, one github_rate_reading line for each installation of the App, through a JSON logger
 	// of its own, so a log store reads the line's fields where the rest of the log is text. It reads
-	// with the API's client, which counts on gitHubCalls with every other client of the process, and
-	// needs the App's private key.
+	// with the API's client, which counts on gitHubCalls with the CI reconcile's, and needs the
+	// App's private key.
 	if gitHub := appCtx.GitHub(); gitHub != nil {
 		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
 		// Timer that stays.
@@ -209,6 +223,7 @@ func (startup *startupState) startGitHubLoops() {
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
 	startup.sweeper = sweeper
+	return stopCIPolling
 }
 
 // mergeGroupCancelClient is the merge-group cancel's own App client, built through

@@ -83,6 +83,7 @@ type Writer struct {
 	pool    *store.Pool
 	seq     atomic.Uint64
 	now     time.Time
+	streamEpoch int64
 	mu      sync.Mutex
 	created map[suiteKey]time.Time
 }
@@ -97,7 +98,12 @@ type suiteKey struct {
 // starts an hour before the test.
 func New(t testing.TB, pool *store.Pool) *Writer {
 	ActivateLongAgo(t, pool)
-	return &Writer{t: t, pool: pool, now: time.Now().UTC().Add(-time.Hour).Truncate(time.Second), created: map[suiteKey]time.Time{}}
+	return &Writer{t: t, pool: pool, now: time.Now().UTC().Add(-time.Hour).Truncate(time.Second), streamEpoch: epoch, created: map[suiteKey]time.Time{}}
+}
+
+func (w *Writer) OnStream(epoch int64) *Writer {
+	w.streamEpoch = epoch
+	return w
 }
 
 // LaneActivatedAt is the time of the activation ActivateLongAgo records: before every GitHub time a
@@ -116,6 +122,20 @@ func ActivateLongAgo(t testing.TB, pool *store.Pool) {
 		where not exists (select 1 from ci_lane_controls)
 		on conflict do nothing`, LaneActivatedAt); err != nil {
 		t.Fatalf("cieventstest: record the CI lane's activation: %v", err)
+	}
+}
+
+// ServeForTest skips the operator backfill for tests of event evidence, not of cutover.
+func ServeForTest(t testing.TB, pool *store.Pool) {
+	t.Helper()
+	ActivateLongAgo(t, pool)
+	tag, err := pool.Exec(t.Context(), `update ci_lane_controls set serving = true, backfill_completed_at = clock_timestamp()
+		where generation = (select max(generation) from ci_lane_controls) and op = 'activate'`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("cieventstest: select event serving for the active generation: %v (%d rows)", err, tag.RowsAffected())
+	}
+	if _, err := pool.Exec(t.Context(), `select pg_notify($1, '')`, cievents.ServingChannel); err != nil {
+		t.Fatalf("cieventstest: wake the CI polling loops: %v", err)
 	}
 }
 
@@ -345,7 +365,7 @@ func (w *Writer) raw(event, repo, action string, body map[string]any) cievents.R
 	if err != nil {
 		w.t.Fatalf("cieventstest: encode the %s envelope: %v", event, err)
 	}
-	return cievents.Raw{Subject: envelope.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: w.now.Add(time.Duration(seq) * time.Second)}
+	return cievents.Raw{Subject: envelope.Topic, Data: data, StreamEpoch: w.streamEpoch, StreamSeq: seq, PublishedAt: w.now.Add(time.Duration(seq) * time.Second)}
 }
 
 // Apply applies raws, the CI lane's messages, to pool's record as the CI-lane intake applies a batch

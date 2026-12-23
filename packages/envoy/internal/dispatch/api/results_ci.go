@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -132,6 +133,7 @@ type ciApp struct {
 // answers came from a ci-ok run that proves no check. Results route reads do not use this state.
 type ciGate struct {
 	ciOKAbsent map[string]bool
+	at string
 }
 
 func (g *ciGate) noteAbsent(check string, ciOK bool) {
@@ -219,8 +221,21 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		return nil, err
 	}
 	var atHeads []ciAtHead
+	var legacy []legacyCIHead
+	event, err := s.deps.eventCIServing(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the CI serving mode: %w", err)
+	}
+	if gate != nil {
+		gate.at = reader.at
+		if snapshot := mergebot.LegacySnapshotChecks(ctx); snapshot.Repo != "" && snapshot.Event != event {
+			return nil, errors.New("the CI serving mode changed after the merge window read the head")
+		}
+	}
 	if len(heads) > 0 {
-		if atHeads, err = s.readCIRecordAt(ctx, reader, issueKey, heads, names, gate); err != nil {
+		if !event {
+			legacy = s.readLegacyCIHeads(ctx, heads, names, gate)
+		} else if atHeads, err = s.readCIRecordAt(ctx, reader, issueKey, heads, names, gate); err != nil {
 			return nil, err
 		}
 	}
@@ -251,6 +266,29 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		atHead := make(map[ciHeadKey]*model.CheckCI, len(p.heads))
 		for _, head := range p.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			if !event {
+				at := legacy[headIndex[key]]
+				if at.skipped {
+					continue
+				}
+				var result *displaymodel.CheckResult
+				switch run := at.runs[p.name]; {
+				case at.err != nil:
+					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, "github_unreadable", gitHubReason(at.err), words)
+				case at.unread[p.name]:
+					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseRecordUndecided,
+						"The merge window's snapshot does not decide this check run.", words)
+				case run == nil:
+					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent,
+						fmt.Sprintf("No CI run named %s is on %s.", p.name, ciHeadPlace(head)), words)
+				default:
+					atHead[key], result = ciAnswerOf(*p.check, p.name, head, run, false, words)
+				}
+				if result != nil {
+					p.check.Results = append(p.check.Results, *result)
+				}
+				continue
+			}
 			at := atHeads[headIndex[key]]
 			switch {
 			case at.skipped:

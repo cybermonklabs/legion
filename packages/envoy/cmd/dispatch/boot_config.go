@@ -172,6 +172,9 @@ type bootConfig struct {
 	// before its edit notice goes, zero for the document service's own 30 s; only
 	// DISPATCH_TEST_EDIT_NOTICE_QUIET, under the test hooks, sets it.
 	EditNoticeQuiet time.Duration
+	CIReconcileInterval time.Duration
+	CIReconcileAtStart bool
+	CIReconcilePassDeadline clock.Deadline
 	// IntakeTakeDeadline replaces the bounds of each try the delivery and Legion state intakes make
 	// to take their durables, the hold's read and take (intakeHoldRenew) and the step before a
 	// take-over (takeOverCallTimeout), each from the try's start, with a test's give-up moment

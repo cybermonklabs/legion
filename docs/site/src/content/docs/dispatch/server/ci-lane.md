@@ -130,7 +130,7 @@ Record the activation only where every replica of every path publishes the copie
 
 Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
 
-1. Where a deployed Dispatch release from before the one that moves its CI reads to this record can still be rolled back to, roll back to it first: it reads the listener's own CI record, not this one. No setting selects the reader: the deployed release does.
+1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops. This changes serving only; copies still arrive and the intake still stores them.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
@@ -146,7 +146,11 @@ When the copies are to carry every delivery again:
 
 3. Run `ci-lane activate --generation <N> --id <id> --evidence <file>`, and wait for it to exit 0.
 
-4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not its `--statuses-only` form; it starts only once the database's clock is more than 10 minutes past the activation. Until a full run covers them, the heads of facts the record cannot prove were made after the activation stay held (`head_before_activation`) and read not whole. Run it again until its last line shows `0 heads still not whole` and `0 open heads still held`. The release that moves Dispatch's CI reads to this record is deployed only after a full backfill's last line shows both.
+4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation. Heads with older facts stay held (`head_before_activation`) until a full run covers them. Run it again until its last line shows `0 heads still not whole` and `0 open heads still held`, with a nonempty scope.
+
+5. Verify every Dispatch replica runs the release that supports `ci-lane serve`. Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off. Keep verification on until the guarded listener is deployed: the verify loop cannot answer after the switch, and an unguarded listener can announce an incomplete head.
+
+6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered. This switches the results endpoints, check-state settling, and merge decisions to the stored evidence, and stops both legacy CI polling loops without deploying a release. A new activation does not inherit the switch. Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
 
 ## An outage nobody planned
 

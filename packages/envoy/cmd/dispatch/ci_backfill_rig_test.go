@@ -315,9 +315,11 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	r.js = js
 	stream := bus.StreamConfig()
 	stream.Replicas, stream.Storage = 1, nats.MemoryStorage
-	if _, err := js.AddStream(&stream); err != nil {
+	info, err := js.AddStream(&stream)
+	if err != nil {
 		t.Fatalf("make %s: %v", bus.Stream, err)
 	}
+	r.exec(`update ci_lane_controls set stream_epoch = $1 where generation = 1`, bus.StreamEpoch(info.Created))
 	r.github = newBackfillGitHub(t, r.clock)
 	_, pemText := githubtest.Key(t)
 	r.env = map[string]string{
