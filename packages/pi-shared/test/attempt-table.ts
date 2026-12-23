@@ -3162,15 +3162,17 @@ function restartProcess(state: OrderModelState, variant: OrderVariant, withinBou
  * names each withdrawn attempt (`withdrawn_attempts`).
  */
 /** In a pane, a Stop left unknown a Send whose line its cancel could not reach, and its answer has
- *  gone: only named orders press a second Stop, whose cancel reaches that line, and only before the
- *  Send's cannot-tell reply is asked. */
+ *  gone: only named orders press a second Stop, whose cancel reaches that line, before the Send's
+ *  cannot-tell reply is asked or once Dispatch's answer to it has come back. */
 function secondStopReaches(state: OrderModelState, variant: OrderVariant): boolean {
   return (
     variant.host === "claude" &&
     variant.mode === "bridge" &&
     variant.kind === "plain" &&
     state.stops.length === 1 &&
-    (state.restoredHanding === "marked" || state.restoredHanding === "due") &&
+    (state.restoredHanding === "marked" ||
+      state.restoredHanding === "due" ||
+      cannotTellStored(state)) &&
     !state.requests.some(
       (request) => attemptOf(state, request) === state && request.purpose === "cannot-tell"
     ) &&
@@ -3179,14 +3181,22 @@ function secondStopReaches(state: OrderModelState, variant: OrderVariant): boole
     !state.savesRefused
   );
 }
-/** The bridge removes untaken the line of a Send a Stop left unknown, which withdraws it, and the
- *  Stop's answer names it. */
+function cannotTellStored(attempt: AttemptModel): boolean {
+  return attempt.stored === "cannot-tell";
+}
+/** The bridge removes untaken the line of a Send a Stop left unknown, which withdraws it: the Stop's
+ *  answer names it, or, once its cannot-tell reply stands, which that naming would overwrite, the
+ *  plugin posts the bridge's late withdrawal reply over it instead. */
 function removedMarkWithdrawn(state: OrderModelState): void {
+  state.hostHandoffComplete = true;
+  state.frameHolds = false;
+  if (cannotTellStored(state)) {
+    addRequest(state, state, "reply", "receipt", "stop-error");
+    return;
+  }
   state.restoredHanding = "none";
   state.cannotTell = false;
   state.withdrawn = true;
-  state.hostHandoffComplete = true;
-  state.frameHolds = false;
 }
 function stopSession(state: OrderModelState, variant: OrderVariant): void {
   state.stops.push(state.generation);
