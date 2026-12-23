@@ -15,6 +15,7 @@ begin
   if session = current_setting('dispatch.mint_session', true)
       and binding ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' then
     new.writer_session := session;
+    new.writer_generation := binding;
     new.writer_person := nullif(current_setting('dispatch.mint_person', true), '');
   end if;
   return new;
