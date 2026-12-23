@@ -102,21 +102,32 @@ private theorem routedWakeGuard {s t : RuleRunner.State} {e : RuleRunner.Event} 
 /-- A configured wake of this registration requires the current native
 owner and a connected replay cursor, if replay is attached. These are
 simultaneous requirements of the one actual edge. -/
-theorem offeredWakeNeedsJointCut {s t : RuleRunner.State} {e : RuleRunner.Event}
+theorem offeredRegisteredWakeNeedsJointCut {s t : RuleRunner.State} {e : RuleRunner.Event}
     (limits : Limits) (configured : s.native.limits = some limits) (key : EscalationKey) (ask : Nat)
-    (waiting : CurrentWait s key ask)
+    (waiting : RegisteredWait s key ask)
     (move : RuleRunner.Step Original s .daemon e t) (seen : timedEvent e = some (wakeLabel key.issue)) :
     RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∧
       (∀ cursor, s.gap = some cursor → cursor.connected = true) := by
   obtain ⟨guard, online⟩ := routedWakeGuard limits configured move seen
   obtain ⟨actual, payload, registered, found, _, _, _, authorized⟩ := guard
-  obtain ⟨samePayload, stored, belongs, _, registration, _, _⟩ := waiting
+  obtain ⟨samePayload, stored, belongs, _, registration, _⟩ := waiting
   have same := Option.some.inj (registered.symm.trans registration)
   subst actual
   have payloadEq := Option.some.inj (found.symm.trans stored)
   subst payload
   exact ⟨belongs ▸ authorized.resolve_right (by decide), online⟩
 
+theorem offeredWakeNeedsJointCut {s t : RuleRunner.State} {e : RuleRunner.Event}
+    (limits : Limits) (configured : s.native.limits = some limits) (key : EscalationKey) (ask : Nat)
+    (waiting : CurrentWait s key ask)
+    (move : RuleRunner.Step Original s .daemon e t) (seen : timedEvent e = some (wakeLabel key.issue)) :
+    RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∧
+      (∀ cursor, s.gap = some cursor → cursor.connected = true) := by
+  obtain ⟨payload, stored, belongs, authored, registration, _, current⟩ := waiting
+  exact offeredRegisteredWakeNeedsJointCut limits configured key ask
+    ⟨payload, stored, belongs, authored, registration, current⟩ move seen
+
+#print axioms offeredRegisteredWakeNeedsJointCut
 #print axioms offeredWakeNeedsJointCut
 
 private theorem wakeDispatchFrame {s t : Fleet.State} {p issue}
@@ -161,5 +172,86 @@ theorem selectedWakeKeepsDebtAndReader (r : Runner Original) (n : Nat) (issue : 
   exact ⟨wakeSourceFrame actual seen, wakeDispatchFrame (TimedFleet.projectsFleet (wakeTimed actual seen))⟩
 
 #print axioms selectedWakeKeepsDebtAndReader
+
+private theorem wakeChoiceCapture {s t : RuleRunner.State} {p e issue}
+    (step : RuleRunner.Step Original s p e t) (seen : timedEvent e = some (wakeLabel issue))
+    (limits : Limits) (configured : s.native.limits = some limits) :
+    t.native.choice = s.native.choice.capture s.fleet t.fleet := by
+  have ordinary (after : TimedFleet.State) :
+      (s.native.captureFleet s.fleet (wakeLabel issue) after).choice = s.native.choice.capture s.fleet after := by
+    simp [RuleRunner.NativeState.captureFleet, configured, NativeChoice.observesFleet, wakeLabel]
+  rcases wakeRouting seen with rfl | rfl
+  · cases step <;> exact ordinary _
+  · cases step
+    change (s.native.captureGap s.fleet (.fleet (wakeLabel issue)) _).choice = _
+    unfold RuleRunner.NativeState.captureGap
+    rw [configured]
+    exact ordinary _
+
+/-- A wake records an idle choice when a reader is live and no exact work
+or terminal request is pending. Existing recorded choice is kept. -/
+theorem selectedWakeCapturesIdleChoice (r : Runner Original) (n : Nat) (key : EscalationKey) (ask : Nat)
+    (seen : Seen r n (wakeLabel key.issue)) (limits : Limits)
+    (configured : (r.state n).native.limits = some limits)
+    (waiting : RegisteredWait (r.state n) key ask)
+    (ready : NativeChoice.ready (timed (r.state (n + 1))) key) :
+    ∃ since, (r.state (n + 1)).native.choice.candidate key since := by
+  change timedEvent (r.event n) = some (wakeLabel key.issue) at seen
+  have actual := r.nativeStepAt n (r.event n) rfl (by intro a bad; rw [bad] at seen; cases seen)
+  have pinned : r.policy n = Original := by simp [Runner.policy]
+  rw [pinned] at actual
+  have capture := wakeChoiceCapture actual seen limits configured
+  have notReady : ¬ NativeChoice.ready (timed (r.state n)) key := by
+    obtain ⟨payload, known, belongs, _, accepted, _⟩ := waiting
+    intro before
+    exact before.1.2.2.1 ask payload accepted known belongs
+  by_cases had : ∃ clock, (r.state n).native.choice.candidate key clock
+  · obtain ⟨clock, h⟩ := had
+    exact ⟨clock, capture.symm ▸ Or.inl ⟨h, ready.1⟩⟩
+  · refine ⟨(timed (r.state (n + 1))).now, ?_⟩
+    rw [capture]
+    exact Or.inr ⟨ready, notReady, fun clock h => had ⟨clock, h⟩, rfl⟩
+
+#print axioms selectedWakeCapturesIdleChoice
+
+private theorem wakeControlFrame {s t : RuleRunner.State} {p e issue}
+    (edge : RuleRunner.Step Original s p e t) (seen : timedEvent e = some (wakeLabel issue))
+    (limits : Limits) (configured : s.native.limits = some limits) :
+    t.native.drain.control = s.native.drain.control := by
+  have ordinary (after : TimedFleet.State) :
+      (s.native.captureFleet s.fleet (wakeLabel issue) after).drain.control = s.native.drain.control := by
+    simp [RuleRunner.NativeState.captureFleet, NativeDrain.State.afterFleet, configured]
+  rcases wakeRouting seen with rfl | rfl
+  · cases edge <;> exact ordinary _
+  · cases edge
+    change (s.native.captureGap s.fleet (.fleet (wakeLabel issue)) _).drain.control = _
+    unfold RuleRunner.NativeState.captureGap
+    rw [configured]
+    exact ordinary _
+
+theorem selectedWakeKeepsOwnership (r : Runner Original) (n : Nat) (key : EscalationKey) (ask : Nat)
+    (seen : Seen r n (wakeLabel key.issue)) (limits : Limits) (configured : (r.state n).native.limits = some limits)
+    (wait : RegisteredWait (r.state n) key ask) :
+    RuleRunner.nativeDeciderOwns (r.state (n + 1)).native.drain (timed (r.state (n + 1))) key := by
+  have saved : (world (r.state n)).daemon.personWaits key.issue = some ask := by
+    obtain ⟨_, _, _, _, accepted, _⟩ := wait
+    exact accepted
+  have owner := (selectedWakeFrame r n key.issue ask seen saved).1
+  change timedEvent (r.event n) = some (wakeLabel key.issue) at seen
+  have edge := r.nativeStepAt n (r.event n) rfl (by intro a bad; rw [bad] at seen; cases seen)
+  have pinned : r.policy n = Original := by simp [Runner.policy]
+  rw [pinned, owner] at edge
+  obtain ⟨⟨row, found, belongs, stepless, phase, epoch⟩, _⟩ :=
+    offeredRegisteredWakeNeedsJointCut limits configured key ask wait edge seen
+  have control := wakeControlFrame edge seen limits configured
+  have dispatch : (NativeDrain.world (r.state (n + 1)).fleet).dispatch = (NativeDrain.world (r.state n).fleet).dispatch :=
+    (selectedWakeKeepsDebtAndReader r n key.issue seen).2.1
+  have ledger : ((r.state (n + 1)).native.drain.ledger (timed (r.state (n + 1))) key.issue).toControl =
+      ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).toControl := by
+    simp only [NativeDrain.State.ledger, control, dispatch]
+  exact ⟨row, by rw [dispatch]; exact found, belongs, stepless,
+    (congrArg NativeDrain.Control.phase ledger).trans phase, (congrArg NativeDrain.Control.epoch ledger).trans epoch⟩
+
+#print axioms selectedWakeKeepsOwnership
 
 end Engine.V7.Contracts.Proofs.R9

@@ -2,6 +2,7 @@ import Engine.Proofs.R9.WakeProgressCore
 import Engine.Proofs.R9.WakeCurrentFrame
 import Engine.Proofs.R9.WakeAnswerSource
 import Engine.Proofs.R9.WaitRetentionFrame
+import Engine.Proofs.R9.ExecutableOutboxes
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -67,6 +68,26 @@ theorem admittedWakeDischarges (r : Runner Original) (input : InputTrace) (boot 
     exact ⟨sourceRecordPersists r n owed (.answer ask, key) source j lo,
       (recordedWakeRowsPersist r n j lo).2.2 owed record debt⟩
 
+/-- In the working set, the durable registered ask either explains a
+person wait or supplies the exact answered-wake duty. If admission itself
+is still in flight, its actual same-reservation reply explains the cut. -/
+theorem workingRegisteredWaitClassifies (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (daemon : DaemonService r) (outbox : OutboxProgress r)
+    (n : Nat) (key : EscalationKey) (ask : Nat) (working : Working (r.state n) key)
+    (waiting : RegisteredWait (r.state n) key ask) :
+    ExecutableDuty r (project r input) n key ∨
+      ∃ id, RegisteredWait (r.state n) key id ∧ (world (r.state n)).dispatch.personAnswers id = none := by
+  cases answer : (world (r.state n)).dispatch.personAnswers ask with
+  | none => exact Or.inr ⟨ask, waiting, answer⟩
+  | some reply =>
+    cases reply
+    apply Or.inl
+    rcases working with held | ⟨res, member, belongs, route, canonical, pending⟩
+    · exact Or.inr (Or.inr (Or.inr (Or.inl
+        ⟨ask, waiting, answer, admittedWakeDischarges r input boot causal daemon n key ask waiting answer held⟩)))
+    · exact pendingGrantClassifies r (project r input) outbox n key res member belongs route canonical pending
+
+#print axioms workingRegisteredWaitClassifies
 #print axioms admittedWakeDischarges
 
 end Engine.V7.Contracts.Proofs.R9
