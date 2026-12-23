@@ -27,7 +27,7 @@ var xidThreadClockAvailability struct {
 
 // xidThreadClocksUnavailable is why this process cannot judge a window's gaps, empty when it can.
 func xidThreadClocksUnavailable() string {
-	probe := xidThreadClockAvailability
+	probe := &xidThreadClockAvailability
 	probe.once.Do(func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
