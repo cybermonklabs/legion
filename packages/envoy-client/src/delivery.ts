@@ -29,6 +29,7 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  perSessionForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -1106,7 +1107,12 @@ export function renderInbound(
       const frame = parseDispatchFrame(envelope.payload, wholeBody);
       if ("event" in frame) {
         const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
-        if (!skipNothing && quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
+        if (
+          !skipNothing &&
+          quiet &&
+          topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true &&
+          perSessionForm(topic) === undefined
+        ) {
           return { skip: true, content: "", envelope };
         }
         if (

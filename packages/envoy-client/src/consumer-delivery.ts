@@ -1,6 +1,7 @@
 import {
   githubNamedOnlyKind,
   legacyAgentSubject,
+  perSessionForm,
   topicForms,
   topicNamesGithubKind,
 } from "@legion/contracts";
@@ -183,7 +184,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const monotonic = options.monotonic ?? (() => performance.now());
   const repeat = options.every ?? every;
   const ownSubject = legacyAgentSubject(sessionID);
-  const ownsSubject = (subject: string): boolean => topicForms(subject).includes(ownSubject);
+  const ownsSubject = (subject: string): boolean =>
+    topicForms(subject).includes(ownSubject) || perSessionForm(subject)?.session === sessionID;
 
   let currentEpoch: ConsumerEpoch = { id: newEpoch(), startedAt: now() };
   let follows = new Map<string, number>();
