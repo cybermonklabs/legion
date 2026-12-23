@@ -11,18 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 )
 
-// Database is what SeedRoleDocumentAsFile writes through: a *pgxpool.Pool, a *pgx.Conn and the
-// test store's *store.Pool each are one.
 type Database interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// SeedRoleDocumentAsFile stores, by SQL through database, the artifact name gives on issueKey as
-// kind (file or image) with no role, and its version 1 holding content under contentType with its
-// hash beside it, both written by the person alice. The upload route refuses a file under a role's
-// name, so a test of a role's document that starts from such a file seeds it here. It returns the
-// artifact's id.
 func SeedRoleDocumentAsFile(t testing.TB, database Database, issueKey, name, kind, contentType string, content []byte) string {
 	t.Helper()
 	ctx := context.Background()

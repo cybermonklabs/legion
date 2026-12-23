@@ -261,11 +261,6 @@ func TestAnswerAskChangeStillRequiresTheReviewedQuestionRevision(t *testing.T) {
 	}
 }
 
-// An answer's time is its transaction's now(), which the transition reads in the statement that
-// reads the ask's row (readTransitionAsk): the time the answer's response carries is the
-// created_at of the ask.answered event it appended, whose column defaults to that now(), and the
-// time of the answer the ask's row stores. A change of the answer takes the now() of its own
-// transaction.
 func TestAnAnswersTimeIsItsEventsCreatedAtAndTheTimeItsRowStores(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -14,11 +14,6 @@ func embedderCalls(embedder *fakeEmbedder) int {
 	return embedder.calls
 }
 
-// TestSearchKeywordsOnlyMakesNoEmbeddingCall is the bar's keystroke request: with an embedder
-// configured, as production's is, ?keywords_only=true answers from the keyword statement alone
-// and the model service is never called. The same query without it embeds, finds the one item
-// that shares no word with it, and costs exactly one call - so the parameter, and nothing else
-// about the request, is what the saving comes from.
 func TestSearchKeywordsOnlyMakesNoEmbeddingCall(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -52,8 +47,6 @@ func TestSearchKeywordsOnlyMakesNoEmbeddingCall(t *testing.T) {
 	}
 }
 
-// TestSearchKeywordsOnlyFalseSearchesByMeaning holds the other accepted value to what it says:
-// keywords_only=false is the request a caller makes when it wants everything, and it embeds.
 // If this test fails because it is brittle, delete it.
 func TestSearchKeywordsOnlyFalseSearchesByMeaning(t *testing.T) {
 	t.Parallel()
@@ -76,9 +69,6 @@ func TestSearchKeywordsOnlyFalseSearchesByMeaning(t *testing.T) {
 	}
 }
 
-// TestSearchKeywordsOnlyAnswersTheKeywordHits proves the parameter narrows what search calls and
-// not what it answers: the keyword match a query names is on the page exactly as it is without
-// the parameter.
 func TestSearchKeywordsOnlyAnswersTheKeywordHits(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -93,9 +83,6 @@ func TestSearchKeywordsOnlyAnswersTheKeywordHits(t *testing.T) {
 	}
 }
 
-// TestSearchRefusesAnUnreadableKeywordsOnly refuses every value that is neither true nor false,
-// and a repeated parameter, under a code of its own, exactly as the project and the page
-// parameters beside it are refused.
 func TestSearchRefusesAnUnreadableKeywordsOnly(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -122,9 +109,6 @@ func TestSearchRefusesAnUnreadableKeywordsOnly(t *testing.T) {
 	}
 }
 
-// TestSearchKeywordsOnlyKeepsTheFiltersAndThePage proves the parameter rides beside the rest of
-// the request rather than replacing it: the chips still narrow every leg and the page is still
-// the page that was asked for.
 func TestSearchKeywordsOnlyKeepsTheFiltersAndThePage(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

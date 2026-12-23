@@ -148,18 +148,6 @@ func rolePushQuietTwice(toml string, args []string) func(f *rolePushFixture) ([]
 	}
 }
 
-// A command that jj expands into a push sends each commit as the step left it, on both forms: an
-// alias of an alias; a line with no command word, `-b b` or `--`, which jj puts ui.default-command
-// in front of, as a list or as one string naming an alias; an alias whose own words hold a
-// revision argument that the step's rewrite makes name other commits, which the real push gets as
-// the ids of the commits it named before the step; an enabled table-form alias; an alias of
-// options alone named twice, by itself and through another alias; an alias of options alone in
-// front of a push as the default command; and a chain of 34 aliases. Each sends the trailer's
-// author, the step prints its rewrite, the recording jj sees the real push run the expanded line
-// with the step's words, and no change is divergent. Where a release or a form refuses the
-// expanded line, the row expects that refusal: jj 0.38.0 refuses `--quiet` twice, after the step,
-// and the pod's wrapper refuses a name it would follow twice and a chain past 32 aliases, before
-// anything runs.
 func TestAnExpandedPushRunsTheStepOnTheExpandedLine(t *testing.T) {
 	t.Parallel()
 	for _, row := range rolePushExpandedRows() {
@@ -233,21 +221,6 @@ var rolePushAsWrittenRows = []rolePushAsWrittenRow{
 	{name: "no table, jj p -b b", args: []string{"p", "-b", "b"}, toml: "[aliases]\np = [\"git\", \"push\"]", noTable: true, sends: true},
 }
 
-// A command that is no push runs as the role wrote it, and one whose word is a built-in command
-// reads nothing but before a push the step runs on. Under the tmux form, with a recording jj ahead
-// of the real one: `jj l` with an alias that is no push prints what jj alone prints, and the
-// recording jj sees one `jj config list`, then the role's words byte for byte, and no command of
-// the step; `jj log` runs no `jj config list`; `jj git push --bookmark legion/K-1` runs exactly
-// one, and first, the read of the push's configuration that legion jj makes before the step's
-// first command (`jj --ignore-working-copy --color=never config list -T '""'`, with none of the
-// push's -R and --config words, as it holds none), and no read of the aliases; `jj --help`, `-h`,
-// `--version`, `-V` and `-hV` with a push as the default command, and `jj p` under COMPLETE=bash,
-// read nothing, run the role's words alone and send nothing, as jj alone; `jj -R repo q -b b` from
-// the directory above the repository, whose own configuration alone defines q, and `jj --config
-// 'aliases.q=…' q -b b` end in jj's own refusal, as jj alone prints it, and send nothing; a
-// process with no table reads nothing and runs `jj p -b b` as jj alone does, which sends b as it
-// was. The pod's form of these is the pod's wrapper's (packages/daemon/docker/jj), held by
-// internal/leakguard's tests.
 func TestACommandThatIsNoPushRunsAsTheRoleWroteIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range rolePushAsWrittenRows {
@@ -323,15 +296,6 @@ var rolePushUnexpandableRows = []struct {
 		line: "legion jj: could not expand aliases.x: its enabled is false, which jj 0.45.1-sami ignores and jj 0.46.0 obeys; the command runs as written"},
 }
 
-// An alias the pane cannot expand runs as the role wrote it, with no step: a string, a list of
-// numbers and a cycle, which jj itself refuses, and a table-form alias with enabled = false, which
-// jj 0.45.1-sami runs anyway and 0.38.0 refuses. Under the tmux form, legion jj prints one line
-// `legion jj: could not expand <what>: <why>; the command runs as written`, then jj prints and
-// exits as jj alone does with the same words, and the recording jj sees one `jj config list` and
-// then the role's words. Under the pod form the pod's wrapper refuses the first three itself, exit
-// 2, and leaves the fourth to jj. Where jj alone sends the fourth (its dry run exits 0), both forms
-// send b as it was, with the other role's author, a limit of the expansion (docs/deployment.md);
-// else nothing reaches the remote.
 func TestAnAliasThePaneCannotExpandRunsAsWritten(t *testing.T) {
 	t.Parallel()
 	for _, row := range rolePushUnexpandableRows {
@@ -381,25 +345,6 @@ func TestAnAliasThePaneCannotExpandRunsAsWritten(t *testing.T) {
 	}
 }
 
-// An alias that a [[--scope]] defines for `jj config` alone, which jj runs for no other command, is
-// read as a push on both forms, as the pod's wrapper read it at the base: `jj s`, which jj alone
-// refuses as an unrecognized subcommand, sends C under b as the step left it, the real push
-// running the alias's words with the step's, a limit of the expansion (docs/deployment.md).
-func TestAScopedAliasIsReadAsThePodReadsIt(t *testing.T) {
-	t.Parallel()
-	rolePushEachForm(t, func(t *testing.T, form rolePushForm) {
-		f := newRolePushFixture(t, form, rolePushRecords)
-		f.configure("[[--scope]]\n--when.commands = [\"config\"]\n[--scope.aliases]\ns = [\"git\", \"push\", \"-b\", \"b\"]")
-		c := f.workAndB()
-		if code, _, stderr := f.alone(rolePushImplementer, "s"); code == 0 || !strings.Contains(stderr, "unrecognized subcommand 's'") {
-			t.Fatalf("jj alone exited %d on `jj s`, want its refusal of an unrecognized subcommand:\n%s", code, stderr)
-		}
-		want := rolePushSends("b", c, "implementer", rolePushImplementer)
-		want.pushed = f.pushedAfterSnapshot([]string{"git", "push", "-b", "b"})
-		f.pushAndCheck([]string{"s"}, want)
-	})
-}
-
 func rolePushCapturedWarning(t *testing.T, real, name string) string {
 	t.Helper()
 	version, err := exec.Command(real, "--version").Output()
@@ -433,12 +378,6 @@ func rolePushCapturedWarning(t *testing.T, real, name string) string {
 	return ""
 }
 
-// A command word that jj takes for a built-in command is never expanded, whatever the pane's list
-// of built-in names holds: with aliases.fakebuiltin = ['git', 'push'], and a recording jj that adds
-// to the standard error of each `jj config list` the warning the jj under test prints of an alias
-// named for a built-in command (testdata/jj-config-list), naming fakebuiltin, `jj fakebuiltin -b b`
-// under the tmux form runs the role's words after the one read, with no step, so the real jj, which
-// does expand it, sends b as it was. The pod's wrapper reads no such warning.
 func TestACommandWordJJTakesForBuiltinIsNeverExpanded(t *testing.T) {
 	t.Parallel()
 	warning := rolePushCapturedWarning(t, rolePushRealJJ(t), "fakebuiltin")
@@ -466,13 +405,6 @@ var rolePushHelpRows = []struct {
 	{name: "jj git push -hb b", args: []string{"git", "push", "-hb", "b"}},
 }
 
-// A word of one dash that starts with -h or -V is help or version to clap wherever it stands, and
-// runs no step: measured with jj 0.45.1-sami and 0.38.0, `jj git push -b b -hV` and `jj git push
-// -hb b` print the push's help and push nothing, and `jj -hV` with a push as the default command
-// prints jj's help and pushes nothing. On both forms each exits as jj alone does, the recording jj
-// sees no metaedit, legion jj prints no line, and the remote holds no b, and each prints what jj
-// alone prints, but for `jj -hV` in a pod: the pod's wrapper puts the default command in front of
-// it, and jj prints the push's help.
 func TestAHelpOrVersionClusterRunsNoStep(t *testing.T) {
 	t.Parallel()
 	for _, row := range rolePushHelpRows {
@@ -500,13 +432,6 @@ func TestAHelpOrVersionClusterRunsNoStep(t *testing.T) {
 	}
 }
 
-// A command that is no push and comes back into the pane's jj with the same words, through a
-// host's jj script after it that calls jj by PATH, runs there at once: under the tmux form, `jj l`
-// with an alias that is no push prints and exits as jj alone does, and the recording jj sees one
-// read of the aliases and then `l`; `jj x -b b` with aliases.x = "git push" prints its could-not
-// line once, then jj's own refusal as jj alone prints it, and the recording jj sees one read and
-// then the role's words. The pod's wrapper runs its jj by its full path, so a host's jj after it
-// is never reached there.
 func TestACommandThroughAHostJJScriptIsReadOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -83,6 +83,7 @@ bun_script_test(
         "playwright.config.ts",
         "tsconfig.json",
     ],
+    tools = ["node"],
 )
 
 # The consumer page's production build, which each shard below serves (scripts/consumer-browser.sh),
@@ -158,7 +159,10 @@ _CONSUMER_SHARDS = 4
             "exclusive-if-local",
             "x86_64",
         ],
-        tools = ["playwright_chromium"],
+        tools = [
+            "node",
+            "playwright_chromium",
+        ],
     )
     for shard in range(
         1,

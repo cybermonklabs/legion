@@ -179,17 +179,6 @@ func (c boundCase) at(fill string, bytes int) (string, error) {
 	return build(args)
 }
 
-// Every native subject is the one its vector names, each argument a vector refuses is refused,
-// every native family and the transfer key subject answer no project while a presence or position
-// key subject names no row of SubjectProject, a role mailbox holds its project as a token of its
-// own, and a session id is one the vectors take on the native path and on the legacy path. The
-// session-id bounds and the inputs of the native one are the shared ones (the native libraries'
-// reply suffix of 66 bytes and nats-server's control line of 4,096 among them), and every builder
-// that takes a session id has a case of the session_id_bound section, which
-// TestNativeSessionIDBoundFitsEveryLine derives the native bound from. Each native builder takes a
-// 254-byte session id and one at the bound, to its want and to at most SubjectMaxBytes, the
-// presence key of the longest instance id among them, and refuses one a byte longer; the legacy
-// key takes LegacySessionIDMaxBytes and refuses a byte more.
 func TestNativeSubjectVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -311,14 +300,6 @@ func buildersOf(vectors []builderVector, fn string) []builderVector {
 	return slices.DeleteFunc(slices.Clone(vectors), func(row builderVector) bool { return row.Fn != fn })
 }
 
-// Every role dead-letter subject of the shared vectors holds r, its project and its role after
-// DeadLetterPrefix, three tokens, and every session dead-letter subject holds its session and
-// context, two, a session id r's included, so notifications.envoy.deadletter.r.*.* and
-// notifications.envoy.deadletter.*.* match no common subject. Each subject is built here from its
-// vector's arguments, so a builder that drops the r token fails here and not only at its vector.
-// Both forms answer no project through the dead-letter family's one row of contracts.SubjectProject.
-// The vectors also hold a role whose subject is SubjectMaxBytes and refuse that role a byte longer,
-// so the refusal is the whole-subject bound's.
 func TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -378,15 +359,11 @@ func TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects(t *testing.T) {
 	}
 }
 
-// The catch-up visibility subject is one literal subject with no token after it, a family of its
-// own that contracts.SubjectProject names as it is and reads as no project.
 func TestCatchupVisibilitySubjectVectors(t *testing.T) {
 	t.Parallel()
 	literalFamilyVectors(t, "catchupVisibilitySubject", "notifications.envoy.catchup.visibility", native.CatchupVisibilitySubject)
 }
 
-// The authority index subject is one literal subject with no token after it, a family of its own
-// that contracts.SubjectProject names as it is and reads as no project, as the pass subject is.
 func TestAuthorityIndexSubjectVectors(t *testing.T) {
 	t.Parallel()
 	literalFamilyVectors(t, "authorityIndexSubject", "notifications.envoy.authority.index", native.AuthorityIndexSubject)
@@ -464,19 +441,6 @@ func sentAt(t *testing.T, bound sessionIDBound, bytes int, suffix, size, subscri
 	return append(sent, sentLine{"SUB of the reply subject", clientLine("SUB", reply, subscriptionID), limit})
 }
 
-// The native session-id bound fits every subject and every line a session's client sends, and is
-// the largest that does. Each line is measured whole: its verb, its spaces and its closing CRLF, a
-// few bytes more than the argument nats-server measures against its max_control_line. The inputs
-// are built as their sources build them: the native libraries' reply suffix (a dot and a 128-bit
-// hexadecimal inbox id, then a dot and a request id of the same form), within which nats.go's own
-// request reply falls; nats-server's largest size field, 999,999,999 (parseSize reads at most nine
-// digits); and nats.go's largest subscription id, the largest int64. The bound is derived from the
-// two limits with the builders: each subject's, reply subject's and line's length at a one-byte
-// and a two-byte session id gives what each byte of the id adds, and so the longest id for which it
-// fits its limit. The least is NativeSessionIDMaxBytes, below 3,926 and at least 254. At it every
-// subject and whole line fits, a presence put's request on the presence key of the longest
-// instance id among them; one byte past it every native builder refuses the session id, and the
-// same subjects and lines built by string break a limit, so the bound is the largest that fits.
 func TestNativeSessionIDBoundFitsEveryLine(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -554,10 +518,6 @@ func TestNativeSessionIDBoundFitsEveryLine(t *testing.T) {
 	}
 }
 
-// A project's wake lane goes through LegionProjectToken: INFRA wakes on
-// notifications.legion.infra.wake and cybermonklabs/legion on
-// notifications.legion.cybermonklabslegion.wake, and a private project keeps its private.<P>.
-// prefix before that subject.
 func TestLegionWakeSubjectVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {

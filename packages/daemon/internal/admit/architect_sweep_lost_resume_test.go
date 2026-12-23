@@ -14,21 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The resume of a root a person answered raises its architect's entry and writes, as the work of
-// that entry, the task that names the answer: which ask or which review, and where to read it
-// (workflow.Engine.ResumeAwaitedRoot). When that resume's start row is lost, the sweep sends the
-// entry again, and the work of the entry is the answer: an architect sent a task that does not
-// name it has lost the work it owes (dispatch://INFRA-2614, R4, and the architect's reading at
-// dispatch://INFRA-2614/comment/03dd9487-b44d-4508-bc0e-268fe951b17e). The sweep's start is the
-// resume's own, built from the wait the row keeps, so it is read here as its send renders it
-// (startText).
-//
-// The task sent again says nothing false of the root either. Its architect has run in this
-// generation, so the first act (a spec to write and children to file) is not what it owes (R3),
-// and a person's answer stands on the root, so "no message is coming" is false of it.
-//
-// Three waits are answered here: a question with no design gate rows, a question on a root whose
-// gate is registered and unanswered, and a gate wait answered by a person's changes request.
 func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-100"
@@ -94,20 +79,6 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 	}
 }
 
-// A person's approval that opens the design gate a root waits on resumes the root and, in the
-// same pass, promotes it past admitted to its first phase (admit's record.LineAnswered branch, then
-// the line's LineFirstPhase once the records are read again). The resume raised the architect's
-// entry with its own text as the work and the wait it answers kept beside it, and queued the
-// architect's start carrying that entry (workflow.Engine.ResumeAwaitedRoot). When that start row
-// is lost, the root stands in planning, where a phase role owns the tree's work, and the entry its
-// architect's row names is still the resume's, one its claim was never given. The sweep's reach
-// keeps such a root while that entry stands unsent (workflow.ArchitectAtWork), so the next pass
-// writes the architect's start at that entry, the resume's own start built from the wait the row
-// keeps, which its send renders into the resume's task: a lost row loses none of what the
-// person's answer owes the architect (dispatch://INFRA-2614, R4).
-//
-// The control is the same pass a second time, while the start it wrote is still queued: a start
-// on its way is not written twice (workflow.ArchitectStartPending).
 func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-100"

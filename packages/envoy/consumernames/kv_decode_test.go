@@ -22,14 +22,6 @@ func errorClass(err error) string {
 	return "other: " + err.Error()
 }
 
-// DecodeKVValue is the KV store's own decode: every value the store's Read and State refuse under
-// a key, DecodeKVValue refuses under that key with the same class of error, naming the key, and
-// every record and sentinel they read, it reads the same. The values are the ones the store's own
-// rows cover: another key's record, another family's sentinel, a sentinel under another key, the
-// server's STREAM.INFO answer under a session key and under the sentinel's, another bucket's
-// lease message, and a newer build's field in a record and in a sentinel; a sound record and a
-// sound sentinel beside them. The control is a copy of the decode that skips the key check: it
-// takes another key's record and a sentinel under another key, so it disagrees with the store.
 func TestDecodeKVValueIsTheKVStoresDecode(t *testing.T) {
 	live := newLiveStore(t, testnats.URL(t), nil)
 	ctx := testwait.Context(t)

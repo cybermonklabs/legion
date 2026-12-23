@@ -16,38 +16,10 @@ import (
 
 const strandedRoleRunBatchSize = 200
 
-// StrandedReleaseWake is how long a wake of a released pod may go without the woken role taking a
-// turn before the claim it was for is stranded: a wake that has run out of it is one the
-// replacement pod never came back from, and the operator is the only thing left that will act on
-// it. It is the one bound of that rule — the daemon's own stuck-resume warning is the same wake
-// running out, and reads it here rather than keeping a second ten minutes of its own.
 const StrandedReleaseWake = 10 * time.Minute
 
-// ArchitectGateWake is how long a root may stand at phase.Admitted with no step of its design
-// gate registered before the controller is told its architect has not moved it (admit's
-// architectSlowBeforeGate, record.ArchitectSlowBeforeGate): 90 minutes, above the longest
-// healthy time measured, 77 minutes (dispatch://INFRA-2614). It is the bound of that arm alone,
-// since a root writing its own design has turns of its own to take before it registers
-// anything, and the two arms that read a handshake take StrandedReleaseWake. It is the one copy
-// of that bound, and admission reads it here. `legion state`'s plain line prints the arms the
-// state serves (api.Issue.ArchitectStalls) and reads no bound of its own.
 const ArchitectGateWake = 90 * time.Minute
 
-// ReleasedWake is one recorded wake of a released pod as the stranded rule reads it: the claim the
-// wake brought back, when its stuck clock started, and whether a stuck pass has already said so.
-// The daemon reads them from its own records (store.Store.UnfinishedPodResumesTx, which selects the
-// resumes whose woken role has taken no first turn and passes over a paused project's) and hands
-// them in, so this rule stays what every other rule here is: a judgement over values.
-//
-// Claim is the token of the claim the wake brought back (store.PodResume.Claim, pod_resumes.claim),
-// which every resume names. Two claims of one issue can hold one role, a numbered agent's beside the
-// role's own, and a wake brings back one of them, so the rule matches a wake to a released claim by
-// that token alone, never by the claim's issue and role.
-//
-// ClockAt is the resume's stuck clock (pod_resumes.clock_at): the latest of the wake's own moment,
-// the moment the wake pacing let the launch out, and the moment a project's resume ended the pause
-// that held it (decision 14 of dispatch://INFRA-3759). A wake that waited its turn in the pacing,
-// or waited out a pause, is no wake the replacement pod failed to come back from.
 type ReleasedWake struct {
 	Claim   claim.Token
 	ClockAt time.Time
@@ -65,103 +37,6 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 	return woken
 }
 
-// Stranded is every claim of s's issues that nothing will wake, by issue and then role. A claim
-// is stranded when its issue's tree runs — its lifecycle stands open under the workflow, the root
-// does not linger and the root is not itself waiting in the line, the rule record.TreeRuns applies
-// — nothing will wake it, and it is suspended, failed or retired and one of:
-//
-//   - A worker of one of its issue's steps: the role of a running step of the issue
-//     (record.Issue.Running), held or not, each at the phase its place derives, which for a held
-//     issue is the phase its hold is from, and its retro for a parent held for its children
-//     (record.RunningOf), or of the step a stop of its task ended
-//     (record.Store.StoppedStep), held there with its issue. Only a start
-//     of that phase brings back a failed or a retired worker, so either is stranded once no such
-//     start is queued (StartFor, the rule promotion reads). A suspended one is stranded when the
-//     operator or the controller suspended it, or when its suspension was recorded
-//     before migration 0038 (unknown) and no start is queued for it: the boot resumes neither,
-//     and a start queued for an unknown one resumes it. The daemon resumes one it or its own exit
-//     suspended by rule (supervise's ByRule), at boot (DaemonBooted) and at the phase's next
-//     start, so the report leaves those sources out.
-//   - Its tree's architect: its tree's admission starts it, whoever suspended it. One its own exit
-//     suspended also starts again on a message, a notice or a task for it (listenerWakeExited,
-//     internal/daemon's exitWake), but no such event is certain to come. A notice to one suspended
-//     otherwise is held until it holds its role again, which nothing in the daemon brings about,
-//     and a notice to a failed or a retired one finishes undelivered (the notice executor). Its
-//     tree moves through its phases without it, and stops at the first decision that needs it. One
-//     the daemon or its own exit suspended, one that failed, and one a close retired while its tree
-//     runs again, are each stranded once no admission start is queued (StartFor).
-//
-// A retired claim is here for the reason a failed one is, and a queued start is what takes either
-// of them out. The state is not the end of the claim: the outbox's start executor provisions the
-// workspace for a retired claim and sends supervise.RequestRetry (the StateRetired branch in
-// internal/daemon/outbox.go), and RequestRetry's own row accepts StateRetired beside StateFailed
-// (internal/supervise/table.go), so the kept session relaunches with fresh budgets, or a new one
-// once supervise's Machine.forgetSession has dropped it. What nothing does by itself is queue that
-// start: no rule the daemon runs starts a retired claim this report names, the boot's repair reads
-// only a suspension, and a caller's retry — the operator's or the controller's — which reaches an
-// agent a stop retired as well as one that failed, is a person's or an agent's move, not a
-// rule's (supervise.RequestAskedRetry). So the rule this report states is unchanged in meaning — a
-// claim no queued start will reach — and what was wrong was the states it read.
-//
-// Two shapes of retired worker reach the report through record.StandsAt. One is a
-// retired claim of the issue's own phase: the worker that left the phase it still owns. The
-// other is a retired claim of the phase a hold took the issue from, which is why a held issue's
-// retired worker is reported until its architect's retry_or_escalate queues that phase's start;
-// that start is what relaunches it, and the claim leaves the report with the hold. A retired
-// tree architect is reported by the same widening, since the architect branch stands above the
-// role switch: a running tree whose architect a close retired has nothing but its own tree's
-// admission to start it, so it is stranded while no admission start is queued.
-//
-// A claim under a suspension that holds — the operator's or the controller's
-// (supervise.SuspendSource.Holds) — is stranded whatever starts are queued for it: each one waits,
-// on its row's backoff, until a resume lifts that suspension (the outbox's start answers its
-// holder's wait, supervise.Claim.RuleHoldError), so a queued start wakes nothing. The claim is
-// held by the hold itself, whatever task it kept: the stop timeout takes a confirmed task back for
-// the resume, and an unconfirmed phase task stays through the suspension (supervise's settle).
-//
-// The move that brings each one back is api.StrandedClaim.Move's.
-//
-// It names no other claim: a worker whose phase is not its own is started again when its phase
-// comes, and a tree that is not running runs nothing yet. Nor does it name a child's own
-// architect: while that claim does not hold its role (the daemon's holdsRole), the architect
-// above it takes the child's notices, and a later start of the role brings it back, as
-// supervise's table decides for the state it stands in. The workflow queues such a start itself
-// at its child's first phase start and, for a failed one, at each later phase start
-// (StartFirstPhase, reviveArchitect); others come from elsewhere, an operator's retry or the
-// controller's fresh_session among them. One that its own exit retired gets no worker-died, and
-// nothing reports it, this report included. Nor does it name a claim of a phase worker's role that
-// is not the worker of that role's step, the claim the record gives the step (worksItsRolesStep):
-// a start of the phase brings the worker back, and no other claim of its role.
-// A tree that is not running is a lingering tree — a root that leaves the workflow, closed or
-// moved out by a person, always lingers first (leave) — whose members its re-admission starts
-// again, and a root that never ran, whose architect receives its first task only when the line
-// reaches it. A claim of a running tree whose issue waits for a slot is not stranded: its start is
-// already queued, held unclaimable until the issue's slot comes
-// (record.SuperviseRequest.NeedsSlot), and StartFor counts that queued row, so the rule below names
-// it as covered without knowing why it waits. claims are the caller's transaction snapshot, as are
-// the tree lifecycles read here; the daemon's boot logs what this returns, and the state route
-// serves it as strandedClaims. project is the Dispatch project key whose lifecycles are read.
-//
-// A released claim — one whose idle pod the daemon released (supervise.Claim.Released) — is
-// left out of both cases while its pod is coming back: the next wake of it resumes it, and the
-// boot resumes no such claim. It is stranded on one fact alone, whatever its role: a wake of that
-// claim, by its token (ReleasedWake.Claim), ran out of StrandedReleaseWake with no turn of the
-// woken role (wakes, which the daemon reads of its own records). That is the wake the pod never
-// came back from, and nothing in the daemon takes it again. A released claim nothing has woken is
-// not stranded, whatever became of a wake of another claim of its role: it waits for a delivery,
-// as a released pod is meant to.
-//
-// A claim the project release stopped (supervise.Claim.ProjectReleased) is left out of both cases
-// too: until the daemon's next boot the release holds every start, and that boot starts every
-// such claim of an issue in the workflow whose tree runs (booted), except a claim the boot leaves
-// to its stopped task's restart (LeftToTaskRestart). The claims of those issues are the only
-// claims this report reads. A claim the boot leaves to its task gets its work when the task,
-// started again, reaches the step it stood stopped at. So the report leaves each such claim to
-// that boot or to its task.
-//
-// Candidates' queued starts and their claims are read through RoleRuns in bounded batches: a
-// fleet of hundreds of suspended claims makes a few snapshot queries, never one pair per claim.
-// steps are the design-gate steps the deployment gates, which say whether a root's tree runs.
 func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, steps []record.DesignStep, claims []supervise.Claim, wakes []ReleasedWake, now time.Time) ([]supervise.Claim, error) {
 	woken := strandedReleaseWakes(wakes, now)
 	issues, err := s.Issues(ctx, tx)

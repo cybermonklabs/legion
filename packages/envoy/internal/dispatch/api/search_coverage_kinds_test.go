@@ -18,10 +18,6 @@ func requireIndexed(t *testing.T, what string, found bool) {
 	}
 }
 
-// A write of each kind the index holds - an issue, and a document, a comment, an ask and a
-// message - is returned by a search of its own words as soon as the write and the block-index
-// tick have returned, which is inside the sixty seconds the index is held to (requireIndexed,
-// one read each).
 func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
@@ -41,9 +37,6 @@ func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 	}
 }
 
-// The coverage pass over a database holding content no trigger saw, and the queue behind it,
-// leave every indexed kind complete: the route reports each with every item current, nothing
-// lacking, nothing failed and no oldest age, and the total the same.
 func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
@@ -163,16 +156,6 @@ func seedNotIndexedKinds(t *testing.T, database *store.Store, corpus searchCorpu
 	}
 }
 
-// The coverage route names every kind of node it does not index - a component, a session, a
-// document version, a result and a handoff - with how many of that kind the database holds,
-// rather than leaving it out. On a database whose every indexed kind is complete, a kind the
-// route omitted would be indistinguishable from one that is covered with nothing lacking, which
-// is what the list stops. The uncovered counts come from the tables that hold those kinds, so
-// they move when those tables do, and they are in no total: the covered kinds' numbers are
-// exactly what they were. Its document service runs on a fake clock, a clocktest.New one, since no
-// moment the service reads off its clock reaches the database in this test: the settlement the
-// issue's creation armed runs between the two reports (awaitSettledOn), so an unchanged count of
-// document versions says that settlement wrote none, rather than that it had not run yet.
 // If this test fails because it is brittle, delete it.
 func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	t.Parallel()
@@ -222,8 +205,6 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	}
 }
 
-// Every kind the report names is named once, whether it is covered or not: no kind is in both
-// halves, which would let one reader count it and another not.
 // If this test fails because it is brittle, delete it.
 func TestSearchCoverageNamesNoKindTwice(t *testing.T) {
 	t.Parallel()

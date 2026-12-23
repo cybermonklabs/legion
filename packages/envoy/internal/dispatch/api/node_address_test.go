@@ -16,20 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestFindNodeUnderIssueDecodesTheStoreAddress: the `{id}` of an issue's node routes is the node's
-// store address, in each of its three spellings, and names a node only while that node stands
-// under the issue the path names and the caller may see it. Every other answer is one 404, in the
-// same words for a node that does not exist, one of another issue and one reserved for another
-// author.
-//
-// The fixture is the private-node seed: an issue with a spec of public blocks and one block its
-// author reserved for herself, a comment everyone reads and one she keeps to herself. On the
-// spec's first block stands a pre-mortem lens, with a finding and a risk under it and a second
-// risk its author keeps to herself, each written through the one write path of those kinds
-// (writeReasoningNodes); each stands under the issue by the walk of its part_of up to the block
-// and its document. A second issue, of another project, holds nodes of its own, a lens on that
-// issue among them. A run of the command bar the reader asked is a node the reader reads and one
-// that stands under no issue, so no issue's route finds it.
 // If this test fails because it is brittle, delete it.
 func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	t.Parallel()

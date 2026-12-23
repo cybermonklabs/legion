@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The /api/v2 experiment write records the experiment and the variant of a run as the /api/v1 one
-// does (TestTheExperimentRouteWritesTheVariantOfARun): written after the run's start, which the
-// /api/v2 step write made, the pair is what GET /api/v2/issues/{key}/steps answers on the run and,
-// once the issue is closed, what GET /api/v2/projects/{key}/plans answers on the issue, as the
-// /api/v1 reads answer them. The same pair sent again answers the record, and a second variant
-// leaves the first. The write answers every
-// refusal its row declares: an undeclared query key, an issue that does not exist, a body naming
-// neither, one naming the variant alone and a name outside the daemon's rule, a writer other than
-// the issue's daemon, a run of another issue, and a pair with no identity sent to an id no record
-// has. No refused write leaves a record or moves a run's pair.
 func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

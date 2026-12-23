@@ -1,8 +1,3 @@
-// Command loadgen is the Dispatch load-test harness: it seeds a local stack through Dispatch's
-// API, runs one load step (sessions on NATS, an event generator, a request generator, dashboard
-// live sockets, samplers and profiles) and renders the tables of one or more steps. stack.sh,
-// run-step.sh and run-series.sh drive the local stack; their endpoints and tokens come from
-// stack.json (guard.go). Census commands read explicitly named endpoints.
 package main
 
 import (

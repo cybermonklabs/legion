@@ -203,7 +203,6 @@ const (
 	searchBM25Paths
 )
 
-// String is the path's name as a search's record names it (searchStep.Path): wide or narrow.
 func (p searchBM25Path) String() string {
 	switch p {
 	case searchBM25Wide:

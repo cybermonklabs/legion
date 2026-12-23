@@ -176,8 +176,6 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 	}
 }
 
-// TestDeliveryProductionRuleSelectsLaterAppliedListedJob keeps every delivery reader on the
-// applied job when one run holds two listed names: the first job stood down, the second applied.
 func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -240,12 +238,6 @@ func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom: waiting[] holds the deploy
-// repository's pull requests that merged before the window and had not shipped by its start, with
-// when they shipped afterwards, under the request's facets. One a deploy shipped before `from` is
-// not there, nor is one of another repository, nor one merged inside the window. The run that
-// ships a waiter after `from` was created before `from`, so the window's own runs (created at or
-// after `from`) do not hold it.
 func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -330,18 +322,6 @@ func waitingEqual(got, want []delivery.DeliveryWaitingPRView) bool {
 	return true
 }
 
-// TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt is LEGION-730's history,
-// through the stored rows and the timeline's own read: a repository that merges through GitHub's
-// merge queue writes the merge commit before GitHub records the merge, so run 700, the push of #1's
-// merge commit, has a head commit timed 20 minutes before #1's merged_at and was created a minute
-// after it. Run 701, a later push, has its head after the merge. Run 699, a re-run whose start
-// moved past #1's merge, was created before it and holds nothing of it. Run 700's commit is the
-// first to hold #1's merge, so the attribution step stores #1 as shipped by run 700's deploy
-// (deliverytest.ShipAsALinearHistory stands for it here), which the view and the lead time read.
-// The window starts after run 700's head commit and before its creation, so the run read must
-// select by creation to hold the run that shipped #1 at all. A deploy from the route an hour
-// before the merge (recordDeployBefore) is the repository's first, since run 699's production job
-// ends after the merge, so #1 counts its lead time.
 func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -447,13 +427,6 @@ func deliveryPRIDs(prs []delivery.DeliveryPRView) []string {
 	return ids
 }
 
-// TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets proves each PR carries its issue's title,
-// P0-P3 priority and effective components (inherited from the nearest ancestor that chose, as the
-// issue read resolves them), that the priority is the one the issue resolves to (ACME-4, with none
-// of its own, takes P0 from ACME-1, which its row names in priority_from, and is selected and
-// counted under P0), that the component facet's parent selection includes its children, and that
-// facet_counts count each facet with every other facet and the search applied and its own
-// selection ignored, while color_counts ignore every facet.
 func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -569,10 +542,6 @@ func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryTimelineFacetsComponentsOfEverySource proves the component facet names a
-// project's components whichever of its sources defines them: a pull request on an issue attached
-// to acme/arch's api and one on an issue attached to acme/docs' docs each carry their component,
-// both are counted, and selecting the second source's component selects its pull request.
 func TestGetDeliveryTimelineFacetsComponentsOfEverySource(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -627,11 +596,6 @@ func TestGetDeliveryTimelineFacetsComponentsOfEverySource(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryRunListsEveryJob proves GET /api/v1/delivery/runs/{id} answers one deploy
-// repository run with every job it ran, by start (a job that never started last), and refuses a
-// run id that is not a positive integer or names no run: a run of the deploy repository Dispatch
-// holds no record of is 404 NOT_FOUND on /api/v1 and 404 DEPLOY_RUN_NOT_FOUND at
-// GET /api/v2/deploy-runs/{id}.
 func TestGetDeliveryRunListsEveryJob(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -703,14 +667,6 @@ func TestGetDeliveryRunListsEveryJob(t *testing.T) {
 	}
 }
 
-// TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob: both reads that judge deploy runs, the
-// timeline and the measures, warn about a successfully concluded run on main that holds none of
-// the configured production job names, and only once for it however often they read it. A dev-only
-// run is no deploy and draws no warning, whether it ran off main (neither read judges it) or on
-// main beside a deploy: dev-only-run-jobs.json is GitHub's job list for a main run whose dispatch
-// applied dev alone, where a configured production job is skipped and so listed under its calling
-// job's name alone. The run on main with neither configured name is the warning's case, a renamed
-// or misconfigured job, and shows the capture sees the WARN when one is written.
 // If this test fails because it is brittle, delete it.
 func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 	t.Parallel()
@@ -783,13 +739,6 @@ func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 	}
 }
 
-// TestAConfigurationWarningIsLoggedOnceAcrossServers: two servers on one database, each with a
-// warned-runs map of its own as two processes have, read the same misconfigured runs, and each
-// warning - a run with no production job, a run whose production job lists no step named the
-// configured apply step - is logged once between them, however often either reads. A changed
-// list of production jobs is a new configuration, warned about once more. A database that cannot
-// record a warning still has it logged: a lost warning hides a misconfiguration that counts no
-// deploy, where a repeated one costs a log line.
 // If this test fails because it is brittle, delete it.
 func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
 	t.Parallel()
@@ -873,9 +822,6 @@ func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryTimelineSurfacesReconcileErrorOnFreshness proves a recorded reconcile failure
-// (delivery_settings.last_error) reaches the API's freshness object by name, not just the
-// database -- a stale-but-healthy pass and a failing one must be distinguishable on the wire.
 func TestGetDeliveryTimelineSurfacesReconcileErrorOnFreshness(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -904,9 +850,6 @@ func TestGetDeliveryTimelineSurfacesReconcileErrorOnFreshness(t *testing.T) {
 	}
 }
 
-// TestNewDeliveryRowGivesEveryColourFacetAValue: deliveryColorCounts colours a row by its first
-// value under each colour-by facet, so newDeliveryRow must give each of them one, a placeholder
-// where the pull request has none (no issue, no session).
 func TestNewDeliveryRowGivesEveryColourFacetAValue(t *testing.T) {
 	t.Parallel()
 	bare := newDeliveryRow(delivery.DeliveryPRView{Repo: "acme/widgets", Author: "octocat", Components: []string{}})

@@ -218,10 +218,6 @@ func reviewerDecision(t *testing.T, h *harness) *record.ReviewDecision {
 	return row.Decision
 }
 
-// The reviewer's approval through submit_review decides its round with no Legion footer in its
-// body: the review App posts it at the head the record holds, and the daemon's record of the
-// submission names the reviewer's claim and session, that head and the entry the claim served, so
-// the round holds the approval of that head.
 func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	t.Parallel()
 	h, _, github := newReviewHarness(t)
@@ -258,8 +254,6 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	}
 }
 
-// The reviewer's request for changes through submit_review ends its round at once, as the
-// reviewer's own deciding review does: the issue goes back to implementing.
 func TestASubmittedRequestForChangesEndsItsRound(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newReviewHarness(t)
@@ -271,9 +265,6 @@ func TestASubmittedRequestForChangesEndsItsRound(t *testing.T) {
 	assertIssuePhase(t, h, phase.Implementing)
 }
 
-// A review the review App submitted whose Legion footer names the reviewer's session, its head
-// and its entry, with no record of the daemon's beside it, is nobody's: it decides no round,
-// whatever its footer says.
 func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
 	t.Parallel()
 	h, engine := newOwedHarness(t)
@@ -290,10 +281,6 @@ func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
 	}
 }
 
-// A retry of a submission whose reply was lost posts no second review: once on the daemon's way
-// back (the daemon recorded the review, and answers the retry from that record), and once on
-// GitHub's (GitHub took the review and its answer never came, and the retry finds it among #42's
-// reviews). Each retry answers the one review, and the round holds it.
 func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("the daemon's reply lost", func(t *testing.T) {
@@ -335,8 +322,6 @@ func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 	})
 }
 
-// A review submitted at the head the record held, whose pull request moved to another head before
-// the review was judged, decides nothing: the review read code the pull request has left.
 func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 	t.Parallel()
 	h, engine, github := newReviewHarness(t)
@@ -362,12 +347,6 @@ func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 
 const assignedSideHead = "7777777777777777777777777777777777777777"
 
-// A review assignment of the issue (an architect's assign_review) records a side pull request for its
-// reviewer, and the reviewer reviews it through submit_review naming it: the daemon posts the
-// review on that pull request at the assigned head, its repository matched without case. A pull
-// request the assignment does not record, nor the task's own nor a link of the issue, is refused
-// REVIEW_PULL_REQUEST_NOT_ASSIGNED and nothing is posted. Its control is assignedReview answering
-// no assignment, under which the assigned pull request is refused too.
 func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t *testing.T) {
 	t.Parallel()
 	h, _, github := newReviewHarness(t)
@@ -403,9 +382,6 @@ func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t
 	}
 }
 
-// A fresh request posts its own review even when GitHub already holds a review with the same
-// words. Neither an account's review nor another review-App session's unrecorded review proves a
-// lost create by this request. Each case used to adopt review 4100 without posting anything.
 func TestAReviewSubmissionNeverAdoptsAPreexistingReview(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -440,8 +416,6 @@ func TestAReviewSubmissionNeverAdoptsAPreexistingReview(t *testing.T) {
 	}
 }
 
-// A lost create may be recovered only once and only with the same inline findings. A second
-// indistinguishable new review is not evidence for either candidate's owner.
 func TestALostReviewCreateRefusesAmbiguousRecovery(t *testing.T) {
 	t.Parallel()
 	for _, duplicate := range []bool{false, true} {
@@ -529,9 +503,6 @@ func TestAReviewSubmissionHoldsTheHeadTheReviewerRead(t *testing.T) {
 	}
 }
 
-// The lost create remains recoverable when a different account or a different head contributes
-// otherwise identical words after the first list. Neither review may be adopted or make the
-// request appear ambiguous.
 func TestALostReviewCreateExcludesAnotherAuthorOrHead(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"author", "head", "another claim"} {

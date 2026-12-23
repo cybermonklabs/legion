@@ -35,20 +35,6 @@ var priorityListRequests = []priorityListRequest{
 	{name: "a page of 50 on /api/v2", query: fmt.Sprintf("&limit=%d", priorityListPage), paged: true, v2: true, answers: listCorpusLargest},
 }
 
-// TestAPriorityListAnswersWithinItsBoundOnEveryPlan holds GET /api/v1/issues?advances=<the
-// largest priority>, as the priorities page and a priority's own page send it with no `limit`,
-// the same request for open work alone (`&open=true`), the first request's first page of 50, and
-// that page as GET /api/v2/issues answers it, under each of the two plans a connection runs a
-// statement with (speedCustomPlans): the generic plan every run after the fifth may take, and the
-// plan made for its arguments. Each plan is forced on the connection (newForcedPlan), so the plan
-// measured is the one named whatever Postgres would choose, and the connection runs with JIT off,
-// as production's Cloud SQL does. The corpus is production's counts (seedListCorpus), whose
-// largest priority holds listCorpusLargest issues, listCorpusLargestOpen of them open, so the open
-// list reads fewer rows than the list, as production's 989 open of 2,210 do.
-//
-// Each request's answer is held first; then its buffer arm, the pages its plan touches against
-// the request's shape (bufferViolations). The buffer arm prints the plan it judged, run under
-// EXPLAIN (ANALYZE, BUFFERS, SERIALIZE).
 func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
@@ -264,12 +250,6 @@ func (c listCorpus) indexTables(t *testing.T, indexes []string) map[string]strin
 	return tables
 }
 
-// The buffer arm's planted defects, run on the forced plan's connection as the requests' own
-// statements wrapped: a second pass over the issues heap under the list, a read of every issue's
-// search vector (out of line, in TOAST, for most issues) by an aggregate above every scan under
-// the list, a list that returns every issue's search vector, whose TOAST only sending its rows
-// reads, and a read of every issue under a page of 50. Each must fail the arm by the table it
-// reads beyond its shape, or, for TOAST, by what no scan of a table counts.
 // If this test fails because it is brittle, delete it.
 func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 	t.Parallel()
@@ -310,13 +290,6 @@ func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 	}
 }
 
-// The lock arm holds the part of R1's condition a read's CPU time cannot see, a read that waits:
-// while a transaction holds what an ordinary writer of the list's tables holds, ROW EXCLUSIVE on
-// each table the request's plan reads and the row lock an update of one listed issue takes (FOR NO
-// KEY UPDATE), each request still answers. The test waits for the answer with no span of its own;
-// what fails it is the reading backend waiting on a lock (pg_blocking_pids), which it names. The
-// planted row is a read that takes a conflicting lock: the list's statement run in a transaction
-// that first takes SHARE on issues. The arm must name that lock.
 func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)

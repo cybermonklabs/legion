@@ -68,14 +68,6 @@ func renameEvents(t *testing.T, handler http.Handler, issueKey string) []renamed
 	return renamed
 }
 
-// A writer corrects a document's title and the document keeps its address: its slug, the
-// reference key that slug gives and the role it plays are what the first title fixed, so every
-// reference, every anchored comment and the issue's own reads still name the same row. Every
-// credential that may write the document corrects it, and the event records the writer: the
-// session a token names, or the person of a browser or of a token holding the person scope. The
-// corrections Dispatch refuses - a name the owner holds, a name reserved for a document Dispatch
-// makes itself, the issue's spec, an artifact that is no document, and a name that is empty or
-// too long - each leave the document as it was.
 func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

@@ -1,11 +1,3 @@
-// packages/envoy/cmd/cipher/proxy_trust_test.go
-//
-// When a command needs no trust bundle: the machine's system trust bundle already trusts every
-// root the proxy's release carries, every client family shows in the command's environment that
-// it reads that store, and no trust variable, wgetrc or certificate directory the command has
-// lacks a root. Then nothing is written and no trust variable is set. Otherwise prepareAirlock
-// writes the bundle and every trust variable names it. The roots here are made for each test and
-// are public certificates, so these tests print what they compare.
 package main
 
 import (

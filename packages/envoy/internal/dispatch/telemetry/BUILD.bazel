@@ -138,9 +138,15 @@ CONTAINER_PARTS = {
         "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
     ],
     "telemetry_containers_3_test": [
-        "TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed",
         "TestGithubUseViewsGiveTheHandCount",
+    ],
+    "telemetry_containers_github_rate_contract_test": [
+        "TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed",
+    ],
+    "telemetry_containers_github_rate_visibility_test": [
         "TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject",
+    ],
+    "telemetry_containers_visibility_bootstrap_test": [
         "TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown",
     ],
     "telemetry_containers_4_test": [
@@ -257,12 +263,15 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_ci_wait_volume_test": ("clickhouse_volume", 1500),
     "telemetry_containers_deliveries_projection_test": ("clickhouse_volume", 1500),
     "telemetry_containers_dispatch_reads_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_github_rate_contract_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_github_rate_visibility_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_github_use_volume_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
     "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": ("clickhouse_volume", 1500),
     "telemetry_containers_timeline_refresh_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_volume_test": ("clickhouse_volume", 1500),
+    "telemetry_containers_visibility_bootstrap_test": _EXPANDED_CLICKHOUSE,
 }
 
 # The tests on a store of two ClickHouse replicas and one Keeper (no_loss_test.go), which
@@ -415,6 +424,7 @@ filegroup(
             "telemetry_containers_github_use_volume_test",
             "telemetry_containers_1_test",
             "telemetry_containers_3_test",
+            "telemetry_containers_github_rate_visibility_test",
             "telemetry_containers_4_test",
             "telemetry_containers_5_test",
             "telemetry_containers_7_test",

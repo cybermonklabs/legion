@@ -45,12 +45,6 @@ func unchangedEdit(t *testing.T, handler http.Handler, artifactID, find string) 
 	return advice, decodeBody[editArtifactResponse](t, edited)
 }
 
-// The whole report, over the edit route. A request names the issue's spec and its Verification
-// document, each at version 1, and an edit stores version 2 of the Verification document: that
-// version took the request back from the person, so the edit's own answer names the ask, the
-// issue it was opened on and no project, and both documents in the request's own order - the
-// spec, the issue's primary document, in no role and at the version the request asks about, and
-// the Verification document in its role, one version above the version the request asks about.
 func TestMovedApprovalRequestNamesTheAskTheOwnerAndEveryDocument(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -73,10 +67,6 @@ func TestMovedApprovalRequestNamesTheAskTheOwnerAndEveryDocument(t *testing.T) {
 	}
 }
 
-// A null `role` column reads the role its slug decides. The same state, with the Verification
-// document's row left with no role - what a rolling deploy leaves on a row created before the
-// column was written - and the report still names the role, because it asks documentPlays and
-// not the column (documentRoleOf).
 func TestMovedApprovalRequestReadsTheRoleTheSlugDecides(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -99,10 +89,6 @@ func TestMovedApprovalRequestReadsTheRoleTheSlugDecides(t *testing.T) {
 	}
 }
 
-// The replace route reports it too. The same state, moved by an upload of a new version of the
-// Verification document over POST /api/v1/issues/{key}/artifacts rather than by an edit: that
-// route writes its version itself and moves the request itself (storeArtifact), so it owes its
-// writer the same report.
 func TestMovedApprovalRequestComesFromTheReplaceRoute(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -130,12 +116,6 @@ func TestMovedApprovalRequestComesFromTheReplaceRoute(t *testing.T) {
 	}
 }
 
-// The upload route reports it with no issue state beside it. The same upload, with the issue
-// advice this session's write asks for failing (newFailingAdviceHandler): the document report is
-// about the document alone, so it goes out on its own shape - the block count the upload read
-// and the request its version took back - rather than being dropped with the issue state that
-// failed, which is how the edit route answers one too
-// (TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails).
 func TestMovedApprovalRequestRidesTheUploadAdviceWhenIssueAdviceFails(t *testing.T) {
 	t.Parallel()
 	handler, _ := newFailingAdviceHandler(t, "session_writes_since_human", 0)
@@ -178,9 +158,6 @@ func TestMovedApprovalRequestRidesTheUploadAdviceWhenIssueAdviceFails(t *testing
 	}
 }
 
-// A document of a project, in the other advice shape. A project document has no issue state to
-// report, so its edit's whole advice is the document report (documentWriteAdvice): the moved
-// request rides it there, naming the project its document belongs to and no issue.
 func TestMovedApprovalRequestRidesTheProjectDocumentAdvice(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -223,9 +200,6 @@ func TestMovedApprovalRequestRidesTheProjectDocumentAdvice(t *testing.T) {
 	}
 }
 
-// No open request, no report. An edit of a document nobody has asked a person to approve took
-// nothing back from anybody, so its answer names no request: the field exists to tell a writer
-// what their write just did, and this write did none of it.
 func TestMovedApprovalRequestIsAbsentWhenNoRequestNamesTheDocument(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -239,11 +213,6 @@ func TestMovedApprovalRequestIsAbsentWhenNoRequestNamesTheDocument(t *testing.T)
 	}
 }
 
-// A write whose own carry answered the request reports nothing. The person approved version 1,
-// the agent edited it, and the request stands at version 2; the agent's next edit undoes the
-// first, in the route's own transaction, so its version holds the text he approved, carries his
-// approval (docs.carryApproval) and answers the request. The request is answered, not moved onto
-// the agent's turn, so the edit's answer names it nowhere. (The carry is the restore's.)
 func TestMovedApprovalRequestIsAbsentWhenTheWritesOwnCarryAnsweredIt(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -267,11 +236,6 @@ func TestMovedApprovalRequestIsAbsentWhenTheWritesOwnCarryAnsweredIt(t *testing.
 	}
 }
 
-// No version stored, no report, before and after a move. The edit's operations leave the document
-// as it was, so no version is stored: first while the request still stands at the version its
-// agent handed over, where the request is still the person's to answer, and again once one edit
-// has moved it above that version. Nothing moved either time, and the writer hears nothing: the
-// report is of the move this write made, not of the state the document is in.
 func TestMovedApprovalRequestIsAbsentWhenTheEditStoredNoVersion(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -297,11 +261,6 @@ func TestMovedApprovalRequestIsAbsentWhenTheEditStoredNoVersion(t *testing.T) {
 	}
 }
 
-// The report comes again on the next version. After a move and an edit that stored nothing, a
-// second edit stores a version while the request already stands above the version it asks about:
-// the report comes again, at the new version. This is where the report parts from Dispatch's own
-// quiet-move rule, which wakes the person's side only on the first move - every write that takes
-// the request further from the person tells its own writer.
 func TestMovedApprovalRequestComesAgainOnTheNextVersion(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -324,10 +283,6 @@ func TestMovedApprovalRequestComesAgainOnTheNextVersion(t *testing.T) {
 	}
 }
 
-// A person's write gets the report. A person's write runs none of the advice queries
-// (computeWriteAdvice answers only a session), and this report is read outside them, beside the
-// version the write stored: so the person who moved the request onto the agent's turn is told so
-// too.
 func TestMovedApprovalRequestReachesAPersonsWrite(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -347,12 +302,6 @@ func TestMovedApprovalRequestReachesAPersonsWrite(t *testing.T) {
 	}
 }
 
-// A carry that answers only one document of a two-document request. The agent's undo of its edit
-// to the spec holds the text the person approved, so that version carries his approval
-// (docs.restoresApprovedText), which answers the spec's half alone: nobody has approved the
-// Verification document, so the request stays open. The edit that then versions the Verification
-// document takes it further from him, and the report names that document as the one standing
-// above the version the request asks about.
 func TestMovedApprovalRequestNamesTheDocumentACarryLeftBehind(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -382,12 +331,6 @@ func TestMovedApprovalRequestNamesTheDocumentACarryLeftBehind(t *testing.T) {
 	}
 }
 
-// The --include-verification pair as the server reports it. A request over a spec and its
-// issue's Verification document, moved by a write of the spec: the first document the report
-// names is the issue's primary document in no role, and another document of the request carries
-// the verification role. That pair is what the command-line client reads to decide the
-// --include-verification flag of the hand-back it prints, so both halves are asserted where it
-// reads them.
 func TestMovedApprovalRequestNamesThePrimaryDocumentAndTheVerificationRole(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

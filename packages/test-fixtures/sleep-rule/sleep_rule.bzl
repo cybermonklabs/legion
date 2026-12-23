@@ -108,4 +108,5 @@ def sleep_rule_test():
             "SLEEP_RULE_FILES": "$(rlocationpath :sleep_rule_files)",
             "SLEEP_RULE_LISTED": "$(rlocationpath :sleep_rule_listed)",
         },
+        tools = ["node"],
     )

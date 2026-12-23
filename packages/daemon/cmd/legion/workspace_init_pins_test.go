@@ -34,12 +34,6 @@ func gitConfigCalls(t *testing.T, log string) []gitConfigCall {
 	return calls
 }
 
-// Every git a cache-backed provision starts, itself or through jj, reads the runner's pins last,
-// after every other GIT_CONFIG_* pair it was handed (R4: workspace-init "keeps them for each git
-// and jj that it adds"): no hook runs and no git starts its automatic maintenance. fakeGit records
-// each invocation's pairs; jj starts the git the runner resolved, which is fakeGit, so the gits jj
-// starts are recorded too. A pin dropped from pinnedGitConfig, or a git started past the runner,
-// fails here.
 func TestWorkspaceInitPinsEveryGitItStarts(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")

@@ -60,12 +60,6 @@ func relationRows(node map[string]any, into map[string]float64) {
 	}
 }
 
-// Where an ask's stored count is exact, the ask read answers it from its stored row and reads no
-// row of the tables the count is computed from: under EXPLAIN ANALYZE of the count statement the
-// read sent, with the read's own arguments, every row read is a row of the kept count's tables or
-// of the catalogs its storage identity hashes. The statement's pending-row expansion still probes
-// the counted tables, for keys no pending row names, and reads nothing there. A read that sends
-// another count statement fails at the capture, which takes the kept count's text alone.
 func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *testing.T) {
 	t.Parallel()
 	capture := &askCountCapture{}

@@ -293,10 +293,6 @@ const (
 
 var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: eventFeedHeadLongestWait}
 
-// ErrEventHeadUnproven is eventFeedHead's answer when it has no id it can vouch for: GET
-// /auth/whoami answers it, and only it, 503 EVENT_HEAD_UNAVAILABLE, which the page asks again for
-// as long as it lasts. A failed read of the database or the horizon's pool is another error, which
-// whoami answers 503 EVENT_HEAD_READ_FAILED and the page retries on its bounded rule.
 var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event insert has been open since before every mark")
 
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {

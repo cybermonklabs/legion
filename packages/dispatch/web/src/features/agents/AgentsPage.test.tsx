@@ -32,6 +32,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
+import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
@@ -72,7 +73,6 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
-import { resetWriteStorage } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { GROUPING_HOLD_MS } from "./AgentsPage";
 import type { AgentGroup } from "./agent-groups";
@@ -2303,6 +2303,44 @@ test("Clear conversation, held while its write is out, keeps the focus, and a se
   }
 });
 
+// A Clear Dispatch made with no answer to give (`409 KEY_COMMITTED`) has every read asked again,
+// and the read of the viewer's agent state is what draws it: the conversation and Clear go then,
+// while the press is still the reader's, and the focus goes to the control after Clear's place,
+// the composer's issue picker.
+test("Clear conversation that lands with no answer hands the focus on once the read after it draws the Clear", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({
+    messages: [exchange("m1", "Only question", "2026-09-14T01:00:00Z")],
+  });
+  page.putAgentState.mockImplementation(async (session, input) => {
+    page.serveAgentState(session, {
+      cleared_before: input.cleared_before ?? undefined,
+      unread_replies: 0,
+    });
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+  });
+
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    const clear = await within(planner).findByRole("button", { name: "Clear conversation" });
+    const releaseReads = page.holdAgentStateReads();
+    act(() => clear.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(page.putAgentState).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(clear).toHaveFocus();
+    await releaseReads();
+    await afterFrameAndTasks();
+    expect(clear).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(planner.querySelector("[data-agent-issue-picker]"));
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("Agents keeps exchanges with activity after the persisted cutoff and hides the rest", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2953,6 +2991,41 @@ test("a pick of the mode a restored broadcast shows leaves it to be re-sent as r
   } finally {
     page.view.unmount();
     page.restore();
+  }
+});
+
+test("Retry hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+  const answer = Promise.withResolvers<void>();
+  page.createBroadcast.mockImplementationOnce(refuseBroadcast).mockImplementationOnce(async () => {
+    await answer.promise;
+    return refuseBroadcast();
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
+    );
+    const composer = within(within(region).getByRole("region", { name: "Broadcast" }));
+    await type(user, composer.getByRole("textbox", { name: "Broadcast message" }), "Still here?");
+    await user.click(composer.getByRole("button", { name: "Send to 1" }));
+    const retry = await within(await screen.findByRole("region", { name: "Sends" })).findByRole(
+      "button",
+      { name: "Retry" }
+    );
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(within(region).getByRole("button", { name: "Quiet (0)" }));
+  } finally {
+    await act(async () => answer.resolve());
+    page.view.unmount();
+    page.restore();
+    stopFixup();
   }
 });
 
@@ -3709,13 +3782,17 @@ test("Stop trying ends a late broadcast, and Retry sends it again under the same
   }
 });
 
-function reloadTab(): void {
-  const tab = window.sessionStorage;
-  const kept = Array.from({ length: tab.length }, (_, index) => tab.key(index)).flatMap((name) =>
-    name === null ? [] : [[name, tab.getItem(name) ?? ""] as const]
-  );
-  resetWriteStorage();
-  for (const [name, value] of kept) tab.setItem(name, value);
+/** A reload of `page`, as far as kept sends go: it goes, its view and the spies it set, and its
+ *  code stops, so nothing it still runs keeps anything more, and what it kept is there for the
+ *  page after it. */
+function reloadTab(page: {
+  readonly restore: () => void;
+  readonly view: { readonly unmount: () => void };
+}): void {
+  reloadKeepingWrites(() => {
+    page.view.unmount();
+    page.restore();
+  });
 }
 
 test("a broadcast out or refused when the page reloads is there again after it", async () => {
@@ -3738,12 +3815,13 @@ test("a broadcast out or refused when the page reloads is there again after it",
     }
     await waitFor(() => expect(before.createBroadcast).toHaveBeenCalledTimes(2));
     out = posted(before, 1);
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   const after = renderAgents();
   try {
     const sends = await screen.findByRole("region", { name: "Sends" });
@@ -3779,12 +3857,13 @@ test("a live-view send out when the page reloads is sent again under its key and
     expect(before.createAgentMessage).toHaveBeenCalledTimes(1);
     pressed = before.createAgentMessage.mock.calls[0];
     expect(pressed?.[3]).toBe(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE);
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   send.mockClear();
   const after = renderAgents({ initialEntry: "/agents/planner-session/live" });
   try {
@@ -5216,12 +5295,13 @@ test("an edit typed over a refused row survives a reload", async () => {
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   const after = renderAgents();
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -5270,12 +5350,13 @@ test("a reply refused before a reload quotes no word of its message until the co
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   const after = renderAgents();
   const conversation = Promise.withResolvers<AgentConversationRead[]>();
   after.listAgentMessages.mockReturnValue(conversation.promise);
@@ -5335,12 +5416,13 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
         window.sessionStorage.key(index)
       ).filter((name) => name?.startsWith("dispatch.write:"))
     ).toHaveLength(1);
-  } finally {
+  } catch (error) {
     alice.view.unmount();
     alice.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(alice);
   const bob = renderAgents();
   bob.whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login: "bob" });
   act(() => {

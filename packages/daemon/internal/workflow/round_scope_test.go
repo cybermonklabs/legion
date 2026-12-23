@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A round waits only on the pull requests that merge in it, while an open draft still holds the
-// close. The cases catch judging drafts in the round, dropping their close hold, dropping ready
-// links without an approval, losing draft in a link read, and ignoring GitHub's draft events.
 func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 	t.Parallel()
 	const secondHead = "7001700170017001700170017001700170017001"

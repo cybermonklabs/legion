@@ -65,13 +65,6 @@ func approvalStateOf(t *testing.T, handler http.Handler, artifactID string) stri
 	return artifact.Approval.State
 }
 
-// The retirement of a document (docs.RetireDocument): an issue's
-// Verification document, which a person approved at its second version, is retired. Its role reads
-// null and the issue names no Verification document, its slug giving it none back; its node reads
-// gone; one document.retired event names it, the reason and the approval it superseded, which the
-// retirement reports too; GET /api/v1/artifacts/{id} reads that approval stale and no longer
-// approved; each of its versions still reads; and the issue's document list and its summary leave
-// it out. A second retirement of it is refused.
 // If this test fails because it is brittle, delete it.
 func TestRetireDocument(t *testing.T) {
 	t.Parallel()
@@ -169,9 +162,6 @@ func TestRetireDocument(t *testing.T) {
 	}
 }
 
-// A retired document's address, dispatch://KEY/artifact/<slug>, resolves to the document before
-// its retirement and to the issue KEY after it (refs' loadArtifactNodes), through refs.Node and
-// GET /api/v1/references alike; read by its id, the retired document is still the document.
 func TestARetiredDocumentsAddressResolvesToItsIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -210,10 +200,6 @@ func TestARetiredDocumentsAddressResolvesToItsIssue(t *testing.T) {
 	}
 }
 
-// Text written to a retired document would be stored where no reader looks for it, so every write
-// path of api that reaches one refuses it 409 DOCUMENT_RETIRED: an upload under its name and under
-// its slug, a create of a document under its name, and an edit by its slug and by its id. A
-// document of another name is still taken.
 // If this test fails because it is brittle, delete it.
 func TestAWriteToARetiredDocumentIsRefused(t *testing.T) {
 	t.Parallel()
@@ -244,10 +230,6 @@ func TestAWriteToARetiredDocumentIsRefused(t *testing.T) {
 	uploadIssueDocument(t, handler, issue.Key, "other.md", "Another document is taken.\n")
 }
 
-// A write api does not test the row for itself - a comment's mark on a quote of the document -
-// reaches the document service, which refuses it under the document owner's lock (docs'
-// joinLiveWrite, docs.RetiredDocumentError), and api answers that refusal as it answers an edit of
-// the retired document (documentRetiredRefusal): 409 DOCUMENT_RETIRED naming the document, not 500.
 func TestACommentsMarkOnARetiredDocumentIsRefusedAsItsEditIs(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -267,9 +249,6 @@ func TestACommentsMarkOnARetiredDocumentIsRefusedAsItsEditIs(t *testing.T) {
 	}
 }
 
-// A retired document is in no /api/v2 list of its owner's documents, as the /api/v1 lists leave it
-// out, while a list filtered by its slug still reads it, as a read by its slug does: GET
-// /api/v2/issues/{key}/artifacts and GET /api/v2/projects/{key}/artifacts alike.
 func TestTheV2DocumentListsLeaveARetiredDocumentOutUnlessItsSlugIsNamed(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
