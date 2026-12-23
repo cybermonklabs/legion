@@ -76,6 +76,8 @@ end $$`, Finding{}},
 		{"ts_stat of a harmless constant", `select * from ts_stat('select to_tsvector(''a'')')`, Finding{}},
 		{"ts_rewrite runs its select", `select ts_rewrite('a'::tsquery, 'select nextval(''events_id_seq'')::text::tsquery, ''b''::tsquery')`, Finding{Kind: SequenceCall, Name: "nextval"}},
 		{"ts_rewrite of three tsqueries runs nothing", `select ts_rewrite('a'::tsquery, 'a'::tsquery, 'b'::tsquery)`, Finding{}},
+		{"an extension the guard has read is no dynamic SQL", `create extension if not exists pg_prewarm`, Finding{}},
+		{"an extension the guard has not read is dynamic", `create extension if not exists dblink`, Finding{Kind: DynamicSQL, Name: "extension dblink, whose script the guard does not read"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			analysis, err := Analyze(row.sql)

@@ -509,8 +509,11 @@ func TestAnAcquireGivesUpOnASilentConnectionAtThePingBound(t *testing.T) {
 	}
 }
 
-// Every pool a serving store opens bounds its ping at poolPingTimeout and keeps pgx's ping of a
-// connection idle past a second, but the transaction observer's, which pings nothing.
+// Every pool a serving store opens (everyPool) bounds its ping at poolPingTimeout and keeps pgx's
+// ping of a connection idle past a second, but two, which ping nothing: the transaction observer's
+// (configureObserver), and the health probe's, which sends its own statement as soon as it has a
+// connection and sends it once more on a new one where the first met a closed connection
+// (healthPool, TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry).
 func TestEveryPoolBoundsItsPing(t *testing.T) {
 	t.Parallel()
 	databaseURL := latestTemplateCopy(t)
@@ -519,42 +522,21 @@ func TestEveryPoolBoundsItsPing(t *testing.T) {
 		t.Fatalf("open the serving store: %v", err)
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the serving store's pools to close", store.Pool.Close) })
-	pool := store.Pool
-	configs := map[string]*pgxpool.Config{"shared": pool.Config()}
-	for name, open := range map[string]func() (*pgxpool.Pool, error){
-		"rooms": pool.Rooms, "room appends": pool.RoomAppends, "compaction": pool.Compaction, "horizon": pool.Horizon,
-		"health": pool.healthPool,
-		"listener": func() (*pgxpool.Pool, error) {
-			return pool.separate(&pool.listen, listenerPoolSize, "listener", "", nil)
-		},
-	} {
-		opened, err := open()
-		if err != nil {
-			t.Fatalf("open the %s pool: %v", name, err)
+	for name, opened := range everyPool(t, store.Pool) {
+		config := opened.Config()
+		if config.PingTimeout != poolPingTimeout {
+			t.Errorf("the %s pool bounds its ping at %v; want %v", name, config.PingTimeout, poolPingTimeout)
 		}
-		configs[name] = opened.Config()
-	}
-	for name, open := range map[string]func() (*Pool, error){"outbox": pool.Outbox, "text trees": pool.TextTrees} {
-		opened, err := open()
-		if err != nil {
-			t.Fatalf("open the %s pool: %v", name, err)
+		switch name {
+		case "observer", "health":
+			if config.ShouldPing == nil || config.ShouldPing(context.Background(), pgxpool.ShouldPingParams{IdleDuration: time.Hour}) {
+				t.Errorf("the %s pool pings a connection idle an hour; want it to ping none", name)
+			}
+		default:
+			if config.ShouldPing != nil {
+				t.Errorf("the %s pool sets its own ShouldPing; want pgx's ping of a connection idle past a second", name)
+			}
 		}
-		configs[name] = opened.Config()
-	}
-	leases, err := pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
-	configs["leases"] = leases.pool.pool.Config()
-	for name, config := range configs {
-		if config.PingTimeout != poolPingTimeout || config.ShouldPing != nil {
-			t.Errorf("the %s pool bounds its ping at %v and sets ShouldPing %t; want %v and pgx's ping of a connection idle past a second",
-				name, config.PingTimeout, config.ShouldPing != nil, poolPingTimeout)
-		}
-	}
-	observer := pool.observer.Config()
-	if observer.ShouldPing == nil || observer.ShouldPing(context.Background(), pgxpool.ShouldPingParams{IdleDuration: time.Hour}) {
-		t.Errorf("the transaction observer's pool pings a connection idle an hour; want it to ping none (configureObserver)")
 	}
 }
 

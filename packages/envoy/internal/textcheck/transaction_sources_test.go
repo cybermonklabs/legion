@@ -66,7 +66,7 @@ var transactionSources = map[string]connectionSource{
 	"internal/dispatch/store.(*Pool).openPoolLocked": {
 		watched: "p.pool.Config()",
 		what: "the separate pools (Rooms, RoomAppends, Leases, Outbox, the delivery relay's, Compaction, TextTrees, Horizon, " +
-			"the health probe's, the transaction observer's) and the listener pool that Listener and Dedicated hijack their " +
+			"the two GitHub GraphQL lanes', the health probe's, the transaction observer's) and the listener pool that Listener and Dedicated hijack their " +
 			"connections from, each a copy of the shared pool's configuration",
 		bound: transactionBound{text: "none", why: callerTransactionBound.why + ". " +
 			"The TextTrees pool's display tree retention (store.DropTextTreePartitionsBelow), which runs only in the display tree fill's pass under its lease, never on a request path or at the boot, " +

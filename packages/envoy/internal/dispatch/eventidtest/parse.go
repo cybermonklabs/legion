@@ -698,7 +698,7 @@ func (w *sqlWalker) readCopyTarget(raw json.RawMessage) {
 // refused, since its script is SQL the guard does not read and its functions can run SQL a
 // migration computes (dblink, postgres_fdw): a new one waits until it is named here and a review
 // shows it runs no computed SQL.
-var readableExtensions = []string{"btree_gin", "pg_textsearch", "vector"}
+var readableExtensions = []string{"btree_gin", "pg_prewarm", "pg_textsearch", "vector"}
 
 func (w *sqlWalker) readExtension(raw json.RawMessage) {
 	fields, _ := objectFields(raw)

@@ -52,8 +52,8 @@ var previousReleaseLocks = []struct{ table, mode, lockMode string }{
 
 // No migration of versionFormMigrations takes a lock that waits behind the previous release's
 // reads or writes of artifact_versions or server_processes. Each of the test's two databases is
-// migrated by every embedded migration but versionFormMigrations, a superset of the previous
-// release's set, and holds a document version and a registered server process
+// migrated by every embedded migration numbered below versionFormMigrations, the previous
+// release's set or a superset of it, and holds a document version and a registered server process
 // (previousReleaseStore).
 //
 // Each migration's statements run as the runner runs them, in a transaction that reads its own
@@ -64,9 +64,9 @@ var previousReleaseLocks = []struct{ table, mode, lockMode string }{
 // artifact_version_forms), so these reads run on a database of their own, which the runner moves
 // forward past each migration once its locks are read (MigrateThrough), as a deploy leaves the
 // migrations before the next. On the other database, sessions of their own hold each of
-// previousReleaseLocks, each idle in its open transaction, and Migrate, the runner a boot runs,
-// applies the pending migrations, under production's lock discipline, while every held lock stays
-// granted.
+// previousReleaseLocks, each idle in its open transaction, and MigrateThrough the last of
+// versionFormMigrations, the runner the boot of the release that ships them runs, applies them
+// under production's lock discipline while every held lock stays granted.
 //
 // The controls show the test fails on a migration that waits: one that runs alter table
 // artifact_versions add column, and one that runs alter table server_processes add column, each
@@ -104,15 +104,16 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	}
 
 	store := previousReleaseStore(t, migrations[0].Version)
+	last := migrations[len(migrations)-1].Version
 
-	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
+	t.Run("MigrateThrough applies them beside the held locks", func(t *testing.T) {
 		holders := holdThePreviousReleasesLocks(t, store)
 		before := recordedVersions(t, store)
 		start := time.Now()
-		err := store.Migrate(ctx)
+		err := store.MigrateThrough(ctx, last)
 		took := time.Since(start)
 		if err != nil {
-			t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
+			t.Fatalf("MigrateThrough beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
 		}
 		after := recordedVersions(t, store)
 		var applied []string
@@ -122,12 +123,12 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			}
 		}
 		if !slices.Equal(applied, versionFormMigrations) {
-			t.Errorf("Migrate applied %v, want the version form migrations, %v", applied, versionFormMigrations)
+			t.Errorf("MigrateThrough applied %v, want the version form migrations, %v", applied, versionFormMigrations)
 		}
 		for _, problem := range heldLockProblems(t, store, holders) {
-			t.Errorf("after Migrate: %s", problem)
+			t.Errorf("after MigrateThrough: %s", problem)
 		}
-		t.Logf("Migrate applied %d migrations in %s: %s", len(applied), took.Round(time.Millisecond), strings.Join(applied, ", "))
+		t.Logf("MigrateThrough applied %d migrations in %s: %s", len(applied), took.Round(time.Millisecond), strings.Join(applied, ", "))
 		for _, holder := range holders {
 			t.Logf("pid %d held %s on %s through the run, idle in its open transaction", holder.pid, holder.lockMode, holder.table)
 		}
@@ -156,7 +157,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 				t.Errorf("the lock read of %s found %v, want AccessExclusiveLock on %s among them", name, findings, table)
 			}
 
-			set := migrationsThrough(t, latestVersion)
+			set := migrationsThrough(t, last)
 			set["migrations/"+name] = &fstest.MapFile{Data: []byte(statement)}
 			holders := holdThePreviousReleasesLocks(t, store)
 			runCtx, cancel := context.WithCancel(ctx)
@@ -260,26 +261,23 @@ func freeVersionsBelow(t *testing.T, version, count int) []int {
 	return free
 }
 
-// previousReleaseStore is a database of the test's own migrated by every embedded migration but
-// versionFormMigrations: a copy of the template migrated through the last migration below first,
-// the lowest of them (openMigratedTestStore), moved forward by the rest of that set (applyAbove).
-// The previous release's set is a subset of it. It holds a version of a project document and a
-// registered server process: a row of each of the two tables the previous release reads.
+// previousReleaseStore is a database of the test's own migrated by every embedded migration
+// numbered below first, the lowest of versionFormMigrations (openMigratedTestStore): the previous
+// release's set, or a superset of it. It holds none of the migrations after the set, which every
+// deploy applies after it: one of them makes artifact_versions' insert trigger read
+// artifact_version_forms, so a schema that holds it without the set refuses every version write.
+// It holds a version of a project document and a registered server process: a row of each of the
+// two tables the previous release reads.
 func previousReleaseStore(t *testing.T, first int) *Store {
 	t.Helper()
 	ctx := context.Background()
-	shipped := shippedMigrations(t)
 	below := 0
-	for _, migration := range shipped {
+	for _, migration := range shippedMigrations(t) {
 		if migration.Version < first {
 			below = migration.Version
 		}
 	}
-	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(versionFormMigrations, migration.Name)
-	})
 	store := openMigratedTestStore(t, below)
-	applyAbove(t, store, base, below, latestVersion, nil)
 	if _, err := store.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee) values ('LOCK', 'Locks', 'alice@example.com')

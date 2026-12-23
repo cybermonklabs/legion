@@ -1256,15 +1256,52 @@ func TestATransactionWhoseConnectionClosesLogsItsEndClosed(t *testing.T) {
 	}
 }
 
-// Every pool the store opens carries the transaction watch. Naming each pgx pool field makes a
-// newly added pool fail this inventory until the test opens it too. The source inventory in
-// internal/textcheck accounts for pools outside Pool.
+// Every pool the store opens carries the transaction watch. everyPool opens each pool a field of
+// Pool holds, so a newly added pool fails this inventory until everyPool opens it too. The source
+// inventory in internal/textcheck accounts for pools outside Pool.
 func TestEveryPoolTheStoreOpensCarriesTheTransactionWatch(t *testing.T) {
 	t.Parallel()
 	store, _ := openWatched(t, watchedDatabase(t), false)
 	pool := store.Pool
 	ctx := context.Background()
-	opened := map[string]func() (*pgxpool.Pool, error){
+	for name, opened := range everyPool(t, pool) {
+		if !holdsWatch(opened.Config().ConnConfig.Tracer) {
+			t.Errorf("the %s pool's tracer holds no transaction watch", name)
+		}
+		conn, err := opened.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire a connection of the %s pool: %v", name, err)
+		}
+		if !watched(conn.Conn()) {
+			t.Errorf("a connection of the %s pool has no transaction watch", name)
+		}
+		conn.Release()
+	}
+	listener, err := pool.Listener(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close(ctx)
+	if !watched(listener) {
+		t.Error("Listener's connection is not watched")
+	}
+	conn, err := pool.Dedicated(ctx, dedicatedApplicationName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if !watched(conn) {
+		t.Error("Dedicated's connection is not watched")
+	}
+}
+
+// everyPool opens each pool a field of Pool holds (poolFields) the way the server opens it, and
+// answers it under the field's name. It fails t on a field it has no way to open, so a pool added
+// to Pool is judged by each test that reads this inventory.
+func everyPool(t *testing.T, pool *Pool) map[string]*pgxpool.Pool {
+	t.Helper()
+	ctx := context.Background()
+	opens := map[string]func() (*pgxpool.Pool, error){
 		"pool":        func() (*pgxpool.Pool, error) { return pool.pool, nil },
 		"rooms":       pool.Rooms,
 		"roomAppends": pool.RoomAppends,
@@ -1278,9 +1315,6 @@ func TestEveryPoolTheStoreOpensCarriesTheTransactionWatch(t *testing.T) {
 				return nil, err
 			}
 			defer conn.Close(ctx)
-			if !watched(conn) {
-				t.Error("Listener's connection is not watched")
-			}
 			return pool.listen, nil
 		},
 		"leases": func() (*pgxpool.Pool, error) {
@@ -1303,46 +1337,42 @@ func TestEveryPoolTheStoreOpensCarriesTheTransactionWatch(t *testing.T) {
 			}
 			return trees.pool, nil
 		},
+		"githubGraphQLBulk":     func() (*pgxpool.Pool, error) { return pool.githubGraphQLPool(true) },
+		"githubGraphQLTargeted": func() (*pgxpool.Pool, error) { return pool.githubGraphQLPool(false) },
+		"relay": func() (*pgxpool.Pool, error) {
+			if err := pool.OpenRelay(); err != nil {
+				return nil, err
+			}
+			return pool.relay.Load(), nil
+		},
 	}
+	pools := make(map[string]*pgxpool.Pool, len(opens))
 	for _, field := range poolFields() {
-		if _, ok := opened[field]; !ok {
-			t.Errorf("Pool holds the pool %s, which this test does not open: add it", field)
+		open, ok := opens[field]
+		if !ok {
+			t.Errorf("Pool holds the pool %s, which everyPool does not open: add it", field)
+			continue
 		}
-	}
-	for name, open := range opened {
 		opened, err := open()
 		if err != nil {
-			t.Fatalf("open the %s pool: %v", name, err)
+			t.Fatalf("open the %s pool: %v", field, err)
 		}
-		if !holdsWatch(opened.Config().ConnConfig.Tracer) {
-			t.Errorf("the %s pool's tracer holds no transaction watch", name)
+		if opened == nil {
+			t.Fatalf("the %s pool is not open on this store", field)
 		}
-		conn, err := opened.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("acquire a connection of the %s pool: %v", name, err)
-		}
-		if !watched(conn.Conn()) {
-			t.Errorf("a connection of the %s pool has no transaction watch", name)
-		}
-		conn.Release()
+		pools[field] = opened
 	}
-	conn, err := pool.Dedicated(ctx, dedicatedApplicationName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	if !watched(conn) {
-		t.Error("Dedicated's connection is not watched")
-	}
+	return pools
 }
 
-// poolFields is the name of each field of Pool that holds a pgx pool.
+// poolFields is the name of each field of Pool that holds a pgx pool, directly or in an atomic
+// pointer.
 func poolFields() []string {
 	var fields []string
 	pool := reflect.TypeFor[Pool]()
 	for i := range pool.NumField() {
 		field := pool.Field(i)
-		if field.Type == reflect.TypeFor[*pgxpool.Pool]() {
+		if field.Type == reflect.TypeFor[*pgxpool.Pool]() || field.Type == reflect.TypeFor[atomic.Pointer[pgxpool.Pool]]() {
 			fields = append(fields, field.Name)
 		}
 	}
