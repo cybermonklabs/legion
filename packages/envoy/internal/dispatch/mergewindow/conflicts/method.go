@@ -27,8 +27,9 @@ type landingKey struct {
 }
 
 // A landing is how (base, below, head) lands, which a repository keeps until its base moves
-// (enterBase): the commit the change lands on, base or the squash of below on it, and the squash
-// of the change, the squashes being loose objects a landing writes, which a base move moves aside
+// (enterBase) or a maintenance pass drops its comparison store (dropStore): the commit the change
+// lands on, base or the squash of below on it, and the squash of the change, the squashes being
+// objects a landing writes into the comparison store, which a base move or that pass moves aside
 // as it drops the landing; or the files a conflicting landing names; or stale, for a stack that is
 // not up to date.
 type landing struct {

@@ -129,10 +129,13 @@ The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
 
-`modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`; the package is outside `internal/` so that another module's model replays, the daemon's among them, can import it.
-From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`, on a host its header comment describes.
-Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
-The tests fail if Quint or its evaluator is missing.
+Model replays run with the pinned Quint CLI and Rust evaluator. The daemon's replays also import
+`modelreplay`. Bazel replay targets put the CLI on `PATH`, set `QUINT_HOME`, and declare the pin
+rows as `QUINT_ROW` and `QUINT_EVALUATOR_ROW`.
+
+For a direct run, use `bash .github/actions/install-model-tools/install.sh <tools dir>` from the
+repository root on a host the script supports. Add the printed CLI's directory to `PATH` and
+export `QUINT_HOME`. The replays fail if a required tool or pin is missing.
 
 `internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `requireR3RestoreTools` says where it looks for them.
 
@@ -190,7 +193,9 @@ A commit the origin no longer serves then fails only the questions that name it.
 The worker merges with `git merge-tree` and checks out no tree.
 Every git it runs ignores the system and global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names can run.
 After every `maintainEvery` fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the `keepFetchedRefs` fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
-The landings and merges it keeps for a base, and the loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
+The clone's own objects are only what its fetches brought. What its comparisons, landings, stagings and forward-merge answers write, and the blobs their merges fetch from the origin, go into a comparison store beside the clone (`comparison-objects/`), an object directory with the clone's objects as its alternate.
+The landings and merges it keeps for a base, and the store's loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
+An answer from the cache counts as no work, so after every `storeCheckEvery` (128) units of work it also checks the clone's store, trash and packs. Where the store and `maintenance-trash` take more than `storeBudget` (2 GiB) or the store holds more than `storePackLimit` (1,024) packs, it runs a pass that also clears the kept landings and merges and deletes the whole store, packs too, and the trash; a base move deletes only the store's loose objects. Where the clone holds more than `clonePackLimit` (256) packs of its own, it runs a pass that rolls them.
 A forward-merge request moves no base, since its answer reads only the base it names.
 The method needs git 2.43 or later.
 
@@ -317,6 +322,7 @@ The deployment constraints and address-limit caveat below remain outside those c
 ## The listener's conditional role claim
 
 `roleSetHandler` (`cmd/listener/api.go`) implements the conditional role claim; a comment in its body says why the listener does not authenticate the caller-named predecessor.
+A third holder is refused with status 409 and, where the caller may see it, the holder's session ID, with the `holder_epoch` of that holder's claim where the claim carries one.
 `POST /v1/roles/set` refuses `if_holder_session_id`, so the separate route lets a client identify an older listener that cannot enforce the condition.
 
 ## Private projects on a shared listener
