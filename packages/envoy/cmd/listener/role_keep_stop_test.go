@@ -19,17 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The listener's stop closes handover admission, cancels the admitted handovers and joins them
-// before it drains either client, for each source of asynchronous handovers.
-//
-// Each source hands a role's lane of two kept copies to the role's live holder through the
-// listener's own forward (startRoleForward), on a connection that runs through a proxy. The proxy
-// holds each copy's forward on its way to the server until the test releases it. The first forward
-// is held while the stop begins: the stop must cancel the handover, reach its join, and neither
-// return nor drain the role lane while that handover runs. The first forward is then released. The
-// cancelled handover cannot confirm its cursor write, so its walk ends at the first copy, forwarded
-// and unconfirmed, and never forwards the second. A handover that nothing cancelled goes on to the
-// second copy and waits at the proxy again, which the control shows.
 func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"kept", "taken", "swept"} {
@@ -128,9 +117,6 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 		})
 	}
 
-	// The control: the same lane, forward and proxy, and a handover nothing cancels. Its walk
-	// confirms the first copy and forwards the second, which the proxy holds, so the second
-	// forward's hold is what shows the cancelled handovers above did not go on.
 	t.Run("control: a handover nothing cancelled forwards the second copy too", func(t *testing.T) {
 		t.Parallel()
 		h := newHeldKeptCopies(t, "kept-stop-control", "ses_kept_stop_control")
@@ -140,8 +126,6 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 		testwait.Receive(t, "the uncancelled handover's forward of the second kept copy to be held at the proxy", h.withheldSecond.Held())
 	})
 
-	// A stop closes admission under the lock the join's count is kept under: a handover admitted
-	// before it is counted, one after it is refused, and a refused start gives back what it took.
 	t.Run("a stopped set admits no handover and gives back what a refused start took", func(t *testing.T) {
 		t.Parallel()
 		harness := newListenerDeliveryHarness(t)
@@ -159,9 +143,6 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 		}
 		claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 
-		// The control for the sweep below: while admission is open, a pass hands the lane over
-		// and the handover stores its forward, so the pass that meets the stopped set reaches the
-		// same start.
 		open := newKeptRoleSweep()
 		sweepKeptRoleLanes(ctx, cfg, open)
 		testwait.Until(t, "the open sweep's handover to store its forward of the first copy on the holder's agent subject", func() (struct{}, bool) {
@@ -172,7 +153,6 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 			return len(open.slots) == 0 && guards.idle(role)
 		})
 
-		// A handover admitted before the stop is counted, so the join waits for it.
 		admitted := newBlockedHandover(t)
 		if !guards.run(admitted.run) {
 			t.Fatal("a handover was refused before the stop began")
@@ -186,8 +166,6 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 			t.Fatal("the join did not end once the admitted handover returned")
 		}
 
-		// After the stop nothing is admitted, and a start that is refused leaves no count of
-		// started handovers and no guard held.
 		refused := newBlockedHandover(t)
 		if guards.run(refused.run) {
 			t.Fatal("a handover was admitted after the stop closed admission")
@@ -200,8 +178,6 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 			t.Fatalf("a start the stop refused left role %s's count of started handovers or its guard held", role)
 		}
 
-		// A sweep pass over a lane with a copy left meets the stopped set: it gives back the
-		// role's guard and its slot, and ends.
 		if _, err := keepRoleMessage(cfg, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-second"), bus.Keep{}); err != nil {
 			t.Fatalf("keep the second role message; the listener log says why:\n%s", harness.logs.String())
 		}
@@ -223,8 +199,6 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 		for attempt := range 1000 {
 			var work inflight
 			work.Add()
-			// Complete after wait reads the nonzero count, while it evaluates the cancellation
-			// channel. Both channels are then ready before its select, regardless of scheduling.
 			ctx := &handoverFinishesOnDone{Context: endedContext(), finish: work.Done}
 			if !work.wait(ctx) {
 				t.Fatalf("attempt %d: a finished handover read as still running when cancellation was ready too", attempt)
@@ -233,25 +207,13 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 	})
 }
 
-// heldKeptCopies is a role's kept lane with two copies, a live holder, and a listener whose
-// connection runs through a proxy that holds back each copy's forward to the holder's agent
-// subject (testnats.Proxy.Withhold) until the test releases it. The forward is the listener's own
-// (startRoleForward); its window and the handover's pauses run on a clock nothing moves, so a
-// loaded machine cannot end the window of a forward the proxy holds. The handover's own windows
-// are the context package's contexts, armed at the test's give-up (clocktest.TimeoutsAtGiveUp), as
-// the real clock's are: the stop's cancel of the handovers then ends the walk's context, which the
-// walk derives from the handover's window with context.WithTimeout, before the stop's cancel
-// returns. A window on the fake would pass that cancel on from a goroutine of its own
-// (clock.WithShownDeadline's doc says why), so a released forward could confirm its cursor write
-// before the walk saw the stop.
 type heldKeptCopies struct {
-	harness      listenerDeliveryHarness
-	cfg          listenerDeliveryHandlerConfig
-	guards       *roleKeepGuards
-	ctx          context.Context
-	role, holder string
-	agentSubject string
-	// observer reads the stream directly, past the proxy and the listener's own client.
+	harness        listenerDeliveryHarness
+	cfg            listenerDeliveryHandlerConfig
+	guards         *roleKeepGuards
+	ctx            context.Context
+	role, holder   string
+	agentSubject   string
 	observer       *bus.Client
 	first, second  contracts.Envelope
 	keptFirst      keptRoleCopy
@@ -294,8 +256,6 @@ func newHeldKeptCopies(t *testing.T, role, holder string) *heldKeptCopies {
 	return h
 }
 
-// finish ends the handovers and releases both held forwards, so no handover is left waiting on a
-// forward the proxy still holds, and waits for the handovers to return. It may run more than once.
 func (h *heldKeptCopies) finish(t *testing.T) {
 	t.Helper()
 	h.guards.end()
@@ -306,11 +266,6 @@ func (h *heldKeptCopies) finish(t *testing.T) {
 	}
 }
 
-// requireFirstForwardUnconfirmed requires the outcome of a handover cancelled while the first
-// copy's forward was held: the forward was stored once the proxy released it, but the cancelled
-// walk could not confirm its cursor write, so the stream's cursor still holds the claim of the
-// first copy and the second copy was never claimed or forwarded. The handover reports that
-// uncertain outcome as the one failed drain it is.
 func (h *heldKeptCopies) requireFirstForwardUnconfirmed(t *testing.T) {
 	t.Helper()
 	failed := linesIn(h.harness.logs.String(), "listener kept role drain failed", map[string]any{"role": h.role})
@@ -341,15 +296,12 @@ func (h *heldKeptCopies) requireFirstForwardUnconfirmed(t *testing.T) {
 	}
 }
 
-// blockedHandover is a handover's body that records that it started and runs until release, so a
-// handover the stop wrongly admitted is still counted when the test reads the count.
 type blockedHandover struct {
 	ran  atomic.Bool
 	open chan struct{}
 	once sync.Once
 }
 
-// newBlockedHandover makes a blocked handover that the test's end releases.
 func newBlockedHandover(t *testing.T) *blockedHandover {
 	t.Helper()
 	b := &blockedHandover{open: make(chan struct{})}
@@ -357,21 +309,17 @@ func newBlockedHandover(t *testing.T) *blockedHandover {
 	return b
 }
 
-// run is the body roleKeepGuards.run starts.
 func (b *blockedHandover) run(context.Context) {
 	b.ran.Store(true)
 	<-b.open
 }
 
-// drain is the body startHandover starts.
 func (b *blockedHandover) drain(ctx context.Context, _ listenerDeliveryHandlerConfig, _ string) {
 	b.run(ctx)
 }
 
 func (b *blockedHandover) release() { b.once.Do(func() { close(b.open) }) }
 
-// handoverFinishesOnDone forces completion and cancellation to be ready at a wait's select.
-// Once runs finish on the first read of Done only: a second inflight.Done would panic.
 type handoverFinishesOnDone struct {
 	context.Context
 	finish func()

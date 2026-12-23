@@ -6,15 +6,11 @@ load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 # gazelle:build_tags odatrace
 # gazelle:build_tags serverchange
 
-# The listener's test of the event store (event_store_route_test.go): the listener on the NATS
-# server of an event store whose ClickHouse, NATS server and reader each run in a container of the
-# test's own. It needs Docker, so event_store_containers_test runs it.
 # keep
 EVENT_STORE = [
     "TestOneRecordThroughTheListener",
 ]
 
-# This case holds a real-time reconnect bound and runs without other Listener cases.
 # keep
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
@@ -162,7 +158,6 @@ go_binary(
     ],
 )
 
-# These binaries are the exact builds requested by cmdtest in the sandboxed listener tests.
 _PROMPT_DEFS = [
     ("main.promptReconnectBuild", "1"),
     ("main.durableBindIntervalBuild", "100ms"),
@@ -231,10 +226,6 @@ go_binary(
     race = "off",
 )
 
-# The listener e2e-refill.sh's interrupt(stop) phase starts (//packages/envoy/scripts:e2e_refill):
-# its session registry ends a read that delivers nothing for 2 s as timed out, not 10 s, and reads
-# the bucket again 500 ms later, not 5 s, so the phase does not wait out the production waits for
-# the read it stops.
 # keep
 go_binary(
     name = "listener_test_quick_reread",
@@ -338,7 +329,6 @@ _LISTENER_BINARIES = [
     for name, defs in _LISTENER_DEFS.items()
 ]
 
-# ENVOY_TEST_BINARIES (internal/cmdtest): each build of the listener its tests ask for.
 _ENVOY_TEST_BINARIES = json.encode({
     "command": "envoy-listener",
     "binaries": _LISTENER_BINARIES,
@@ -831,7 +821,6 @@ go_test(
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
     ],
-    # Shard all the race cases except those with their own targets below.
     args = [
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE),
@@ -842,13 +831,8 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    # The shards and the named parts run one race binary, compiled and linked once.
     shards = 16,  # keep
-    # resources:memory: its race binary's resident memory reached 4.7 GB in a test-arm64 leg, so
-    # Bazel reserves that much of the runner's memory while it runs.
     tags = ["resources:memory:5000"],  # keep
-    # forced-order.sh's run of this package compiles its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames",
@@ -961,10 +945,6 @@ go_tagged_test(
     tools = ["nats_servers"],
 )
 
-# The tests of listener_test's //go:build serverchange files, in its build with that tag. They
-# start their NATS servers in the process, take the listener from ENVOY_TEST_BINARIES and read no
-# database, so they run in the sandbox and start none of listener_test's servers. The empty tags
-# keep listener_test's race-build memory reservation off this plain build.
 # keep
 go_tagged_test(
     name = "listener_serverchange_test",
@@ -975,8 +955,6 @@ go_tagged_test(
     tags = [],
 )
 
-# These groups run parts of listener_test's race binary. Each part is
-# independently scheduled by CI; the base test skips all these names.
 # keep
 listener_test_parts(
     name = "listener_group1_test",
@@ -1024,11 +1002,6 @@ go_test_part(
     shared = True,
 )
 
-# EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader from the images of
-# .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them, through
-# telemetrytest's image helper (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER
-# names), and the listener from ENVOY_TEST_BINARIES on that NATS server: so it takes no service of
-# listener_test's, and listener_test's declared binaries and data, with the helper.
 # keep
 go_test_part(
     name = "event_store_containers_test",
@@ -1059,7 +1032,6 @@ go_test_part(
     tags = ["requires-docker"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -1070,7 +1042,6 @@ exports_files(
     ],
 )
 
-# The nested models command validates this path in the committed manifest.
 # keep
 exports_files(
     ["merge_state.go"],

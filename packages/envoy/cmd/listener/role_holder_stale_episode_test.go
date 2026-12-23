@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A role resolution judges its holder's record at the current time (roles.ResolveHolder,
-// EntryState), and holderRecord takes the cached record only when Lookup, which judges at the
-// current time too, reads it live. So a holder whose cached row read live when the copy's stale
-// episode began, which the listing GET /v1/sessions makes (session.AtStaleEpisodeStart) still
-// shows live, and has passed its live window since, is read from the session bucket, as every
-// holder the cache does not show live at the current time is: a renewal the bucket holds makes it
-// live, and a read lost with the connection is the resolution's read error, never a holder taken
-// for lapsed on the cache's word alone. Control: a holder that registered during the episode reads
-// live at the current time, and the resolution takes its cached record with no bucket read.
 func TestARoleHolderLiveOnlyAtTheStaleEpisodesStartIsReadFromTheBucket(t *testing.T) {
 	t.Parallel()
 	const role, liveWindow = "stale-episode-holder", 10 * time.Second
@@ -48,7 +39,6 @@ func TestARoleHolderLiveOnlyAtTheStaleEpisodesStartIsReadFromTheBucket(t *testin
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
-	// The copy measures its stale episode on the test's clock, as the registry judges ages on it.
 	replaceWatcher(t, sessions, "watcher", "session registry", unwrappedKV, kvwatch.WithNow(clk.Now))
 	if err := sessions.WaitForCompleteRead(ctx); err != nil {
 		t.Fatalf("complete the session copy's first read: %v", err)
@@ -139,8 +129,6 @@ func TestARoleHolderLiveOnlyAtTheStaleEpisodesStartIsReadFromTheBucket(t *testin
 	}
 }
 
-// stubbedHolderRead is a role resolution's session side whose holder record comes from the
-// listener's own holderRecord, with the bucket read it falls back to replaced by read.
 type stubbedHolderRead struct {
 	*session.SessionRegistry
 	read func(context.Context, string) (session.SessionEntry, error)
@@ -150,7 +138,6 @@ func (s stubbedHolderRead) Holder(ctx context.Context, sessionID string) (sessio
 	return holderRecord(ctx, clock.Real(), s.SessionRegistry, sessionID, s.read)
 }
 
-// heldRoleClaim is a role claim store whose every role is held by the session it names.
 type heldRoleClaim string
 
 func (h heldRoleClaim) RoleClaim(context.Context, string) (store.RoleClaim, error) {

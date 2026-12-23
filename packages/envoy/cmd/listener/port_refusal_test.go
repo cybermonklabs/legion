@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// This file holds dispatch://INFRA-889's acceptance A1: the listener delivers nothing to a
-// session's serve port, so a registration naming one is refused by name, a registration with no
-// port is accepted and answered port 0 by the session list.
-
-// A registration whose port is above 0 is answered 400, whatever the port, and the refusal names
-// the port field in its expected list, which is how every other refusal of this route names the
-// field a caller must change (writeJSONError). A session that registered a port would wait for
-// messages nothing sends: no listener opens a connection to a session any more. The refusal is
-// answered before anything is stored, so neither the session's interests nor its session entry
-// appear.
 func TestARegistrationWithAPortIsAnswered400NamingThePortField(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -57,18 +47,9 @@ func TestARegistrationWithAPortIsAnswered400NamingThePortField(t *testing.T) {
 	}
 }
 
-// A registration with no port that asks for the session's own consumer is accepted, and the
-// session list answers port 0 for it: the field stays in the answer, always 0, because every
-// released client parses it (packages/envoy-client/src/transport.ts). The stored entry records
-// port 0 too, and the host the registration carried, which nothing dials, as it came.
 func TestARegistrationWithNoPortIsAcceptedAndListedAtPortZero(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
-	// The list is joined from the interest copy and the session copy, and each answers the
-	// refilling 503 rather than a list that could be missing a live agent until it has completed
-	// a read of its bucket (sessionsHandler). Both reads are waited out here, before the
-	// registration below, so the registration is written into copies that follow their buckets
-	// and the list read at the end is one the route serves.
 	waitForRegistry(t, rig.harness.registry)
 	waitForSessions(t, rig.harness.sessions)
 	const sessionID = "ses_a1_accepted"

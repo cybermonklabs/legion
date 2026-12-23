@@ -1,9 +1,5 @@
 package main
 
-// What the listener keeps of each session's last full registration, and what drops it: each way a
-// session leaves, each registration that does not answer 200, and an entry write that fails on
-// either path, after which the role grant guard still holds.
-
 import (
 	"context"
 	"encoding/json"
@@ -25,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requireRegistrationMemory fails the row unless the memory of full registrations of rig's
-// listener holds want sessions now (registrationMemorySize).
 func requireRegistrationMemory(t *testing.T, rig *causeRig, want int, what string) {
 	t.Helper()
 	if got := rig.deps.registrationMemorySize(); got != want {
@@ -34,9 +28,6 @@ func requireRegistrationMemory(t *testing.T, rig *causeRig, want int, what strin
 	}
 }
 
-// awaitRegistrationMemory waits until the memory of full registrations of rig's listener holds want
-// sessions: a drop a session's leave makes runs where the registry tells the listener of the change
-// (session.SessionRegistry.OnChange), off the goroutine that made it.
 func awaitRegistrationMemory(t *testing.T, rig *causeRig, want int, what string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the listener's memory of full registrations to hold %d sessions once %s", want, what), func() (int, bool) {
@@ -45,12 +36,8 @@ func awaitRegistrationMemory(t *testing.T, rig *causeRig, want int, what string)
 	})
 }
 
-// errEntryWritePlanted is what a planted failure of an entry write answers.
 var errEntryWritePlanted = errors.New("an entry write the row planted to fail")
 
-// memoryRow is one row of TestTheRegistrationMemoryDropsEachSessionThatLeaves: rig A answers the
-// session's heartbeats and holds its machine's durable binding, its session handle sees each write
-// it sends (entries), its routes are on a fake the row moves (bounds), and it keeps the session.
 type memoryRow struct {
 	*causeCase
 	s       *causeSession
@@ -69,17 +56,6 @@ func newMemoryRow(t *testing.T, name string) *memoryRow {
 	return r
 }
 
-// TestTheRegistrationMemoryDropsEachSessionThatLeaves holds what the listener keeps of each
-// session's last full registration to the sessions still registered with it, read through
-// registrationMemorySize, which counts every session the memory holds a registration or a
-// registration's generation for. In each row a session registers in full and its next heartbeat
-// finds it kept, and the memory holds that one session; then the session leaves - a clean stop,
-// the session reaper's delete, a lapse of its entry, an entry another machine wrote, the reset of
-// the session bucket - and the memory holds none. A registration the listener refuses, and one
-// whose entry write did not answer or failed, on the unchanged path or the full path, leaves none
-// either; after an entry write that failed or did not answer, the next registration takes the full
-// path and is answered 200, so the session's lock was released, and the memory holds the session
-// again.
 func TestTheRegistrationMemoryDropsEachSessionThatLeaves(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -130,8 +106,6 @@ func memoryRowReap(t *testing.T) {
 
 func memoryRowLapse(t *testing.T) {
 	r := newMemoryRow(t, "lapse")
-	// The entry's deadline is a TTL past the moment the stream stored it, on the server's clock,
-	// which the registry's fake started beside: an hour more is past it however long the row took.
 	r.a.harness.sessionClock.Advance(r.a.harness.sessions.TTL() + time.Hour)
 	r.a.harness.sessions.PruneLapsed()
 	if _, err := r.a.harness.sessions.Get(r.s.id); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -192,10 +166,6 @@ func memoryRowRefused(t *testing.T) {
 	requireRegistrationMemory(t, r.a, 1, "the kept session's full registration after the refusal")
 }
 
-// unansweredEntryWrite sends the session's registration of body on rig A with its next entry write
-// held until the route's budget has ended on the route's fake, so bus.BoundedOn answers the write
-// unanswered, and then failed before it is sent, so nothing lands; want is required of it by
-// registerOnWire's two oracles.
 func (r *memoryRow) unansweredEntryWrite(t *testing.T, body causeBody, what string, want causeWant) {
 	t.Helper()
 	reached, released := make(chan struct{}), make(chan struct{})
@@ -275,14 +245,11 @@ func memoryRowFailed(t *testing.T) {
 	r.register(t, r.s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
-// guardSession is a session of TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard: one whose
-// process holds role, through registrations that each name that process.
 type guardSession struct {
 	*causeSession
 	role string
 }
 
-// claimFor has s's process claim its role on rig A, and waits for the role claim copy to name s.
 func claimFor(t *testing.T, c *causeCase, s guardSession) {
 	t.Helper()
 	c.a.postOK(t, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":%q}`, s.id, s.role, holdingProcess))
@@ -292,9 +259,6 @@ func claimFor(t *testing.T, c *causeCase, s guardSession) {
 	})
 }
 
-// ageRoleClaimBy stamps role's claim as claimed and renewed age before now, the moment the
-// registry's clock reads (the wall clock in a cause rig), so the claim's own renewal keeps it no
-// longer and only the grant guard does.
 func ageRoleClaimBy(t *testing.T, client *bus.Client, role string, age time.Duration) {
 	t.Helper()
 	roles, err := client.JS().KeyValue(bus.RoleClaimBucket)
@@ -321,19 +285,6 @@ func ageRoleClaimBy(t *testing.T, client *bus.Client, role string, age time.Dura
 	}
 }
 
-// TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard fails the entry write of a session holding
-// a role on each path: one session's heartbeat that finds it kept, on the unchanged path, and
-// another's registration after its claim moved its interest row, on the full path. Each is answered
-// 503 and records a failed renewal of the session's role (store.Registry.RecordRenewalFailures),
-// and while that record stands, with the claim's own renewal older than the live window, a second
-// process of each session that asks for the role softly is refused by the grant guard
-// (roleOwnSessionVerdict) with the same 409, naming the claimant's own session as the holder and
-// the failed renewal as why, and the claim stays its holder's.
-//
-// The interest and role registry reads one fixed moment, the one the row began at
-// (store.WithClock), so both failed renewals are recorded at the same instant and the two
-// refusals, which name that instant, can be compared whole. The session registry, the known-session
-// store and the routes keep their own clocks.
 func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 	t.Parallel()
 	entries := &bucketWriteProbe{}

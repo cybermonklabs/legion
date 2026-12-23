@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// A missing copied bucket skips only the checks of the cache that reads it: /healthz answers 200
-// "degraded" naming it while every other check passes, and 503 for any other check that fails -
-// here the durable consumer, deleted. A /healthz that answers a missing bucket 200 "degraded"
-// before it checks the other caches and the durable fails this test: ECS and Kubernetes would see
-// a 200 over a listener whose durable was gone.
 func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -78,19 +73,11 @@ func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
 	}
 }
 
-// pingStreamGone is a cache whose watch is clean and whose ping answers that a stream is gone: the
-// interest cache the moment either of its two buckets is deleted, before its watcher or the
-// self-health monitor has seen the delete.
 type pingStreamGone struct{ kvCache }
 
 func (pingStreamGone) WatchErr() error { return nil }
 func (pingStreamGone) Ping() error     { return natsgo.ErrStreamNotFound }
 
-// /healthz names only the buckets a read finds missing. A cache reads two buckets, and the role
-// bucket alone is deleted: its ping answers stream-not-found before the monitor's next read, and
-// /healthz names envoy_roles and not envoy_interests, which is still there. A /healthz that names
-// every bucket of the cache fails this test: it would tell an operator to create a bucket the hub
-// still holds.
 func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -124,8 +111,6 @@ func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 	}
 }
 
-// watchEnded is a cache whose watcher has ended with err, as a kvwatch watcher does the moment its
-// bucket is deleted under it, before the self-health monitor's next read.
 type watchEnded struct {
 	kvCache
 	err error
@@ -134,12 +119,6 @@ type watchEnded struct {
 func (c watchEnded) WatchErr() error { return c.err }
 func (c watchEnded) Ping() error     { return c.err }
 
-// A watcher that ended because its bucket was deleted is answered as the missing bucket, 200
-// "degraded" naming it, not as the watcher's end, 503 "<cache> KV watcher": a read of the cache's
-// streams runs before /healthz answers the watcher's error. A watcher that ended while its bucket
-// is still there is still 503. A /healthz that answers the deleted case 503 until the monitor's
-// next tick (up to 30 s) names the bucket fails this test: every listener's readiness probe could
-// fail at once.
 func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)

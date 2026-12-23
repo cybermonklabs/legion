@@ -95,8 +95,6 @@ func TestUnwiredRepositoryWarningReadsEachRepositoryOncePerAge(t *testing.T) {
 	if len(first) != 1 || !strings.Contains(first[0], "no GitHub event for example-org/example-repo") {
 		t.Fatalf("first warnings = %q", first)
 	}
-	// The session registers again every 90 seconds; each registration inside ten minutes of the
-	// first reads the kept answer.
 	for elapsed := 90 * time.Second; elapsed < 10*time.Minute; elapsed += 90 * time.Second {
 		fake.Set(start.Add(elapsed))
 		if got := subscribeWarnings(t, deps, topic); fmt.Sprint(got) != fmt.Sprint(first) {
@@ -165,7 +163,6 @@ func TestTwoRepositoriesAreCachedApart(t *testing.T) {
 	}
 }
 
-// warningWaitContext reports when the caller starts selecting on its own cancellation.
 type warningWaitContext struct {
 	context.Context
 	once    sync.Once
@@ -208,8 +205,6 @@ func TestRegistrationsOfOneRepositoryAtOnceShareOneLookup(t *testing.T) {
 			t.Fatalf("ten concurrent registrations made %d lookups; want 1", got)
 		}
 	})
-	// The core row proves every waiter joined the held lookup. This row checks that concurrent
-	// registrations reach the cache through the route, not that they all overlap inside it.
 	t.Run("subscribe route", func(t *testing.T) {
 		release := make(chan struct{})
 		var once sync.Once

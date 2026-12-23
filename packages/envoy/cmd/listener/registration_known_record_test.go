@@ -22,24 +22,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A registration whose store work before its known-session record spent the whole store budget
-// still writes that record before it answers 200 (answerRegistration): the write is bounded on its
-// own, so a send to the session once it has stopped is stored on the record rather than refused
-// 404. On a box under 32 busy loops that work can take the budget, and a write that shared it
-// would then never be sent, so the registration would be answered 200 with no record
-// (dispatch://INFRA-3149). Here the spent budget is made, not waited for. The routes run on a fake
-// clock (stillClock), and the registration's own repair of the session's consumer, which runs
-// after its entry is written and before the renewal and the record (confirmRegistered,
-// beforeRepairPlan), moves that clock past sendRequestBudget: from there on every bucket call the
-// budget bounds is a context that has ended, which is what a loaded box leaves the record write
-// with. The repair itself runs on a bound of the real clock, so the clock's move does not change
-// it.
-//
-// The answer is read as the client reads it: a 200 must leave the record in the bucket, read
-// there rather than from the listener's copy, and the send after the session's clean stop must be
-// the stored 200 with state stopped and recipient_state gone. A registration refused here instead
-// would be as good an answer, since its client registers again; what may never happen is the 200
-// with no record.
 func TestARegistrationWhoseBudgetTheStepsBeforeItsRecordSpentStillWritesTheRecordBeforeIts200(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t)
@@ -56,11 +38,6 @@ func TestARegistrationWhoseBudgetTheStepsBeforeItsRecordSpentStillWritesTheRecor
 	}
 	recorder := httptest.NewRecorder()
 	rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-"+sessionID)))
-	// The hook is this rig's own, and goes off here, before the stop below: that stop answers
-	// before its delete of the session's consumer, whose repair runs on a goroutine of its own and
-	// reads the hook (deleteAfterAnswer, repairRegistered). Set back here it is ordered before that
-	// goroutine starts; set back in a cleanup it was written while the delete could still read it:
-	// a data race.
 	rig.deps.consumers.beforeRepairPlan = nil
 
 	if !advanced.Load() {
@@ -78,13 +55,6 @@ func TestARegistrationWhoseBudgetTheStepsBeforeItsRecordSpentStillWritesTheRecor
 	rig.sendOnStillClock(t, sessionID, nil).requireAnswer(t, "a send to the stopped session the registration recorded", sessionStateStopped, session.Gone)
 }
 
-// A registration whose known-session record write does not land is refused with the
-// bus-unavailable 503 and Retry-After: 1, which every client registers again on, and never
-// answered 200: a 200 there is a session registered with no record, one a send cannot be stored
-// for once it stops. The listener's bus runs through a relay that swallows the record's write and
-// everything after it, so the write is sent and never answered; the routes run on a fake clock,
-// which this moves past the store budget once the write has been swallowed, past the write's own
-// bound with it. A write that shared that budget would fail as a WARN beside a 200.
 func TestARegistrationWhoseKnownSessionRecordIsNotWrittenIsRefusedForItsClientToRetry(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -111,8 +81,6 @@ func TestARegistrationWhoseKnownSessionRecordIsNotWrittenIsRefusedForItsClientTo
 		t.Fatalf("the registration answered %d %s while its record write was still unanswered", recorder.Code, recorder.Body.String())
 	default:
 	}
-	// Past the budget and the write's own bound after it, so no retry of the write is left
-	// (answerRegistration).
 	clock.Advance(rig.deps.registrationBudgetOr() + knownRecordWriteBound())
 	recorder := testwait.Receive(t, "the registration's answer once its record write's bound had passed", answers)
 	if recorder.Code == http.StatusOK {
@@ -121,15 +89,6 @@ func TestARegistrationWhoseKnownSessionRecordIsNotWrittenIsRefusedForItsClientTo
 	wantWriteBusUnanswered(t, "POST /v1/interests/subscribe with its record write unanswered", recorder)
 }
 
-// A registration whose known-session record is stored in chunks (kvchunk.Write), and one of whose
-// chunk writes does not land, is refused as a whole record's unanswered write is: with the
-// bus-unavailable 503, never 200. The record counts as written only once its last chunk and its
-// manifest have landed. The registration also leaves no record of the session that reads as
-// written: the manifest is written after every chunk, so a reader of the bucket, and the
-// listener's own copy, find no record rather than part of one. The relay swallows the first chunk
-// write of the known-session bucket and everything after it. The control is
-// TestAStoppedSessionPastTheMaxPayloadIsStillSentToAndCounted, where a known-session record of the
-// same size is written in chunks, answered 200, and read back with every topic.
 func TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoRecord(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -142,8 +101,6 @@ func TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoReco
 	rig := newKnownSessionRigOn(t, client, url)
 	clock := rig.stillClock()
 	const sessionID = "ses_record_chunk_unwritten"
-	// The wide topics of the size rows, past the server's max payload, less their last topic, a
-	// role lane, which would make the registration a claim of that role too.
 	wide := wideTopics(300, 3900, "legion-controller")
 	topics := wide[:len(wide)-1]
 	direct := testnats.Connect(t, url)
@@ -402,12 +359,6 @@ func requireRegistrationCompletions(t *testing.T, logs string, want int) {
 	}
 }
 
-// A registration whose first write of its known-session record stalls past that write's own bound
-// sends it again within what is left of the record's window, and the retry that lands is answered
-// 200 with the record in the bucket (answerRegistration). The first attempt keeps its whole bound:
-// the routes run on a clock that only this row moves (stillClock), and the store's fault holds the
-// first write until that bound has passed on it, as a write a reconnect left unanswered is held.
-// No 200 comes without the record: the bucket is read, not the listener's copy.
 func TestAKnownRecordWriteThatStallsPastItsBoundLandsOnARetryInTheWindow(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t)
@@ -451,14 +402,6 @@ func TestAKnownRecordWriteThatStallsPastItsBoundLandsOnARetryInTheWindow(t *test
 	}
 }
 
-// A registration whose first record write stalls past its bound, and whose retry stalls to just
-// short of the end of the time the retry may write and is then refused by the bucket, still gives
-// the read of the bucket's leader after that retry time of its own, and answers within the
-// record's window, the budget and the write's bound after it (4.5 s): the retry's write is bounded
-// to end knownRecordLeaderRead before that window does (answerRegistration). The session's first
-// registration recorded it as the principal it registers as, so the leader read finds the record
-// standing and the registration is answered 200 with the record's WARN. The refusal is returned
-// while the retry's context still runs, so it is the store's answer and not that context's end.
 func TestAStalledRecordWriteAndARefusedRetryStillLeaveTheLeaderReadItsTime(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t)
@@ -503,11 +446,7 @@ func TestAStalledRecordWriteAndARefusedRetryStillLeaveTheLeaderReadItsTime(t *te
 	if attempt := testwait.Receive(t, "the registration's retry to stall", stalled); attempt != 2 {
 		t.Fatalf("attempt %d stalled second", attempt)
 	}
-	// The retry's write is bounded to end knownRecordLeaderRead before the record's window does,
-	// so the leader read after it keeps its own time. A fake clock's context reports no deadline
-	// of its own, so the bound is read where it is armed.
 	clock.AwaitArmedAt(t, "the retry's write bound, knownRecordLeaderRead before the record's window ends", final.Add(-knownRecordLeaderRead))
-	// To just short of the end of the time the retry may write, where the bucket refuses it.
 	clock.Set(final.Add(-knownRecordLeaderRead - time.Millisecond))
 	refused.Do(func() { close(refuse) })
 	recorder := testwait.Receive(t, "the registration's answer after its refused retry", answers)
@@ -525,13 +464,6 @@ func TestAStalledRecordWriteAndARefusedRetryStillLeaveTheLeaderReadItsTime(t *te
 	}
 }
 
-// A registration whose first record write lands and loses its answer, as one a reconnect cut off
-// is, sends the write again (answerRegistration), and that retry's compare-and-swap is refused by
-// the record the first attempt wrote. The leader names this registration's principal, so the
-// registration is answered 200 with the record's WARN (session.ErrRecordStands beside
-// session.ErrRecordWrittenSince), and the record the first attempt wrote is left as it is. The
-// store's fault makes the first attempt's write itself, through the store, and then answers it
-// with a lost answer.
 func TestARecordWriteThatLandedAndLostItsAnswerIsAnswered200AfterItsRetry(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t)
@@ -539,14 +471,11 @@ func TestARecordWriteThatLandedAndLostItsAnswerIsAnswered200AfterItsRetry(t *tes
 	const sessionID = "ses_record_answer_lost"
 	var attempts atomic.Int32
 	var landing atomic.Bool
-	// firstRevision is the revision the first attempt's write landed at.
 	var firstRevision atomic.Uint64
 	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string) error {
 		if id != sessionID || landing.Load() || attempts.Add(1) > 1 {
 			return nil
 		}
-		// The first attempt's write lands: the same compare-and-swap the route's admission
-		// allows, made here through the store with this fault out of its way.
 		landing.Store(true)
 		defer landing.Store(false)
 		admission, err := rig.known.AdmitRegistration(ctx, sessionID, "", nil, nil)

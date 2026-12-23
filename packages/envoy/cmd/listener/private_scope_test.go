@@ -1,12 +1,5 @@
 package main
 
-// private_scope_test.go holds what the private rule (private_projects.go, private_frames.go) reads
-// of a session's registration on a shared listener's rig (newPrivateRig): a scope nothing recorded,
-// held as a private project's while one exists that the token does not name; a known-session store
-// that does not answer; one registration's scope, never a union; a role claim's credential; the
-// Legion agent and successor reads; the holder a claim refusal, a lapsed read, a failed holder read
-// and a role send name; a frame the readers cannot place; and a Legion entry that cannot be read.
-
 import (
 	"encoding/json"
 	"errors"
@@ -31,14 +24,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// listedCopy is a copy of the private projects that read projects private.
 func listedCopy(projects ...string) *privateProjects {
 	copied := newPrivateProjects(nil, logging.New("test"))
 	copied.recordRead(projects, "")
 	return copied
 }
 
-// rawPut writes fields as key's value in bucket past every store, as a writer of another build does.
 func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string]any) {
 	t.Helper()
 	kv, err := rig.harness.client.JS().KeyValue(bucket)
@@ -54,8 +45,6 @@ func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string
 	}
 }
 
-// rewriteWithout writes key's value in bucket again without the keys drop names, as a write of an
-// earlier build, which knows none of them, leaves it.
 func rewriteWithout(t *testing.T, rig *privateRig, bucket, key string, drop ...string) {
 	t.Helper()
 	kv, err := rig.harness.client.JS().KeyValue(bucket)
@@ -76,8 +65,6 @@ func rewriteWithout(t *testing.T, rig *privateRig, bucket, key string, drop ...s
 	rawPut(t, rig, bucket, key, fields)
 }
 
-// registerScoped records each of sessionIDs as having last registered as principal with a token
-// listing projects, as the registration route records a session, and waits for the store's copy.
 func registerScoped(t *testing.T, known *session.KnownSessions, principal string, projects []string, sessionIDs ...string) {
 	t.Helper()
 	for _, sessionID := range sessionIDs {
@@ -95,7 +82,6 @@ func registerScoped(t *testing.T, known *session.KnownSessions, principal string
 	}
 }
 
-// storedOn reports whether the stream holds a message on sessionID's agent subject.
 func storedOn(t *testing.T, rig *privateRig, sessionID string) bool {
 	t.Helper()
 	_, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(sessionID))
@@ -105,13 +91,6 @@ func storedOn(t *testing.T, rig *privateRig, sessionID string) bool {
 	return err == nil
 }
 
-// The relay gives back, unacknowledged and uncounted, a frame of a private project to a session
-// whose entry records no credential - one an earlier build wrote naming no project, and one an
-// earlier build's write stamped after this build recorded it - and a frame the readers cannot place,
-// while PRIV is private; such a session may be a broker token's of no project, which names no
-// private project. A frame of a public project, and every frame while no project is private, pass;
-// so does every frame to a recorded service registration (control). Once the session registers again
-// with a token naming INFRA, PRIV's frame is dropped.
 func TestAPrivateFrameIsGivenBackToASessionWhoseCredentialNoWriteRecorded(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -164,13 +143,6 @@ func TestAPrivateFrameIsGivenBackToASessionWhoseCredentialNoWriteRecorded(t *tes
 	}
 }
 
-// A stopped session whose known-session record an earlier build wrote, naming no scope, and a live
-// session whose entry an earlier build wrote, naming no project and no credential, are held as
-// sessions of a private project a token naming only INFRA does not name while PRIV is private: the
-// stopped one's registry read and interest read answer as a session nobody has heard of, a send to
-// it is the 404 that stores nothing and wakes nothing, and the session list and the interest list
-// hold neither. The controls read and reach both: PRIV public (no private project the token does
-// not name), a token naming PRIV, and the shared bearer.
 func TestASessionWhoseScopeNoRegistrationRecordedIsHiddenWhileAPrivateProjectIsUnnamed(t *testing.T) {
 	t.Parallel()
 	const live = "ses_live_earlier_build"
@@ -277,11 +249,6 @@ func TestASessionWhoseScopeNoRegistrationRecordedIsHiddenWhileAPrivateProjectIsU
 	})
 }
 
-// While the known-session store does not answer, a read whose decision needs a stopped session's
-// record is the bus-unavailable 503 with Retry-After: 1, never a list or a row that leaves the
-// session out or shows it on no evidence: the interest list, the single interest read and the
-// registry read of PRIV's stopped session by a token naming only INFRA while PRIV is private. The
-// controls need no record and answer: PRIV public, and the shared bearer.
 func TestAReadThatNeedsAKnownRecordTheStoreDoesNotAnswerIs503(t *testing.T) {
 	t.Parallel()
 	paths := []string{"/v1/interests/", "/v1/interests/" + privOwner, "/v1/registry/" + privOwner + "?include=stopped"}
@@ -325,13 +292,6 @@ func TestAReadThatNeedsAKnownRecordTheStoreDoesNotAnswerIs503(t *testing.T) {
 	})
 }
 
-// One registration's scope decides a stopped session, never the union of its gone entry's and its
-// known-session record's: an entry naming PRIV written after a record naming PUB hides the session
-// from a token naming only INFRA while PRIV is private, and so does a record naming PUB written
-// since, whose LastSeen cannot tell whether a registration wrote its scope; an entry naming PUB
-// written after a record naming PRIV shows it (control). Either store alone decides by its own
-// scope, a record no registration of this build scoped is unknown, a session neither store holds
-// is held by neither, and a store that does not answer is the error.
 func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -375,13 +335,6 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 	}
 }
 
-// A role claim with a broker token writes that token's credential on the session's entry, which the
-// relay holds the session's frames to, and a claim with no broker token keeps the entry's own: a
-// session the shared bearer registered, following every issue's events, that claims a role with a
-// token naming only INFRA receives none of PRIV's events once PRIV is private, counted once, and
-// INFRA's after it; so does one a token naming only INFRA registered that claims a role on the
-// shared bearer, which a bearer's claim does not widen to a service's. Control: a session the shared
-// bearer registered and claimed for receives PRIV's event then INFRA's, as a service's.
 func TestARoleClaimWritesTheCredentialTheRelayHoldsTheSessionTo(t *testing.T) {
 	t.Parallel()
 	shared := func(rig *privateRig) *httptest.ResponseRecorder {
@@ -430,11 +383,6 @@ func TestARoleClaimWritesTheCredentialTheRelayHoldsTheSessionTo(t *testing.T) {
 	}
 }
 
-// A token naming only INFRA reads, while PRIV is private, no Legion agent of a PRIV issue - its
-// session read answers as an agent the registry does not hold, its issue's and its role token's
-// lists leave it out, and the role token's answering flag reads false - and no session of PRIV
-// among a session's successors, nor any successor of a session of PRIV. The controls read every one:
-// PRIV public, a token naming PRIV, and the shared bearer.
 func TestPrivateProjectsLegionAgentsAndSuccessorsAreHiddenFromATokenThatDoesNotNameIt(t *testing.T) {
 	t.Parallel()
 	const agent = "ses_priv_discovered_agent"
@@ -536,11 +484,6 @@ func TestPrivateProjectsLegionAgentsAndSuccessorsAreHiddenFromATokenThatDoesNotN
 	})
 }
 
-// A session of PRIV alone holds a role of no project. While PRIV is private, a token naming only
-// INFRA reads no holder of it: a soft claim's 409 names no holder, a role send's answer names none,
-// and once the holder's session entry is gone the lapsed holder's read is the read of a role no
-// claim holds, judged by the holder's known-session record. The controls name the holder: PRIV
-// public, and the shared bearer.
 func TestAHolderThePrivateRuleHidesIsNamedByNoRefusalSendOrLapsedRead(t *testing.T) {
 	t.Parallel()
 	const role = "lead-reviewer"
@@ -625,11 +568,6 @@ func TestAHolderThePrivateRuleHidesIsNamedByNoRefusalSendOrLapsedRead(t *testing
 	})
 }
 
-// A read of a role holder's session that did not answer names that session in its error; the
-// answer a broker token gets names no holder while the private rule may hide one from it, in the
-// listener's own words with the read's failure beneath, which still decides its status. The
-// controls name the holder: no request the rule holds, and a token no private project is hidden
-// from; the edge's answer names none either.
 func TestAHolderReadThatFailedNamesNoHolderThePrivateRuleMayHide(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("the session bucket did not answer")
@@ -665,12 +603,6 @@ func TestAHolderReadThatFailedNamesNoHolderThePrivateRuleMayHide(t *testing.T) {
 	}
 }
 
-// A frame the edge's readers cannot place in a project is withheld, as the edge withholds it, from
-// a session whose token names only INFRA while PRIV is private: a key readers disagree on, a frame
-// on an agent subject whose role no read can tell, a Dispatch event whose project and issue key
-// disagree, and one naming neither that is no person's message in the session's own conversation.
-// The controls pass each: a service session, a token naming PRIV, PRIV public; and with no list the
-// frame is given back.
 func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -720,12 +652,6 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 	}
 }
 
-// While the private rule may hide anything from a token naming only INFRA, a send to a session no
-// session store holds whose Legion agent registry entry cannot be read - the registry not open, its
-// read failing, or its read refused by the reader's NATS grant - is the retryable 503 with
-// Retry-After: 1 whose error names no cause, whatever the read's failure, and nothing is stored,
-// handed off or woken. The controls answer as without the entry: the 404 of a session nobody
-// knows, with its wake reported, on the shared bearer and for the INFRA token while PRIV is public.
 func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRead(t *testing.T) {
 	t.Parallel()
 	const target = "ses_unreadable_legion_target"
@@ -820,8 +746,6 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 	}
 }
 
-// privateProjectsRequests counts the requests of the private-projects bucket the server's trace
-// shows connection cid sent, refused or not.
 func privateProjectsRequests(trace string, cid uint64) int {
 	connection, stream := fmt.Sprintf(" cid:%d ", cid), "KV_"+bus.PrivateProjectsBucket
 	count := 0
@@ -833,9 +757,6 @@ func privateProjectsRequests(trace string, cid uint64) int {
 	return count
 }
 
-// A listener that connects as a static NATS user reads no project as private and asks the server
-// nothing: the server's trace shows no request of the bucket from its connection. Control: a copy
-// on the same connection that is not static asks, and the trace shows its request.
 func TestAStaticUsersCopyAsksTheServerNothing(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -869,9 +790,6 @@ func TestAStaticUsersCopyAsksTheServerNothing(t *testing.T) {
 	})
 }
 
-// A copy whose read the server refused asks again on the same connection only once
-// privateProjectsRefusalBackoff, a minute, has passed: the server's trace shows one refused read,
-// still one a second short of the minute, and two past it.
 func TestARefusedReadOfThePrivateProjectsIsAskedAgainOnlyAfterAMinute(t *testing.T) {
 	t.Parallel()
 	if privateProjectsRefusalBackoff != time.Minute {

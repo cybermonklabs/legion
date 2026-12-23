@@ -1,11 +1,5 @@
 package main
 
-// The two copies of a wake report of a known project: the wake producers (wakeProducers) store
-// each report on the shared wake subject, notifications.legion.wake, which every daemon of today
-// reads, and on the wake subject of the report's project, notifications.legion.<token>.wake, one
-// envelope but for its topic. Each row reads what the stream stores on each subject (readStored),
-// never only what a core subscription hears.
-
 import (
 	"context"
 	"encoding/json"
@@ -33,26 +27,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The project of the rows, project A, and its wake subject and another project's, spelled out
-// rather than built with contracts.LegionWakeSubject, so a listener that names a project's wake
-// subject another way fails the rows.
 const (
 	wakeRowProject        = "acme"
 	wakeRowProjectSubject = "notifications.legion.acme.wake"
 	wakeRowOtherSubject   = "notifications.legion.other.wake"
-	// wakeRowPrincipal is Dispatch's verified principal on the rows' routes, the one caller whose
-	// send may carry a role mark (dispatchFieldRefusal).
-	wakeRowPrincipal = "system:serviceaccount:dispatch:wake-rows"
+	wakeRowPrincipal      = "system:serviceaccount:dispatch:wake-rows"
 )
 
-// wakeCopiesRig is a listener's /v1 routes and delivery configuration over one bus, its bounds
-// held to the give-up (newWakeKeyRig), with a Legion agent registry its hand-off reads and no
-// project of which answers, so no message is handed off and every wake is raised. The routes take
-// Dispatch's principal (wakeRowPrincipal).
 type wakeCopiesRig struct {
 	*senderLimitRig
 	agents *legionagents.Store
-	// issues numbers the issues of the rows' role tokens, so no two rows of a rig name one role.
 	issues atomic.Int64
 }
 
@@ -74,20 +58,14 @@ func newWakeCopiesRig(t *testing.T) *wakeCopiesRig {
 	return &wakeCopiesRig{senderLimitRig: rig, agents: agents}
 }
 
-// cfg is the rig's delivery configuration, the one its routes read (listenerDeps.delivery).
 func (rig *wakeCopiesRig) cfg() listenerDeliveryHandlerConfig {
 	return *rig.deps.delivery
 }
 
-// role is a role token of project, legion-<project>-<project>-<n>-reviewer, of an issue no other
-// role of the rig names.
 func (rig *wakeCopiesRig) role(project string) string {
 	return legionclaim.RoleToken(project, fmt.Sprintf("%s-%d", strings.ToUpper(project), rig.issues.Add(1)), "reviewer")
 }
 
-// agentOf writes sessionID's entry in the Legion agent registry, naming project, as the daemon
-// writes one (legionagents.Store.Put). The rig writes no answering record of any project, so the
-// hand-off answers no message of the session.
 func (rig *wakeCopiesRig) agentOf(t *testing.T, sessionID, project string) {
 	t.Helper()
 	issue := fmt.Sprintf("%s-%d", strings.ToUpper(project), rig.issues.Add(1))
@@ -101,8 +79,6 @@ func (rig *wakeCopiesRig) agentOf(t *testing.T, sessionID, project string) {
 	}
 }
 
-// sendMarked sends a message to target marked with role from Dispatch's principal, naming
-// sourceSession as its sender, none where it is empty, and answers the status and body.
 func (rig *wakeCopiesRig) sendMarked(t *testing.T, target, role, sourceSession string) (int, string) {
 	t.Helper()
 	body := map[string]any{"target_session": target, "role": role, "source": "dispatch", "message": "for the role's holder"}
@@ -120,8 +96,6 @@ func (rig *wakeCopiesRig) sendMarked(t *testing.T, target, role, sourceSession s
 	return recorder.Code, recorder.Body.String()
 }
 
-// publishToRole publishes a message that names no sender to role's topic through the rig's routes,
-// and answers the status and body.
 func (rig *wakeCopiesRig) publishToRole(t *testing.T, role string) (int, string) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -131,9 +105,6 @@ func (rig *wakeCopiesRig) publishToRole(t *testing.T, role string) (int, string)
 	return recorder.Code, recorder.Body.String()
 }
 
-// publishKeptToRole publishes a message from sender to role's topic through the rig's routes, which
-// keep it for the role's next holder while no session holds the role, and answers the status and
-// body.
 func (rig *wakeCopiesRig) publishKeptToRole(t *testing.T, role, sender string) (int, string) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -141,7 +112,6 @@ func (rig *wakeCopiesRig) publishKeptToRole(t *testing.T, role, sender string) (
 	return recorder.Code, recorder.Body.String()
 }
 
-// store stores item on its own topic, as a publisher does, and answers its stream sequence.
 func (rig *wakeCopiesRig) store(t *testing.T, item contracts.Envelope) uint64 {
 	t.Helper()
 	ack, err := rig.harness.client.JS().Publish(item.Topic, marshalListenerEnvelope(t, item))
@@ -151,14 +121,6 @@ func (rig *wakeCopiesRig) store(t *testing.T, item contracts.Envelope) uint64 {
 	return ack.Sequence
 }
 
-// projectCopyHeld is a listener client of the rig's account that reaches the server through a
-// proxy holding back each publish on project A's wake subject whose message names name
-// (testnats.Proxy.Withhold): that copy's publish is sent and goes unanswered, as one whose answer a
-// network lost, until its bound on its caller's clock ends it (wakeReportAttemptBound, which
-// endHeldAttempt moves past), while every other publish and read of the client crosses at once.
-// The copy that Withheld.Release sends on reaches the stream late, as such a copy does, and the
-// next attempt finds it stored under its message id. The client's own timers and its bound on an
-// acknowledgement are held to the give-up, so the caller's bound alone ends the held publish.
 func (rig *wakeCopiesRig) projectCopyHeld(t *testing.T, name string) (*bus.Client, *testnats.Withheld) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, rig.url)
@@ -171,10 +133,6 @@ func (rig *wakeCopiesRig) projectCopyHeld(t *testing.T, name string) (*bus.Clien
 	return client, proxy.Withhold(wakeRowProjectSubject, name)
 }
 
-// endHeldAttempt waits until withheld holds back the project copy's publish of an attempt bounded
-// on fake, and moves fake to that attempt's bound (wakeReportAttemptBound), so the attempt ends
-// unanswered. It fails the test when ended reports that the producer ended first, having published
-// no project copy.
 func endHeldAttempt(t *testing.T, fake *clocktest.Fake, withheld *testnats.Withheld, ended func() bool) {
 	t.Helper()
 	testwait.Until(t, "the project copy's publish to be held back, or the producer to end", func() (bool, bool) {
@@ -195,22 +153,16 @@ func endHeldAttempt(t *testing.T, fake *clocktest.Fake, withheld *testnats.Withh
 	fake.Set(bound)
 }
 
-// wakeRaised is a wake report a row raised: its kind, the role or session it names, and its key,
-// the stream message id of its shared copy, or the start of that key where the row cannot know the
-// rest of it (a key of the report's own, or of the interval its producer's clock fell in).
 type wakeRaised struct {
 	kind, name, key string
 	keyPrefix       bool
 }
 
-// wakeProducer is a row that drives a producer through the listener's own code on a rig, raising
-// one wake of a known project.
 type wakeProducer struct {
 	site  string
 	raise func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised
 }
 
-// wakeProducers drives the project-bearing wake producers; listener_ready names no project.
 func wakeProducers() []wakeProducer {
 	return []wakeProducer{
 		{
@@ -310,8 +262,6 @@ func wakeProducers() []wakeProducer {
 	}
 }
 
-// keepWakingCopy keeps one message on role's kept lane that the sweep's read of the lane wakes
-// its role for (keptLaneWakesItsRole): a copy the listener kept, young, with its hour ahead of it.
 func keepWakingCopy(t *testing.T, cfg listenerDeliveryHandlerConfig, role string) {
 	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "wake-row-kept-"+role)
@@ -320,8 +270,6 @@ func keepWakingCopy(t *testing.T, cfg listenerDeliveryHandlerConfig, role string
 	}
 }
 
-// wakeCopy is one copy of a wake report the stream holds on a wake subject: its sequence, the
-// subject that stores it, its stream message id, its bytes, and its envelope and payload.
 type wakeCopy struct {
 	seq     uint64
 	subject string
@@ -335,8 +283,6 @@ func (c wakeCopy) String() string {
 	return fmt.Sprintf("{seq %d on %s, msg id %q, event %s, dedupe key %q, topic %s}", c.seq, c.subject, c.msgID, c.item.EventID, c.item.DedupeKey, c.item.Topic)
 }
 
-// storedWakeReports is every copy of a wake report that the stream on client's server holds on any
-// wake subject (bus.IsLegionWakeSubject), in stream order, read from the stream itself.
 func storedWakeReports(t *testing.T, client *bus.Client) []wakeCopy {
 	t.Helper()
 	messages, err := readStored(testwait.Context(t), client, contracts.LegionNoticeTopicPrefix+">")
@@ -360,8 +306,6 @@ func storedWakeReports(t *testing.T, client *bus.Client) []wakeCopy {
 	return copies
 }
 
-// storedWakeCopies is every copy of a wake report of kind naming name (wakeNamed) that the stream
-// on client's server holds on any wake subject (storedWakeReports), by subject, in stream order.
 func storedWakeCopies(t *testing.T, client *bus.Client, kind, name string) map[string][]wakeCopy {
 	t.Helper()
 	copies := map[string][]wakeCopy{}
@@ -373,7 +317,6 @@ func storedWakeCopies(t *testing.T, client *bus.Client, kind, name string) map[s
 	return copies
 }
 
-// envelopeButTopic is a stored envelope's fields, every one but its topic.
 func envelopeButTopic(t *testing.T, data []byte) map[string]any {
 	t.Helper()
 	var fields map[string]any
@@ -384,12 +327,6 @@ func envelopeButTopic(t *testing.T, data []byte) map[string]any {
 	return fields
 }
 
-// requireOneWakeOnEachSubject fails the test unless copies, a wake's copies as storedWakeCopies
-// reads them, are one copy on the shared subject and one on projectSubject and none on any other
-// subject: the shared copy under raised's key, as its stream message id and its dedupe key, with
-// the event id keyedEventID makes of it, the project copy under that key with its subject
-// appended (bus.ForwardMsgID), each copy's topic the subject that stores it, and the two one
-// envelope but for their topics. It answers the shared copy.
 func requireOneWakeOnEachSubject(t *testing.T, what string, copies map[string][]wakeCopy, raised wakeRaised, projectSubject string) wakeCopy {
 	t.Helper()
 	for subject, held := range copies {
@@ -421,8 +358,6 @@ func requireOneWakeOnEachSubject(t *testing.T, what string, copies map[string][]
 	return shared[0]
 }
 
-// requireSharedWakeAlone fails the test unless copies are one copy on the shared wake subject and
-// none on any other wake subject, and answers it.
 func requireSharedWakeAlone(t *testing.T, what string, copies map[string][]wakeCopy) wakeCopy {
 	t.Helper()
 	for subject, held := range copies {
@@ -437,9 +372,6 @@ func requireSharedWakeAlone(t *testing.T, what string, copies map[string][]wakeC
 	return shared[0]
 }
 
-// wakeSubjectConsumer is a pull consumer on the rig's stream that filters subject alone, as a
-// daemon's wake durable filters its wake subject, made before anything is stored there so it
-// reads from the stream's start.
 func wakeSubjectConsumer(t *testing.T, client *bus.Client, name, subject string) *natsgo.Subscription {
 	t.Helper()
 	js := client.JS()
@@ -457,9 +389,6 @@ func wakeSubjectConsumer(t *testing.T, client *bus.Client, name, subject string)
 	return subscription
 }
 
-// consumedWakes fetches n messages from consumer, each acknowledged, with a waiting pull bound by
-// the test's own deadline, and then requires the consumer to hold no message more, and answers the
-// wake reports they carry.
 func consumedWakes(t *testing.T, client *bus.Client, consumer *natsgo.Subscription, name string, n int) []wakeCopy {
 	t.Helper()
 	var read []wakeCopy
@@ -492,7 +421,6 @@ func consumedWakes(t *testing.T, client *bus.Client, consumer *natsgo.Subscripti
 	return read
 }
 
-// requireConsumerHoldsNothing fails the test when the consumer name has any message to deliver.
 func requireConsumerHoldsNothing(t *testing.T, client *bus.Client, name string) {
 	t.Helper()
 	info, err := client.JS().ConsumerInfo(bus.Stream, name)
@@ -504,9 +432,6 @@ func requireConsumerHoldsNothing(t *testing.T, client *bus.Client, name string) 
 	}
 }
 
-// A daemon of today reads the shared wake subject alone, on a consumer that filters it. During the
-// move it still gets one wake of each producer of a project's wake, whose project copy it never
-// reads.
 func TestAWakeOnTheSharedSubjectStillReachesADaemonThatReadsOnlyIt(t *testing.T) {
 	t.Parallel()
 	rig := newWakeCopiesRig(t)
@@ -530,20 +455,12 @@ func TestAWakeOnTheSharedSubjectStillReachesADaemonThatReadsOnlyIt(t *testing.T)
 	}
 }
 
-// Two listeners build one keyed wake, the sweep's role wake of one interval, each at a time of its
-// own clock. The first stores its shared copy, and its project copy's publish goes unanswered and
-// never reaches the stream (projectCopyHeld, never released); the second meets the duplicate answer
-// on the shared subject and stores the project copy, which completes the report, so it logs it
-// published. The project copy is the shared copy the stream holds, the first listener's, but for
-// its topic, and each subject holds one copy.
 func TestARacedKeyedWakeStoresTheWinningEnvelopeOnTheProjectSubject(t *testing.T) {
 	t.Parallel()
 	rig := newWakeCopiesRig(t)
 	role := rig.role(wakeRowProject)
 	second := rig.cfg()
 	keepWakingCopy(t, second, role)
-	// Both clocks fall in one interval of the sweep (roleWakeInterval), so both name one report
-	// (sweptRoleWakeID), a second apart.
 	at := time.Now().Truncate(roleWakeInterval).Add(time.Second)
 	first := second
 	first.now = func() time.Time { return at }
@@ -585,7 +502,6 @@ func TestARacedKeyedWakeStoresTheWinningEnvelopeOnTheProjectSubject(t *testing.T
 	}
 }
 
-// This covers project isolation, not private subject forms, which contracts does not define.
 func TestAWakeOfAProjectReachesNoOtherProjectsSubject(t *testing.T) {
 	t.Parallel()
 	const private, privateSubject = "vault", "notifications.legion.vault.wake"
@@ -606,16 +522,6 @@ func TestAWakeOfAProjectReachesNoOtherProjectsSubject(t *testing.T) {
 	requireConsumerHoldsNothing(t, rig.harness.client, consumer)
 }
 
-// A project's copy of a wake, read by the listener's own durable, is a private stream subject's
-// message (bus.ReachesPrivateStreamSubject): it makes no delivery to a session whose row follows
-// notifications.legion.>, live or stopped, and no wake of any kind: every wake subject holds the
-// planted copy alone before and after the durable reads it (storedWakeReports). The rows are
-// written straight to the interest bucket, as a listener of a release that took such a row did,
-// the live one's session on consumer delivery, as every live registration is. A session receives
-// what its own consumer delivers and nothing else, and the consumer the listener builds for the
-// live row (sessionConsumerFilter) filters no subject the copy is on, while the fan-out logs no
-// failed delivery of it either. The control is a message on a team topic both rows follow too:
-// the live row's consumer filters it, and it wakes the stopped one.
 func TestAProjectWakeCopyRaisesNoDeliveryAndNoWake(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -665,8 +571,6 @@ func TestAProjectWakeCopyRaisesNoDeliveryAndNoWake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store the project copy: %v", err)
 	}
-	// requirePlantedCopyAlone fails the test unless the stream holds, on its wake subjects, the
-	// planted project copy and no other wake report, of any kind or name.
 	requirePlantedCopyAlone := func(when string) {
 		t.Helper()
 		if held := storedWakeReports(t, harness.client); len(held) != 1 || held[0].seq != ack.Sequence || held[0].subject != wakeRowProjectSubject {
@@ -697,7 +601,6 @@ func TestAProjectWakeCopyRaisesNoDeliveryAndNoWake(t *testing.T) {
 	}
 }
 
-// sessionLinesOf is every line of the delivery log that names eventID and a session.
 func sessionLinesOf(t *testing.T, logs, eventID string) []deliveryRecord {
 	t.Helper()
 	var found []deliveryRecord
@@ -713,9 +616,6 @@ func sessionLinesOf(t *testing.T, logs, eventID string) []deliveryRecord {
 	return found
 }
 
-// The listener_ready report names no project, so it goes on the shared wake subject alone: two
-// starts of the ready reports on one server, as a listener's restart makes, each store a report
-// there, each under a key of its own, and none on a project's wake subject.
 func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.T) {
 	t.Parallel()
 	reader := setupPublishTestClient(t)
@@ -724,8 +624,6 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 		ctx, stop := context.WithCancel(t.Context())
 		logs := &lockedBuffer{}
 		startListenerReadyReports(ctx, client, logging.NewWithWriter("test", logs), time.Hour)
-		// A shared copy precedes the project copy. Wait for the completed report, not just
-		// the first stored copy, so cancellation cannot hide an erroneous project publish.
 		testwait.Until(t, fmt.Sprintf("start %d's listener_ready report to complete", start), func() (string, bool) {
 			shown := logs.String()
 			return shown, strings.Contains(shown, "legion wake report published")

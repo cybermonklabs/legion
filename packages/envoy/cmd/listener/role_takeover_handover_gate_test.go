@@ -24,29 +24,19 @@ import (
 )
 
 const (
-	// gateReplaced is the session a claim names as the one it replaces, gateClaimant the session
-	// that claims gateRole naming it. gateHeldRole is a role gateReplaced held, which the claim
-	// does not take: its message reaches that role's kept lane only through the handover.
-	gateReplaced  = "ses_gate_replaced"
-	gateClaimant  = "ses_gate_claimant"
-	gateRole      = "gate-role"
-	gateHeldRole  = "gate-held-role"
-	gatePerson    = "ada@example.com"
-	gateOther     = "grace@example.com"
-	gateService   = "example-fleet"
-	gateProject   = "ACME"
-	gateNoneToken = ""
-	// gateSignIn and gateOtherSignIn are two Dispatch sign-ins of gatePerson, by the launcher
-	// credential each one's approval minted (ciphertoken.Caller.SignIn).
+	gateReplaced    = "ses_gate_replaced"
+	gateClaimant    = "ses_gate_claimant"
+	gateRole        = "gate-role"
+	gateHeldRole    = "gate-held-role"
+	gatePerson      = "ada@example.com"
+	gateOther       = "grace@example.com"
+	gateService     = "example-fleet"
+	gateProject     = "ACME"
+	gateNoneToken   = ""
 	gateSignIn      = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
 	gateOtherSignIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d12"
 )
 
-// gateRig is a copiesRig whose /v1 routes are also served behind apiAuth with broker tokens
-// taken (front), as newBrokerRig mounts them: the credential is real but the broker, a stub that
-// answers what each row says each token is, and the routes behind it are the copies rig's own, over
-// the same bus, relays and stores. A request sent past front, through the copies rig's own mux,
-// presents no credential, as one on an open /v1 does.
 type gateRig struct {
 	*copiesRig
 	front  http.Handler
@@ -57,8 +47,6 @@ type gateRig struct {
 func newGateRig(t *testing.T) *gateRig {
 	t.Helper()
 	rig := newCopiesRig(t)
-	// The successor read a row makes is Dispatch's (readSuccessors), which the route names the
-	// successors' principal to alone.
 	rig.deps.dispatchPrincipal = testDispatchPrincipal
 	broker := ciphertokentest.NewStubBroker(t)
 	accountFile := filepath.Join(t.TempDir(), "account-token")
@@ -81,25 +69,18 @@ func newGateRig(t *testing.T) *gateRig {
 	}
 }
 
-// personToken is the access token of sessionID acting for person, which the stub broker answers.
-// Each session and person has a token of its own, since the listener keeps what the broker
-// answered for a token, so one token never acts for two principals.
 func (rig *gateRig) personToken(sessionID, person string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person
 	rig.broker.Says(token, sessionAnswer(sessionID, person, rig.caller.JKT()))
 	return token
 }
 
-// serviceToken is the access token of sessionID naming service and no person.
 func (rig *gateRig) serviceToken(sessionID, service string) string {
 	token := "access-token-of-" + sessionID + "-for-" + service
 	rig.broker.Says(token, serviceAnswer(sessionID, service, rig.caller.JKT()))
 	return token
 }
 
-// namedToken is the access token of sessionID that an operator's entry gave person for project
-// (ciphertoken.ProjectScopeNamed): a worker pod's, which acts for person on that one project and
-// is an agent's, not the person's own.
 func (rig *gateRig) namedToken(sessionID, project, person string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-on-" + project
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
@@ -108,9 +89,6 @@ func (rig *gateRig) namedToken(sessionID, project, person string) string {
 	return token
 }
 
-// consentedToken is the access token of sessionID traded from person's Dispatch sign-in signIn
-// (ciphertoken.ProjectScopeConsented), holding the scope person: each sign-in is a principal of
-// its own, so two tokens of one sign-in are one principal and tokens of two sign-ins are two.
 func (rig *gateRig) consentedToken(sessionID, person, signIn string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-signed-in-as-" + signIn
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
@@ -119,8 +97,6 @@ func (rig *gateRig) consentedToken(sessionID, person, signIn string) string {
 	return token
 }
 
-// boxToken is the access token of sessionID that the broker mints for person's own dev box: the
-// person scope, no project, and the creation time of the person's machine login.
 func (rig *gateRig) boxToken(sessionID, person string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-on-their-box"
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
@@ -129,10 +105,6 @@ func (rig *gateRig) boxToken(sessionID, person string) string {
 	return token
 }
 
-// personPodToken is the access token of sessionID that the broker mints for a person's pod that
-// acts for person, whose trade named project (internal/cipher/oauth's
-// TestAPersonsPodTradesForItsPersonsToken pins its answer): the person scope and the projects its
-// trade named, and no credential time, since no credential of the person's made it.
 func (rig *gateRig) personPodToken(sessionID, person, project string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-in-a-pod-on-" + project
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
@@ -141,10 +113,6 @@ func (rig *gateRig) personPodToken(sessionID, person, project string) string {
 	return token
 }
 
-// entryNoProjectToken is the access token of sessionID that an operator's entry naming person and
-// no project gives (ciphertoken.ProjectScopeNamed with no project, named::<person>): an agent's,
-// not the person's own, and the token a person's pod was minted before it carried the person
-// scope.
 func (rig *gateRig) entryNoProjectToken(sessionID, person string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-on-no-project"
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
@@ -153,8 +121,6 @@ func (rig *gateRig) entryNoProjectToken(sessionID, person string) string {
 	return token
 }
 
-// postOn sends one POST of body to path presenting token, through front, or past it with no
-// credential when token is empty.
 func (rig *gateRig) postOn(t *testing.T, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -166,8 +132,6 @@ func (rig *gateRig) postOn(t *testing.T, token, path, body string) *httptest.Res
 	return recorder
 }
 
-// registerOn registers sessionID in consumer mode, as the copies rig's register does, presenting
-// token, and fails the row unless the registration is taken.
 func (rig *gateRig) registerOn(t *testing.T, token, sessionID string) {
 	t.Helper()
 	body := map[string]any{
@@ -186,9 +150,6 @@ func (rig *gateRig) registerOn(t *testing.T, token, sessionID string) {
 	}
 }
 
-// claimOn has gateClaimant claim gateRole outright presenting token, naming gateReplaced as the
-// session it replaces, and fails the row unless the claim is granted. It returns the claim's
-// warnings.
 func (rig *gateRig) claimOn(t *testing.T, token string) []string {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"session_id": gateClaimant, "role": gateRole, "previous_session_id": gateReplaced})
@@ -206,12 +167,6 @@ func (rig *gateRig) claimOn(t *testing.T, token string) []string {
 	return answer.Warnings
 }
 
-// replacedUnread starts gateReplaced's process, registers it presenting token and has it claim
-// gateHeldRole, stores a message to it that it reads, then one it does not read and one role
-// message of gateHeldRole it does not read, and stops its process as a crash does, past its live
-// window: its consumer stands, holding the unread messages unacknowledged, and it is not live.
-// It returns the event ids of the read message, the unread direct message and the unread role
-// message, and their sequences.
 func (rig *gateRig) replacedUnread(t *testing.T, token string) (string, string, string, map[string]uint64) {
 	t.Helper()
 	standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
@@ -230,11 +185,6 @@ func (rig *gateRig) replacedUnread(t *testing.T, token string) (string, string, 
 	return read, unread, role, seqs
 }
 
-// claimantReceives starts gateClaimant's process, registers it presenting token, has it claim
-// gateRole naming gateReplaced on that token, or on the one claimsAs gives where it is set, and
-// counts what it receives by event id: want, through the claim's handover, then once more through
-// a pass of the kept lane's sweep, which runs the passes of every record not finished. It returns
-// the claim's warnings too.
 func (rig *gateRig) claimantReceives(t *testing.T, token string, claimsAs func() string, want ...string) ([]string, copiesReceived) {
 	t.Helper()
 	taker := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
@@ -251,8 +201,6 @@ func (rig *gateRig) claimantReceives(t *testing.T, token string, claimsAs func()
 	return warnings, received
 }
 
-// gateWarning is the claim's warning naming the replaced session's messages as not handed over,
-// and whether it has one.
 func gateWarning(warnings []string) (string, bool) {
 	for _, warning := range warnings {
 		if strings.Contains(warning, gateReplaced) && strings.Contains(warning, "no message of") {
@@ -262,44 +210,16 @@ func gateWarning(warnings []string) (string, bool) {
 	return "", false
 }
 
-// gateClaimDrainHeld has the claim route start no handover of gateRole (skipClaimHandover), for a
-// row whose fault must run in the sweep's pass: the claim's own handover runs on a goroutine of its
-// own, and one that starts late runs its pass after the row has stopped the replaced session and
-// moved the clock, outside the seam the row sets, and copies everything first.
 func gateClaimDrainHeld(role string) bool { return role == gateRole }
 
-// A claim that names the session it replaces hands that session's unread messages to the claimant
-// only when the credential the claim presents, the claimant's last registration and the replaced
-// session's last registration all name one principal (handoverRefusal), in the form that names the
-// credential's kind and scope (ciphertoken.Caller.Principal): a person's own token, a token an
-// operator's entry gave a person for a project, one Dispatch sign-in's token, a service, an
-// identity token, or none. A session's own broker token proves only that the claimant is itself,
-// so without this rule any session could name a stopped session - a person's among them - and
-// read its messages, a worker agent on a project entry that names a person could read that
-// person's own session's, and a tool its person signed in with no scope could read the session
-// of another tool that person signed in. Each refused row fails where the rule is not kept: the
-// claimant receives the unread direct message, the role message of the role the replaced session
-// held reaches that role's kept lane, the role holds a handover record, and the successor read
-// names the claimant, which lets Dispatch take its reply to the replaced session's deliveries.
-//
-// The row where neither session's credential proves a principal is the existing handover tests'
-// (TestASessionThatReplacesAnotherReceivesItsUnreadMessages,
-// TestTheHandoverHoldsForEachRoleAndForTheMessagesAPersonSent, TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord),
-// whose sessions all register and claim on no credential, so each record names no principal and
-// every claim's credential acts for none.
 func TestTheHandoverGateHandsOverOnlyBetweenSessionsOfOnePrincipal(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// replaced and claimant are the credentials each session registers on, and the
-		// claimant claims on, by the token each mints for its own session. claimsAs, where set,
-		// is another token of the claimant's own session, which it claims on once registered.
+		name               string
 		replaced, claimant func(rig *gateRig, sessionID string) string
 		claimsAs           func(rig *gateRig, sessionID string) string
 		handedOver         bool
-		// principal is the principal a row that hands over names both sessions for, as the
-		// successor read answers it.
-		principal string
+		principal          string
 	}{
 		{
 			name:       "a allowed: both sessions act for one person",
@@ -477,8 +397,6 @@ func TestTheHandoverGateHandsOverOnlyBetweenSessionsOfOnePrincipal(t *testing.T)
 	}
 }
 
-// wantIf is eventIDs when want holds, and none otherwise: a watch for a message the row expects
-// no copy of returns once the claim's handover has ended instead of waiting out its bound.
 func wantIf(want bool, eventIDs ...string) []string {
 	if !want {
 		return nil
@@ -486,23 +404,9 @@ func wantIf(want bool, eventIDs ...string) []string {
 	return eventIDs
 }
 
-// A claim is refused where no record says which principal the replaced session last registered
-// as (recordedPrincipal). The replaced session with no record in an open store, one whose record a
-// listener of an earlier build wrote last (no principal recorded), one whose record a registration
-// as another principal cleared and has not written its own over yet, and a store that cannot
-// answer - one whose bucket is not open, which reads no record and records no principal until an
-// attempt of its own opens the bucket, and a listener with no store at all, which reads as one -
-// are refused, and the refusal names why, the two records with no principal recorded by one
-// warning that lists no cause, since other writes leave a record so too (an interest change that
-// creates it, in TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmittedWithAWarning).
-// What only a later claim can read is errHandoverUnjudged, which the claim route answers 503: a
-// claimant whose own registration is not recorded with its principal yet. The control is the same
-// claim where both sessions registered on no credential, as the claim's own does, which stands.
 func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	// The store's clock, which stamps each record it writes and judges every record by; a record
-	// the row writes itself is stamped on it too.
 	storeClock := clocktest.Held()
 	known := openKnownSessionsOn(t, client.Conn, storeClock.Now)
 	request := httptest.NewRequest(http.MethodPost, "/v1/roles/set", nil)
@@ -527,8 +431,6 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 			t.Fatalf("write %s's record as an earlier build does: %v", sessionID, err)
 		}
 	}
-	// Each read of a known-session record is bounded (handoverReadBound) on the clock the caller
-	// passes; these calls pass one nothing moves, so each read is answered by the store.
 	refused := func(t *testing.T, known *session.KnownSessions, replaced, claimant, reason string) {
 		t.Helper()
 		why, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
@@ -584,13 +486,6 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	})
 }
 
-// A pass holds a store that cannot answer to be an error, not a refusal (handoverStands): a
-// refusal sets the record back (runTakeoverPass's setBack), which a listener that can read no
-// principal has no ground for, while an error ends the pass and leaves the record for a later
-// pass to judge. The cases are a store whose bucket is not open and a listener with no store at
-// all; each fails where handoverStands answers either as a handover that does not stand. The
-// control is an open store where both sessions registered as one principal, which stands, and
-// one where the successor registered as another, which does not, with no error.
 func TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -627,15 +522,6 @@ func TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError(t *testing.T) {
 	})
 }
 
-// The rule binds the two sessions after the claim as well: each pass of the handover record reads
-// both sessions' last registrations again (handoverFence, handoverStands), and the successor read
-// Dispatch's reply makes follows a record only to a session of the replaced session's principal
-// (handoverSuccessors). A claim of one person's session names that person's other session while it is
-// still live, so the claim's own pass copies nothing and the record stands; then the replaced
-// session registers again, as another person in the case row and as the same person in the
-// control, and stops. In the case the sweep's pass copies nothing and the successor read names no
-// one; in the control the claimant receives the unread message and is named. The case fails where
-// a record, once written, hands over whatever the sessions register as later.
 func TestAHandoverEndsWhenTheReplacedSessionRegistersAsAnotherPrincipal(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -693,15 +579,6 @@ func TestAHandoverEndsWhenTheReplacedSessionRegistersAsAnotherPrincipal(t *testi
 	}
 }
 
-// A pass holds each copy to the rule as well, not only its start: a registration as another
-// principal that lands while the pass runs ends it before the next copy (handoverFence.judge, read
-// from the bucket's leader as the last step before each copy). The replaced session has two unread
-// messages and stops; the sweep's pass begins, and just before its first copy the claimant
-// registers again, as another person in the case row and as the same person in the control. In
-// the case no message is copied after that registration, and both stay unread on the replaced
-// session; in the control both reach the claimant. The case fails where the rule is read only at
-// the pass's start, or before a step that can still let a registration land ahead of the copy.
-// The claim's own handover is held (gateClaimDrainHeld), so the sweep's pass is the record's first.
 func TestAHandoverPassEndsWhenASessionRegistersAsAnotherPrincipalWhileItRuns(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -717,8 +594,6 @@ func TestAHandoverPassEndsWhenASessionRegistersAsAnotherPrincipalWhileItRuns(t *
 			rig := newGateRig(t)
 			standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
 			rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
-			// The claim's own handover is held, so the sweep's pass after the stop is the one the
-			// fault runs in.
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: gateClaimDrainHeld})
 			read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"a message to "+gateReplaced+" it read")
 			first := rig.sendDirect(t, gateReplaced, "dispatch", "the first unread message to "+gateReplaced)
@@ -767,16 +642,6 @@ func TestAHandoverPassEndsWhenASessionRegistersAsAnotherPrincipalWhileItRuns(t *
 	}
 }
 
-// A pass copies nothing while the replaced session is live, and it reads that before each copy as
-// well as at its start, after every step but the principal reads and the copy itself: a
-// registration of the replaced session that lands while the pass runs ends it before the next
-// copy. The replaced session has two unread messages and stops; the sweep's pass begins, and just
-// before its first copy (the beforeCopy seam) the replaced session registers again, as the same
-// person, in the case row, and nothing registers in the control. In the case neither message is
-// copied to the claimant, and both stay unread on the replaced session, which answers again; in
-// the control both reach the claimant. The case fails where the pass reads the replaced session's
-// state only at its start, or before a step a registration can still land behind. The claim's own
-// handover is held (gateClaimDrainHeld), so the sweep's pass is the record's first.
 func TestAHandoverPassEndsWhenTheReplacedSessionRegistersAgainWhileItRuns(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -792,8 +657,6 @@ func TestAHandoverPassEndsWhenTheReplacedSessionRegistersAgainWhileItRuns(t *tes
 			replacedToken := rig.personToken(gateReplaced, gatePerson)
 			standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
 			rig.registerOn(t, replacedToken, gateReplaced)
-			// The claim's own handover is held, so the sweep's pass after the stop is the one the
-			// seam runs in.
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: gateClaimDrainHeld})
 			read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"a message to "+gateReplaced+" it read")
 			first := rig.sendDirect(t, gateReplaced, "dispatch", "the first unread message to "+gateReplaced)
@@ -843,20 +706,6 @@ func TestAHandoverPassEndsWhenTheReplacedSessionRegistersAgainWhileItRuns(t *tes
 	}
 }
 
-// A registration that cannot record its principal first leaves the record naming the principal
-// the session registered as before, which the handover gate would read as the one it last
-// registered as. So the registration route answers such a registration 503 with Retry-After: 1
-// rather than 200 (session.ErrPrincipalUnrecorded), before anything of the session changes
-// (session.KnownSessions.AdmitRegistration): its entry keeps the title of the registration before,
-// and the client registers again until the record names its principal. The session first
-// registers as a service; then the bucket takes no write (its stream's largest message is one
-// byte, so the record naming the service can be neither cleared nor written over) and it registers
-// again, with a new title. The case is a registration as a person, which fails where it is
-// answered 200, or admitted before the 503, whatever principal it leaves recorded. The controls
-// are a registration as the same service, whose failed write leaves its own principal recorded and
-// is answered 200, and a registration as a person through a bucket that takes the write, each
-// admitted with its new title. A listener whose bucket is not open is
-// TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmittedWithAWarning's.
 func TestARegistrationThatLeavesAnotherPrincipalRecordedIsAnswered503(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_gate_registration_unrecorded"
@@ -928,18 +777,6 @@ func TestARegistrationThatLeavesAnotherPrincipalRecordedIsAnswered503(t *testing
 	}
 }
 
-// A first registration whose known-session record write the bucket refuses leaves no record, so it
-// is not answered 200 (R26 of dispatch://INFRA-3589): a 200 would tell the session it is
-// registered while a send to it, once its entry is gone, finds no record and is answered 404. The
-// bucket takes no write (its stream's largest message is one byte) before the session's first
-// registration, so its leader holds no record of the session after the refused write
-// (session.KnownSessions.RecordRegistrationWithin answers the plain error, neither
-// session.ErrRecordStands nor session.ErrPrincipalUnrecorded), and the route answers the store's
-// own refusal (writeStoreError): 413 for a record past the bucket's message size, with no
-// Retry-After, since a retry meets the same refusal. The control is the row of
-// TestARegistrationThatLeavesAnotherPrincipalRecordedIsAnswered503 where the session registers
-// again as the same service through such a bucket: its refused write leaves its own principal
-// recorded, and it is answered 200.
 func TestAFirstRegistrationWhoseRecordTheBucketRefusesIsAnsweredTheStoresRefusal(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_gate_first_registration_refused"
@@ -963,8 +800,6 @@ func TestAFirstRegistrationWhoseRecordTheBucketRefusesIsAnsweredTheStoresRefusal
 	}
 }
 
-// registerTitled registers sessionID in consumer mode with title, presenting token, and answers
-// what the route answered, as it came.
 func (rig *gateRig) registerTitled(t *testing.T, token, sessionID, title string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -980,48 +815,18 @@ func (rig *gateRig) registerTitled(t *testing.T, token, sessionID, title string)
 	return rig.postOn(t, token, "/v1/interests/subscribe", string(body))
 }
 
-// A listener whose known-session bucket is not open - its NATS grant does not carry the bucket -
-// can read and write no session's record until an attempt of the store's own opens the bucket
-// (session.KnownSessions says how often it attempts), which is not before the grant carries it.
-// So it admits each registration, heartbeats included, with no principal recorded, and answers it
-// 200 with a warning that says so (knownBucketNotOpenWarning), logged at most once a minute for
-// the whole listener with the count it held back; and it refuses every claim's handover: a claim
-// through it that names the session it replaces stands, is answered 200 with a warning naming
-// why, and writes no handover record. Both sessions first register as one person through the
-// listener whose bucket is open, so the bucket holds a record of each that a handover would be
-// judged by; then the routes are served as a listener whose store has no bucket open serves them.
-// The cases fail where such a registration is answered 503 - which refuses every session's
-// registration and heartbeat on a listener whose grant lacks the bucket - or written, or answered
-// without the warning; where each registration logs its own line, or the line after a minute does
-// not count the one held back; and where the claim is answered 503 or writes a handover record.
-// The control is the next registration through the store whose bucket is open, answered 200 with
-// no such warning and its principal recorded. Last, a session that registered while the bucket was
-// not open, and so has no record, changes its interests once the bucket is open: that write is no
-// registration (recordFollowedTopics), and creates the record with no principal. A claim naming
-// that session stands, is answered 200 with the warning that no registration of this build
-// recorded its principal, and writes no handover record; the case fails where the warning names
-// another cause than the record has, or the claim hands anything over.
-//
 //nolint:paralleltest // it resets and backdates knownBucketNotOpenWarnings, the one package-level memory of when the listener last warned that the known-session bucket is not open, which every registration through such a listener reads and writes (warnKnownBucketNotOpen).
 func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmittedWithAWarning(t *testing.T) {
 	const line = "listener registered a session with no principal recorded"
 	rig := newGateRig(t)
-	// The routes weigh the line's minute on their clock (d.clk()), which the row moves a minute on
-	// rather than backdating the line. Held reads the wall clock until it is moved, as the
-	// route's clock read it before.
 	routeClock := clocktest.Held()
 	rig.deps.clock = routeClock
 	token := rig.personToken(gateClaimant, gatePerson)
 	rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
 	rig.registerOn(t, token, gateClaimant)
 	open := rig.deps.known
-	// The routes read the deps at each request, so what follows is served as a listener whose
-	// store has no bucket open serves it; the records are read from the open store, over the same
-	// bucket.
 	rig.deps.known = &session.KnownSessions{}
 	t.Cleanup(func() { rig.deps.known = open })
-	// No other test runs beside this one (it is not parallel), so the listener-wide minute starts
-	// here.
 	knownBucketNotOpenWarnings.mu.Lock()
 	knownBucketNotOpenWarnings.last, knownBucketNotOpenWarnings.held = time.Time{}, 0
 	knownBucketNotOpenWarnings.mu.Unlock()
@@ -1068,7 +873,6 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 		if lines := logged(); len(lines) != 1 || !strings.Contains(lines[0], `"level":"WARN"`) || !strings.Contains(lines[0], `"held_back":0`) {
 			t.Fatalf("the listener logged %q for two registrations within a minute; want one WARN line holding back none", lines)
 		}
-		// The route's clock moves past the minute warnKnownBucketNotOpen weighs on it.
 		routeClock.Advance(2 * time.Minute)
 		registerWarned(t, "registered a minute later")
 		if lines := logged(); len(lines) != 2 || !strings.Contains(lines[1], `"held_back":1`) {
@@ -1150,20 +954,6 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 	})
 }
 
-// A listener whose known-session bucket is deleted under its running store serves on, as one whose
-// bucket never opened does: a registration is admitted with the warning that its principal is not
-// recorded, a claim that names the session it replaces stands, is answered 200 with the warning
-// that the bucket is not open and writes no handover record, so no message of that session moves.
-// Who holds the role is the role bucket's claim, which the known-session bucket does not touch: a
-// second session's soft claim of the role is refused 409 naming the claimant, and an outright one
-// moves the role, so one session holds it at a time. Both sessions first register as one person
-// with the bucket there, so the bucket held a record of each that a handover would be judged by.
-// The store here connects as a deployed listener does, not as a fixture's, so nothing creates the
-// bucket again; the rig's own fixture store is stopped before the delete for the same reason. The
-// registration and claim cases fail where either is answered 503 - a deleted bucket read as a
-// principal nobody can confirm (session.ErrPrincipalUnrecorded, errHandoverUnjudged) - or the claim
-// writes a handover record; the role cases fail where two sessions hold the role at once.
-//
 //nolint:paralleltest // warnKnownBucketNotOpen updates the package's knownBucketNotOpenWarnings, which another test resets and checks.
 func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingOver(t *testing.T) {
 	rig := newGateRig(t)
@@ -1237,16 +1027,6 @@ func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingO
 	})
 }
 
-// A handover record waits for its replaced session for as long as that session stays live: a pass
-// that finds it live sets the record back and moves the record's life on (HolderSeenAt), and never
-// finishes it, so what the session leaves unread when it stops at last is handed over then. A
-// claim of one person's session names that person's other session while it is live, and the
-// claim's own handover is held (gateClaimDrainHeld); the sweep's pass runs past the record's life
-// (handoverRecordLife) while the replaced session stays live; then it stops with an unread direct
-// message, and the sweep's pass runs again. In the case the claimant receives that message; it
-// fails where a pass that finds the replaced session live past the record's life finishes the
-// record. The control is the same with no pass past the life, which hands the message over either
-// way.
 func TestAHandoverWaitsForAReplacedSessionThatStaysLivePastTheRecordsLife(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1273,8 +1053,6 @@ func TestAHandoverWaitsForAReplacedSessionThatStaysLivePastTheRecordsLife(t *tes
 			if warning, warned := gateWarning(rig.claimOn(t, token)); warned {
 				t.Fatalf("the claim of one person's session naming that person's other session warned %q", warning)
 			}
-			// The claim's moment on the listener's clock, which stamped the record's ClaimedAt and
-			// judges the record's life from it.
 			claimed := rig.listenerClock.Now()
 			t.Cleanup(rig.listenerClock.unpin)
 			if row.pastTheLife {
@@ -1297,18 +1075,6 @@ func TestAHandoverWaitsForAReplacedSessionThatStaysLivePastTheRecordsLife(t *tes
 	}
 }
 
-// A direct message to the replaced session has no fence, as a role forward has: a sender - a
-// person who answers a Dispatch ask the session made, a peer that knows its id - can write to it
-// hours after the claim. So a handover record lives the stream's retention (handoverRecordLife),
-// not the keep window, and a message sent after a pass past the claim's hour still reaches the
-// claimant. The replaced session stops and is claimed, the claim's own handover held
-// (gateClaimDrainHeld), so the sweep's passes are the record's; a pass runs at the row's time,
-// then the message is sent, then a pass runs again. In the case the pass runs past the claim's
-// hour, the record stays open and the claimant receives the message; it fails where a handover
-// record ends with the keep window, as a takeover record does, since that pass would finish it and
-// none would read the message. The control is the same past the record's life: that pass finishes
-// the record, and the message stays on the replaced session's own subject, unread - the end the
-// life states, and the proof that the case's watch sees a record that finished.
 func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1337,8 +1103,6 @@ func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 			if warning, warned := gateWarning(rig.claimOn(t, token)); warned {
 				t.Fatalf("the claim of one person's session naming that person's other session warned %q", warning)
 			}
-			// The claim's moment on the listener's clock, which stamped the record's ClaimedAt and
-			// judges the record's hour and life from it.
 			claimed := rig.listenerClock.Now()
 			t.Cleanup(rig.listenerClock.unpin)
 			rig.listenerClock.pin(claimed.Add(row.after))
@@ -1370,17 +1134,6 @@ func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 	}
 }
 
-// Where the replaced session's floor is unknown - its session consumer gone with no record of
-// where it read to, as the server's removal of an inactive consumer leaves it - a handover's pass
-// starts at the first message the stream holds on that session's subject, not maxRoleKeepWindow
-// (three hours) before the claim as a role takeover's does: a message to a session has no keep
-// time, and one stored longer before the claim and never read would otherwise never reach the
-// claimant. The claim's own
-// handover is held (gateClaimDrainHeld), and the sweep's first pass finds no floor and leaves the
-// read of the consumer to its next. In the case the claim's time is four hours after the unread
-// message was stored, and the claimant receives it; it fails where the pass starts
-// maxRoleKeepWindow (three hours) before the claim. The control is the same claim made at once,
-// which both starts reach.
 func TestAHandoverWhoseFloorIsUnknownStartsAtTheFirstMessageTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1400,8 +1153,6 @@ func TestAHandoverWhoseFloorIsUnknownStartsAtTheFirstMessageTheStreamHolds(t *te
 			copiesSeqs(t, receiveFrames(t, standIn, 1), unread)
 			rig.crash(t, gateReplaced, standIn)
 			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
-			// The server's removal of an inactive consumer: a delete of the consumer itself, which
-			// records no floor.
 			name, _ := bus.SessionConsumerName(gateReplaced)
 			if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, name); err != nil {
 				t.Fatalf("delete %s's consumer %s: %v", gateReplaced, name, err)

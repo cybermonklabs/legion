@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// A soft claim leaves a live holder its role even where the copy of the session bucket a direct
-// get reaches has not applied that holder's registration: the holder's session is judged on the
-// bucket stream leader's record. Two reads decide it: the holder's liveness when the claimant
-// names no predecessor or another one (roleSupersessionVerdict through liveSessionEntry), and
-// the declared predecessor's registration, whose client instance decides whether the role
-// follows the claimant (bucketSessionEntry). Before, the copy's "no record" read as a holder that
-// is gone, and the claim took a live holder's role. Control: a holder whose session the bucket
-// has no record of gives the role up through the same copy.
 func TestASoftClaimLeavesALiveHolderItsRoleWhileTheSessionsCopyIsBehind(t *testing.T) {
 	t.Parallel()
 	const (
@@ -70,13 +62,6 @@ func TestASoftClaimLeavesALiveHolderItsRoleWhileTheSessionsCopyIsBehind(t *testi
 	}
 }
 
-// A claim is granted to a claimant whose registration the session bucket holds, even where the
-// copy of the bucket a direct get reaches has not applied that registration and this listener's
-// cache does not hold it either: the claim route reads the claimant's registration from its cache
-// (session.SessionRegistry.Get), and on a miss from the bucket stream's leader
-// (session.SessionRegistry.RefreshFromLeader). A registration made through another pod a moment
-// ago is the one this misses. Control: a claimant the bucket has no record of is refused 404
-// "session is not registered" through the same copy.
 func TestAClaimByAClaimantWhoseRegistrationTheSessionsCopyHasNotAppliedIsGranted(t *testing.T) {
 	t.Parallel()
 	const claimantInstance = "6d5c4b3a2f1e0d9c6d5c4b3a2f1e0d9c"
