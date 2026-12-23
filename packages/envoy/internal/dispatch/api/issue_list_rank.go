@@ -110,7 +110,7 @@ func rankListingTextsOf(v2 bool, arm, order string, indexed, after bool) rankLis
 			}
 			filters += "\n\t\tand " + routeStatusPredicate(parameter)
 		}
-		pageFilters := ""
+		pageFilters, afterPredicate := "", ""
 		if indexed && paged && source != listingAtCut {
 			pageFilters = "where " + arm + " and exists (select 1 " +
 				strings.Replace(filters, "where "+arm, "where true", 1) + " offset 0)"
@@ -119,10 +119,11 @@ func rankListingTextsOf(v2 bool, arm, order string, indexed, after bool) rankLis
 				if pinned {
 					first++
 				}
-				pageFilters += fmt.Sprintf(` and (i.rank, i.created_at, i.key collate "C") > ($%d::text, $%d::timestamptz, $%d::text)`, first, first+1, first+2)
+				afterPredicate = fmt.Sprintf(`(i.rank, i.created_at, i.key collate "C") > ($%d::text, $%d::timestamptz, $%d::text)`, first, first+1, first+2)
+				pageFilters += " and " + afterPredicate
 			}
 		}
-		return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, true, source, order, pageFilters)
+		return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, true, source, order, pageFilters, afterPredicate)
 	}
 	shapes := func(source issueListingSource, routed bool) listingShapes {
 		return listingShapesOf(func(pinned, paged bool) string { return build(pinned, paged, routed, source) })
@@ -171,7 +172,7 @@ func (s *server) rankListing(
 // order, through an index of that order, where the listing's pageFilters let it (rankListingTextsOf),
 // with no `filtered` term to sort; and the select's columns, total first, which counts the issues
 // filters match. parameter binds the page's limit and parameter+1 its offset.
-func indexedPageTerms(filters, pageFilters, pinnedJoin, order string, parameter int, columns string) (string, string) {
+func indexedPageTerms(filters, pageFilters, afterPredicate, pinnedJoin, order string, parameter int, columns string) (string, string) {
 	terms := fmt.Sprintf(`page as materialized (
 		select i.key from issues i%s
 		%s
@@ -184,6 +185,15 @@ func indexedPageTerms(filters, pageFilters, pinnedJoin, order string, parameter 
 		%s
 		limit 1), false where not exists (select 1 from page)
 	)`, pinnedJoin, pageFilters, order, parameter, parameter+1, pinnedJoin, filters)
+	if afterPredicate != "" {
+		// Count the continuation in the existing count scan, not by admitting an extra
+		// row to the page's joins and sort. Both counts use the page's snapshot and filters.
+		terms += fmt.Sprintf(`, page_counts as materialized (
+			select count(*) as total, count(*) filter (where %s) > $%d as has_next
+			from issues i%s %s
+		)`, afterPredicate, parameter, pinnedJoin, filters)
+		return terms, "(select total from page_counts) as total, listed.in_page, (select has_next from page_counts) as has_next,\n\t       " + columns
+	}
 	return terms, "(select count(*) from issues i" + pinnedJoin + "\n\t\t" + filters + ") as total, listed.in_page,\n\t       " + columns
 }
 
@@ -294,10 +304,9 @@ func visibleIssueSummaryLinks(ctx context.Context, q store.Queryer, issues []dis
 	return nil
 }
 
-func issueCollectionAnswer(issues []displaymodel.IssueSummary, total int, requested pageQuery, keyset bool) issueCollectionPage {
+func issueCollectionAnswer(issues []displaymodel.IssueSummary, total int, requested pageQuery, hasNext bool) issueCollectionPage {
 	next := ""
-	if keyset && len(issues) > requested.Limit {
-		issues = issues[:requested.Limit]
+	if hasNext && len(issues) != 0 {
 		last := issues[len(issues)-1]
 		bits, err := json.Marshal(issueRankCursor{Rank: last.Rank, CreatedAt: last.CreatedAt.UTC(), Key: last.Key})
 		if err != nil {

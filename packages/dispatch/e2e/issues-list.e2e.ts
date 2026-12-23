@@ -99,8 +99,8 @@ test("a restricted member's ranked Issues pages and totals include only their pr
     expect(pageTwo.total).toBe(2);
     expect(pageTwo.next_cursor).toBeUndefined();
     expect(pageTwo.items[0].parent).toBeNull();
-    const readChildren = async (parent: string) => {
-      const response = await context.request.get("/api/v2/issues", {
+    const readChildren = async (parent: string, request = context.request) => {
+      const response = await request.get("/api/v2/issues", {
         params: { parent, limit: 1, open: true, sort: "rank" },
       });
       expect(response.status()).toBe(200);
@@ -109,6 +109,15 @@ test("a restricted member's ranked Issues pages and totals include only their pr
     const missingParent = await readChildren("CC-9999");
     expect(missingParent).toEqual({ items: [], limit: 1, offset: 0, total: 0 });
     expect(await readChildren(hidden.key)).toEqual(missingParent);
+    const owner = await asUser(browser, "alice");
+    try {
+      const visibleParent = await readChildren(hidden.key, owner.request);
+      expect(visibleParent.items).toHaveLength(1);
+      expect(visibleParent.items[0]).toMatchObject({ key: second.key, parent: hidden.key });
+      expect(visibleParent.total).toBe(1);
+    } finally {
+      await owner.close();
+    }
     const hiddenPage = await context.request.get("/api/v2/issues", {
       params: new URLSearchParams([
         ["project", "CC"],
@@ -172,4 +181,21 @@ test("scrolling the ranked Issues list loads its next page from the server curso
     element.scrollTop = element.scrollHeight;
   });
   await expect(page.getByRole("row", { name: `${last.key} Last ranked issue` })).toBeVisible();
+
+  const keys = new Set<string>();
+  let cursor: string | undefined;
+  for (const expectedLength of [40, 40, 21]) {
+    const response = await page.request.get("/api/v2/issues", {
+      params: { limit: 40, open: true, sort: "rank", ...(cursor === undefined ? {} : { cursor }) },
+    });
+    expect(response.status()).toBe(200);
+    const result = await response.json();
+    expect(result.items).toHaveLength(expectedLength);
+    expect(result.total).toBe(101);
+    for (const issue of result.items) keys.add(issue.key);
+    cursor = result.next_cursor;
+    if (expectedLength === 40) expect(cursor).toEqual(expect.any(String));
+  }
+  expect(cursor).toBeUndefined();
+  expect(keys.size).toBe(101);
 });

@@ -785,11 +785,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		listQuery = reverseStatusListingsV2.query(filters.Pinned, inSQL, source)
 	}
 	if inSQL {
-		limit := filters.Limit
-		if keyset {
-			limit++
-		}
-		arguments = append(arguments, limit, filters.Offset)
+		arguments = append(arguments, filters.Limit, filters.Offset)
 	}
 	if argument != nil {
 		arguments = append(arguments, argument)
@@ -802,7 +798,12 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		arguments = append(arguments, access.VisibilityArgument(collection.viewer))
 		listQuery = scopedIssueCollection(listQuery, len(arguments))
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
+	var hasNext bool
+	var next *bool
+	if keyset && collection.after != nil {
+		next = &hasNext
+	}
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed, next)
 	if !ok {
 		return
 	}
@@ -814,7 +815,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	if inSQL {
 		s.shapeComponentsReasons(r, issues)
-		WriteJSON(w, http.StatusOK, issueCollectionAnswer(issues, total, filters.pageQuery, keyset))
+		if keyset && next == nil {
+			hasNext = total > filters.Limit
+		}
+		WriteJSON(w, http.StatusOK, issueCollectionAnswer(issues, total, filters.pageQuery, hasNext))
 		return
 	}
 	answer := pageOf(issues, filters.pageQuery)

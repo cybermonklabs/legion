@@ -340,13 +340,13 @@ const issueResolvedJoin = `left join listed_resolved res on res.issue_key = i.ke
 // after them. /api/v1 passes issueListFilters and issuePriorityFilterTerms, /api/v2
 // issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
 func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource) string {
-	return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, readAdvances, source, issueListOrder, "")
+	return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, readAdvances, source, issueListOrder, "", "")
 }
 
 // orderedIssueListingQuery is issueListingQuery in order, over the issue aliased `i`. pageFilters,
 // where not empty, makes the paged text read its page straight from issues in order, through an
 // index of that order, with no `filtered` term to sort (rankListingTextsOf).
-func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string) string {
+func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters, afterPredicate string) string {
 	parameter := parameters + 1
 	pinnedJoin := ""
 	if pinned {
@@ -386,7 +386,7 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 	}
 	filteredTerms := reads.filtered(filters, rowColumns, pinnedJoin) + pageTerms
 	if paged && pageFilters != "" {
-		filteredTerms, columns = indexedPageTerms(filters, pageFilters, pinnedJoin, order, parameter, issueSummaryColumns(advancesColumns, values))
+		filteredTerms, columns = indexedPageTerms(filters, pageFilters, afterPredicate, pinnedJoin, order, parameter, issueSummaryColumns(advancesColumns, values))
 	}
 	terms := reads.valueTerms
 	if readAdvances {
@@ -570,6 +570,7 @@ const issueListFilterTerms = `
 // label filter's map, as in issueListFilters.
 const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
 		  and ($18::timestamptz is null or i.updated_at < $18)
+		  and ($3 = '' or exists (select 1 from issues filter_parent where filter_parent.key = $3))
 		  and ($19::text[] is null or i.key = any($19::text[]))`
 
 // issueListFiltersV2Parameters is the last parameter issueListFiltersV2 binds.
@@ -1525,7 +1526,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if argument != nil {
 		arguments = append(arguments, argument)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed, nil)
 	if !ok {
 		return
 	}
@@ -1553,15 +1554,18 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // answers false. The reason an attachment of mode `none` gives is read by the caller, over the
 // rows it answers (shapeComponentsReasons).
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string, listed *routeRoster,
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string, listed *routeRoster, hasNext *bool,
 ) ([]displaymodel.IssueSummary, int, bool) {
 	var issues []displaymodel.IssueSummary
 	total := 0
 	var err error
-	if inSQL {
-		issues, total, err = s.scanIssuePage(r.Context(), listQuery, arguments)
-	} else {
+	switch {
+	case !inSQL:
 		issues, err = s.scanIssueSummaries(r.Context(), listQuery, arguments)
+	case hasNext != nil:
+		issues, total, err = s.scanIssuePageWithNext(r.Context(), listQuery, arguments, hasNext)
+	default:
+		issues, total, err = s.scanIssuePage(r.Context(), listQuery, arguments)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2146,13 +2150,22 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 // parent chain of an issue off the page refuses nothing. No row at all is an empty filtered set,
 // whose count is 0.
 func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, int, error) {
+	return s.scanIssuePageWithNext(ctx, listQuery, arguments, nil)
+}
+
+func (s *server) scanIssuePageWithNext(ctx context.Context, listQuery string, arguments []any, hasNext *bool) ([]displaymodel.IssueSummary, int, error) {
 	issues := []displaymodel.IssueSummary{}
 	total := 0
 	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
 		actors := make(actorDecodeCache)
 		var row issueSummaryRow
 		var inPage bool
-		targets := row.targets(&total, &inPage)
+		var targets []any
+		if hasNext == nil {
+			targets = row.targets(&total, &inPage)
+		} else {
+			targets = row.targets(&total, &inPage, hasNext)
+		}
 		for rows.Next() {
 			row = issueSummaryRow{}
 			if err := rows.Scan(targets...); err != nil {
