@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -461,6 +462,26 @@ func DurableKey(durable string) store.AdvisoryKey {
 
 // durableKeyOf is DurableKey's 64-bit key of the durable $1, in a namespace of its own.
 const durableKeyOf = `hashtextextended('ci-event-durable:' || $1, 0)`
+
+// BatchStatementBound and BatchTransactionBound bound each statement of a batch's transaction and
+// the whole of it, the intake's batch of up to its fetch's hundred messages and a replay of up to
+// ReplayBatchSize parked rows, inside the 5 s every transaction of the server keeps: a batch one of
+// them ends rolls back whole and its messages are handed back or left parked for the next.
+const (
+	BatchStatementBound   = 3500 * time.Millisecond
+	BatchTransactionBound = 4500 * time.Millisecond
+)
+
+// BatchBegin is the BEGIN of a batch's transaction (pgx.TxOptions.BeginQuery): the bounds set
+// before its first statement is parsed, transaction_timeout set to 0 first, since PostgreSQL
+// leaves running the timer a session default armed at the begin when a positive value replaces it,
+// and arms one anew only from 0.
+var BatchBegin = strings.Join([]string{
+	"begin",
+	"set local transaction_timeout = 0",
+	"set local transaction_timeout = " + strconv.FormatInt(BatchTransactionBound.Milliseconds(), 10),
+	store.StatementTimeoutSetting(BatchStatementBound),
+}, "; ")
 
 // RecordApplied moves durable's position (ci_event_positions, worker 0) to the newest message of a
 // batch committed in tx, at stream sequence seq published at published, by greatest, so a

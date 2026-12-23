@@ -525,7 +525,7 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 // transaction holds the durable's key (cievents.DurableKey) from before it begins, so the rows it
 // locks are never another holder's.
 func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw, alone bool, newestSeq uint64, newest time.Time) ([]cievents.Result, error) {
-	tx, err := c.pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(cievents.DurableKey(c.durable)))
+	tx, err := c.pool.BeginHolding(ctx, pgx.TxOptions{BeginQuery: cievents.BatchBegin}, store.HoldKeys(cievents.DurableKey(c.durable)))
 	if err != nil {
 		return nil, err
 	}
@@ -763,8 +763,8 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 	}, consumer, nil
 }
 
-// watch reads the stream and durable with the stored position locked and records gaps before
-// advancing the oldest-uncommitted time.
+// watch reads the stream and durable with the durable's key held (watchCIPosition) and records gaps
+// before advancing the oldest-uncommitted time.
 func (c *CIIntake) watch(ctx context.Context) error {
 	defer func() {
 		if hook := c.tuning.watched.Load(); hook != nil {
