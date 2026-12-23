@@ -2456,7 +2456,8 @@ func (r *wtobFxRefusedWrite) requestKey() error {
 // (api/write_recipients.go:199-200, api/request_keys.go:1772 at B). The only 204 it meets is
 // WB-12b's own removal, so the snapshot is the own-removal pattern (wtobOwnRemoval), which never
 // names the removal's unpublished subscription.remove_requested (wtobContractWant). A kept refusal
-// stores no private header.
+// stores no private header. A Dispatch-Token-Expires the row keeps is WB-54's to judge
+// (wtobWB54StoredLine).
 func wtobFxStoredHeaders(headers map[string]any, c *identifierWToBCase) error {
 	noContent := c.B.Status == http.StatusNoContent
 	want := map[string][]string{"Idempotency-Key": {c.Request.IdempotencyKey}, "X-Content-Type-Options": {"nosniff"}, "Vary": strings.Split(wtobFxVaryTwoLines, "\x00")}
@@ -2502,7 +2503,14 @@ func wtobFxStoredHeaders(headers map[string]any, c *identifierWToBCase) error {
 		return fmt.Errorf("B stored the private recipients header beside an answer that is no 204")
 	}
 	for name := range headers {
-		if _, named := want[name]; !named && name != wtobFxStoredRecipients {
+		_, named := want[name]
+		switch {
+		case named || name == wtobFxStoredRecipients:
+		case name == wtobWB54Header:
+			if err := wtobWB54StoredLine(headers[name], c.Request.Token); err != nil {
+				return err
+			}
+		default:
 			return fmt.Errorf("B stored header %s, which WB-4a does not name", name)
 		}
 	}
