@@ -7,6 +7,103 @@ import (
 	"time"
 )
 
+func TestSpellAccountsForEachSharedNodeOccurrence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		tree   func(shared bool) *Node
+		losses []Loss
+	}{
+		{
+			name: "repeated HTML in one paragraph",
+			tree: func(shared bool) *Node {
+				first, second := roundTripHTML("~~~"), roundTripHTML("~~~")
+				if shared {
+					second = first
+				}
+				paragraph := roundTripParagraph(roundTripText("a "), first, roundTripText(" b "), second, roundTripText(" end"))
+				paragraph.Attrs.BlockID = Some("paragraph")
+				return roundTripDoc(paragraph)
+			},
+			losses: []Loss{
+				{BlockID: "paragraph", Writer: WriterHTML, Shape: "not-one-construct", Cause: CauseNearestSpelling},
+				{BlockID: "paragraph", Writer: WriterHTML, Shape: "not-one-construct", Cause: CauseNearestSpelling},
+			},
+		},
+		{
+			name: "HTML with different shapes in a paragraph and heading",
+			tree: func(shared bool) *Node {
+				first, second := roundTripHTML("<span\n  title=\"x\">"), roundTripHTML("<span\n  title=\"x\">")
+				if shared {
+					second = first
+				}
+				paragraph := roundTripParagraph(roundTripText("x "), first, roundTripText(" y"))
+				paragraph.Attrs.BlockID = Some("paragraph")
+				heading := roundTripHeading(3, roundTripText("x "), second, roundTripText(" y"))
+				heading.Attrs.BlockID = Some("heading")
+				return roundTripDoc(roundTripQuote(paragraph, heading))
+			},
+			losses: []Loss{
+				{BlockID: "paragraph", Writer: WriterHTML, Shape: "line-indent", Cause: CauseNearestSpelling},
+				{BlockID: "heading", Writer: WriterHTML, Shape: "line-break", Cause: CauseNearestSpelling},
+			},
+		},
+		{
+			name: "code spans with an unchanged shared first node",
+			tree: func(shared bool) *Node {
+				first, second := roundTripCode("a\rb"), roundTripCode("a\rb")
+				beforeFirst, beforeSecond := roundTripCode("prefix"), roundTripCode("prefix")
+				if shared {
+					second, beforeSecond = first, beforeFirst
+				}
+				paragraph := roundTripParagraph(roundTripText("x "), beforeFirst, first, roundTripText(" y"))
+				paragraph.Attrs.BlockID = Some("paragraph")
+				heading := roundTripHeading(3, roundTripText("x "), beforeSecond, second, roundTripText(" y"))
+				heading.Attrs.BlockID = Some("heading")
+				return roundTripDoc(roundTripQuote(paragraph, heading))
+			},
+			losses: []Loss{
+				{BlockID: "paragraph", Writer: WriterCode, Shape: "carriage-return", Cause: CauseNearestSpelling},
+				{BlockID: "heading", Writer: WriterCode, Shape: "carriage-return", Cause: CauseNearestSpelling},
+				{BlockID: "heading", Writer: WriterCode, Shape: "line-feed", Cause: CauseNearestSpelling},
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var fresh DocumentSpelling
+			for _, shared := range []bool{false, true} {
+				tree := row.tree(shared)
+				valid, err := ValidateDocument(tree, "test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				spelling, err := Spell(valid, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(spelling.Losses, row.losses) {
+					t.Errorf("shared=%v: loss count=%d, want %d; occurrence writer, shape or cause differs", shared, len(spelling.Losses), len(row.losses))
+				}
+				if !spelling.Rendered || !spelling.Fits || spelling.Fitted || spelling.Stopped || spelling.Held != nil {
+					t.Fatalf("shared=%v: rendered=%v fits=%v fitted=%v stopped=%v held=%v; want completed without stop", shared, spelling.Rendered, spelling.Fits, spelling.Fitted, spelling.Stopped, spelling.Held != nil)
+				}
+				requireReadsBack(t, spelling.Markdown, spelling.Tree)
+				if !shared {
+					fresh = spelling
+					continue
+				}
+				if !spelling.Tree.Equal(fresh.Tree) {
+					t.Errorf("shared nodes stored a different tree from fresh nodes")
+				}
+				if spelling.Markdown != fresh.Markdown {
+					t.Errorf("shared nodes wrote different markdown: bytes=%d, fresh bytes=%d", len(spelling.Markdown), len(fresh.Markdown))
+				}
+			}
+		})
+	}
+}
+
 func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 	t.Parallel()
 	t.Run("the six shapes of c-round-trip", func(t *testing.T) {

@@ -508,7 +508,7 @@ func ladderNodes(spelled *Node, w *spellWalk) []*ladderNode {
 func frontmatterLadder(written, spelled *Node, path []int, blockID string, w *spellWalk) *ladderNode {
 	text := literalText(written)
 	n := &ladderNode{kind: ladderFrontmatter, blockID: blockID, path: path, from: -1, written: []*Node{written}, spelled: []*Node{spelled},
-		returns: HoldsALoneCR(text), nearest: w.shapes[written], upper: len(text) + len("```\n\n```")}
+		returns: HoldsALoneCR(text), nearest: w.shapes[spelled], upper: len(text) + len("```\n\n```")}
 	n.ladder = []rung{rungAsWritten}
 	if spelled != written {
 		n.ladder = append(n.ladder, rungNearest)
@@ -620,7 +620,7 @@ func htmlLadder(written, spelled *Node, index, prefix int, place breakLinePlace,
 	value := attrsOf[HTMLAttrs](written.Attrs.Core).Value.Value()
 	spellScanWork.Add(uint64(len(value)))
 	n := &ladderNode{kind: ladderHTML, from: index, to: index + 1, written: []*Node{written}, spelled: []*Node{spelled},
-		returns: HoldsALoneCR(value), nearest: w.shapes[written], upper: 5*len(value) + (prefix+2)*strings.Count(value, "\n")}
+		returns: HoldsALoneCR(value), nearest: w.shapes[spelled], upper: 5*len(value) + (prefix+2)*strings.Count(value, "\n")}
 	n.ladder = []rung{rungAsWritten}
 	if spelled != written {
 		n.ladder = append(n.ladder, rungNearest)
@@ -642,9 +642,13 @@ func codeLadder(textblock *Node, index, prefix int, context blockContext, writte
 		end++
 	}
 	written := make([]*Node, 0, end-index)
+	var nearest []string
 	breaks := 0
 	for _, node := range children[index:end] {
 		original := writtenOf(node)
+		if original != node && nearest == nil {
+			nearest = w.shapes[node]
+		}
 		written = append(written, original)
 		breaks += strings.Count(original.Text, "\n") + strings.Count(original.Text, "\r")
 		spellScanWork.Add(2 * uint64(len(original.Text)))
@@ -656,7 +660,7 @@ func codeLadder(textblock *Node, index, prefix int, context blockContext, writte
 		return nil
 	}
 	n := &ladderNode{kind: ladderCode, from: index, to: end, written: written, spelled: children[index:end:end], texts: span.texts,
-		returns: span.returns, nearest: w.shapes[written[0]], upper: (prefix+1)*breaks + len("\n===")}
+		returns: span.returns, nearest: nearest, upper: (prefix+1)*breaks + len("\n===")}
 	n.ladder = []rung{rungAsWritten}
 	if n.delimiter = shortDelimiter(text); n.delimiter != "" {
 		n.ladder = append(n.ladder, rungDelimiter)

@@ -30,11 +30,9 @@ type spellWalk struct {
 	// html is each HTML value's verdict (htmlReadsBack), by htmlKey, so a document repeating one
 	// tag parses it once.
 	html map[htmlKey]bool
-	// origin, where it is not nil, records each node the walk wrote in its nearest spelling, by
-	// the node it wrote, as the node as given (a code span's node by node); shapes the shapes each
-	// such spelling loses, by the node as given (a code span's first node); and deleted the losses
-	// of each HTML value written as nothing. Spell steps each node down its ladder from them
-	// (blockSpeller).
+	// Replacement nodes distinguish occurrences even when the input shares pointers. A code
+	// span's shapes belong to its first changed node, since its first node can stay unchanged.
+	// Deleted HTML values have no replacement, so their losses are recorded directly.
 	origin  map[*Node]*Node
 	shapes  map[*Node][]string
 	deleted []Loss
@@ -182,16 +180,15 @@ func (w *spellWalk) frontmatter(node *Node, context blockContext) *Node {
 	return written
 }
 
-// spelled records that the walk wrote node, as given, as written (nil for nothing), losing shapes
-// (origin, shapes).
+// Replacement identity keeps losses local to the occurrence that made them.
 func (w *spellWalk) spelled(node, written *Node, shapes []string) {
-	if w.origin == nil {
+	if w.origin == nil || written == node {
 		return
 	}
-	if written != nil {
-		w.origin[written] = node
+	w.origin[written] = node
+	if len(shapes) > 0 {
+		w.shapes[written] = shapes
 	}
-	w.shapes[node] = append(w.shapes[node], shapes...)
 }
 
 // canonicalFrontmatter reports whether front matter holding text reads back as text: it holds no
@@ -352,9 +349,12 @@ func (w *spellWalk) codeLines(node *Node, children []*Node, context blockContext
 			shapes = append(shapes, "line-feed")
 		}
 		if len(shapes) > 0 {
-			w.spelled(children[span.from], nil, shapes)
 			for at := span.from; at < span.to; at++ {
-				w.spelled(children[at], out[at], nil)
+				if out[at] == children[at] {
+					continue
+				}
+				w.spelled(children[at], out[at], shapes)
+				shapes = nil
 			}
 		}
 	}
@@ -710,7 +710,6 @@ func (w *spellWalk) htmlNodes(node *Node, children []*Node, context blockContext
 			w.spelled(html, out[index], shapes)
 		case written == "":
 			out = slices.Delete(out, index, index+1)
-			w.spelled(html, nil, shapes)
 			if w.origin != nil {
 				for _, shape := range shapes {
 					w.deleted = append(w.deleted, Loss{BlockID: context.blockID, Writer: WriterHTML, Shape: shape, Cause: CauseNearestSpelling})

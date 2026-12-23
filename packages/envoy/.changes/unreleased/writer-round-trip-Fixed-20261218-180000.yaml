@@ -7,6 +7,8 @@ body: |-
   tree that no markdown spells is stored in its nearest spelling, the room and the write's answer
   are brought to the tree that spelling reads as, and the write is logged with its writer and its
   shape. No write that the release before takes is refused.
+  Shared input nodes report each occurrence's loss once, with the shapes of that occurrence's
+  context, without multiplying reports or changing the stored spelling.
 time: 2026-12-18T18:00:00Z
 custom:
   Issue: writer-round-trip
