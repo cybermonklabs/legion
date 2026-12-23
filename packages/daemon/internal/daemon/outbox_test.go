@@ -1775,7 +1775,7 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 //
 // A notice of a pod no path can read (record.WorkspaceNoReaderNotice), the architect's, a copy of
 // it a re-hold queued (record.Notice.ResendOf) and the controller's, also writes how it ended on the
-// store's record of that read, in the finish's own transaction (noReaderRefusalEnd): its
+// store's record of that read, in the finish's own transaction (noReaderEnd): its
 // recipient's end says the listener refused the message itself, then the refusal, with no moment of
 // delivery, a copy writing the record of the row it copies, and the other recipient's end stays as
 // it was. Where the store refuses that write, the row is kept with no refusal line, and its run

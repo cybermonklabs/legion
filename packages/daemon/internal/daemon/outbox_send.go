@@ -101,17 +101,16 @@ func (r *outbox) beforeRoleSend(ctx context.Context, row record.OutboxRow) error
 // notice whose issue left verifying) and now commits its logical terminal end in one transaction
 // with its leased finish (endNotice), as the end of a notice a final answer refused does
 // (finishRefused): a lost finish loses that end with it, and the row's next run evaluates it
-// again. A notice of a pod no path can read writes how it ended on the store's record of that
-// read in that same transaction (noReader): a re-hold of an earlier publish clears that record
-// while the logical notice is open, so a record written before the end could be cleared after
-// it, with no row left to write it again. Bare record.ErrNoticeEnded instead marks a row that
-// observed state.Ended: a surviving continuation, which still must run its own kept-claim
-// hand-over before finishing, or the same row run again after its re-hold committed the end and
-// its finish was lost, whose end stands.
+// again. outcome is why a notice nobody will hear ended undelivered, "" for an end that names
+// none. A notice of a pod no path can read writes it on the store's record of that read in that
+// same transaction (noReaderEnd): a re-hold of an earlier publish clears that record while the
+// logical notice is open, so a record written before the end could be cleared after it, with no
+// row left to write it again. Bare record.ErrNoticeEnded instead marks a row that observed
+// state.Ended: a surviving continuation, which still must run its own kept-claim hand-over before
+// finishing, or the same row run again after its re-hold committed the end and its finish was
+// lost, whose end stands.
 type noticeEndedLocally struct {
-	// noReader writes the outcome of a notice of a pod no path can read on the store's record of
-	// that read (endNoticeLocally), nil for any other notice.
-	noReader func(context.Context, pgx.Tx) error
+	outcome string
 }
 
 func (noticeEndedLocally) Error() string { return record.ErrNoticeEnded.Error() }
@@ -180,7 +179,7 @@ func (r *outbox) lockSettlement(ctx context.Context, tx pgx.Tx, issue string, cl
 // lapsed changes no decision, claim, mark or row of the run that holds the row now. A settlement
 // that takes kept rows runs under the runner, with the project barrier held exclusive before every
 // other lock (store.TransactScoped); any other runs in a plain transaction, or joins the one its
-// caller holds open (leasedNoticeSettle).
+// caller holds open (noReaderNoticeDelivered).
 func (r *outbox) leasedSettle(ctx context.Context, row record.OutboxRow, lock settleLocks, write func(context.Context, pgx.Tx) error) error {
 	settle := func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.lockSettlement(ctx, tx, row.Issue, row.ID, lock); err != nil {
@@ -211,7 +210,14 @@ func (r *outbox) leasedSettle(ctx context.Context, row record.OutboxRow, lock se
 func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, ended error) error {
 	var local noticeEndedLocally
 	handOverKept := !errors.As(ended, &local)
-	err := r.endNotice(ctx, row, handOverKept, local.noReader, nil)
+	var noReader func(context.Context, pgx.Tx) error
+	if local.outcome != "" {
+		var err error
+		if noReader, err = r.noReaderEnd(row, local.outcome); err != nil {
+			return err
+		}
+	}
+	err := r.endNotice(ctx, row, handOverKept, noReader, nil)
 	if errors.Is(err, record.ErrOutboxLeaseLost) {
 		return nil
 	}
@@ -221,8 +227,8 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, en
 // endNotice is the one transaction of a notice row's local end (finishEndedNotice, for each local
 // end a run returns, the drop of a close-wait notice whose issue left verifying among them, and the
 // end of a notice a final answer refused, finishRefused), so a finish that is lost loses the end
-// with it: follow where set, a write that takes the project barrier (noReaderRefusalEnd, or a
-// local end's endNoticeLocally; store.EndNoReaderNoticeTx), then the settlement's locks, the
+// with it: follow where set, a write that takes the project barrier (noReaderEnd, for a refusal
+// or a local end; store.EndNoReaderNoticeTx), then the settlement's locks, the
 // terminal marker under the row's lease (EndNotice), the role notice the listener took for the row
 // whose record did not commit (recordOwedNotice), the settlement of what its catch-up named and
 // the physical finish; told runs once it commits. Where follow is set or the settlement takes kept

@@ -212,7 +212,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused): no notice,
 // no message on the issue, not the one an undelivered hook prompt writes either. A notice of a pod
 // no path can read writes only how it ended on the store's record of that read
-// (noReaderRefusalEnd). The listener refuses the same message the same way however often it is
+// (noReaderEnd). The listener refuses the same message the same way however often it is
 // sent, so a retry would never end.
 //
 // The six other executors each have their own rules for the publisher's other answers:
