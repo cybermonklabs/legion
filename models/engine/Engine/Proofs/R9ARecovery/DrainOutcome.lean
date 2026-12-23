@@ -137,13 +137,13 @@ theorem transferWritesExactDrainRecord {rules : Rules} (r : Runner rules) (n owe
     simpa [address, NativeDrain.State.setRows, NativeDrain.Rows.dispose, put] using source
   have result : (t.native.drain.rows key.issue).dispositions address = some (.transferred clock.clock) := by
     rw [native]
-    simp [address, clock, NativeDrain.State.setRows, NativeDrain.Rows.dispose, put]
+    simp [address, clock, NativeDrain.State.setRows, NativeDrain.Rows.dispose, put] <;> rfl
   refine ⟨⟨owner, owed, label, pointer⟩, row, oldMode, target, known, sameKey, sameEpoch, phase, old,
     source, pending.1.2.2.1, afterEpoch, afterPhase, saved, result, pending.2, rfl,
     owed, ⟨key, clock.since s.fleet.now, due⟩, distinct, untransferred, pointer, fresh, ?_, rfl, rfl, permitted⟩
   change (NativeDrain.world t.fleet).dispatch.obligations owed = _
   rw [payload]
-  simp [NativeDrain.writeObligation, NativeDrain.world, clock, put]
+  simp [NativeDrain.writeObligation, NativeDrain.world, clock, put] <;> rfl
 
 #print axioms transferWritesExactDrainRecord
 
