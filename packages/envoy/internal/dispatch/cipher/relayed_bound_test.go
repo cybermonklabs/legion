@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relayedCalls are Dispatch's calls of the two routes the broker bounds at
-// cipherwire.RelayedDeadline, GET /v1/pending and POST /v1/grants/{id}/revoke-by-approver.
 var relayedCalls = []struct {
 	what string
 	call func(ctx context.Context, client *Client) error
@@ -129,8 +127,6 @@ func TestARelayedCallReadsTheBrokersFailureBeforeItGivesUp(t *testing.T) {
 	}
 }
 
-// recordedTransport is http.DefaultTransport recording, for the first request since it was made or
-// reset, the request's deadline and the instant the answer's body was read to its end or closed.
 type recordedTransport struct {
 	mu       sync.Mutex
 	asked    bool
@@ -170,21 +166,18 @@ func (r *recordedTransport) bodyEnded() {
 	}
 }
 
-// requested reports the first request's deadline, and whether there was a request.
 func (r *recordedTransport) requested() (deadline time.Time, asked bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.deadline, r.asked
 }
 
-// done reports when the first answer's body ended, and whether it has.
 func (r *recordedTransport) done() (time.Time, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.end, r.answered
 }
 
-// endedBody calls ended once, when its body is read to its end or closed.
 type endedBody struct {
 	io.ReadCloser
 	once  sync.Once

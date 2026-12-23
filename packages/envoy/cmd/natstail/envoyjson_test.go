@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/envoyjsontest"
 )
 
-// environment is the environment natsServers reads holding exactly values: a key present is set,
-// even when its value is empty, as os.LookupEnv answers.
 func environment(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		value, set := values[key]
@@ -20,7 +18,6 @@ func environment(values map[string]string) func(string) (string, bool) {
 	}
 }
 
-// userFile is the user envoy.json under home when XDG_CONFIG_HOME is unset.
 func userFile(home string) string {
 	return filepath.Join(home, ".config", "legion", "envoy.json")
 }

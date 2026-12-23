@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "envoyjsontest",
     srcs = ["envoyjsontest.go"],
-    # Cases reads the fixture set, for every test that imports it.
     data = ["//packages/contracts:envoy_json_fixtures"],  # keep
     importpath = "github.com/sjawhar/envoy/envoyjsontest",
     visibility = ["//visibility:public"],

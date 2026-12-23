@@ -139,16 +139,12 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 	}
 }
 
-// redeliverySecret is the GitHub App's webhook secret the listener checks each delivery against.
 const redeliverySecret = "redelivery-secret"
 
-// opened is a sweeper's Open that answers state, a bucket the test opened itself.
 func opened[KV any](state KV) func(context.Context) (KV, error) {
 	return func(context.Context) (KV, error) { return state, nil }
 }
 
-// refusingRecorder is a webhooktest.CIRecorder that fails the test on any record: the fixture is
-// a review, no pull_request or CI event, so a call means it is not the event it claims to be.
 type refusingRecorder struct{ t *testing.T }
 
 func (r refusingRecorder) refuse(kind string) error {
@@ -175,8 +171,6 @@ func hmacHex(secret, message string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// streamDedupeKeys returns the dedupe key of every message the notification stream holds on
-// subject, in stream order.
 func streamDedupeKeys(t *testing.T, client *bus.Client, subject string) []string {
 	t.Helper()
 	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})

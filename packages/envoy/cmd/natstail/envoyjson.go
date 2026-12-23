@@ -15,19 +15,6 @@ import (
 	"syscall"
 )
 
-// natsServers is the NATS servers natstail connects to: envoy.natsUrls of the user's envoy.json,
-// ${XDG_CONFIG_HOME:-<home>/.config}/legion/envoy.json, or NATS_URLS where environment sets it. It
-// finds that file, reads that key and refuses what it refuses as Dispatch's loader does
-// (internal/dispatch/config's Load), in the same words, so one envoy.json gives both programs the
-// same servers or the same refusal; the fixture set packages/contracts/fixtures/envoy-json holds
-// both to that. It reads nothing else of the file, and no checkout's file: those hold the dispatch
-// section, which natstail does not use.
-//
-// environment answers as os.LookupEnv does. An XDG_CONFIG_HOME that is not an absolute path is
-// refused. A missing user file is no servers, except that while the user file is
-// <home>/.config/legion/envoy.json, a file still at its OpenCode-era path beside it,
-// <home>/.config/opencode/envoy.json, is refused, naming both and the move (moveFix, which compares
-// the two directories' devices through deviceOf).
 func natsServers(environment func(string) (string, bool), home string, deviceOf func(string) (uint64, bool)) ([]string, error) {
 	configHome, _ := environment("XDG_CONFIG_HOME")
 	switch {
@@ -62,8 +49,6 @@ func natsServers(environment func(string) (string, bool), home string, deviceOf 
 	return urls, nil
 }
 
-// invalidFileError is a user file natstail refuses, worded as Dispatch's loader words its refusal
-// of the same file (config.InvalidConfigError).
 type invalidFileError struct {
 	path   string
 	issues []string
@@ -73,13 +58,8 @@ func (e *invalidFileError) Error() string {
 	return fmt.Sprintf("invalid config %s: %s", e.path, strings.Join(e.issues, "; "))
 }
 
-// envoyKeys are the keys an envoy section may hold.
 var envoyKeys = []string{"enabled", "url", "natsUrls", "token", "natsSeed", "natsAuth", "inbound"}
 
-// readEnvoyKey reads envoy.natsUrls of a user file's bytes, trimmed, or what refuses the file: a
-// file that is no JSON object, the top-level natsUrls, which is envoy.natsUrls, and an envoy
-// section that is no object, holds a key it may not hold or a value of the wrong type, names a url
-// that is not an http(s) URL with a host, or an empty NATS URL. JSON null is no value for any key.
 func readEnvoyKey(data []byte) ([]string, []string) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -134,12 +114,10 @@ func readEnvoyKey(data []byte) ([]string, []string) {
 	return urls, nil
 }
 
-// isNull reports a JSON null.
 func isNull(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
-// checkType refuses a value that is null or does not decode into into.
 func checkType(field, want string, raw json.RawMessage, into any) []string {
 	if isNull(raw) || json.Unmarshal(raw, into) != nil {
 		return []string{field + ": Expected " + want}
@@ -147,7 +125,6 @@ func checkType(field, want string, raw json.RawMessage, into any) []string {
 	return nil
 }
 
-// checkURL refuses a value that is not an absolute http or https URL with a host.
 func checkURL(field string, raw json.RawMessage) []string {
 	var s string
 	if issues := checkType(field, "string", raw, &s); issues != nil {
@@ -160,23 +137,17 @@ func checkURL(field string, raw json.RawMessage) []string {
 	return nil
 }
 
-// jsonError describes why data is not a JSON object without quoting it: a syntax error by its line
-// and column, since the decoder's message quotes the character it stopped at, which can be the
-// start of an unquoted token or seed.
 func jsonError(data []byte, err error) string {
 	var syntax *json.SyntaxError
 	if !errors.As(err, &syntax) {
 		return ": Expected object"
 	}
-	// Offset counts the byte the decoder stopped at; the position named is that byte's.
 	before := data[:max(0, min(int(syntax.Offset)-1, len(data)))]
 	line := bytes.Count(before, []byte("\n")) + 1
 	column := len(before) - bytes.LastIndexByte(before, '\n')
 	return fmt.Sprintf(": invalid JSON at line %d, column %d", line, column)
 }
 
-// splitNATSURLs is raw split on its commas, each entry trimmed; an empty entry is refused by its
-// position alone, since a URL's userinfo is where a person writes a credential.
 func splitNATSURLs(raw string) ([]string, error) {
 	values := strings.Split(raw, ",")
 	for i, value := range values {
@@ -188,8 +159,6 @@ func splitNATSURLs(raw string) ([]string, error) {
 	return values, nil
 }
 
-// refuseOpenCodeUserFile refuses a user file still at oldPath, which nothing reads, while none is
-// at userPath, naming both and what to do (moveFix).
 func refuseOpenCodeUserFile(oldPath, userPath string, deviceOf func(string) (uint64, bool)) error {
 	_, err := os.Stat(oldPath)
 	switch {
@@ -202,11 +171,6 @@ func refuseOpenCodeUserFile(oldPath, userPath string, deviceOf func(string) (uin
 	}
 }
 
-// moveFix is what to do with oldPath, which is not read, so that newPath holds it: the mv, unless
-// the old file's directory and the nearest existing ancestor of the new file's directory are on
-// different devices (as for a directory an agent box bind-mounts from its host). There a mv would
-// move the host's file into the box's own filesystem, so it names the file to create and says to
-// move the old one on the machine that owns it, with no command.
 func moveFix(oldPath, newPath string, deviceOf func(string) (uint64, bool)) string {
 	oldDevice, oldKnown := deviceOf(filepath.Dir(oldPath))
 	ancestor := filepath.Dir(newPath)
@@ -221,7 +185,6 @@ func moveFix(oldPath, newPath string, deviceOf func(string) (uint64, bool)) stri
 	return oldPath + " is not read: mkdir -p " + filepath.Dir(newPath) + " && mv " + oldPath + " " + newPath
 }
 
-// statDevice is the device stat gives for directory, false when it cannot be read.
 func statDevice(directory string) (uint64, bool) {
 	info, err := os.Stat(directory)
 	if err != nil {

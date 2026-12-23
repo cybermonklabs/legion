@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/envoy/testpool"
 )
 
-// pglistenTestParallelism is how many of this package's tests run at once when the command line
-// names no -parallel. Each parallel test has a database of its own on the test server, a pool on it
-// and the connections its listener or hub dials, so go test's default of GOMAXPROCS, hundreds on a
-// dev box, would there open more connections than the server allows. Four is CI's runner's count.
-//
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const pglistenTestParallelism = 4
 
 func TestMain(m *testing.M) {
@@ -141,9 +135,6 @@ func runListener(t *testing.T, probe *listenerProbe, listener *Listener) (contex
 	return cancel, done
 }
 
-// testDatabase is an empty database of the test's own: Pool runs the test's own statements on it,
-// and Listener dials a connection of its own for a listener or hub under test, as a caller's Dial
-// does.
 type testDatabase struct {
 	Pool *pgxpool.Pool
 }
@@ -152,11 +143,6 @@ func (d *testDatabase) Listener(ctx context.Context) (*pgx.Conn, error) {
 	return pgx.ConnectConfig(ctx, d.Pool.Config().ConnConfig)
 }
 
-// emptyDatabase is an empty database of the test's own on the Postgres server
-// DISPATCH_TEST_DATABASE_URL names (testdb.DatabaseOn), dropped when the test ends, which the
-// package's postgres service sets (services, BUILD.bazel). LISTEN, NOTIFY and pg_stat_activity
-// read no table, so no test here needs a schema. A test that calls it skips where the variable is
-// unset. The pool is closed before the database is dropped.
 func emptyDatabase(t *testing.T) *testDatabase {
 	t.Helper()
 	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
@@ -167,8 +153,6 @@ func emptyDatabase(t *testing.T) *testDatabase {
 	if err != nil {
 		t.Fatalf("open the test database: %v", err)
 	}
-	// Registered after testdb.DatabaseOn's drop, so it runs before it: the drop finds no connection
-	// of the pool left.
 	t.Cleanup(pool.Close)
 	return &testDatabase{Pool: pool}
 }

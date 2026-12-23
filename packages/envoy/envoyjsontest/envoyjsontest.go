@@ -19,19 +19,14 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// set is the fixture set, from the repository root.
 const set = "packages/contracts/fixtures/envoy-json"
 
 // Case is one case of the fixture set.
 type Case struct {
-	// Name is the case's directory.
-	Name string `json:"-"`
-	// File is the case's envoy.json.
-	File []byte `json:"-"`
-	// NatsURLs are the NATS URLs the file gives, where Issues is empty.
+	Name     string   `json:"-"`
+	File     []byte   `json:"-"`
 	NatsURLs []string `json:"natsUrls"`
-	// Issues are the refusals of the file, in the order the reader gives them.
-	Issues []string `json:"issues"`
+	Issues   []string `json:"issues"`
 }
 
 // Cases reads every case of the fixture set, from the repository root
