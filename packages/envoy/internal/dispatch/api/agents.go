@@ -148,11 +148,11 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	if !ok {
 		return nil, false
 	}
-	ids := make([]string, 0, len(listed))
-	for _, session := range listed {
-		ids = append(ids, session.SessionID)
+	candidates := make([]rosterCandidate, len(listed))
+	for i, session := range listed {
+		candidates[i] = rosterCandidate{ID: session.SessionID, Projects: session.Projects}
 	}
-	visible, err := s.visibleSessionIDs(r, ids)
+	visible, err := s.visibleRosterFields(r, candidates)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
@@ -161,7 +161,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	defer view.close()
 	sessions := make([]envoy.Session, 0, len(listed))
 	for _, session := range listed {
-		if _, allowed := visible[session.SessionID]; allowed && view.confirm(session.SessionID, session.State, session.MarkedAt) {
+		if visible[session.SessionID] && view.confirm(session.SessionID, session.State, session.MarkedAt) {
 			sessions = append(sessions, session)
 		}
 	}
@@ -175,7 +175,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		}
 		return sessions[left].SessionID < sessions[right].SessionID
 	})
-	sessionIDs := ids[:len(sessions)]
+	sessionIDs := make([]string, len(sessions))
 	for index, session := range sessions {
 		sessionIDs[index] = session.SessionID
 	}
@@ -245,8 +245,15 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	return roster.sessions, true
 }
 
-func (s *server) visibleSessionIDs(r *http.Request, ids []string) (map[string]struct{}, error) {
-	if len(ids) == 0 {
+type rosterCandidate struct {
+	ID       string    `json:"id"`
+	Projects *[]string `json:"projects,omitempty"`
+}
+
+// A map entry admits the session's identity. Its value says whether the viewer can also see
+// the fields of this particular roster row.
+func (s *server) visibleRosterFields(r *http.Request, candidates []rosterCandidate) (map[string]bool, error) {
+	if len(candidates) == 0 {
 		return nil, nil
 	}
 	r, viewer, _, err := s.requestViewerOf(r)
@@ -254,19 +261,21 @@ func (s *server) visibleSessionIDs(r *http.Request, ids []string) (map[string]st
 		return nil, err
 	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		select candidate.id from unnest($1::text[]) as candidate(id)
-		where `+access.SessionClause("candidate.id", "$2"), ids, access.VisibilityArgument(viewer))
+		select candidate.id, `+access.RosterFieldsClause("candidate.id", "candidate.projects", "$2")+`
+		from jsonb_to_recordset($1::jsonb) as candidate(id text, projects jsonb)
+		where `+access.SessionClause("candidate.id", "$2"), candidates, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	visible := make(map[string]struct{}, len(ids))
+	visible := make(map[string]bool, len(candidates))
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var fields bool
+		if err := rows.Scan(&id, &fields); err != nil {
 			return nil, err
 		}
-		visible[id] = struct{}{}
+		visible[id] = fields
 	}
 	return visible, rows.Err()
 }
@@ -358,14 +367,14 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		return named
 	}
 	selected := make([]envoy.Session, 0, len(query.ID)+len(query.Role))
-	candidates := make([]string, 0, cap(selected))
+	candidates := make([]rosterCandidate, 0, cap(selected))
 	for _, session := range sessions {
 		if _, named := ids[session.SessionID]; named || slices.ContainsFunc(session.Roles, holdsNamedRole) {
 			selected = append(selected, session)
-			candidates = append(candidates, session.SessionID)
+			candidates = append(candidates, rosterCandidate{ID: session.SessionID, Projects: session.Projects})
 		}
 	}
-	visible, err := s.visibleSessionIDs(r, candidates)
+	visible, err := s.visibleRosterFields(r, candidates)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -374,7 +383,7 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	defer view.close()
 	rows := []agentStateRow{}
 	for _, session := range selected {
-		if _, allowed := visible[session.SessionID]; !allowed || !view.confirm(session.SessionID, session.State, session.MarkedAt) {
+		if !visible[session.SessionID] || !view.confirm(session.SessionID, session.State, session.MarkedAt) {
 			continue
 		}
 		row := agentStateRow{

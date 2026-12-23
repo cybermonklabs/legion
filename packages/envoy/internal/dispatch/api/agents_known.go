@@ -19,6 +19,7 @@ type knownSession struct {
 	state     string
 	markedAt  string
 	history   bool
+	fields    bool
 }
 
 // knownSessions is GET /api/v1/agents/known's answer: the asked sessions Dispatch has any record
@@ -72,15 +73,21 @@ var knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
 		       entry->>'session_id' as id, nullif(entry->>'title', '') as title,
-		       entry->>'state' as state, entry->>'marked_at' as marked_at
+		       entry->>'state' as state, entry->>'marked_at' as marked_at, entry->'projects' as projects
 		from route_roster roster, jsonb_array_elements(roster.sessions) entry
 		where entry->>'state' is distinct from 'suspended' or jsonb_typeof(entry->'projects') = 'array'
 		order by entry->>'session_id'
 	)
-	select asked.id, listed.title, coalesce(listed.state, ''), coalesce(listed.marked_at, ''),
-	       case when listed.state = 'suspended' then history.recorded else false end
+	select asked.id, case when current_fields.visible then listed.title end,
+	       coalesce(listed.state, ''), coalesce(listed.marked_at, ''),
+	       case when listed.state = 'suspended' then history.recorded or exists (
+	         select 1 from session_projects acted where acted.session_id = asked.id
+	       ) else false end, current_fields.visible
 	from unnest($1::text[]) with ordinality as asked (id, position)
 	left join listed on listed.id = asked.id
+	cross join lateral (
+		select ` + access.RosterFieldsClause("asked.id", "listed.projects", "$2") + ` as visible
+	) current_fields
 	cross join lateral (
 		select exists (select 1 from events e
 		              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
@@ -169,7 +176,7 @@ func (s *server) knownSessionsOf(r *http.Request, asked []string) ([]knownSessio
 	sessions := []knownSession{}
 	for rows.Next() {
 		var session knownSession
-		if err := rows.Scan(&session.SessionID, &session.Title, &session.state, &session.markedAt, &session.history); err != nil {
+		if err := rows.Scan(&session.SessionID, &session.Title, &session.state, &session.markedAt, &session.history, &session.fields); err != nil {
 			return nil, err
 		}
 		sessions = append(sessions, session)
@@ -183,6 +190,10 @@ func (s *server) knownSessionsOf(r *http.Request, asked []string) ([]knownSessio
 	visible := sessions[:0]
 	for _, session := range sessions {
 		switch {
+		case !session.fields:
+			if session.state != "suspended" || session.history {
+				visible = append(visible, session)
+			}
 		case view.confirm(session.SessionID, session.state, session.markedAt):
 			visible = append(visible, session)
 		case session.history:

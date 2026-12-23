@@ -1336,6 +1336,7 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			readRoles = func() (map[string][]string, error) { return registry.RolesOf(ids) }
 		}
 		include := sessionsListing
+		includeMarks := opted.marks != nil && includes(query.Get("include"), string(listenerwire.SessionSuspended))
 		if includes(query.Get("include"), string(session.Unresponsive)) {
 			include = append(slices.Clip(include), session.IncludeUnresponsive())
 		}
@@ -1390,21 +1391,29 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
-			if showProjects && entry.BrokerToken && projects.known {
-				info.Projects = new(append([]string{}, projects.projects...))
+			if (showProjects || includeMarks) && entry.BrokerToken && projects.known {
+				if projects.projects == nil {
+					projects.projects = []string{}
+				}
+				info.Projects = new(projects.projects)
 			}
 			result = append(result, info)
 		}
-		if opted.marks != nil && includes(query.Get("include"), string(listenerwire.SessionSuspended)) {
+		if includeMarks {
 			marked, err := opted.marks(ctx, ids)
 			if err == nil {
-				result, err = mergeSuspendedRows(result, marked, held, scope, hold, titleFilter, showProjects, dirFilter == "")
+				result, err = mergeSuspendedRows(result, marked, held, scope, hold, titleFilter, dirFilter == "")
 				if err != nil {
 					writePrivateHoldError(w, err)
 					return
 				}
 			} else {
 				registry.Logger().Warn("session roster answered without suspension marks", slog.String("error", err.Error()))
+			}
+			if !showProjects {
+				for i := range result {
+					result[i].Projects = nil
+				}
 			}
 		}
 		writeJSON(w, http.StatusOK, result)
