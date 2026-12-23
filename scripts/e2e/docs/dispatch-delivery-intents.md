@@ -6,7 +6,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 # → "dispatch delivery intents e2e: PASS in <n>s", exit 0
 ```
 
-Runs on any Linux host with `go`, `bun`, `curl`, `psql` and `python3` (for [`lib/held-port.py`](lib/held-port.md) and [`lib/loopback-dsn.py`](lib/loopback-dsn.md)) — no Docker.
+`bazel test //scripts:dispatch_delivery_intents_test` runs it sealed: the target hands it the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`), Bun and the checkout's install, so the run builds nothing, and the Dispatch server log goes to the test's undeclared outputs.
+
+Runs on any Linux host with `bun`, `curl`, `psql` and `python3` (for [`lib/held-port.py`](lib/held-port.md) and [`lib/loopback-dsn.py`](lib/loopback-dsn.md)), and `go` where it builds the programs — no Docker.
 It is the live proof of dispatch://INFRA-7343:
 every mention, direct message and broadcast Dispatch commits is delivered exactly once, from the delivery intent its own write committed, however the server dies around it.
 Nothing here is a stand-in for Envoy:
@@ -23,7 +25,13 @@ Each item below names an input and its default, then what it means.
 
   the git repository `--build-from` takes its worktree of that commit from, for a tree extracted without its history (a build Job's)
 
-- `DELIVERY_INTENTS_E2E_EVIDENCE_DIR` — unset
+- `DELIVERY_INTENTS_E2E_BINARIES` — unset, which builds every program from this checkout
+
+  a directory holding `listener`, `natsd`, `fixturebuckets`, `dispatch` and `dev-oidc-issuer`, the names `//packages/envoy:delivery_intents_binaries` gives them:
+  the run takes those and builds nothing, and refuses `--build-from` beside it.
+  A relative path is read under `TEST_SRCDIR`, as a Bazel target's `$(rlocationpath)` names it
+
+- `DELIVERY_INTENTS_E2E_EVIDENCE_DIR` — `TEST_UNDECLARED_OUTPUTS_DIR` under `bazel test`, else unset
 
   when set, save the Dispatch server log as `dispatch.log` in this directory, on a pass or failure; the run fails if it cannot save the log
 
@@ -72,9 +80,10 @@ Each item below names a case and how it is driven, then what each session's cons
 
   one copy for `dintents-a`, none for `dintents-b`, and the create answers its attempt `sent` rather than `pending` (R5)
 
-- `message-direct-during-registration` — the driver leaves a direct message pending, restarts Dispatch with PostgreSQL holding its admission lock, then sends a second direct message to the retained listening socket before releasing the lock
+- `message-direct-during-registration` — the driver leaves a direct message pending, adds a live row to `server_processes` whose signing keys no server of the run holds, restarts Dispatch, keeps that row's heartbeat fresh until the server logs `a live server process refuses this one's signing keys`, then sets it 10 s old, so it lapses about 5 s later inside the server's 20 s wait, and sends a second direct message to the retained listening socket while the server waits at admission
 
-  no publisher hold and no send before admission: while the lock is held, the outbox's `dispatch-outbox` row in `duty_holds` does not appear (none stands when the server starts) and the server's log holds no `dispatch outbox: took the publisher hold` line; once the lock is released both appear, the second create answers `sent` within its normal wait, and `dintents-a` gets one copy of each message, `dintents-b` none.
+  no publisher hold and no send before admission: the refusal line comes first (a server that reaches admission without waiting there fails the case); until the server logs `dispatch: registered this server process`, the outbox's `dispatch-outbox` row in `duty_holds` does not appear (none stands when the server starts) and the log holds no `dispatch outbox: took the publisher hold` line before it; after it both appear, the second create answers `sent` within its normal wait, and `dintents-a` gets one copy of each message, `dintents-b` none.
+  The server is held where its outbox already stands built, so the case does not rest on which boot step takes the registry lock first.
   The case judges what it read inside the window before the create's answer:
   a hold taken there fails it with `the outbox took the publisher hold before registration` (`… took the publisher hold and tried to send before registration` when the message from before the restart also arrived), and an early copy alone with `the outbox tried to send before registration`
 

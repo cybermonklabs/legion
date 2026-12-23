@@ -5,13 +5,19 @@ dispatch_identity_principal=system:serviceaccount:e2e:dispatch
 dispatch_identity_listener_env=()
 dispatch_identity_dispatch_env=()
 dispatch_identity_issuer_pid=
+# A caller that holds a build of cmd/dev-oidc-issuer names it here, and the start builds none.
+dispatch_identity_issuer_bin=
 
 dispatch_identity_start() {
   local token_file="$work/dispatch-listener-token" log="$evidence/logs/dispatch_identity_issuer.log" url
-  mkdir -p "$work/bin"
-  go -C "$root/packages/envoy" build -o "$work/bin/dev-oidc-issuer" ./cmd/dev-oidc-issuer ||
-    fail "./cmd/dev-oidc-issuer did not build"
-  start_process dispatch_identity_issuer "$work/bin/dev-oidc-issuer" \
+  local issuer=$dispatch_identity_issuer_bin
+  if [ -z "$issuer" ]; then
+    mkdir -p "$work/bin"
+    issuer=$work/bin/dev-oidc-issuer
+    go -C "$root/packages/envoy" build -o "$issuer" ./cmd/dev-oidc-issuer ||
+      fail "./cmd/dev-oidc-issuer did not build"
+  fi
+  start_process dispatch_identity_issuer "$issuer" \
     --token "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"
   await_start dispatch_identity_issuer "$dispatch_identity_issuer_pid" 60 "dev-oidc-issuer to report its URL" \
     grep -q 'issuer listening url=' "$log"

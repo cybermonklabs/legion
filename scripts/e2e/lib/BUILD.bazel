@@ -104,6 +104,23 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_delivery_intents",
+    srcs = [
+        "dispatch-identity.sh",
+        "held-port.py",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "run-verdict.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "reads_envoy_scripts",
     srcs = [
         "held-port.py",

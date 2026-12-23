@@ -27,9 +27,10 @@
 #   message-direct             a direct message to a running session, whose create answers the
 #                              attempt sent (R5): one copy
 #   message-direct-during-registration
-#                              a message left pending, the server restarted while PostgreSQL holds
-#                              its registry lock, and a second message sent before the release: no
-#                              publisher hold and no send before admission, then one copy of each
+#                              a message left pending, the server restarted while a live peer it
+#                              does not share keys with holds it at admission, and a second
+#                              message sent while it waits: no publisher hold and no send before
+#                              admission, then one copy of each
 #   message-direct-killed      the same as message-direct with the server SIGKILLed on its answer:
 #                              still one copy
 #   broadcast                  a broadcast to both sessions: one copy each
@@ -70,10 +71,17 @@
 #                                      there and drops it on exit
 #   DELIVERY_INTENTS_E2E_BASE_REPO     this checkout, the repository --build-from takes its
 #                                      worktree from
+#   DELIVERY_INTENTS_E2E_BINARIES      unset, which builds every program from this checkout: a
+#                                      directory holding listener, natsd, fixturebuckets, dispatch
+#                                      and dev-oidc-issuer (//packages/envoy:delivery_intents_binaries),
+#                                      which the run takes and builds nothing; a relative path is
+#                                      read under TEST_SRCDIR, as a Bazel target's $(rlocationpath)
+#                                      names it
 #   DELIVERY_INTENTS_E2E_CASE          every case: one case's name above runs the setup and that
 #                                      case alone; a name that is no case runs nothing and fails
-#   DELIVERY_INTENTS_E2E_EVIDENCE_DIR  unset: when set, the directory the Dispatch server log is
-#                                      saved to as dispatch.log, on a pass or a failure
+#   DELIVERY_INTENTS_E2E_EVIDENCE_DIR  TEST_UNDECLARED_OUTPUTS_DIR under bazel test, else unset:
+#                                      when set, the directory the Dispatch server log is saved
+#                                      to as dispatch.log, on a pass or a failure
 #
 # The listener and the server each serve on a port the kernel chose, held from that choice until
 # the service serves on it (lib/rig.sh's start_held and keep_port): the server's is a keeper's for
@@ -131,9 +139,17 @@ done
 [ -z "$build_from" ] || [ -n "$timing" ] ||
   refuse "--build-from builds the server of another commit for its timing numbers; give it with --timing"
 
-# The base repository is this script's one other input, read before the sweep below drops every
-# DISPATCH_* and ENVOY_* variable. The ports are the kernel's, held once the work directory stands.
+# The script's other inputs, read before the sweep below drops every DISPATCH_* and ENVOY_*
+# variable. The ports are the kernel's, held once the work directory stands.
 base_repo=${DELIVERY_INTENTS_E2E_BASE_REPO:-$root}
+binaries=${DELIVERY_INTENTS_E2E_BINARIES:-}
+case $binaries in
+  '' | /*) ;;
+  *) binaries=${TEST_SRCDIR:?a relative DELIVERY_INTENTS_E2E_BINARIES is read under TEST_SRCDIR, which bazel test sets}/$binaries ;;
+esac
+[ -z "$binaries" ] || [ -z "$build_from" ] ||
+  refuse "--build-from builds the server of another commit; give it without DELIVERY_INTENTS_E2E_BINARIES"
+evidence_dir=${DELIVERY_INTENTS_E2E_EVIDENCE_DIR:-${TEST_UNDECLARED_OUTPUTS_DIR:-}}
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
@@ -182,9 +198,9 @@ cleanup() {
       -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 ||
       echo "the run's database $database was not dropped" >&2
   fi
-  if [ -n "$work" ] && [ -n "${DELIVERY_INTENTS_E2E_EVIDENCE_DIR:-}" ] && [ -f "$work/logs/dispatch.log" ]; then
-    if ! mkdir -p "$DELIVERY_INTENTS_E2E_EVIDENCE_DIR" ||
-      ! cp "$work/logs/dispatch.log" "$DELIVERY_INTENTS_E2E_EVIDENCE_DIR/dispatch.log"; then
+  if [ -n "$work" ] && [ -n "$evidence_dir" ] && [ -f "$work/logs/dispatch.log" ]; then
+    if ! mkdir -p "$evidence_dir" ||
+      ! cp "$work/logs/dispatch.log" "$evidence_dir/dispatch.log"; then
       echo "FAIL evidence: could not save the Dispatch server log" >&2
       rc=1
     fi
@@ -207,7 +223,9 @@ trap 'cleanup 143' TERM
 begin prerequisites
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   fail "LEGION_TEST_PG_DSN is required: a loopback PostgreSQL with pgvector and pg_textsearch preloaded (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable), where this run creates a database of its own"
-for tool in go bun curl psql python3; do
+tools=(bun curl psql python3)
+[ -n "$binaries" ] || tools+=(go)
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 [ -z "$build_from" ] || command -v git >/dev/null || fail "git is not on PATH, and --build-from takes a worktree with it"
@@ -225,29 +243,40 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-delivery-intents.XXXXXXXX")
 evidence=$work
 note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
-go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
-  fail "./cmd/listener did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
-  fail "./internal/testnats/cmd/natsd did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
-  fail "./internal/testnats/cmd/fixturebuckets did not build"
-# The server is built from this checkout, or from the commit --build-from names and from nothing
-# else: a run that measures another build's numbers never compiles this checkout's server.
-if [ -n "$build_from" ]; then
-  base_tree=$work/base-tree
-  git -C "$base_repo" worktree add --detach "$base_tree" "$build_from" >"$work/logs/base-worktree.log" 2>&1 ||
-    fail "no worktree of $build_from could be made from $base_repo; see $work/logs/base-worktree.log (set DELIVERY_INTENTS_E2E_BASE_REPO to a repository that holds the commit)"
-  dispatch_bin=$work/bin/envoy-dispatch-base
-  dispatch_source="$base_tree/packages/envoy, the worktree of $build_from"
-  go -C "$base_tree/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
-    fail "./cmd/dispatch of $build_from did not build"
-else
+if [ -n "$binaries" ]; then
+  for program in listener:envoy-listener natsd:natsd fixturebuckets:fixturebuckets \
+    dispatch:envoy-dispatch dev-oidc-issuer:dev-oidc-issuer; do
+    [ -x "$binaries/${program%%:*}" ] || fail "DELIVERY_INTENTS_E2E_BINARIES ($binaries) holds no program ${program%%:*}"
+    ln -s "$binaries/${program%%:*}" "$work/bin/${program#*:}"
+    note "${program#*:}: $binaries/${program%%:*}"
+  done
   dispatch_bin=$work/bin/envoy-dispatch
-  dispatch_source="$root/packages/envoy"
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
-    fail "./cmd/dispatch did not build"
+  dispatch_identity_issuer_bin=$work/bin/dev-oidc-issuer
+else
+  go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
+    fail "./cmd/listener did not build"
+  go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+    fail "./internal/testnats/cmd/natsd did not build"
+  go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+    fail "./internal/testnats/cmd/fixturebuckets did not build"
+  # The server is built from this checkout, or from the commit --build-from names and from nothing
+  # else: a run that measures another build's numbers never compiles this checkout's server.
+  if [ -n "$build_from" ]; then
+    base_tree=$work/base-tree
+    git -C "$base_repo" worktree add --detach "$base_tree" "$build_from" >"$work/logs/base-worktree.log" 2>&1 ||
+      fail "no worktree of $build_from could be made from $base_repo; see $work/logs/base-worktree.log (set DELIVERY_INTENTS_E2E_BASE_REPO to a repository that holds the commit)"
+    dispatch_bin=$work/bin/envoy-dispatch-base
+    dispatch_source="$base_tree/packages/envoy, the worktree of $build_from"
+    go -C "$base_tree/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+      fail "./cmd/dispatch of $build_from did not build"
+  else
+    dispatch_bin=$work/bin/envoy-dispatch
+    dispatch_source="$root/packages/envoy"
+    go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+      fail "./cmd/dispatch did not build"
+  fi
+  note "envoy-listener, natsd and fixturebuckets built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"
 fi
-note "envoy-listener, natsd and fixturebuckets built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"
 pass
 
 begin database

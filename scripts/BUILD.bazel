@@ -59,6 +59,34 @@ with_tools_test(
     ],
 )
 
+# resources:memory: its process tree held 3,381 MB at once by summed RSS (shared pages count per
+# process), sampled every 0.1 s over an uncached --config=ci run of 171.7 s in a gVisor Legion pod,
+# with a tenth more. That run averaged 0.31 CPUs, so it asks for the default one.
+# keep
+with_tools_test(
+    name = "dispatch_delivery_intents_test",
+    size = "large",
+    args = ["scripts/e2e/dispatch-delivery-intents.sh"],
+    data = [
+        "e2e/dispatch-delivery-intents.sh",
+        "e2e/dispatch-delivery-intents.ts",
+        "//:bazel_pins",
+        "//packages/envoy:delivery_intents_binaries",
+        "//scripts/e2e/lib:reads_delivery_intents",
+    ],
+    deadline = 840,
+    env = {"DELIVERY_INTENTS_E2E_BINARIES": "$(rlocationpath //packages/envoy:delivery_intents_binaries)"},
+    services = ["postgres"],
+    tags = ["resources:memory:3800"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "postgresql",
+        "source_tree",
+    ],
+)
+
 harness_test(
     name = "daemon_contract_order_test",
     size = "small",

@@ -588,26 +588,34 @@ async function awaitPublisher(publishing: boolean): Promise<void> {
   }
 }
 
-/** The single-key advisory lock the server takes before admitting a process (processes.registryLock). */
-const registryLock = 0x4450524f43524547n;
+/** What a server logs while a live process refuses its signing keys and it waits for that
+ *  process's heartbeat to lapse (processes.waitForAdmission), and once the registry admits it
+ *  (cmd/dispatch's joinRegistry). */
+const refusedLine = "a live server process refuses this one's signing keys";
+const registeredLine = "dispatch: registered this server process";
 
-/** Waits until PostgreSQL sees the held registry lock or a process waiting to take it. */
-async function awaitRegistryLock(granted: boolean): Promise<void> {
-  const deadline = Date.now() + publisherHoldWaitMs;
-  while (
-    psql(
-      `select exists (select 1 from pg_locks where locktype = 'advisory' and objsubid = 1 ` +
-        `and database = (select oid from pg_database where datname = current_database()) ` +
-        `and classid = ${registryLock >> 32n}::oid and objid = ${registryLock & 0xffffffffn}::oid ` +
-        `and granted = ${granted})`,
-      "read the registry lock"
-    ) !== "t"
-  ) {
-    if (Date.now() >= deadline) {
-      throw new Error(`the registry lock has no ${granted ? "holder" : "waiter"}`);
-    }
-    await Bun.sleep(20);
-  }
+/** Adds a live server process whose signing keys no server of this run holds, so the next server
+ *  to start is refused and waits at admission until this row's heartbeat lapses (processes'
+ *  LiveWindow, 15 s, by the database's now()). It registers at this build's owner lock protocol
+ *  (store.OwnerLockProtocol), so only the keys refuse. Answers the row's instance. */
+function addRefusingPeer(): string {
+  return psql(
+    "with peer as (insert into server_processes " +
+      "(instance, commit, signing_keys, heartbeat_at, owner_lock_protocol) " +
+      "values (gen_random_uuid(), 'dintents-refusing-peer', '{a-fingerprint-no-server-here-holds}', now(), 1) " +
+      "returning instance) select instance from peer",
+    "add a live server process that refuses the next server"
+  );
+}
+
+/** Stamps the refusing peer's heartbeat `age` before the database's now(): 0 s keeps it live
+ *  however slowly the server boots, and 10 s lets it lapse about 5 s later, well inside the wait
+ *  of a LiveWindow and a HeartbeatInterval (20 s) that a refused server gives it. */
+function stampRefusingPeer(peer: string, age: string): void {
+  psql(
+    `update server_processes set heartbeat_at = now() - interval '${age}' where instance = '${peer}'`,
+    "stamp the refusing peer's heartbeat"
+  );
 }
 
 /** Each pool's open and idle connections to the run's database, as pg_stat_activity reads them,
@@ -906,10 +914,11 @@ await runCase("message-direct", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 });
 
-// The first create is queued on the retained socket while the restarted process is waiting to
-// register. A message from before the restart gives the outbox work at boot. Taking the publisher
-// hold or sending before admission, or backing the send off when the relay is not ready, all
-// violate the startup order.
+// The first create is queued on the retained socket while the restarted process waits at
+// admission, refused by a live peer until that peer's heartbeat lapses: the wait where its outbox
+// already stands built and must not run. A message from before the restart gives the outbox work
+// at boot. Taking the publisher hold or sending before admission, or backing the send off when the
+// relay is not ready, all violate the startup order.
 await runCase("message-direct-during-registration", async () => {
   const pending = markerFor("message-before-registration");
   const marker = markerFor("message-direct-during-registration");
@@ -923,53 +932,54 @@ await runCase("message-direct-during-registration", async () => {
     releaseOutboxHold();
   }
 
-  const admission = Bun.spawn(["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1"], {
-    stdin: "pipe",
-    stdout: "ignore",
-    stderr: "inherit",
-  });
   const logStart = readFileSync(dispatchLogFile, "utf8").length;
-  let create: Promise<PromiseSettledResult<unknown>[]> | undefined;
-  let rowBeforeStart = false;
+  const logSince = () => readFileSync(dispatchLogFile, "utf8").slice(logStart);
+  // The window takes any row of the hold for the new process's, which holds only while none
+  // stands before it starts.
+  if (outboxHoldRow()) return `a ${publisherHold} row stood before the server started`;
+  const peer = addRefusingPeer();
   let earlyRelay = false;
   let earlyHold = false;
-  let releaseFailure: string | undefined;
+  let create: Promise<PromiseSettledResult<unknown>[]>;
   try {
-    admission.stdin.write(`select pg_advisory_lock(${registryLock});\n`);
-    await admission.stdin.flush();
-    await awaitRegistryLock(true);
-    // The window takes any row of the hold for the new process's, which holds only while none
-    // stands before it starts.
-    rowBeforeStart = outboxHoldRow();
-    spawnDispatch({});
-    await awaitRegistryLock(false);
-    create = Promise.allSettled([agentMessage(sessionA, marker)]);
-    // Give the pre-registration outbox time to take the hold and try its first send. The registry
-    // lock, not this observation window, keeps the new process from registering. The row shows a
-    // hold that stands; the log line, one taken and lost between two polls.
-    const deadline = Date.now() + 2_000;
-    do {
-      earlyHold ||= outboxHoldRow();
-      earlyRelay = countOf(sessionA, pending) !== 0;
-      if (earlyRelay) break;
-      await Bun.sleep(20);
-    } while (Date.now() < deadline);
-    // Read before the lock is released: once admitted, the outbox takes the hold as it should.
-    earlyHold ||=
-      outboxHoldRow() ||
-      readFileSync(dispatchLogFile, "utf8").slice(logStart).includes(outboxHoldLine);
-  } finally {
-    try {
-      await admission.stdin.end();
-      if ((await admission.exited) !== 0) releaseFailure = "psql did not release the registry lock";
-    } catch (error) {
-      releaseFailure = `could not close the registry-lock session: ${String(error)}`;
+    const restarted = spawnDispatch({});
+    // The refusal is the case's precondition: a boot that reaches admission another way leaves
+    // the reads below nothing to watch, and fails here rather than passing.
+    const refusedBy = Date.now() + healthyWaitMs;
+    for (;;) {
+      stampRefusingPeer(peer, "0 seconds");
+      if (logSince().includes(refusedLine)) break;
+      if (restarted.exitCode !== null || Date.now() >= refusedBy) {
+        return `the restarted server logged no "${refusedLine}" line, so it never waited at admission`;
+      }
+      await Bun.sleep(200);
     }
-    if (releaseFailure) note(releaseFailure);
+    stampRefusingPeer(peer, "10 seconds");
+    create = Promise.allSettled([agentMessage(sessionA, marker)]);
+    // The row is read before the log, so a row seen while the log still holds no registration
+    // stood before it; the log line catches a hold taken and lost between two polls.
+    const admittedBy = Date.now() + healthyWaitMs;
+    for (;;) {
+      const row = outboxHoldRow();
+      const log = logSince();
+      const registered = log.indexOf(registeredLine);
+      if (registered === -1) {
+        earlyHold ||= row;
+        earlyRelay ||= countOf(sessionA, pending) !== 0;
+      } else {
+        const held = log.indexOf(outboxHoldLine);
+        earlyHold ||= held !== -1 && held < registered;
+        break;
+      }
+      if (restarted.exitCode !== null || Date.now() >= admittedBy) {
+        return `the restarted server logged no "${registeredLine}" line after the refusal`;
+      }
+      await Bun.sleep(20);
+    }
+  } finally {
+    psql(`delete from server_processes where instance = '${peer}'`, "remove the refusing peer");
   }
-  if (releaseFailure) return releaseFailure;
-  const [answer] = (await create) ?? [];
-  if (rowBeforeStart) return `a ${publisherHold} row stood before the server started`;
+  const [answer] = await create;
   if (earlyHold) {
     return `the outbox took the publisher hold${earlyRelay ? " and tried to send" : ""} before registration`;
   }
@@ -983,7 +993,7 @@ await runCase("message-direct-during-registration", async () => {
   const takenBy = Date.now() + publisherHoldWaitMs;
   for (;;) {
     const row = outboxHoldRow();
-    const line = readFileSync(dispatchLogFile, "utf8").slice(logStart).includes(outboxHoldLine);
+    const line = logSince().includes(outboxHoldLine);
     if (row && line) break;
     if (Date.now() >= takenBy) {
       return `${publisherHold} ${publisherHoldWaitMs / 1000}s after registration: row ${row ? "found" : "missing"}, "${outboxHoldLine}" line ${line ? "found" : "missing"}`;
