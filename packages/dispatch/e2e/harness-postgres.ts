@@ -4,20 +4,11 @@
  *  database before every row, so two stacks cannot share one: the pool starts a server per stack
  *  and hands it to that stack's Dispatch servers and psql as `DATABASE_URL`.
  *
- *  - `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest the caller names: a
- *    developer's path on a machine with Docker and no Postgres binaries, and the path of every
- *    CI job that runs the suite on the runner rather than in the browser image and declares no
- *    Postgres of its own - the `visual`, `multiprocess` and `embedder` jobs of
- *    `.github/workflows/dispatch-browser.yaml`, and the cross-build target of ci.yaml's
- *    test-x86_64 legs (//packages/dispatch:e2e_cross_build_previous) - since the binaries of
- *    an image a job does not run in are no route for it.
- *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`
- *    and `alone` jobs' path and an issue pod's: those two jobs of that workflow run in a
- *    container that carries PostgreSQL 18 with `vector`, where there are Postgres binaries and
- *    no Docker socket, and they name that installation's directory. It is also the path of the
- *    host browser targets (//packages/dispatch:e2e_verified_github and :e2e_multiprocess_witness),
- *    which name the bin/ of the PostgreSQL 18 tree they declare (//bazel/postgres, with pgvector
- *    and pg_textsearch), so their stacks read no image and no Docker.
+ *  - `DISPATCH_E2E_PG_IMAGE` starts the Postgres image the caller names. Use it for a
+ *    checkout without Postgres binaries, or for test legs that do not yet declare a server.
+ *  - `DISPATCH_E2E_PG_BIN` names the directory containing `initdb` and `pg_ctl`. The sealed
+ *    browser targets use the PostgreSQL 18 tree declared by Bazel, with pgvector and
+ *    pg_textsearch. The browser shards and issue pods still use the image's installation.
  *
  *  Both keep the stack's data under the run's own temporary directory, which the pool makes and
  *  removes (`e2e/harness-pool.ts`), and both serve on a unix socket in a directory of the stack's
@@ -45,6 +36,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { goOutput } from "@legion/test-fixtures/go-command";
 
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
 import { Interrupted } from "./local-instance-support";
@@ -98,10 +90,10 @@ async function readMaxConnections(env: NodeJS.ProcessEnv): Promise<number> {
   const named = `\`go ${connectionsArgs.join(" ")}\` in ${envoyDirectory}`;
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync("go", connectionsArgs, { cwd: envoyDirectory }));
+    stdout = await goOutput(connectionsArgs, { cwd: envoyDirectory });
   } catch (error) {
     throw new Error(
-      `The Dispatch e2e harness cannot start: ${named} failed: ` +
+      "The Dispatch e2e harness cannot start: " +
         `${error instanceof Error ? error.message : String(error)}`
     );
   }
@@ -138,10 +130,12 @@ const settings = [
   // browser targets, packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS) it is the preload its
   // sample lacks.
   "shared_preload_libraries=pg_textsearch",
-  // pg_textsearch's segment compression, off as production's Cloud SQL flag sets it. The
-  // harness sets it for every stack even when an image's sample leaves it on: 1.5.1 cannot read
-  // a compressed posting block near a segment's end, and an index holding one refuses every
-  // search that reads it until REINDEX (timescale/pg_textsearch#584).
+  // pg_textsearch's segment compression, off as the database flags of Dispatch's Cloud SQL
+  // instances set it (production's, and each one the gcp:Dispatch component creates). The
+  // harness sets it on each server it starts, even where an image's sample leaves it on; a run
+  // against a DATABASE_URL starts none, so that server must set it off itself. pg_textsearch
+  // 1.5.1 cannot read a compressed posting block near a segment's end, and every search that
+  // reads an index holding one fails until a REINDEX (timescale/pg_textsearch#584).
   "pg_textsearch.compress_segments=off",
   // Crash safety. Nothing here survives the run, so a cluster that dies loses nothing anyone
   // reads: a real database would lose committed transactions (`synchronous_commit`) or the
@@ -534,6 +528,8 @@ function imageProvider(
           await execFileAsync("docker", [
             "run",
             "--detach",
+            "--shm-size",
+            "1g",
             "--name",
             container,
             "--user",

@@ -76,7 +76,8 @@ func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps,
 
 // resolveMarkedKeepSend checks the leaders when the session read did not find a marked keep
 // send's target live. It returns the resolution and true if the target still holds the role and
-// is live, so the ordinary send can go on. Otherwise it answers the request and returns false.
+// is live, so the ordinary send can go on, carrying the holder epoch of the claim that resolution
+// read (item.HolderEpoch). Otherwise it answers the request and returns false.
 func resolveMarkedKeepSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep) (roles.Resolution, bool) {
 	result, err := resolveRoleHolderFromLeaders(ctx, d, item.Role)
 	if err != nil {
@@ -86,6 +87,7 @@ func resolveMarkedKeepSend(ctx context.Context, w http.ResponseWriter, d *listen
 	targetHoldsRole := result.Holder == target
 	switch {
 	case targetHoldsRole && result.State == roles.Live:
+		item.HolderEpoch = envelopeHolderEpoch(result.HolderEpoch)
 		return result, true
 	case request.ConnectedOnly && targetHoldsRole:
 		refuseConnectedRoleStopped(w, record, item.Role)
@@ -163,13 +165,11 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 const keepForField = "keep_for"
 
 // parseKeepFor reads a nonempty keep time from Dispatch's verified principal or a Legion daemon's
-// own broker token (daemonCaller) alone: the daemon's notice core keeps no message of its own, and
-// asks Envoy to keep each notice for its recipient's next holder for the time the core waits on it.
-// role is the role the request is for, the lane of a role publish or a send's role mark, and empty
-// for any other request. It checks the caller first, then that the request is for a role, then
-// that a daemon's role is one of its own project's (roleNameOfProjects), and last that the
-// duration is in whole minutes from one minute through maxRoleKeepWindow, and for a daemon's token
-// through roleKeepWindow, Envoy's one-hour keep, which the daemon's notice core waits on.
+// own broker token (daemonCaller) alone. role is the role the request is for, the lane of a role
+// publish or a send's role mark, and empty for any other request. It checks the caller first, then
+// that the request is for a role, then that a daemon's role is one of its own project's
+// (roleNameOfProjects), and last that the duration is in whole minutes from one minute through
+// maxRoleKeepWindow, and for a daemon's token through roleKeepWindow, Envoy's one-hour keep.
 // It reports whether it refused the request; zero without a refusal leaves the default window.
 func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw, role string) (time.Duration, bool) {
 	if raw == "" {
@@ -285,7 +285,9 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // keepRoleSend keeps item, a send marked with its role whose target no longer holds the role or
 // is not live, for the role's next live holder, with the keep the publish route's role
 // send takes (keepForNextHolder), which also hands the role's kept lane to whoever holds the role
-// now: a live holder that took the role while the send was on its way receives it at once. It
+// now: a live holder that took the role while the send was on its way receives it at once. The
+// copy carries no holder_epoch (storeKeptRoleCopy): the walk's forward of it carries the epoch of
+// the claim the walk reads. It
 // answers the 202 listenerwire.KeptSendResponse with the copy the lane holds, which the record's
 // line names too, as the publish route's kept answer does (roleSend.kept): whole for its own
 // sender, and for anyone else the key-taken answer or the envelope this send built

@@ -399,24 +399,3 @@ func (s *Postgres) RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, l
 	noteRowsWritten(ctx, tag)
 	return nil
 }
-
-// MarkBranchStarted is the one writer of branch_started_generation: PutStanding names the column
-// nowhere, so a copy of the issue read before the supervisor marked a start at the branch never writes the
-// mark away or writes an older one back. The statement matches the row only where it raises the
-// mark, so a second mark of the same generation, and a late one of an earlier generation, write
-// nothing. A key with no record matches no row and writes nothing. The column is no observed
-// column (observedIssueColumns), so the write queues no state change. It keeps the record mark as
-// every writer of an issues row does where its statement matches a row, and names no issue among
-// IssuesWritten, since the end of a step's run reads nothing of it.
-func (s *Postgres) MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
-	if generation > maxInt64 {
-		return fmt.Errorf("mark the start of %s's working copy at its branch: generation %d does not fit a bigint", issue, generation)
-	}
-	tag, err := tx.Exec(ctx, "update issues set branch_started_generation = $2 where key = $1 and branch_started_generation < $2",
-		issue, int64(generation))
-	if err != nil {
-		return fmt.Errorf("mark the start of %s's working copy at its branch in generation %d: %w", issue, generation, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
-}

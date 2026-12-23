@@ -106,9 +106,9 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, renameRoleNameRefusal(name, slug, *role))
 		return model.Artifact{}, false
 	}
-	// A name a decisions document would take is refused as an upload of it is, unless the
-	// document already is one: a later upload of that name would find this document and be stored
-	// where nothing reads a decision (decisionsAreNodes).
+	// A name a decisions document would take is refused as an upload of it is (decisionsAreNodes),
+	// unless the document already is one: a later upload of that name would find this document and
+	// write its next version.
 	if refusal := decisionsAreNodes(target, name); refusal != nil && artifact.Slug != refs.RetiredDecisionsSlug {
 		s.writeHandlerError(w, r, refusal)
 		return model.Artifact{}, false

@@ -2,10 +2,6 @@
 
 bootstrap_log=/scratch/copy-run-bootstrap.log
 
-# Until Python can write frames, report the failed step, its exit status and the last 20 lines of
-# the bootstrap log, each cut to 200 characters. The log holds git and tool output from before
-# the restore, so it has no row of a copy. The lines are base64-encoded and the frame stays under
-# the reader's 8,000 bytes.
 bootstrap_error() {
     local step=$1 status=$2 payload checksum digest tail
     tail=$({ tail -n 20 "$bootstrap_log" 2>/dev/null || true; } | cut -c1-200 | base64 -w0)
@@ -18,19 +14,15 @@ bootstrap_error() {
 }
 
 bootstrap() {
-    # Keep the container's stdout on fd 3. Nothing but frames goes there.
     exec 3>&1 2>/dev/null
     set -euo pipefail
     step=bootstrap-log
     trap 'status=$?; if (( status != 0 )); then bootstrap_error "$step" "$status" >&3; fi' EXIT
     exec >"$bootstrap_log" 2>&1
 
-    # The profile's image already has Go, PostgreSQL 18, pgvector and pg_textsearch, and runs as
-    # UID 1000; fsGroup makes its scratch volumes writable by that user. The Job installs nothing.
 
     step=run-plan
     plan=$1
-    # Only the tool commit is needed before its tree is available.
     json=$(printf '%s' "$plan" | base64 -d | gzip -d)
     tool_commit=$(jq -er '.tool_commit | strings | select(test("^[0-9a-fA-F]{40}$"))' <<< "$json")
     unset json
@@ -57,7 +49,6 @@ bootstrap() {
         python3 "$tree/scripts/search-measure/copy_run_job.py" "$plan" >&3 3>&-
 }
 
-# The manifest runs this with bash -c. Tests can source just the functions.
 if [[ ${BASH_SOURCE[0]-$0} == "$0" ]]; then
     bootstrap "$@"
 fi

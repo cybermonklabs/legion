@@ -383,9 +383,24 @@ const busProjects = [
 
 /** Disables Chromium partial raster on visual projects so tile redraws produce one deterministic
  * baseline rendering (e2e/README.md, "The Playwright configuration"). */
-const VISUAL_CAPTURE = { args: ["--disable-partial-raster"] };
+const visualRuntime = process.env.DISPATCH_E2E_VISUAL_RUNTIME;
+const VISUAL_CAPTURE = {
+  args: ["--disable-partial-raster"],
+  ...(visualRuntime === undefined
+    ? {}
+    : {
+        env: {
+          ...process.env,
+          FONTCONFIG_FILE: "fonts.conf",
+          FONTCONFIG_PATH: "/etc/fonts",
+          FONTCONFIG_SYSROOT: visualRuntime,
+          LC_ALL: "C.UTF-8",
+          LD_LIBRARY_PATH: `${visualRuntime}/usr/lib/x86_64-linux-gnu`,
+        },
+      }),
+};
 
-/** Unconditional container visual-review projects with `workers: 1` and `retries: 0` so duplicate
+/** Both visual projects are unconditional, with `workers: 1` and `retries: 0`, so duplicate
  * checks see them and flaky shots fail (e2e/README.md, "The Playwright configuration"). */
 const visualProjects = [
   {
@@ -532,6 +547,10 @@ export default defineConfig({
           ] as const,
         ]
       : []),
+    // e2e/sealed-browser-run.sh sets PLAYWRIGHT_BLOB_OUTPUT_NAME (and _DIR) for an alone target, whose
+    // blob report the browser row reader reads (e2e/tools/dispatch-browser-target-rows.ts). A run with
+    // a --reporter of its own names `blob` there instead (e2e/README.md, reporter:).
+    ...(process.env.PLAYWRIGHT_BLOB_OUTPUT_NAME ? [["blob"] as const] : []),
     // The daily flaky-test reading (tools/bazelci/results) reads each case of a browser target from
     // the JUnit report Bazel names test.xml ($XML_OUTPUT_FILE, set only for a test action): a case
     // is its file and its title with its project, and each failed try before its last is a

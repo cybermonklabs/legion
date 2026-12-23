@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The keyword half of a search of the present ranks by BM25: bm25 indexes over search_items, every
@@ -402,8 +403,7 @@ func searchBM25ReadsTitles(missing store.SearchIndexSet) bool {
 // its viewer (searchBM25PathFor). pg_textsearch 1.5.1 tests every narrowing of a search on the rows
 // an index scan hands back, after the scan, and a scan re-drives deeper until enough rows pass: so
 // its cost follows the postings of the query's words it walks, not the rows a search keeps. On
-// production on 2026-12-17
-// (dispatch://INFRA-8556/artifact/bm25-read-label-first-v40-3-0-production-txt) the paths read:
+// production on 2026-12-17 the paths read:
 //
 //	                                   before     wide      narrow    project items
 //	'Spec Legion' in INFRA             2,770 ms   653 ms    2,915 ms  467,337
@@ -470,8 +470,9 @@ const searchBM25ProjectShares = `select coalesce(sum(m.frequency), 0)::float8
 // searchBM25RescoreDepth is how many of each kind's first candidates a wide body scan scores again
 // from their text (searchBM25BodyScan): pg_textsearch 1.5.1 can drop a term from the index's score
 // of a query of several words after a segment merge, and the score of the text reads every term.
-// 20 is the decision of dispatch://INFRA-8556/comment/9ba0feaa-9b9d-450e-bab9-ff3890b18977;
-// docs/site/src/content/docs/dispatch/server/search.md holds the measurement and what a repack of
+// At 20 the read answered the reference top 10 in as many lists as at 50, in less time, and in
+// more lists than with no rescore: the Search page,
+// docs/site/src/content/docs/dispatch/server/search.md, holds that measurement and what a repack of
 // search_items changes.
 const searchBM25RescoreDepth = 20
 
@@ -479,15 +480,13 @@ const searchBM25RescoreDepth = 20
 // answer those rows in place of the kind's ordered scan (searchBM25ConditionFirst): at most that
 // many, and the read scores each from its text; more, and the ordered scan answers, as before. It
 // was chosen from per-query times of two reads measured apart on production on 2026-12-17, over the
-// 94 operator queries real callers wrote from 14:00 to 15:00Z
-// (dispatch://INFRA-8556/artifact/infra8556-cond-part1-production-txt, the first of six parts;
-// second runs): each query taken at the ordered scans' time past a cut-off and at an unlimited
-// condition-first read's below it, cut-offs from 100 to 200 gave the same projection, 60 a worse
-// 90th percentile, and reading every match whatever its count took a median of 75 s for the four
-// queries a kind of which 1,000 rows or more met. The read as it ships is measured at
-// searchBM25ConditionCandidateLimit. It is contracts.SearchKindDepth, the most rows a kind's
-// ordered scan answers, so a kind whose matches are within it answers the rows its ordered scan
-// answers once it has read them all.
+// 94 operator queries real callers wrote from 14:00 to 15:00Z (second runs): each query taken at
+// the ordered scans' time past a cut-off and at an unlimited condition-first read's below it,
+// cut-offs from 100 to 200 gave the same projection, 60 a worse 90th percentile, and reading every
+// match whatever its count took a median of 75 s for the four queries a kind of which 1,000 rows
+// or more met. The read as it ships is measured at searchBM25ConditionCandidateLimit. It is
+// contracts.SearchKindDepth, the most rows a kind's ordered scan answers, so a kind whose matches
+// are within it answers the rows its ordered scan answers once it has read them all.
 const searchBM25ConditionCutoff = contracts.SearchKindDepth
 
 // searchBM25ConditionCandidateLimit is the most rows a query's condition's words may meet for the
@@ -495,12 +494,11 @@ const searchBM25ConditionCutoff = contracts.SearchKindDepth
 // reads its ordered scan, as before. Reading a condition's rows costs about what its candidates
 // cost, and the ordered scans do not, while counting them through the words function costs little
 // (searchConditionWordsFunction). On production on 2026-12-18, over the 11 searches whose words more
-// than 5,000 rows held (second runs; the words at 16 MB of
-// dispatch://INFRA-8556/artifact/infra8556-words2-production-txt beside the rest of the read of
-// dispatch://INFRA-8556/artifact/infra8556-func-production-txt), at 100,000 the nine of 5,217 to
-// 77,737 candidates read 0.15 to 7.26 s faster than the ordered scans, and the two whose words
-// about 200,000 rows held, which still read the ordered scans, 0.23 and 0.24 s slower; at 50,000
-// the one of 77,737 read 0.18 s slower and none faster.
+// than 5,000 rows held (second runs, the words read through the words function at 16 MB; the Search
+// page, docs/site/src/content/docs/dispatch/server/search.md, holds the measurement), at 100,000 the
+// nine of 5,217 to 77,737 candidates read 0.15 to 7.26 s faster than the ordered scans, and the two
+// whose words about 200,000 rows held, which still read the ordered scans, 0.23 and 0.24 s slower;
+// at 50,000 the one of 77,737 read 0.18 s slower and none faster.
 const searchBM25ConditionCandidateLimit = 100000
 
 // searchBM25Depths are the bm25 read's three depths (searchBM25ReadSQL), named so that no caller
@@ -624,18 +622,19 @@ const searchBM25ConditionCandidatesName = "condition_candidates"
 // (searchBM25ConditionWordsQuery), to one past limit, of every kind, project and reader. Every
 // kind's condition-first rows read theirs from it by ctid (searchBM25CandidatesOf), so the condition
 // is read through the GIN index once (TestTheKindsReadTheConditionOnce); a first form whose kinds
-// each read it ran a phrase's heap recheck once a kind (the Search page holds that form's
-// measurement).
+// each read it ran a phrase's heap recheck once a kind (the Search page,
+// docs/site/src/content/docs/dispatch/server/search.md, holds that form's measurement).
 //
 // Its count is the read's cost gate (searchBM25ConditionGate). The words' candidates bound every
 // kind's rows the condition meets, and AND, unlike a phrase, needs no heap recheck of a row the GIN
 // index holds exactly, so the candidates cost one GIN read and one heap fetch each, and stop at one
-// past limit however many rows hold the words; the Search page holds the gate's time on
-// production. A condition that negates (`!`) has no such bound (searchBM25ConditionBounded), and
-// for it the function is never called.
+// past limit however many rows hold the words; the Search page,
+// docs/site/src/content/docs/dispatch/server/search.md, holds the gate's time on production. A
+// condition that negates (`!`) has no such bound (searchBM25ConditionBounded), and for it the
+// function is never called.
 //
 // The candidates are of every project and reader, so the gate counts rows its reader may not read,
-// as INFRA-6722 spec v17's R5 lets the keyword statistics do; they feed the gate and never the
+// as the keyword scores' corpus statistics do (searchBM25Index); they feed the gate and never the
 // answer (TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered).
 //
 // The words are read by searchConditionWordsFunction, whose own settings make the scan a bitmap scan
@@ -652,13 +651,13 @@ func searchBM25ConditionCandidates(must string, limit int) string {
 // searchConditionWordsBudget is how long the words function counts a condition's words before it
 // stops and marks the count incomplete, so that the read takes its ordered scans
 // (searchBM25ConditionGate). The count reads one heap page for each page that holds a matching row.
-// Warm, the 11 searches of the words read (dispatch://INFRA-8556/artifact/infra8556-words2-production-txt)
-// took 9 to 148 ms to count to 100,001 rows; cold, at the 0.687 ms a read of storage that
-// LINUX-2878 measured for production, their 4,862 to 53,570 pages would take 3.3 to 36.8 s, past
-// the keyword half's 4.5 s. So a cold count adds at most the budget, and a little more for the 256
-// rows between two checks, before the ordered scans the read took before the count; a warm count
-// stays well inside it, so the budget changes no warm answer
-// (TestAWordsCountPastItsBudgetReadsTheOrderedScans).
+// Warm, the 11 production searches whose words more than 5,000 rows held took 9 to 148 ms to count
+// to 100,001 rows; cold, at the 0.687 ms a read of storage measured on production, their 4,862 to
+// 53,570 pages would take 3.3 to 36.8 s, past the keyword half's 4.5 s (the Search page,
+// docs/site/src/content/docs/dispatch/server/search.md, holds both measurements). So a cold count
+// adds at most the budget, and a little more for the 256 rows between two checks, before the
+// ordered scans the read took before the count; a warm count stays well inside it, so the budget
+// changes no warm answer (TestAWordsCountPastItsBudgetReadsTheOrderedScans).
 const searchConditionWordsBudget = 500 * time.Millisecond
 
 // searchConditionWordsBudgetLiteral is searchConditionWordsBudget as the read's text holds it.
@@ -677,9 +676,9 @@ var searchConditionWordsBudgetLiteral = fmt.Sprintf(`'%d milliseconds'::interval
 // the bitmap of such a search went lossy, and its recheck tested the stored vectors anyway (0.72 s
 // for the same count), where at 16 MB the count took 86-109 ms. PostgreSQL 18 keeps a bitmap exact
 // while its estimate of 64 bytes a heap page fits work_mem, so 16 MB keeps about 262,000 pages
-// exact; search_items had 155,902 (dispatch://INFRA-8556/artifact/infra8556-words2-production-txt).
-// The bitmap itself takes about 12 MiB at that size and about 36 MiB at most, and the function's
-// result about 4.7 MB at 100,001 rows (the Search page).
+// exact; search_items had 155,902. The bitmap itself takes about 12 MiB at that size and about
+// 36 MiB at most, and the function's result about 4.7 MB at 100,001 rows (the Search page,
+// docs/site/src/content/docs/dispatch/server/search.md).
 const searchConditionWordsFunction = "search_condition_words"
 
 // searchBM25ConditionWordsQuery is the tsquery of the words of the query's condition, bound at
@@ -1810,13 +1809,13 @@ const searchItemsFillGoneLine = "dispatch: search refused: the search items fill
 // drainSearchItemsBeforeSearch drains search_items_queue, a batch at a time until a batch comes
 // back short, where the server's process runs no search items worker
 // (Deps.SearchItemsWorkerRuns false, every server a test builds), so that search reads every
-// write committed before it.
+// write committed before it. The server's database holds the head's schema (versions.HeadForm).
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {
 		return nil
 	}
 	for {
-		taken, err := s.deps.Store.DrainSearchItemsQueue(ctx)
+		taken, err := s.deps.Store.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			return err
 		}

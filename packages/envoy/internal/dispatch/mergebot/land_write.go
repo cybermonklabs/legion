@@ -115,19 +115,32 @@ const (
 // MergeActions is every action a row of the merge journal holds.
 var MergeActions = []string{MergeIntended, MergeSuccessPosted, MergeFailurePosted, MergeFoundDone, MergeDrained}
 
-// The kinds of a refusal the merge journal records (MergeAction.RefusedKind): GitHub refused the
-// bot's merge call (RefusedByGitHub); GitHub failed the asynchronous merge of the unit's stack
-// (RefusedStackMergeFailed); or every layer of the unit merged, but not as the bot's merge lands
-// it, so the merge is none of the bot's (RefusedMergedOutside, Bot.settleMerges).
+// The kinds of a refusal the merge journal records (MergeAction.RefusedKind), each with what it
+// means in Refusals.
 const (
 	RefusedByGitHub         = "github_refused"
 	RefusedStackMergeFailed = "stack_merge_failed"
 	RefusedMergedOutside    = "merged_outside_landing"
 )
 
-// RefusalKinds is every kind a refused row of the merge journal holds; a row no refusal stopped
-// holds "".
-var RefusalKinds = []string{RefusedByGitHub, RefusedStackMergeFailed, RefusedMergedOutside}
+// Refusals is each kind of refusal the merge journal records, with what it means. RefusalKinds is
+// made from it, and the journal route's description names each kind with its meaning, in this
+// order.
+var Refusals = []struct{ Kind, Meaning string }{
+	{RefusedByGitHub, "GitHub refused the bot's merge call"},
+	{RefusedStackMergeFailed, "GitHub failed the merge of the unit's stack"},
+	{RefusedMergedOutside, "every layer merged, but not as the bot's merge lands it, so the merge is none of the bot's"},
+}
+
+// RefusalKinds is every kind a refused row of the merge journal holds, the kinds of Refusals in its
+// order; a row no refusal stopped holds "".
+var RefusalKinds = func() []string {
+	kinds := make([]string, len(Refusals))
+	for i, refusal := range Refusals {
+		kinds[i] = refusal.Kind
+	}
+	return kinds
+}()
 
 // MergeLayer is the pull request at its tested head, with its squash commit and landing time
 // where it merged.
@@ -143,12 +156,11 @@ type MergeLayer struct {
 // on its heads. Main is the commit main stood at when the bot read it before the post: the first
 // layer's squash commit has it as its parent, and each later layer's the layer below's. PostedAt is
 // when the success went out, ConfirmedAt when every layer's merge was confirmed, RefusedKind the
-// kind of the row's refusal, one of RefusalKinds or "" for none, Refused its words (GitHub's
-// refusal of the merge, its failure of a stack merge, or why a merge the bot found is not its own),
-// RefusedAt when the bot recorded the refusal, FailurePostedAt when it recorded merge-bot failure
-// posted on each head that did not merge, and Request the stack merge request of a stack's unit. A
-// time the row does not hold is zero, as are RefusedAt and FailurePostedAt of a row a release
-// before them wrote. A drained row has no staging and no layer.
+// kind of the row's refusal, one of Refusals, which says what each kind means, or "" for none,
+// Refused its words, RefusedAt when the bot recorded the refusal, FailurePostedAt when it recorded
+// merge-bot failure posted on each head that did not merge, and Request the stack merge request of
+// a stack's unit. A time the row does not hold is zero, as are RefusedAt and FailurePostedAt of a
+// row a release before them wrote. A drained row has no staging and no layer.
 type MergeAction struct {
 	ID                                int64
 	Staging                           uuid.UUID

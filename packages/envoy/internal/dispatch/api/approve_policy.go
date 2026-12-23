@@ -61,19 +61,22 @@ type approveRoute struct {
 // file whose declaration states ApproveOnly, in the order declared walks them, with what it takes
 // of the /api/v2 route that answers for it (ApproveState, ApproveApprovalAsks). Every other route
 // of the table but a caller-introspection route (routeRow.CallerIntrospection), and GET /ws/live
-// beside them, answers the token 403 APPROVE_ONLY_TOKEN (refuseLimitedToken), so a route added
-// later stays closed to it until its file states ApproveOnly or its row states
-// CallerIntrospection. The token may call, on /api/v2, the route each entry has as its Successor
-// and no other but the caller-introspection routes, whole or for the state its entry names, so
-// the two versions cannot drift.
+// and GET /ws/doc/{room} beside them, answers the token 403 APPROVE_ONLY_TOKEN
+// (refuseLimitedToken), so a route added later stays closed to it until its file states
+// ApproveOnly or its row states CallerIntrospection. The token may call, on /api/v2, the route
+// each entry has as its Successor and no other but the caller-introspection routes, whole or for
+// the state its entry names, so the two versions cannot drift.
 //
 // The list is the routes whose OAuthScopes name approve, the routes that settle what a person
-// settles, less two: the mint and the change of a personal token, since a token they made or
-// widened would be an approve credential written to the box the session runs on, which is what
-// the proxy exists to keep off it. The revoke of a personal token stays. Beside them is the answer
-// of an ask, which checks approve in its handler for an approval request and refuses an
-// approve-only token the answer of every other ask. The answer's entry names the state answered:
-// the other states of the ask's /api/v2 route are no answer, so the token is not served them.
+// settles, less the mint and the change of a personal token, since a token they made or widened
+// would be an approve credential written to the box the session runs on, which is what the proxy
+// exists to keep off it, and less the writes of a project's access record, of its list and of a
+// person's member kind, since an approval grant's token changes neither who sees a project nor
+// anyone's member kind; none of their files states ApproveOnly. The revoke of a personal token
+// stays. Beside them is the answer of an ask, which checks approve in its handler for an approval
+// request and refuses an approve-only token the answer of every other ask. The answer's entry names
+// the state answered: the other states of the ask's /api/v2 route are no answer, so the token is
+// not served them.
 //
 // routes refuses a table this list does not map onto (applyApprovePolicy).
 func approveList(declared []routeDecl) []approveRoute {

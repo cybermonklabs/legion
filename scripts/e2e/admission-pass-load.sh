@@ -45,11 +45,14 @@
 #                      default); its sha256 is printed on each ARM line, and an arm it does not
 #                      apply to is refused
 #   LOAD_TURN_PATCH    the temporary rig-only patch that logs each fact holding the fact turn longer
-#                      than 5 s (50 ms in a smoke, so its short run writes the line too),
-#                      scripts/e2e/admission-pass-load-turn-holder.patch of this checkout by
-#                      default, applied after the sleeps to the arms LOAD_TURN_PATCH_ARMS names
-#                      (`base head`, the default, `head`, or `none`); its sha256, or none, is
-#                      printed on each ARM line
+#                      than 5 s (50 ms in a smoke, so its short run writes the line too). Each arm
+#                      applies the patch of its own tree
+#                      (scripts/e2e/admission-pass-load-turn-holder.patch of that arm's commit),
+#                      because the patch instruments the tree it lives in; LOAD_TURN_PATCH names
+#                      one patch for both arms instead. It is applied after the sleeps to the arms
+#                      LOAD_TURN_PATCH_ARMS names (`base head`, the default, `head`, or `none`);
+#                      the patch's sha256, or none, is printed on each ARM line, and an arm its
+#                      patch does not apply to is refused by name
 #   LOAD_RANK_PATCH    the temporary rig-only patch that logs each ask the rank reader takes,
 #                      scripts/e2e/admission-pass-load-rank-reader.patch of this checkout by
 #                      default, applied after the turn patch to the arms LOAD_RANK_PATCH_ARMS names
@@ -98,7 +101,7 @@ delay=${LOAD_DELAY_MS:-1}
 live_issues_y=${LOAD_LIVE_ISSUES_SLEEP:-0s}
 pass_read_x=${LOAD_PASS_READ_SLEEP:-0s}
 sleep_patch=${LOAD_SLEEP_PATCH:-$here/admission-pass-load-read-sleeps.patch}
-turn_patch=${LOAD_TURN_PATCH:-$here/admission-pass-load-turn-holder.patch}
+turn_patch=${LOAD_TURN_PATCH:-}
 turn_arms=${LOAD_TURN_PATCH_ARMS:-base head}
 case "$turn_arms" in
   'base head' | head | none) ;;
@@ -151,9 +154,6 @@ fail() {
   exit 1
 }
 
-# upload copies one arm's output, as it is produced, to LOAD_OUT_URL (a gs:// prefix), where the
-# Job's worker keeps nothing after the pod ends; with no LOAD_OUT_URL the output stays under
-# LOAD_WORK alone.
 upload() {
   local dir=$1 name=$2
   [ -n "${LOAD_OUT_URL:-}" ] || return 0
@@ -163,8 +163,6 @@ upload() {
 
 pids=()
 pg_data=''
-# PostgreSQL's unix socket goes in a short directory of its own, which cleanup removes: a unix
-# socket path holds at most 107 bytes, and a long LOAD_WORK puts $work/sock past it.
 pg_socket_dir=$(umask 077 && mktemp -d /tmp/apl-pg.XXXXXXXX) ||
   fail "prerequisites: could not create a private PostgreSQL socket directory in /tmp"
 cleanup() {
@@ -184,15 +182,10 @@ done
 
 head=$(git -C "$source_dir" rev-parse "$LOAD_HEAD^{commit}")
 mark "admission-pass-load $mode: head $head, scale $scale, delay ${delay}ms, Y $live_issues_y, X $pass_read_x, source $source_dir"
-# PostgreSQL's port for every arm. PostgreSQL can take neither a held socket nor port 0 with a
-# report, so the port is fixed, held by no other proof, and below the machine's ephemeral port
-# range (lib/port-range.sh): a gVisor pod's range is 16000-65535, and a port inside it can be held
-# by a client socket of the run itself, which fails the server's bind.
 pg_port=15100
 ports_below_ephemeral_range "admission pass load" "$pg_port" ||
   fail "PostgreSQL's port $pg_port lies inside the ephemeral port range (above)"
 
-# Each arm's tree is its commit's archive, so neither arm reads the other's files.
 tree_of() {
   local commit=$1 dir=$2
   rm -rf "$dir"
@@ -200,17 +193,23 @@ tree_of() {
   git -C "$source_dir" archive "$commit" | tar -x -C "$dir"
 }
 
-# patch_tree applies the patch FILE to the arm's tree DIR, or refuses the arm; git apply works
-# outside a repository, and the ceiling keeps it from taking a repository that holds LOAD_WORK for
-# the tree's own.
 patch_tree() {
-  local file=$1 dir=$2 what=$3
-  (cd "$dir" && GIT_CEILING_DIRECTORIES=$work git apply --verbose "$file") ||
-    fail "prerequisites: $what does not apply to the $(basename "$dir") tree"
+  local file=$1 dir=$2 what=$3 arm absent
+  arm=$(basename "$dir")
+  (cd "$dir" && GIT_CEILING_DIRECTORIES=$work git apply --verbose "$file") || {
+    absent=$(files_absent "$file" "$dir")
+    [ -z "$absent" ] || absent=": the $arm tree has no $absent"
+    fail "prerequisites: $what does not apply to the $arm tree$absent"
+  }
 }
 
-# The temporary refresh timing line, in the non-test Go sources alone: the readers' tests and the
-# fixtures hold its text too.
+files_absent() {
+  local file=$1 dir=$2 path
+  while read -r path; do
+    [ -e "$dir/$path" ] || printf '%s\n' "$path"
+  done < <(sed -n 's|^--- a/||p' "$file" | sort -u) | paste -sd, - | sed 's/,/, /g'
+}
+
 instrumented() {
   if grep -rqF --include='*.go' --exclude='*_test.go' 'daemon: live records refresh timing (temporary)' "$1/packages/daemon/internal/daemon"; then echo yes; else echo no; fi
 }
@@ -218,17 +217,31 @@ instrumented() {
 [ -f "$sleep_patch" ] || fail "prerequisites: LOAD_SLEEP_PATCH names no file: $sleep_patch"
 sleep_patch=$(cd "$(dirname "$sleep_patch")" && pwd)/$(basename "$sleep_patch")
 sleep_hash=$(sha256sum "$sleep_patch" | awk '{print $1}')
-turn_hash=none
 turn_long=5s
 [ "$mode" != smoke ] || turn_long=50ms
-if [ "$turn_arms" != none ]; then
+if [ -n "$turn_patch" ]; then
   [ -f "$turn_patch" ] || fail "prerequisites: LOAD_TURN_PATCH names no file: $turn_patch"
   turn_patch=$(cd "$(dirname "$turn_patch")" && pwd)/$(basename "$turn_patch")
-  turn_hash=$(sha256sum "$turn_patch" | awk '{print $1}')
 fi
-# turn_of is the turn patch's sha256 an arm runs with, none where it runs without one.
+turn_patch_of() {
+  if [ -n "$turn_patch" ]; then
+    echo "$turn_patch"
+  else
+    echo "$work/$1/scripts/e2e/admission-pass-load-turn-holder.patch"
+  fi
+}
+declare -A turn_hashes=()
+take_turn_patch() {
+  local arm=$1 file
+  turn_hashes[$arm]=none
+  [[ " $turn_arms " == *" $arm "* ]] || return 0
+  file=$(turn_patch_of "$arm")
+  [ -f "$file" ] || fail "prerequisites: the $arm arm's turn patch names no file: $file"
+  turn_hashes[$arm]=$(sha256sum "$file" | awk '{print $1}')
+  patch_tree "$file" "$work/$arm" "the turn patch"
+}
 turn_of() {
-  if [ "$turn_hash" != none ] && [[ " $turn_arms " == *" $1 "* ]]; then echo "$turn_hash"; else echo none; fi
+  echo "${turn_hashes[$1]:-none}"
 }
 rank_hash=none
 if [ "$rank_arms" != none ]; then
@@ -236,16 +249,13 @@ if [ "$rank_arms" != none ]; then
   rank_patch=$(cd "$(dirname "$rank_patch")" && pwd)/$(basename "$rank_patch")
   rank_hash=$(sha256sum "$rank_patch" | awk '{print $1}')
 fi
-# rank_of is the rank patch's sha256 an arm runs with, none where it runs without one.
 rank_of() {
   if [ "$rank_hash" != none ] && [[ " $rank_arms " == *" $1 "* ]]; then echo "$rank_hash"; else echo none; fi
 }
 tree_of "$head" "$work/head"
 patch_tree "$sleep_patch" "$work/head" "the read sleeps patch"
-[ "$(turn_of head)" = none ] || patch_tree "$turn_patch" "$work/head" "the turn patch"
+take_turn_patch head
 [ "$(rank_of head)" = none ] || patch_tree "$rank_patch" "$work/head" "the rank patch"
-# c-hot-tree's daemon logs each acknowledgement (the rig's acknowledgement record) unless
-# LOAD_ACK_RECORD=off, the control that leaves every envelope with no fact without a completion.
 ack_hash=none
 if [ "$mode" = c-hot-tree ] && [ "${LOAD_ACK_RECORD:-on}" != off ]; then
   ack_patch="$here/admission-pass-load-ack.patch"
@@ -258,7 +268,7 @@ if [ -z "$base_reports" ] && [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-
   base=$(git -C "$source_dir" rev-parse "$LOAD_BASE^{commit}")
   tree_of "$base" "$work/base"
   patch_tree "$sleep_patch" "$work/base" "the read sleeps patch"
-  [ "$(turn_of base)" = none ] || patch_tree "$turn_patch" "$work/base" "the turn patch"
+  take_turn_patch base
   [ "$(rank_of base)" = none ] || patch_tree "$rank_patch" "$work/base" "the rank patch"
   patch_hash=none
   if [ -n "${LOAD_BASE_PATCH:-}" ]; then
@@ -267,8 +277,6 @@ if [ -z "$base_reports" ] && [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-
     patch_tree "$(cd "$(dirname "$LOAD_BASE_PATCH")" && pwd)/$(basename "$LOAD_BASE_PATCH")" "$work/base" "the instrumentation patch"
   fi
   echo "ARM base commit=$base sleep-patch=$sleep_hash turn-patch=$(turn_of base) rank-patch=$(rank_of base) patch=$patch_hash instrumented=$(instrumented "$work/base")"
-  # Both arms run on one schema: the seed is written with the head's writers into a database the
-  # head's migrations made, and the base daemon migrates it at its boot.
   migrations=packages/daemon/internal/store/migrations
   if ! diff -r -q "$work/base/$migrations" "$work/head/$migrations" >/dev/null; then
     echo "VERDICT not-run the two arms' migrations differ ($migrations), so one seed cannot serve both"
@@ -276,7 +284,6 @@ if [ -z "$base_reports" ] && [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-
   fi
 fi
 
-# The builds: the driver and the OMP stand-in from the head once, each arm's legion from its tree.
 mark "build the driver"
 go -C "$work/head/packages/daemon" test -c -tags e2e -o "$work/bin/driver.test" ./internal/daemon || fail "build: the driver did not build"
 go -C "$work/head/packages/daemon" build -o "$work/bin/omp-standin" ./internal/runtime/tmux/testdata/omp-standin.go || fail "build: the stand-in did not build"
@@ -305,8 +312,6 @@ else
 fi
 mark "nats-server $("$nats_bin" --version)"
 
-# run_arm ARM TEST DIR runs the driver's TEST for ARM into DIR, on a PostgreSQL 18 and a
-# nats-server of the run's own, both started fresh and stopped after it.
 run_arm() {
   local arm=$1 test_name=$2 dir=$3 port=$pg_port status=0 nats_port commit=$head
   [ "$arm" = head ] || commit=$base
@@ -335,9 +340,6 @@ run_arm() {
   mark "$arm: $test_name, PostgreSQL on $port, JetStream on $nats_port, output $dir"
   local upload_pid=''
   if [ -n "${LOAD_OUT_URL:-}" ]; then
-    # Keep raw evidence while the processes run, not only after the arm ends: a Spot reclaim
-    # otherwise loses the arm's measurements together with its pod. bash runs the TERM trap once
-    # the upload under way ends, so the arm's own last upload never races one cut short.
     (
       trap 'exit 0' TERM
       while :; do
@@ -349,8 +351,6 @@ run_arm() {
     upload_pid=$!
     pids+=("$upload_pid")
   fi
-  # The driver runs in its package's directory, as go test runs a test, so it reads the committed
-  # event mix from its testdata.
   (cd "$work/head/packages/daemon/internal/daemon" &&
     LEGION_E2E_NATS_URL="nats://127.0.0.1:$nats_port" LEGION_TEST_PG_DSN="$admin" \
       ADMISSION_LOAD_LEGION="$work/bin/legion-$arm" ADMISSION_LOAD_ARM="$arm" ADMISSION_LOAD_STANDIN="$work/bin/omp-standin" \
@@ -379,7 +379,6 @@ run_arm() {
   upload "$dir" "$(basename "$(dirname "$dir")")-$(basename "$dir")"
 }
 
-# judge runs the driver's judge over the reports under DIR and prints its lines.
 judge() {
   (cd "$work/head/packages/daemon/internal/daemon" &&
     ADMISSION_LOAD_REPORTS="$1" ADMISSION_LOAD_CHECKS="${checks[*]}" "$work/bin/driver.test" -test.count=1 -test.run '^TestAdmissionPassLoadJudge$') |
@@ -399,8 +398,6 @@ test_of() {
 
 checks=("$mode")
 [ "$mode" != measure ] || checks=(c-coalesce c-same-decisions c-keeps-up)
-# Each check's run keeps its own directory (its daemon's log, its series, its statements); the
-# judge reads every report of an arm from one directory, reports/<arm>/.
 for arm in "${arms[@]}"; do
   mkdir -p "$out/reports/$arm"
   for check in "${checks[@]}"; do
@@ -414,8 +411,6 @@ if [ -n "$base_reports" ]; then
   mkdir -p "$out/reports/base"
   cp -R "$base_reports/." "$out/reports/base/"
 elif [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-tree ]; then
-  # The base's reports alone, each <check>.json at the tar's root, for a later run of the head
-  # arm alone (LOAD_BASE_REPORTS, the Job's BASE_REPORTS=<RUN>/base-reports.tgz).
   upload "$out/reports/base" base-reports
 fi
 : >"$out/judge.log"

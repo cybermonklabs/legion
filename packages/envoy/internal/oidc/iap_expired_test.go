@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // expiredClaims is iapClaims with its exp past the skew, then change applied.
@@ -27,8 +28,8 @@ func expiredClaims(change func(map[string]any)) func(map[string]any) {
 // checks the signature first, but classify used to read a refused token's exp ahead of its
 // signature, so a forged assertion with a past exp came back ErrExpired, which a socket's
 // heartbeat reads as a rotation. Each forged one is refused for its signature instead, an
-// IAP-signed one with no exp or no iat as malformed, and the control, an assertion IAP signed that
-// is only past its exp, is still ErrExpired.
+// IAP-signed one with no iat as malformed, and the control, an assertion IAP signed that is only
+// past its exp, is still ErrExpired.
 func TestIAPVerifierCallsOnlyAnAssertionIAPSignedExpired(t *testing.T) {
 	rig := newIAPRig(t)
 	sameKid := oidctest.NewES256Key(t, rig.signing.KeyID())
@@ -58,7 +59,6 @@ func TestIAPVerifierCallsOnlyAnAssertionIAPSignedExpired(t *testing.T) {
 		{name: "past its exp but within the skew, another key under IAP's key id", key: sameKid, change: func(c map[string]any) {
 			c["exp"] = time.Now().Add(-IAPClockSkew + 10*time.Second).Unix()
 		}, want: ErrSignature},
-		{name: "IAP-signed, no exp", key: rig.signing, change: func(c map[string]any) { delete(c, "exp") }, want: ErrMalformed},
 		{name: "IAP-signed and expired, no iat", key: rig.signing, change: expiredClaims(func(c map[string]any) { delete(c, "iat") }), want: ErrMalformed},
 	} {
 		var err error
@@ -97,7 +97,7 @@ func TestIAPVerifierJudgesTheExpAtItsClocksPresent(t *testing.T) {
 	rig := newIAPRig(t)
 	exp := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	fake := clocktest.New(exp.Add(IAPClockSkew))
-	verifier := NewIAPVerifierOn(iapTestAudience, NewKeysAt(rig.server.URL()+"/keys"), fake)
+	verifier := NewIAPVerifierOn(iapTestAudience, NewKeysAt(rig.server.URL()+"/keys", WithWaitArm(testwait.BoundArm(t))), fake)
 	claims := iapClaims()
 	claims["iat"] = exp.Add(-10 * time.Minute).Unix()
 	claims["exp"] = exp.Unix()

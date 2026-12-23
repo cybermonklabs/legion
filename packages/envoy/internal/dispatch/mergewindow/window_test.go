@@ -174,6 +174,16 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		s := window(pull(1, noIssue), pull(2, issueAt("ACME", 10)), pull(3, issueAt("OTHER", 20)))
 		verdicts := mergewindow.Evaluate(s, answer(s)).Heads
 		requireKind(t, verdicts, 1, mergewindow.Free, freeTitle(1))
+		head, _ := verdictOf(t, verdicts, 1)
+		const command = "dispatch issue-update --issue KEY --external-link URL"
+		if !strings.Contains(head.Summary, "a repository other than acme/widgets, add #1's URL as an external link on the Dispatch issue") ||
+			!strings.Contains(head.Summary, command) {
+			t.Errorf("#1's check does not explain how to link an issue in another repository:\n%s", head.Summary)
+		}
+		ranked, _ := verdictOf(t, verdicts, 2)
+		if strings.Contains(ranked.Summary, command) {
+			t.Errorf("#2 already has an issue, but its check gives link advice:\n%s", ranked.Summary)
+		}
 	})
 	// In a repository whose rules require the deployment's approval check (check mode), approval
 	// is a passing run of that check, not a review: a pull request with one at its head and no
@@ -1249,6 +1259,11 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 		// With no approval #2 is no subject of the window, and holds #1 by its queue place alone.
 		{"its queue place", []string{mergewindow.UnreadQueue}, map[string]string{mergewindow.UnreadQueue: queue},
 			func(p *mergewindow.PullRequest) { p.Approvals = nil }, "the queue of #2", queue, "", []int{1}},
+		// On a read trunk other than the default branch #2 holds #1 only because its queue place
+		// was not read, whatever else of it was not read.
+		{"its queue place, off the default branch", []string{mergewindow.UnreadQueue, mergewindow.UnreadReviews},
+			map[string]string{mergewindow.UnreadQueue: queue, mergewindow.UnreadReviews: reviews},
+			func(p *mergewindow.PullRequest) { p.BaseRef = "feature" }, "the queue of #2", queue, reviews, []int{1}},
 		{"an answer past 200 characters", []string{mergewindow.UnreadReviews}, map[string]string{mergewindow.UnreadReviews: long}, nil,
 			"the reviews of #2", strings.Repeat("a", 199) + "b…", "bc", []int{1, 2}},
 		{"no answer recorded", []string{mergewindow.UnreadReviews}, nil, nil, "the reviews of #2", "", "(", []int{1, 2}},

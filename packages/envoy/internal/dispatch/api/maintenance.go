@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 )
@@ -30,7 +31,8 @@ const maintenanceLease = "suggestion-outcomes"
 // RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
 // and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
-// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
+// their rows (sweepGoingRequests). It repairs up to store.MeaningVectorOwnerRepairBatch queued
+// meaning-vector owners (store.RepairMeaningVectorOwners).
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), and calls resumeDeliveries for deliveries a
 // dead process left owed. A nil callback skips that step.
@@ -81,6 +83,12 @@ func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries fun
 	}
 	if err := sweepGoingRequests(ctx, pool, nil); err != nil {
 		slog.Warn("dispatch: going request sweep failed", "error", err)
+	}
+	if err := goingrun.Recover(ctx, pool); err != nil {
+		slog.Warn("dispatch: command-bar run recovery failed", "error", err)
+	}
+	if err := goingrun.Sweep(ctx, pool); err != nil {
+		slog.Warn("dispatch: command-bar run retention sweep failed", "error", err)
 	}
 	count, err := store.RepairMeaningVectorOwners(ctx, pool, store.MeaningVectorOwnerRepairBatch)
 	if err != nil {

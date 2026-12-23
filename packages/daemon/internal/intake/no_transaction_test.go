@@ -19,12 +19,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// factLocks counts the statements a pool's connections send that take the fact lock
-// (SerializeFacts), which every transaction ApplyFact opens takes first.
+// factLocks counts the statements a pool's connections send that take the project barrier
+// (treelock.Take, through the tree_locks functions), which every transaction ApplyFact opens takes
+// first.
 type factLocks struct{ taken atomic.Int64 }
 
 func (l *factLocks) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "pg_advisory_xact_lock") {
+	if strings.Contains(data.SQL, "legion_take_exclusive(") || strings.Contains(data.SQL, "legion_take_trees(") {
 		l.taken.Add(1)
 	}
 	return ctx
@@ -91,12 +92,13 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	// any fixed window lets the machine decide whether a read is cut: consumerSpec's 200 ms is
 	// about the length of this handler's own work on a loaded runner, and a minute is cut by a
 	// read of 61 s, such as the counted pool's first, which opens its first connection. So the
-	// window, and the row's wait for each acknowledgement (waitAcknowledged), are what is left of
-	// the test binary's deadline less 30 s (testwait.Remaining): a read however slow is waited
-	// out, and only one that never answers fails the row, by name, before the binary's own
-	// timeout. The window is also what makes these counts sound: a redelivery the counts would
-	// see needs the whole window to pass before the handling's acknowledgement reaches the
-	// server. The campaign of dispatch://INFRA-1113 measured that trip at 516.8 ms at its largest,
+	// window, and the row's wait for each acknowledgement (waitAcknowledged), are
+	// testwait.Remaining (testwait.DefaultSpan unless the binary's deadline is nearer): a read a
+	// loaded machine makes slow is waited out, and only one that outlasts the window fails the
+	// row, by name, before the binary's own timeout. The window is also what makes these counts
+	// sound: a redelivery the counts would see needs the whole window to pass before the
+	// handling's acknowledgement reaches the server.
+	// The campaign of dispatch://INFRA-1113 measured that trip at 516.8 ms at its largest,
 	// under 16 busy loops on 2 CPUs, and the handler's own work and that trip together, about
 	// 717 ms, are far below this window. The progress keeper reports nothing here: it ticks at a
 	// third of the window (spec.AckWait/3 in consume.go), and each handling of this row
@@ -219,12 +221,11 @@ func publishAt(t *testing.T, js jetstream.JetStream, subject string, data []byte
 
 // waitAcknowledged waits until consumer has acknowledged every message up to the stream sequence
 // last, with nothing pending or waiting for its acknowledgement: a nak'd message would still be
-// waiting, so this is every message handled for good. Its bound is what is left of the test
-// binary's deadline less 30 s (testwait.Remaining), so a handling whose store read is slow is
-// waited out, and one that never ends fails the row here, by name, before the binary's own
-// timeout. Its reads of the consumer end there too, in place of the five seconds nats.go gives a
-// request whose context has no deadline, though a read that fails only makes the next poll read
-// again.
+// waiting, so this is every message handled for good. Its bound is testwait.Remaining, so a
+// handling whose store read is slow is waited out, and one that never ends fails the row here, by
+// name, before the binary's own timeout. Its reads of the consumer end there too, in place of the
+// five seconds nats.go gives a request whose context has no deadline, though a read that fails
+// only makes the next poll read again.
 func waitAcknowledged(t *testing.T, stream jetstream.Stream, consumer string, last uint64) {
 	t.Helper()
 	bound := testwait.Remaining(t)

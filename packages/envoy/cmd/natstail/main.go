@@ -1,7 +1,13 @@
 // Command natstail writes Dispatch and Envoy envelopes from a NATS subject to stdout. It reads the
-// NATS servers from envoy.natsUrls in ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json and connects
-// as the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names. It runs no `!` command, so it
-// never reads envoy.natsSeed: a run against a NATS that requires a user needs NATS_NKEY_SEED_FILE.
+// NATS servers from NATS_URLS where that variable is set, else from envoy.natsUrls in
+// ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json, and connects with the credential bus.Connect
+// reads from its environment: the service token NATS_SERVICE_TOKEN_FILE names, or one minted for
+// NATS_SERVICE_GOOGLE_AUDIENCE, else the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names; a
+// service variable set beside any other of these is an error. It never uses envoy.natsSeed, whether
+// that holds a seed or a `!` command, so a run against a NATS that requires a credential needs one
+// of those variables.
+//
+// It is an operator tool: no image or release ships it.
 package main
 
 import (
@@ -24,10 +30,15 @@ func main() {
 	flags := flag.NewFlagSet("natstail", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "usage: natstail -subject <pattern> [-count <n>] [-timeout <duration>]")
-		fmt.Fprintln(flags.Output(), "Reads the NATS servers from envoy.natsUrls in envoy.json and connects as the nkey user")
-		fmt.Fprintln(flags.Output(), "NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names; it never runs envoy.natsSeed, so a run")
-		fmt.Fprintln(flags.Output(), "against a NATS that requires a user needs NATS_NKEY_SEED_FILE.")
+		// The usage goes out as the run ends on a bad flag or -h; a stderr that refuses it leaves no
+		// channel to report that on, and the exit status is the same either way.
+		_, _ = fmt.Fprintln(flags.Output(), "usage: natstail -subject <pattern> [-count <n>] [-timeout <duration>]")
+		_, _ = fmt.Fprintln(flags.Output(), "Reads the NATS servers from NATS_URLS where it is set, else from envoy.natsUrls in")
+		_, _ = fmt.Fprintln(flags.Output(), "${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json, and connects with the service token")
+		_, _ = fmt.Fprintln(flags.Output(), "NATS_SERVICE_TOKEN_FILE names (or one minted for NATS_SERVICE_GOOGLE_AUDIENCE), else as the nkey")
+		_, _ = fmt.Fprintln(flags.Output(), "user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names; a service variable set beside any other of")
+		_, _ = fmt.Fprintln(flags.Output(), "these is an error. It never uses envoy.natsSeed, so a run against a NATS that requires a")
+		_, _ = fmt.Fprintln(flags.Output(), "credential needs one of these variables.")
 		flags.PrintDefaults()
 	}
 	subject := flags.String("subject", "", "NATS subject pattern to subscribe to")
@@ -81,7 +92,8 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 
 	messages := make(chan []byte)
 	done := make(chan struct{})
-	subscription, err := client.SubscribeCore(subject, func(message *natsgo.Msg) {
+	// The client's Close, deferred above, ends the subscription with the connection.
+	_, err = client.SubscribeCore(subject, func(message *natsgo.Msg) {
 		if message.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			return
 		}
@@ -93,7 +105,6 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 	if err != nil {
 		return fmt.Errorf("subscribe %q: %w", subject, err)
 	}
-	defer subscription.Unsubscribe()
 	defer close(done)
 	if err := client.Conn.Flush(); err != nil {
 		return fmt.Errorf("flush subscription: %w", err)

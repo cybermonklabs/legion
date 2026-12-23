@@ -10,7 +10,8 @@ import (
 )
 
 // The journal route's document lists as refused_kind's values "" and each of mergebot's refusal
-// kinds, the values the journal holds.
+// kinds, the values the journal holds, and its description names each kind of mergebot.Refusals
+// with its meaning, so a kind the table gains is described with no edit of the route.
 func TestMergeBotJournalDocumentsEachRefusalKind(t *testing.T) {
 	t.Parallel()
 	field, found := reflect.TypeFor[mergeBotJournalEntryV2]().FieldByName("RefusedKind")
@@ -18,7 +19,25 @@ func TestMergeBotJournalDocumentsEachRefusalKind(t *testing.T) {
 		t.Fatal("the journal entry has no RefusedKind")
 	}
 	if got, want := field.Tag.Get("enum"), strings.Join(append([]string{""}, mergebot.RefusalKinds...), ","); got != want {
-		t.Fatalf("refused_kind's enum tag is %q, want %q", got, want)
+		t.Errorf("refused_kind's enum tag is %q, want %q", got, want)
+	}
+	const name = "GET /api/v2/merge-bot/journal"
+	var description string
+	for _, route := range (&server{}).routes() {
+		if route.Method+" "+route.Pattern == name {
+			description = route.Description
+		}
+	}
+	if description == "" {
+		t.Fatalf("no route %s, so this check reads nothing", name)
+	}
+	for _, refusal := range mergebot.Refusals {
+		if strings.TrimSpace(refusal.Meaning) == "" {
+			t.Errorf("mergebot.Refusals gives %s no meaning", refusal.Kind)
+		}
+		if named := refusal.Kind + " (" + refusal.Meaning + ")"; !strings.Contains(description, named) {
+			t.Errorf("%s's description does not name %q: %s", name, named, description)
+		}
 	}
 }
 

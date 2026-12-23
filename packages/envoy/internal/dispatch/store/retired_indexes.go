@@ -69,8 +69,7 @@ func (r retiredIndex) qualifiedTable() string {
 
 // RetiredIndexes is the schema-qualified name of every index this release retires, in the form
 // IndexRetired reads: the schema and the index as the catalog spells them (pg_namespace.nspname and
-// pg_class.relname), unquoted, joined by a dot. A rebuild of the database's indexes must rebuild
-// none of them.
+// pg_class.relname), unquoted, joined by a dot.
 func RetiredIndexes() []string {
 	names := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {

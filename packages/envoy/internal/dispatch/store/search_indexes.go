@@ -21,23 +21,22 @@ import (
 // its 1 GB maintenance_work_mem and no parallel maintenance worker, the ten builds of the bm25 and
 // GIN indexes took 18 min 22 s on a fast host (the bm25 index over every kind 498.6 s, the
 // documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest
-// seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout. And
-// pg_textsearch 1.5.1 builds a bm25 index serially under one LWLock it holds for the whole scan of
-// the table (src/access/build.c), so Postgres holds every interrupt until the scan ends:
-// pg_cancel_backend and pg_terminate_backend stop it only once its scan is over, when the backend
-// aborts and leaves the index INVALID. A process that stops or is killed in mid-build sends
+// seconds). And pg_textsearch 1.5.1 builds a bm25 index serially under one LWLock it holds for the
+// whole scan of the table (src/access/build.c), so Postgres holds every interrupt until the scan
+// ends: pg_cancel_backend and pg_terminate_backend stop it only once its scan is over, when the
+// backend aborts and leaves the index INVALID. A process that stops or is killed in mid-build sends
 // neither, and its backend finishes the build (buildOutlivingContext). A build is still lost, its
 // index left INVALID for the next build to drop and build again from the start, where the server
 // stops, restarts or fails over before the build ends; where an operator cancels or terminates its
 // backend; where one of its lock waits outlasts pgmigrate.IndexBuildLockTimeout (55P03); and where
 // the build fails with an error of its own. A statement_timeout or transaction_timeout a role or
 // database default sets does not end it: the build's settings set both to 0 (pgmigrate's
-// indexBuildSettings). So the boot builds them before it serves only where search_items is small,
-// and otherwise a background task of the serving process builds them
-// (cmd/dispatch/startup_search_indexes.go). Under load the background build can take over an hour,
-// 3.6 to 5 times the idle-host time. A search of the present answers meanwhile from the indexes
-// that are valid (MissingSearchIndexes, api's searchIndexesMissing), marked degraded
-// indexes_building.
+// indexBuildSettings). So a step-off boot, or envoy-dispatch migrate before a step-on rollout,
+// builds them before the serving processes serve only where search_items is small, and otherwise a
+// background task of the serving process builds them (cmd/dispatch/startup_search_indexes.go).
+// Under load the background build can take over an hour, 3.6 to 5 times the idle-host time. A search
+// of the present answers meanwhile from the indexes that are valid (MissingSearchIndexes, api's
+// searchIndexesMissing), marked degraded indexes_building.
 
 // SearchIndex names an index and its concurrent-build statement template. A bm25 index's
 // template holds searchBM25ConfigMarker where its text_config goes, and only the builder

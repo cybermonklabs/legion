@@ -24,34 +24,36 @@ const (
 	ciRecordWatchConnectionName = "dispatch-ci-record-watch"
 )
 
-// IntakeWriteDeadline is the write deadline of every NATS connection of an intake's client
-// (bus.WithWriteDeadline): the GitHub intakes' and the Legion state intake's, which cmd/dispatch
-// connects with it. A write to a socket that takes no byte holds nats.go's connection lock until
-// its deadline (timeoutWriter, nats.go v1.55.0), and the client's Close and nats.go's ping timer
-// wait for that lock, so at nats.go's default of a minute each write to a frozen link would hold the
-// stop of the process, and the standby with it, for a minute. With 5 s, the close that StartIntakes'
-// stop makes, and so the release of a pending hand-back's hold that waits for it (stopIntakes),
-// waits for the write that holds the lock, then for each write queued on the lock ahead of the
-// close, then for the close's own flush, under the lock and to the same socket, of what was queued
-// behind them (close, nats.go:6277-6281). Each of those writes lasts up to 5 s while the socket takes
-// no byte: every write to the socket gets a deadline of its own (timeoutWriter, nats.go:7026-7031),
-// and a write the deadline ends with no byte sent leaves the socket open (natsWriter.flush closes it
-// only after a write that sent part of its bytes, nats.go:2389-2395). The ping timer's PING is one
-// of them, written under the lock as the timer fires (processPingTimer and sendPing,
-// nats.go:6081-6101 and 6071-6076), every second on cmd/dispatch's clients
-// (bus.WithSilentCutDetection). So no fixed time bounds that release: the number of writes queued
-// ahead of the close decides it, until a write that sent part of its bytes, or the ping timer
-// finding the connection stale (nats.go:6089-6096, processOpErr at 3664-3666), has nats.go close
-// the socket, after which each write fails at once. A reconnect attempt through a frozen link holds
-// the lock through its dial and its handshake, each bounded by the bus's connect timeout. A write
-// the deadline ends has failed on its socket, which the bus resets rather than closes, as it resets
-// one that carries a hand-back no flush has confirmed (bus.Client.MarkUnconfirmed), so what the
-// kernel still holds of it is discarded rather than sent after the hold is released. nats.go's ping
-// timer, which notices a silent cut, waits behind the same writes. The intakes' clients publish only
-// acknowledgements and hand-backs, a few hundred bytes each, so a link that takes none of them for
-// 5 s is not one that is merely slow.
-// The stop's drain wait and hand-backs read a frozen link as down once this deadline fails the
-// stalled write and nats.go reports the connection reconnecting (intakeDelivery.natsConnected).
+// IntakeWriteDeadline is the write deadline of every NATS connection of the GitHub intakes', the
+// CI record watch's, which StartIntakes connects alone where there is no GitHub App key, and the
+// Legion state intake's clients, each of which cmd/dispatch connects with it
+// (bus.WithWriteDeadline); the CI intake's client (StartCIIntake) takes none.
+// In the nats.go that packages/envoy/go.mod pins, a write to a socket that takes
+// no byte holds nats.go's connection lock until its deadline (timeoutWriter), and the client's
+// Close and nats.go's ping timer wait for that lock, so at nats.go's default of a minute each write
+// to a frozen link would hold the stop of the process, and the standby with it, for a minute. With
+// 5 s, the close that StartIntakes' stop makes, and so the release of a pending hand-back's hold
+// that waits for it (stopIntakes), waits for the write that holds the lock, then for each write
+// queued on the lock ahead of the close, then for the close's own flush, under the lock and to the
+// same socket, of what was queued behind them (Conn.close). Each of those writes lasts up to 5 s
+// while the socket takes no byte: every write to the socket gets a deadline of its own
+// (timeoutWriter.Write), and a write the deadline ends with no byte sent leaves the socket open
+// (natsWriter.flush closes it only after a write that sent part of its bytes). The ping timer's
+// PING is one of them, written under the lock as the timer fires (processPingTimer and sendPing),
+// every second on cmd/dispatch's clients (bus.WithSilentCutDetection). So no fixed time bounds that
+// release: the number of writes queued ahead of the close decides it, until a write that sent part
+// of its bytes, or the ping timer finding the connection stale (processPingTimer, then
+// processOpErr), has nats.go close the socket, after which each write fails at once. A reconnect
+// attempt through a frozen link holds the lock through its dial and its handshake, each bounded by
+// the bus's connect timeout. A write the deadline ends has failed on its socket, which the bus
+// resets rather than closes, as it resets one that carries a hand-back no flush has confirmed
+// (bus.Client.MarkUnconfirmed), so what the kernel still holds of it is discarded rather than sent
+// after the hold is released. nats.go's ping timer, which notices a silent cut, waits behind the
+// same writes. The intakes' clients publish acknowledgements and hand-backs, a few hundred bytes
+// each, beside the JetStream API requests of their durables' checks and take-overs, so a link that
+// takes none of them within this deadline is not one that is merely slow.
+// The stop's drain wait and its hand-backs read the connection alike (intakeDelivery.natsConnected),
+// and intakeDelivery.awaitDrain says when that read takes a frozen link as down.
 const IntakeWriteDeadline = 5 * time.Second
 
 type IntakeLeases struct {
@@ -153,9 +155,10 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // cancels is the merge-group cancel's entries (DISPATCH_MERGE_GROUP_CANCELS), each a repository
 // and a workflow file, whose repositories' merge group events the event intake records for the
 // cancel before it acknowledges each (cancel.RecordEvent); empty records none. Either list alone
-// has the intake take its repositories' merge group events.
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
-	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
+// has the intake take its repositories' merge group events. options set the parts of both
+// intakes' tuning a caller may set (IntakeOption), production's where none is given.
+func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry, options ...IntakeOption) (stop func(), err error) {
+	return startIntakes(ctx, tunedBy(options), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
 }
 
 // startIntakes is StartIntakes with both intakes, and the settings cache they route by, timed by

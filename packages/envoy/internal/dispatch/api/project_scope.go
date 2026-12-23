@@ -3,43 +3,56 @@ package api
 // project_scope.go answers what a write is about to touch — which project does the object it
 // addresses belong to, and which session does its path name? — and refuses a caller whose
 // credential does not cover that project, or proves another session. owner.go is not this: it
-// resolves collaboration ownership, the issue or unlinked document a comment, an ask or an
-// event hangs from and whether that owner is still open, and decides no authority at all.
+// resolves collaboration ownership, the issue, unlinked document or project a comment, an ask or
+// an event hangs from and whether that owner is still open, and decides no authority at all.
 // These resolvers decide authority.
 //
-// Each check runs in one place — withinProjectScope and withinSessionScope, which register
-// wraps around every mutating route after the caller is resolved and before the handler —
-// rather than in each of the seventy routes that write. Two things make a pre-handler read
-// sound, and both were read out of the tree rather than assumed:
+// The project check and the session check run in one place — withinProjectScope and
+// withinSessionScope, which register wraps around every route whose method is not GET, in front
+// of the handler — rather than in each route that writes. Some writes are also checked in their
+// handlers, among them the issue create and the going request, on the project their body names,
+// and a write that names a parent or a `blocked_by` target of another project, on that issue
+// (below); and gateV2Authorities holds each session some /api/v2 writes name to the session the
+// credential proved (sessionAddressing). Two things make a pre-handler read sound:
 //
 //   - Nothing moves an object between projects. An issue's, an artifact's, an ask's, a comment's
 //     and a message's project is written when the row is inserted and updated by no route: no
-//     `update ... set project_key` and no `update ... set issue_key` exists outside the
-//     migrations and the tests, and the three writes that take another issue's project into
-//     account move nothing: a rank neighbour outside the issue's own project is refused, while
-//     a parent and a `blocked_by` target may each be an issue of any project. The write asks
-//     access.CredentialCovers about a parent or a target of another project itself, because
-//     this check reads the project of the object the path names and no key in the body. So the
-//     project this check reads before the handler runs is the project the handler will write,
-//     and the check needs no transaction of its own.
+//     update of issues, artifacts, asks, comments or messages sets project_key or issue_key
+//     outside the migrations and the tests, and the three writes that take another issue's
+//     project into account move nothing: a rank neighbour, a parent and a `blocked_by` target
+//     may each be an issue of any project, a rank neighbour one of another project where the
+//     writer's view sees it (boardrank's neighbourStatement). The write asks
+//     access.CredentialCovers about a parent or a target of another project itself, because this
+//     check reads the project of the object the path names and no key in the body. So the
+//     project this check reads before the handler runs is the project of the object the handler
+//     writes, and the check needs no transaction to keep that project fixed. That project's
+//     visibility, which the check reads with it, can change before the handler writes; a status
+//     change decides its issue's scope again under its owner locks (planStatusChangeUnderLocks).
+//     A rank move between two neighbours of one rank also rewrites the rank of each issue of that
+//     rank from the one it lands before onward, of any project and whoever may see it
+//     (boardrank.Plan's Run), keeping every issue's place in the one board order, and no check of
+//     the caller's projects limits that rewrite.
 //   - The check is a no-op for a credential that carries no project: a browser cookie, a personal
-//     agent token, a Kubernetes service-account token and the shared token name none, and so do
-//     six access tokens the broker issues, each of which reaches brokerTokenActor with no
-//     Project. Two of them the broker scopes to a person rather than to one project, and both
-//     carry `project_scope` `person`: a dev box session's, unscoped here with no second mechanism
-//     of its own, and a machine's that names a service and no person, whose every write
-//     writeNeedsASignedInPerson refuses below. The third is the `named` token of an account
-//     entry that names no project (`<service account>==<person>`, the shared public-session
-//     account's), which names its person and writes wherever Dispatch's own rules let it
-//     (brokerTokenActor). The fourth is the `named` token of an account entry that names no
-//     person either (`<service account>==`), which names the account as its service and writes
-//     the same way, recorded under that account. The fifth is a job's `public` token, which
-//     names its job's identity as its service and no person, carries the private projects its
-//     list names, which no check here reads, and writes wherever Dispatch's own rules let a token
-//     naming no project: writeNeedsASignedInPerson lets it write, and a write that belongs to the
-//     deployment is not refused here. The sixth is the read entry's token, which carries
-//     `project_scope` `none` and the scope `read` alone and names a service and no person. It
-//     never reaches this check but on a caller-introspection POST, and nor does any other
+//     agent token, a Kubernetes service-account token and the shared token name none, and so does
+//     every access token the broker issues that brokerTokenActor gives no Project. Those the
+//     broker scopes to a person rather than to one project, each read under the project scope
+//     `person` (ciphertoken.Caller.ProjectScope), are a dev box session's, a person's pod's and a
+//     Dispatch sign-in's, unscoped here; an approve-only token, which refuseLimitedToken holds to
+//     the routes that state ApproveOnly; and a machine's that names a service and no person, whose
+//     every write is refused, on a row that states OAuth scopes by the scope gate further out
+//     (gateRouteScopes), since it holds no scope, and on every other by writeNeedsASignedInPerson
+//     below. Another is the `named` token of an account entry that names no project
+//     (`<service account>==<person>`, the shared public-session account's), which names its
+//     person and writes wherever Dispatch's own rules let it (brokerTokenActor). Another is the
+//     `named` token of an account entry that names no person either (`<service account>==`),
+//     which names the account as its service and writes the same way, recorded under that
+//     account. Another is a job's `public` token, which names its job's identity as its service
+//     and no person, carries the private projects its list names, which no check here reads, and
+//     writes wherever Dispatch's own rules let a token naming no project:
+//     writeNeedsASignedInPerson lets it write, and a write that belongs to the deployment is not
+//     refused here. Another is the read entry's token, which carries `project_scope` `none` and
+//     the scope `read` alone and names a service and no person. It never reaches this check but
+//     on a caller-introspection POST, and nor does any other
 //     read-only credential (a token narrowed to reading, which may name the project it reads as,
 //     or an account it would have written as): the limited-token gate register puts outside it
 //     answers every such credential 403 READ_ONLY_TOKEN on every route outside the read class
@@ -47,9 +60,7 @@ package api
 //     routeDecl.Read). A caller-introspection POST lets a read-only token reach the write
 //     layers, where signInRequired returns false. A job's `named` token is no such credential: it
 //     carries the one project its entry names, and the check below judges it as it judges a
-//     person's named token for that project. That is the rule and not a transitional measure:
-//     every caller that exists today writes exactly what it wrote before, which is what lets this
-//     deploy before anything presents a broker token.
+//     person's named token for that project.
 //
 // An ordinary credential naming one project can write other public projects. Results and
 // delegated writes are restricted to their one project through access.CredentialCovers;
@@ -58,9 +69,10 @@ package api
 // A target of a private project that the credential does not name gets the refusal of a target
 // that resolves to nothing: an object that the caller cannot see answers as one that does not
 // exist. A target that resolves to no project at all, or to nothing at all — no such row, or an
-// id Postgres will not read as a uuid — is refused, so the check fails closed. Each resolver sends
-// Postgres the value the prefix layer resolved, the one the handler behind it sends too: an id
-// written as a unique prefix is the whole id by the time either reads it, and anything else is
+// id Postgres will not read as a uuid — is refused, so the check fails closed. Each resolver reads
+// the value the prefix layer left, the one the handler behind it reads too: an id written as a
+// unique prefix is the whole id by the time either reads it, a whole uuid written in another
+// spelling uuid.Parse reads is its canonical spelling (canonicalizeUUIDPath), and anything else is
 // the path value as written (resolveIDPrefixes, which register wraps outside this check for
 // exactly that reason). So the parser that decides what this check resolved is the parser the
 // handler then addresses its row by, and the two cannot disagree about which object a path
@@ -73,7 +85,10 @@ package api
 // this refusal, and so does an object of a private project that the credential does not name. So
 // a scoped caller can tell an object it may write from an id nobody holds, but not an id nobody
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
-// project-scoped.
+// project-scoped. What a caller sees is the sight gate's to hold, on every read and, just outside
+// this check, on a write (sight.go), except the write of a project's row (scopeProject) by a
+// credential that names a project, which the gate holds to no class and leaves to this check
+// (holdsEveryCaller).
 //
 // Beside the list, this check holds three kinds of write to what its caller reads now: one whose
 // path names a document by its id (readsDocumentByID), one whose path names an ask by its id, and a
@@ -82,23 +97,31 @@ package api
 // reuses), gets this refusal too, so it answers as an id no document has, the answer the document
 // check gives every other caller (withinSeenDocument); and so do an ask and an issue the
 // hidden-target layer outside marked (withinSeenTarget), which answer as an id no ask has and a
-// key no issue has. On every other write the list alone decides here, and the check reads no
-// caller's projects: a token naming a private project, held by a person that the project's access
-// list does not name, passes this check. A document such a write names by its issue's or its
-// project's key is then the document check's to answer, with the 404 of a document, an issue or a
-// project that does not exist, where a key nobody holds gets this refusal; and its other writes of
-// the project's issues, comments, messages and results reach their handlers, a gap left to row
-// security.
+// key no issue has. On every other write of a project's row (scopeProject) the credential's
+// list decides here (access.CredentialCovers), read as restricted for a results token, a
+// delegated write and a restricted member's token (requestViewer's member kind), and the check
+// holds the write to no project its caller reads: a token naming a private project, held by a
+// person that the project's access list does not name, passes this check. A document such a
+// write names by its issue's or its project's key is then the document check's to answer, with
+// the 404 of a document, an issue or a project that does not exist, where a key nobody holds gets
+// this refusal; and its other writes of the project's issues, comments, messages and results
+// reach their handlers, a gap left to row security. A write that belongs to the deployment
+// (scopeDeployment) is refused to every credential that names a project, whatever its list
+// (PROJECT_SCOPE_DEPLOYMENT).
 //
 // A third check stands outside both, in front of every mutating row whatever its class
 // (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
 // when its project scope is `named` or `public`: the two shapes of a job's token, which the
 // exchange mints from an entry that names the job's identity and its projects and no person, and
 // under `named` the token of an account entry that names no person and no project, whose service
-// is that account. Every other broker credential naming no person is refused SIGN_IN_REQUIRED. The
-// rule names the scopes that write rather than the one that does not, so it fails closed: today the
-// one other scope that reaches it is `person`, a machine nobody has signed in on, and a project
-// scope the broker answers later is refused until this rule names it.
+// is that account. Every other broker credential naming no person that may write is refused: on a
+// row that states OAuth scopes by the scope gate further out, 403 OAUTH_SCOPE_REQUIRED, since it
+// holds no scope (gateRouteScopes), and on every other row by this check, SIGN_IN_REQUIRED. A
+// read-only one is refused 403 READ_ONLY_TOKEN further out (refuseLimitedToken), but on a
+// caller-introspection POST, which reaches this check, it passes (signInRequired). The rule names
+// the scopes that write rather than the one that does not, so it fails closed: today the one other
+// scope a token that may write brings to it is `person`, a machine nobody has signed in on, and a
+// project scope the broker answers later is refused until this rule names it.
 
 import (
 	"context"
@@ -114,6 +137,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -193,26 +217,36 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	return nil, false
 }
 
-// projectPathOf is the object a /api/v1 pattern names, read from its shape, which routes() copies
-// onto a v1 route's ProjectOf column (v1Route): the issue of /api/v1/issues/{key}, the project of
-// /api/v1/projects/{key}, and the artifact, ask, comment, message or check result of
-// /api/v1/<kind>/{id}, each with anything under it.
+// projectPathOf is the object a pattern names, read from its shape: the issue of /issues/{key},
+// the project of /projects/{key}, and the artifact, ask, comment, message or check result of
+// /<kind>/{id}, each with anything under it, and the session of the upload into its conversation,
+// /agents/{session_id}/artifacts, under /api/v1, under /api/v2 or with no version prefix, as a
+// routeRow states its pattern. v1Route copies it onto a /api/v1 route's ProjectOf column, and
+// mountRow onto a row's that names no object of its own.
 func projectPathOf(pattern string) projectPath {
+	for _, prefix := range []string{versionPrefix(apiV1), versionPrefix(apiV2)} {
+		if after, versioned := strings.CutPrefix(pattern, prefix); versioned {
+			pattern = after
+			break
+		}
+	}
 	switch {
-	case addresses(pattern, "/api/v1/issues/{key}"):
+	case addresses(pattern, "/issues/{key}"):
 		return projectPathIssue
-	case addresses(pattern, "/api/v1/projects/{key}"):
+	case addresses(pattern, "/projects/{key}"):
 		return projectPathProject
-	case addresses(pattern, "/api/v1/artifacts/{id}"):
+	case addresses(pattern, "/artifacts/{id}"):
 		return projectPathArtifact
-	case addresses(pattern, "/api/v1/asks/{id}"):
+	case addresses(pattern, "/asks/{id}"):
 		return projectPathAsk
-	case addresses(pattern, "/api/v1/comments/{id}"):
+	case addresses(pattern, "/comments/{id}"):
 		return projectPathComment
-	case addresses(pattern, "/api/v1/messages/{id}"):
+	case addresses(pattern, "/messages/{id}"):
 		return projectPathMessage
-	case addresses(pattern, "/api/v1/results/{id}"):
+	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
+	case pattern == "/agents/{session_id}/artifacts":
+		return projectPathSession
 	}
 	return projectPathNone
 }
@@ -344,7 +378,7 @@ func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (
 func askProject(ctx context.Context, q queryer, id string) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from asks a`+askedOfPersonJoins+`
+		from asks a`+inboxsql.AskedOfPersonJoins+`
 		where a.id = $1
 	`, id))
 }
@@ -360,7 +394,7 @@ func commentProject(ctx context.Context, q queryer, id string) (string, bool, er
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
 		left join issues i on i.key = c.issue_key
-		left join artifacts ar on ar.id = c.artifact_id`+ownerProjectJoin+`
+		left join artifacts ar on ar.id = c.artifact_id`+inboxsql.OwnerProjectJoin+`
 		where c.id = $1
 	`, id))
 }
@@ -467,13 +501,15 @@ func unaddressed(err error) bool {
 // fails closed, and an object of a private project that the credential does not name gets that
 // same refusal.
 // A write whose path names a document or an ask by its id, and a comment's create on an issue, is
-// held to its caller's own projects too, as the file comment says.
+// held to its caller's own projects too, as the file comment says. A restricted member's token is
+// read as restricted as a results token is, as its person reads the projects it is listed on
+// alone: its write of a public project's row it does not list is refused as one outside its scope.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
 		resolve, addressed := s.resolverOf(route.ProjectOf)
 		second := s.secondProjectResolverFor(route)
-		namesDocumentByID := readsDocumentByID(route, documentPathOf(route))
+		namesDocumentByID := readsDocumentByID(route, documentRowOf(route))
 		if !addressed {
 			// Nothing mounts such a row: undecidableWrites names it and register refuses the
 			// table holding it. A project-scoped caller is refused it here all the same, so
@@ -494,10 +530,21 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				handler(w, r)
 				return
 			}
-			// Delegated answer writes and a CI run's results belong to their one project.
-			// A computation remains a read, and an ordinary named credential keeps its public
-			// project access.
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || (delegatedRequest(r) && !route.DelegationRead)}
+			caller, _ := s.brokerCredentialActor(r)
+			r = requestWithViewer(r, caller)
+			viewer, err := s.requestViewer(r.Context())
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			// Delegated answer writes and a CI run's results belong to their one project, so a
+			// results token's or a delegated write's one project narrows every project it reaches,
+			// private or not, as a restricted member's list does (access.CredentialCovers;
+			// routeDecl.ResultsScope, spec_results.go). A restricted member's token narrows them so
+			// too, as its person reads the projects it is listed on alone. A computation remains a
+			// read, and any other named token's list narrows the private projects alone, as the
+			// file comment says.
+			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted || (delegatedRequest(r) && !route.DelegationRead)}
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -514,20 +561,13 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
-			if namesDocumentByID && private {
-				// The file comment's write of a document by its id, held to what its caller reads.
-				// The document check behind reads the projects this reads (withRequestViewer).
-				caller, _ := s.brokerCredentialActor(r)
-				r = requestWithViewer(r, caller)
-				viewer, err := s.requestViewer(r.Context())
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if !viewerReads(viewer, belongsTo) {
-					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-					return
-				}
+			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
+				// The file comment's write of a document by its id, held to what its caller reads,
+				// answered as a target that resolves to nothing is, a delegated write's refusal
+				// included. The document check behind reads the projects this reads
+				// (withRequestViewer).
+				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
+				return
 			}
 			if second != nil {
 				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
@@ -653,40 +693,43 @@ func addressesOneSession(route apiRoute) bool {
 }
 
 // writeNeedsASignedInPerson refuses every write by a caller whose broker-issued credential names
-// a service and no person, unless its project scope is `named` or `public`: the two shapes of a
-// job's token, which the secrets broker's exchange mints from a job entry that names the job's
-// identity, its projects and no person, and, under `named`, the token of an exchange account
-// entry that names no person and no project, whose service is that account (brokerTokenActor).
-// Such a token writes as its session, for its service, and the project check judges a `named` one
-// naming a project as it judges a person's named token for that project. The refusal is here, in
-// front of every mutating row whatever its class, rather than in each route, for the reason the
-// two checks above are: a route added later is covered by the table it joins and not by a line
-// someone remembered to write.
+// a service and no person and may write, unless its project scope is `named` or `public`: the two
+// shapes of a job's token, which the secrets broker's exchange mints from a job entry that names
+// the job's identity, its projects and no person, and, under `named`, the token of an exchange
+// account entry that names no person and no project, whose service is that account
+// (brokerTokenActor). Such a token writes as its session, for its service, and the project check
+// judges a `named` one naming a project as it judges a person's named token for that project. The
+// refusal is here, in front of every mutating row whatever its class, rather than in each route,
+// for the reason the two checks above are: a route added later is covered by the table it joins
+// and not by a line someone remembered to write.
 //
-// The rule names the scopes that write and refuses every other, so it fails closed. The one
-// other scope the verifier lets reach it is `person` (ciphertoken.Caller): an access token the
-// broker issued to a machine nobody has signed in on. Such a caller may read everything its
-// session may read. What it may not do is write, because nobody signed in on that machine and no
-// entry named it a job's; a session that accepted a delivery or answered an ask under it would
-// write for a machine nobody stands behind. The refusal's message names `agent-secrets login`,
-// the command that signs a person in on that machine, since running it is the whole remedy. A
-// project scope the broker answers later is refused the same way until this rule names it.
+// The rule names the scopes that write and refuses every other, so it fails closed. The verifier
+// lets one other such token that may write reach it, under `person` (ciphertoken.Caller): an
+// access token the broker issued to a machine nobody has signed in on. Such a caller may read
+// everything its session may read. What it may not do is write, because nobody signed in on that
+// machine and no entry named it a job's; a session that accepted a delivery or answered an ask
+// under it would write for a machine nobody stands behind. The refusal's message names
+// `agent-secrets login`, the command that signs a person in on that machine, since running it is
+// the whole remedy. A project scope the verifier comes to read (ciphertoken's shapeOf) is refused
+// the same way until this rule names it; until then the verifier refuses a token under it as no
+// session's (401 BROKER_TOKEN_NOT_A_SESSION).
 //
 // A token naming no person that writes under one of the named scopes has its writes recorded
 // under its service (model.Actor.Service), so it reaches the handler as a credential naming a
 // person does, and it is held to the routes its lack of OAuth scope leaves it (gateRouteScopes).
-// The test is on the project scope the broker answered, one of writingServiceScopes and nothing
-// else, so a scope this check does not know is refused as a machine's is.
+// The test is on the base word of the project scope the broker answered
+// (ciphertoken.Caller.ProjectScope), one of writingServiceScopes and nothing else, so a scope this
+// check does not know is refused as a machine's is.
 //
-// A read-only token may name a service and no person too, an account entry's narrowed to
-// reading among them. The limited-token gate refuses it with 403 READ_ONLY_TOKEN before this
-// check on writes other than a caller-introspection POST (refuseLimitedToken). On such a
-// POST the token can reach the write layers, and signInRequired returns false for it:
-// signing a person in does not change what a read-only credential can do.
+// A read-only token may name a service and no person too, the read entry's token (`none`) and an
+// account entry's narrowed to reading among them. The limited-token gate refuses it with 403
+// READ_ONLY_TOKEN before this check on writes other than a caller-introspection POST
+// (refuseLimitedToken). On such a POST the token can reach the write layers, and signInRequired
+// returns false for it: signing a person in does not change what a read-only credential can do.
 //
-// Every other credential is unaffected: a cookie, a personal token, a service-account token, the
-// shared token and a broker token that does name a person each reach the handler as before, at
-// the cost of the one header read brokerCredentialActor makes.
+// Every other credential passes it: a cookie, a personal token, a service-account token, the
+// shared token and a broker token that does name a person. A credential that is no broker token
+// costs it the one header read brokerCredentialActor makes.
 //
 // The decision is signInRequired's, which whoami and getMeV2 answer as sign_in_required, so a
 // client reads it from Dispatch rather than guessing it from the shape of who it is.
@@ -726,9 +769,9 @@ func (s *server) signInRequired(r *http.Request) (string, bool) {
 // writingServiceScopes holds the project scopes under which a broker-issued token that names a
 // service and no person writes as that service: `named`, which a job's token naming its one
 // project and an exchange account entry's naming no person and no project (whose service is that
-// account) carry, and `public`, a job's. Dispatch refuses every other such token every write with
-// SIGN_IN_REQUIRED, a project scope the broker answers later among them, until this list names
-// it.
+// account) carry, and `public`, a job's. Every other such token that may write is refused every
+// write (writeNeedsASignedInPerson), a project scope the verifier comes to read among them, until
+// this list names it.
 var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic}
 
 // writesAsItsService answers whether a broker-issued credential carries one of the project

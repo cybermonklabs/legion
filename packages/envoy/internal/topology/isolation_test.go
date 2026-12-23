@@ -36,6 +36,7 @@ import (
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -204,6 +205,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		inbox = natsgrant.TopologyInbox
 	case config.NATSConsumerAge:
 		inbox = natsgrant.ConsumerAgeInbox
+	case config.NATSConsumerDrill:
+		inbox = natsgrant.ConsumerDrillInbox
 	case config.NATSCaptureRead:
 		inbox = natsgrant.CaptureReadInbox
 	case config.NATSOperator:
@@ -245,6 +248,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_" + topology.ListenerStateBucket},
 		{Stream: topology.MeasureStream},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "KV_envoy_private_projects"},
 		{Stream: topology.CIEventsStream},
 		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
 		{Stream: "ENVOY_INTAKE_DELIVERIES"},
@@ -643,7 +647,7 @@ func (h *isolationHub) awaitDeliveries(t *testing.T, durable string, unacknowled
 
 // declaredServiceKinds reads all NATSServiceKind constants from config's source, including typed
 // constants, literal conversions and constants inferred from a switch or composite literal. Like
-// natscallout's declaredValues (internal/cipher/natscallout/publishers_test.go), it type-checks
+// natscallout's declaredValues (internal/cipher/natscallout/room_grant_test.go), it type-checks
 // source against import export data and refuses a runtime conversion outside the parser, so a new
 // kind cannot silently escape this test.
 func declaredServiceKinds(t *testing.T) []config.NATSServiceKind {
@@ -651,10 +655,8 @@ func declaredServiceKinds(t *testing.T) []config.NATSServiceKind {
 	const path = "github.com/sjawhar/envoy/internal/cipher/config"
 	list := exec.CommandContext(testwait.Context(t), "go", "list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export", path)
 	list.Dir = testcheckout.In(t, "../..")
-	var stderr strings.Builder
-	list.Stderr = &stderr
-	output, err := list.Output()
-	require.NoError(t, err, "go list config's sources: %s", stderr.String())
+	output, err := testgo.Output(list)
+	require.NoError(t, err, "go list config's sources")
 	type listedPackage struct {
 		ImportPath, Dir, Export string
 		GoFiles                 []string

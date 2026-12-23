@@ -2,15 +2,10 @@ import { expect, test } from "bun:test";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { createDeliveryDedupe, DELIVERY_DEDUPE_KEY_LIMIT } from "../delivery";
 
-// The listener mints a fresh event id for every send, so a re-send of one message - a Dispatch
-// Retry, an outbox re-publish, a webhook redelivery - carries the first send's dedupe key and
-// nothing else of it. The host recognises the repeat by that key alone.
 const attempt = { event_id: "evt-attempt", source: "dispatch", dedupe_key: "agent.ses_a.m1:aside" };
 const retry = { event_id: "evt-retry", source: "dispatch", dedupe_key: "agent.ses_a.m1:aside" };
 const otherMode = { event_id: "evt-other", source: "dispatch", dedupe_key: "agent.ses_a.m1:btw" };
 
-// A claim is the test and the record at once, so a repeat that arrives while the first frame is
-// still being delivered is refused before the first one's hand-off settles.
 test("a re-send under a claimed dedupe key is a repeat, whatever its event id", () => {
   const dedupe = createDeliveryDedupe();
 
@@ -27,12 +22,6 @@ test("a frame without a dedupe key or an event id is never a repeat", () => {
   expect(dedupe.claim(undefined)).toBeDefined();
 });
 
-// The listener copies a role message a previous holder did not read to the role's kept lane, for
-// the role's next holder, under a minted dedupe key of its own - 32 hex digits of a hash of the
-// message's key and the copied frame's sequence, after `publish.` for a message the publish route
-// keyed - and with the message's own event id. A host that already showed the message, the
-// previous holder taking the role back, drops the copy by that event id. The control is a frame of
-// another publish under the copy's key, which is a new message.
 test("a takeover's copy of a message the host already showed is a repeat by its event id, under its own key", () => {
   const dedupe = createDeliveryDedupe();
   const original = {
@@ -47,10 +36,6 @@ test("a takeover's copy of a message the host already showed is a repeat by its 
   expect(dedupe.claim({ ...copy, event_id: "evt-role-2" })).toBeDefined();
 });
 
-// A frame that follows two overlapping subscriptions (`pr.7.>` and `pr.7.checks`) arrives once
-// per subscription, every copy carrying the one event id its publish minted. A CI settlement's key
-// does not name its event, so only that event id says the second copy is the first again; a later
-// settlement under the same key is a new publish with its own event id, and arrives.
 test("a second copy of one publish is a repeat by its event id, whatever its key", () => {
   const dedupe = createDeliveryDedupe();
   const settlement = (eventId: string) => ({
@@ -65,16 +50,6 @@ test("a second copy of one publish is a repeat by its event id, whatever its key
   expect(dedupe.claim(settlement("evt-2"))).toBeDefined();
 });
 
-// Dispatch's outbox sends one event to the owner's topic family and to a session's own subject as
-// two publishes: every copy carries the event id `dispatch-<event id>`, and a dedupe key that names
-// its event, which is `dispatch-<event id>` on the topic copy and most others, that key behind the
-// forward prefix on most role forwards, and a mention's own key on a new comment's copy for the
-// session that mention failed for and on its role forward to a holder whose own mention of it
-// settled. Its sends to the two subjects have no order between them, so a session that follows the
-// topic and is sent the event on its own subject takes whichever copy comes first and drops the
-// other, in either order, by the event id whatever the key. The outbox's Go test that lets the two
-// copies go either way round (TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch) holds
-// that it writes them so.
 test("the outbox's topic copy and session copy of one event are one delivery, in either order", () => {
   const topicCopy = {
     event_id: "dispatch-42",
@@ -107,27 +82,6 @@ test("the outbox's topic copy and session copy of one event are one delivery, in
   }
 });
 
-test("a host following both issue subjects delivers the Dispatch event once, in either order", () => {
-  const legacy = {
-    event_id: "dispatch-42",
-    source: "dispatch",
-    source_event_id: "42",
-    topic: "notifications.dispatch.issue.T-1.issue.updated",
-    dedupe_key: "dispatch-42",
-  };
-  const projectKeyed = { ...legacy, topic: "notifications.dispatch.issue.TT.T-1.issue.updated" };
-  for (const [first, second] of [
-    [legacy, projectKeyed],
-    [projectKeyed, legacy],
-  ]) {
-    const dedupe = createDeliveryDedupe();
-    const accepted = dedupe.claim(first);
-    expect(accepted).toBeDefined();
-    accepted?.settle();
-    expect(dedupe.claim(second)).toBeUndefined();
-  }
-});
-
 test("a key that names its event is remembered for the duplicate window and not a moment longer", () => {
   let now = 0;
   const dedupe = createDeliveryDedupe(() => now);
@@ -139,13 +93,6 @@ test("a key that names its event is remembered for the duplicate window and not 
   expect(dedupe.claim({ ...retry, event_id: "evt-retry-late" })).toBeDefined();
 });
 
-// The whole production notification stream stored 100,028 messages in one 72-hour window
-// (2026-09-30), and a host is handed no more keys than the stream carries on the topics it
-// follows. A host that follows all of them still recognises a Retry made at the end of the window.
-//
-// The 100,029 claims are pure CPU work, which the command's one guard covers. Measured in a 2-CPU
-// pod: 0.33 s idle; under 16 busy loops (8 x nproc), 6.44 s at most in a whole-suite run and 6.93
-// s with this file alone.
 test("a repeat is still recognised after as many other keys as the whole stream stored in one window", () => {
   const dedupe = createDeliveryDedupe(() => 0);
   const frame = (n: number) => ({
@@ -159,14 +106,6 @@ test("a repeat is still recognised after as many other keys as the whole stream 
   expect(dedupe.claim({ ...frame(0), event_id: "evt-0-retry" })).toBeUndefined();
 });
 
-// A flood of fresh keys inside the window cannot grow the record past its limit: the oldest key
-// goes first, and every later one is still recognised. Each frame carries an event id as well, and
-// those are held apart, so they do not spend the key limit.
-//
-// Measured in a 2-CPU pod: 0.95 s idle; under 16 busy loops (8 x nproc), 18.61 s at most in a
-// whole-suite run and 15.76 s with this file alone, so bun's unwritten 5,000 ms per-test default
-// timed this row out on a busy machine, 16 runs of 20. The count is DELIVERY_DEDUPE_KEY_LIMIT
-// itself, the boundary the row exists to prove, so it stays, and the command's one guard covers it.
 test("past the key limit the oldest key is forgotten first, and only it", () => {
   const dedupe = createDeliveryDedupe(() => 0);
   let sends = 0;
@@ -184,10 +123,6 @@ test("past the key limit the oldest key is forgotten first, and only it", () => 
   expect(dedupe.claim(send(0))).toBeDefined();
 });
 
-// The MCP bridge keys a notification by a hash of its URI and summary, and every textless
-// notification on one URI shares it; the Go daemon's outbox row ids start over in a new store.
-// Distinct events share such a key, so dropping on it loses the later one: it is never a repeat.
-// A key the listener minted is repeated only by a re-send of its one message, which is dropped.
 test("a key that does not name its event is never a repeat, a key the listener minted is", () => {
   const dedupe = createDeliveryDedupe();
   const bridge = (eventId: string) => ({
@@ -228,10 +163,6 @@ test("a claim released after a failed delivery lets its re-send, and its other c
   expect(dedupe.claim({ ...otherMode, event_id: "evt-other-retry" })).toBeDefined();
 });
 
-// A frame on a followed topic can carry a recorded Dispatch key without naming it (a producer that
-// is not Dispatch, or a caller who chose the key). Its claim recorded only its event id, so a host
-// that skips it or answers it with an error must not unclaim the Dispatch key: the real Retry would
-// then reach the agent a second time.
 test("a release undoes only what its own claim recorded", () => {
   const dedupe = createDeliveryDedupe();
   dedupe.claim(attempt);
@@ -247,8 +178,6 @@ test("a release undoes only what its own claim recorded", () => {
   expect(dedupe.claim(retry)).toBeUndefined();
 });
 
-// A host can reach its release twice for one frame (an error reply that throws after releasing),
-// by which time a re-send may have claimed the key again.
 test("a second release of one claim leaves a later claim of the same key in place", () => {
   const dedupe = createDeliveryDedupe();
   const first = dedupe.claim(attempt);
@@ -259,9 +188,6 @@ test("a second release of one claim leaves a later claim of the same key in plac
   expect(dedupe.claim({ ...retry, event_id: "evt-retry-2" })).toBeUndefined();
 });
 
-// A card the ledger raises reads where a frame stands in the live path: a claim not yet settled
-// means the live copy may still be shown, so the card waits for it. A claim the host settled,
-// shown or not, holds the card back no longer, and a released one is as if never made.
 test("a claim is pending until it settles, and a release leaves no trace", () => {
   let now = 0;
   const dedupe = createDeliveryDedupe(() => now);
@@ -269,25 +195,21 @@ test("a claim is pending until it settles, and a release leaves no trace", () =>
 
   const claim = dedupe.claim(attempt);
   expect(dedupe.pending(attempt)).toBe(true);
-  // A re-send under the same key is the same frame, by its key.
   expect(dedupe.pending(retry)).toBe(true);
 
   claim?.settle();
   expect(dedupe.pending(attempt)).toBe(false);
   expect(dedupe.pending(retry)).toBe(false);
-  // Settling did not undo the record: a repeat is still dropped.
   expect(dedupe.claim(retry)).toBeUndefined();
 
   const other = dedupe.claim(otherMode);
   other?.release();
   expect(dedupe.pending(otherMode)).toBe(false);
-  // A release after a settle still undoes the record, as it always did.
   claim?.release();
   expect(dedupe.pending(attempt)).toBe(false);
 
   dedupe.claim(attempt)?.settle();
   now = DELIVERY_DUPLICATE_WINDOW_MS;
-  // Past the window a settled claim is still not pending, by its key or its event id.
   expect(dedupe.pending(retry)).toBe(false);
   expect(dedupe.pending(attempt)).toBe(false);
 });

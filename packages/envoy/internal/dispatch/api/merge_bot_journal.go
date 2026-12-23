@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,13 +25,12 @@ type mergeBotJournalV2 struct {
 // the last step the row records. main_before is the commit main stood at when the bot read it
 // before posting merge-bot success on the unit's heads. intended_at is when the bot wrote the row,
 // before that post; posted_at when the success went out; confirmed_at when every layer's merge was
-// confirmed. refused_kind is the kind of the row's refusal, one of mergebot.RefusalKinds or ""
-// for none, and refused_reason its words: GitHub's refusal of the merge (github_refused), its
-// failure of a stack merge (stack_merge_failed), or why a merge the bot found is not its own
-// (merged_outside_landing, mergebot's Bot.settleMerges). refused_at is when the bot first
-// recorded the refusal, and failure_posted_at when it first recorded merge-bot failure posted on
-// each head that did not merge; each is null where the row records none, and on a row that a
-// release before them refused or failed, also once this release records the same refusal again.
+// confirmed. refused_kind is the kind of the row's refusal, one of mergebot.Refusals, which says
+// what each kind means, or "" for none, and refused_reason its words. refused_at is when the bot
+// first recorded the refusal, and failure_posted_at when it first recorded merge-bot failure
+// posted on each head that did not merge; each is null where the row records none, and on a row
+// that a release before them refused or failed, also once this release records the same refusal
+// again.
 type mergeBotJournalEntryV2 struct {
 	ID              int64                    `json:"id"`
 	Staging         string                   `json:"staging"`
@@ -58,6 +58,20 @@ type mergeBotJournalLayerV2 struct {
 	Head     string     `json:"head"`
 	Commit   string     `json:"commit"`
 	LandedAt *time.Time `json:"landed_at"`
+}
+
+// mergeBotRefusedKindSentence is the journal route's sentence on refused_kind and refused_reason,
+// which names each kind of mergebot.Refusals with its meaning.
+func mergeBotRefusedKindSentence() string {
+	kinds := make([]string, len(mergebot.Refusals))
+	for i, refusal := range mergebot.Refusals {
+		kinds[i] = refusal.Kind + " (" + refusal.Meaning + ")"
+	}
+	named := kinds[len(kinds)-1]
+	if len(kinds) > 1 {
+		named = strings.Join(kinds[:len(kinds)-1], ", ") + " or " + named
+	}
+	return "refused_kind is the kind of the row's refusal, empty for none: " + named + "; refused_reason is the refusal's words, empty for none."
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {

@@ -114,6 +114,17 @@ linters:
             - github.com/sjawhar/envoy/internal/githubtest$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testnats$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/eventstoreimage/helper$ # shared test kit: the event store image helper's arguments, which only telemetrytest imports
+        independent-eval-reads-own-input:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/evals/independent/*.go"
+            - "**/internal/dispatch/evals/independent/cmd/*.go"
+            - "!$test"
+          deny:
+            - pkg: github.com/sjawhar/envoy/
+              desc: The independent evaluation must not import the code it checks
+          allow:
+            - github.com/sjawhar/envoy/internal/dispatch/evals/independent$
         # Module rules begin: filled in a copy by `go run ./cmd/dispatch-modules lint`; committed empty.
         # Module rules end: filled in a copy by `go run ./cmd/dispatch-modules lint`; committed empty.
     forbidigo:
@@ -214,6 +225,15 @@ linters:
       - path: ^internal/dispatch/delivery/ci_merged_heads\.go$ # bus and cistore: dispatch://INFRA-3663
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
+      # The merge bot reads the runner's run events from Envoy's stream through its own durable
+      # (dispatch://INFRA-6469, t-re-consumer) until Envoy publishes a consumer of its stream that
+      # Dispatch can use (dispatch://INFRA-7180).
+      - path: ^internal/dispatch/mergebot/consumer\.go$ # bus: dispatch://INFRA-7180
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/mergebot/mergebotstore/runner_events\.go$ # bus: dispatch://INFRA-7180
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
       # subscriber route onto the filtered queries.
       - path: ^cmd/dispatch/boot_config\.go$ # roles: dispatch://INFRA-7347
@@ -244,6 +264,9 @@ linters:
       - path: ^cmd/dispatch/boot_config_features\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/ci_purge\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^cmd/dispatch/merge_state\.go$ # bus and mergestate: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|mergestate)'
@@ -263,6 +286,9 @@ linters:
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/api/message_queue_publish\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/ci_event_intake\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/held_durable\.go$ # bus: dispatch://INFRA-7349
@@ -301,6 +327,9 @@ linters:
       - path: ^internal/dispatch/delivery/takeover_start\.go$ # bus.Client's JS(): dispatch://INFRA-7349
         linters: [forbidigo]
         text: ^use of `[^`]*\.(JS)`
+      - path: ^internal/dispatch/lanerepair/publisher\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/legion/intake\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'

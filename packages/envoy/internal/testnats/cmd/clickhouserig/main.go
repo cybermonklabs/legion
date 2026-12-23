@@ -432,11 +432,10 @@ type streamDurable struct {
 // (bus.Client.EnsureClickHouseDurable), with every declared filter while the stream does not carry
 // the lane of a refused message's end yet, and only then adds that lane to the stream, as
 // legion#10030's stream will. Unless -global, it then makes by hand the CI stream over
-// notifications.ci.>, which the webhook listener makes with ENVOY_CI_LANE on (cmd/listener's
-// ensureCIEventsStream) and the rig runs no listener to make, ClickHouse's durable of it
-// (natsgrant.ClickHouseCIDurable), which no code of this module makes yet, and the second
-// identity's durable over the whole notification stream. On the global server it makes Redpanda
-// Connect's durable rp-reader instead.
+// notifications.ci.>, ClickHouse's durable of it (natsgrant.ClickHouseCIDurable) and the second
+// identity's durable over the whole notification stream. The webhook listener makes the first two
+// with ENVOY_CI_LANE on (cmd/listener's ensureCIEventsStream), and the rig runs no listener to
+// make them. On the global server it makes Redpanda Connect's durable rp-reader instead.
 func setup(args []string) error {
 	flags := flag.NewFlagSet("setup", flag.ContinueOnError)
 	urls := flags.String("urls", "", "the servers")

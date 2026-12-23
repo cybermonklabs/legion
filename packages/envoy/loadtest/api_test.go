@@ -9,13 +9,28 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+type apiTestTransport func(*http.Request) (*http.Response, error)
+
+func (fn apiTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func refusedTestDial() *api {
+	return &api{base: "http://dispatch.example", client: &http.Client{Transport: &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+		},
+	}}}
+}
 
 type timeoutErr struct{}
 
@@ -71,16 +86,13 @@ func TestCallReadsTheRefusalCodeAndClassifiesConnectionFailures(t *testing.T) {
 				_ = conn.(*net.TCPConn).SetLinger(0)
 				_ = conn.Close()
 			}
-		case "/slow":
-			time.Sleep(time.Second)
 		default:
 			fmt.Fprint(w, `{"ok":true}`)
 		}
 	}))
 	defer srv.Close()
 	a := newAPI(srv.URL, "token", 4)
-	a.client.Timeout = 300 * time.Millisecond
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if res := a.call(ctx, "GET", "/overloaded", who{}, nil); res.status != 429 || res.code != "OVERLOADED" || res.connFailure != "" {
 		t.Errorf("429: status %d code %q failure %q; want 429 OVERLOADED", res.status, res.code, res.connFailure)
@@ -97,19 +109,24 @@ func TestCallReadsTheRefusalCodeAndClassifiesConnectionFailures(t *testing.T) {
 	if res := a.call(ctx, "GET", "/reset", who{}, nil); res.err == nil || res.connFailure != connReset {
 		t.Errorf("a reset connection: err %v failure %q, want %q", res.err, res.connFailure, connReset)
 	}
-	if res := a.call(ctx, "GET", "/slow", who{}, nil); res.err == nil || res.connFailure != responseTimeout {
-		t.Errorf("a response past the client timeout: err %v failure %q, want %q", res.err, res.connFailure, responseTimeout)
-	}
+	t.Run("timeout after receiving a connection", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+				httptrace.ContextClientTrace(r.Context()).GotConn(httptrace.GotConnInfo{})
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			})}}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			res := client.call(ctx, "GET", "/", who{}, nil)
+			if !errors.Is(res.err, context.DeadlineExceeded) || res.connFailure != responseTimeout {
+				t.Fatalf("deadline after getting a connection: err %v failure %q, want %q", res.err, res.connFailure, responseTimeout)
+			}
+		})
+	})
 
-	// A port nobody listens on refuses the dial.
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := l.Addr().String()
-	_ = l.Close()
-	if res := newAPI("http://"+closed, "token", 1).call(ctx, "GET", "/", who{}, nil); res.connFailure != connectRefused {
-		t.Errorf("a closed port: err %v failure %q, want %q", res.err, res.connFailure, connectRefused)
+	if res := refusedTestDial().call(ctx, "GET", "/", who{}, nil); res.connFailure != connectRefused {
+		t.Errorf("a refused dial: err %v failure %q, want %q", res.err, res.connFailure, connectRefused)
 	}
 }
 
@@ -123,7 +140,7 @@ func TestEachRequestRecordsTheConnectionItRode(t *testing.T) {
 	}))
 	defer served.Close()
 	a := newAPI(served.URL, "token", 4)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	first := a.call(ctx, "GET", "/ok", who{}, nil)
 	if !first.conn.got || first.conn.reused {
@@ -131,28 +148,29 @@ func TestEachRequestRecordsTheConnectionItRode(t *testing.T) {
 	}
 	// The first request read its whole answer, so its connection is back in the transport's
 	// idle pool and the second takes it from there.
-	idle := 50 * time.Millisecond
-	time.Sleep(idle)
 	second := a.call(ctx, "GET", "/ok", who{}, nil)
 	if !second.conn.got || !second.conn.reused || !second.conn.wasIdle {
 		t.Fatalf("the second request's connection = %+v (%s), want the first's, taken out of the idle pool", second.conn, second.conn)
 	}
-	if second.conn.idleTime < idle {
-		t.Fatalf("the reused connection had been idle %v, want at least the %v between the two requests", second.conn.idleTime, idle)
+	const idle = 87 * time.Millisecond
+	traced := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+		httptrace.ContextClientTrace(r.Context()).GotConn(httptrace.GotConnInfo{Reused: true, WasIdle: true, IdleTime: idle})
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})}}
+	res := traced.call(ctx, "GET", "/", who{}, nil)
+	if !res.ok() || res.conn.idleTime != idle {
+		t.Fatalf("idle time from the connection trace = %v, want %v", res.conn.idleTime, idle)
 	}
-	if !strings.Contains(second.conn.String(), "idle for") {
-		t.Fatalf("the connection names itself %q, want a reused one's idle time, which a failed request's line carries", second.conn)
+	if got := res.conn.String(); got != "a reused connection idle for 87ms" {
+		t.Errorf("reused connection diagnostic = %q, want its 87ms idle time", got)
 	}
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	refused := refusedTestDial().call(ctx, "GET", "/", who{}, nil)
+	if refused.conn.got || refused.connFailure != connectRefused {
+		t.Fatalf("a refused dial recorded %+v and %q, want no connection and %q", refused.conn, refused.connFailure, connectRefused)
 	}
-	closed := listener.Addr().String()
-	_ = listener.Close()
-	refused := newAPI("http://"+closed, "token", 1).call(ctx, "GET", "/", who{}, nil)
-	if refused.conn.got || refused.conn.String() != "no connection" {
-		t.Fatalf("a refused dial recorded %+v (%s), want no connection", refused.conn, refused.conn)
+	if got := refused.conn.String(); got != "no connection" {
+		t.Errorf("refused dial diagnostic = %q, want no connection", got)
 	}
 }
 
@@ -203,10 +221,10 @@ func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 		"overloaded": {http.StatusTooManyRequests, `{"code":"OVERLOADED","error":"overloaded"}`},
 		"no-token":   {http.StatusOK, `{"markdown":"no token here"}`},
 	}
-	posts := 0
+	var posts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			posts++
+			posts.Add(1)
 			w.WriteHeader(http.StatusCreated)
 			return
 		}
@@ -227,8 +245,8 @@ func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 		rec.InWindow = true
 		writes = append(writes, rec)
 	}
-	if posts != 0 {
-		t.Fatalf("%d uploads were posted; none should be, since no spec read gave the revision token", posts)
+	if n := posts.Load(); n != 0 {
+		t.Fatalf("%d uploads were posted; none should be, since no spec read gave the revision token", n)
 	}
 	for i, want := range []struct {
 		status int
@@ -242,11 +260,46 @@ func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 		t.Errorf("upload whose spec read had no revision token: %+v; want a transport error with no connection failure", w)
 	}
 
-	e := joinDelivery(writes, nil, nil, map[string]int{}, 1)
+	e, _ := (deliveryJoin{writes: writes, durationS: 1}).join()
 	if e.WriteErrors.Non2xx != 2 || e.WriteErrors.Transport != 1 {
 		t.Errorf("write errors non-2xx %d, transport %d; want 2 and 1", e.WriteErrors.Non2xx, e.WriteErrors.Transport)
 	}
 	if e.Refusals.Codes["DATABASE_BUSY"] != 1 || e.Refusals.Codes["OVERLOADED"] != 1 || e.Refusals.RefusalMs.N != 2 {
 		t.Errorf("refusals %+v; want one DATABASE_BUSY, one OVERLOADED and two refusal latencies", e.Refusals)
+	}
+}
+
+// A write Dispatch answers with an outage status - a 408 a proxy in front of it answered, a 429, a
+// 5xx - is retried (callRetry), and the retry's answer is the call's: the first attempt said
+// nothing of the write (RFC 9110 sections 15.5.9 and 15.6, RFC 6585 section 4). A 400 is
+// Dispatch's answer and is not asked again.
+func TestCallRetryAsksAgainAfterAnOutage(t *testing.T) {
+	for _, tc := range []struct {
+		first    int
+		want     int
+		attempts int
+	}{
+		{http.StatusRequestTimeout, http.StatusCreated, 2},
+		{http.StatusTooManyRequests, http.StatusCreated, 2},
+		{http.StatusBadGateway, http.StatusCreated, 2},
+		{http.StatusBadRequest, http.StatusBadRequest, 1},
+	} {
+		t.Run(fmt.Sprint(tc.first), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				client := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(*http.Request) (*http.Response, error) {
+					attempts++
+					status := http.StatusCreated
+					if attempts == 1 {
+						status = tc.first
+					}
+					return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+				})}}
+				res := client.callRetry(t.Context(), "POST", "/api/v1/issues", who{}, map[string]any{})
+				if res.status != tc.want || attempts != tc.attempts {
+					t.Fatalf("callRetry after a %d = %d in %d attempts, want %d in %d", tc.first, res.status, attempts, tc.want, tc.attempts)
+				}
+			})
+		})
 	}
 }

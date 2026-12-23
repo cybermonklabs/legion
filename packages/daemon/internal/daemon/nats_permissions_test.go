@@ -494,7 +494,7 @@ func runDaemonGrantConsumers(t *testing.T, w *workflowRuntime, handlers ...intak
 	go func() { done <- w.consumers.Run(ctx, handlers...) }()
 	return func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the daemon consumers to stop", done); err != nil {
 			t.Fatalf("run the daemon consumers: %v", err)
 		}
 	}
@@ -574,10 +574,10 @@ func createDaemonNotificationStream(t *testing.T, js jetstream.JetStream) jetstr
 // stream, as the daemon's lag read counts them (JetStream's NumPending plus NumAckPending). A
 // publish's ack says the stream stored the message, and nats-server counts it for each consumer
 // only afterwards, so a lag read the moment the publish returns can find nothing waiting yet. The
-// wait, and each read in it, is bounded by the row's hang guard alone (testwait.Remaining), never
-// by a span of its own. A count past n is a message from outside the row, and fails at once, and so
-// does a read that fails. It is a copy of internal/intake's awaitWaiting and ConsumerWaiting
-// (consumer_lag_test.go), which this package's tests cannot import: keep the two in step.
+// wait, and each read in it, is bounded by the row's hang guard alone (testwait.Remaining). A count
+// past n is a message from outside the row, and fails at once, and so does a read that fails. It is
+// a copy of internal/intake's awaitWaiting and ConsumerWaiting (consumer_lag_test.go), which this
+// package's tests cannot import: keep the two in step.
 func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) {
 	t.Helper()
 	requests, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
@@ -604,6 +604,12 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 
 func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.ContainerServer, string) {
 	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" {
+		binary := "TESTNATS_SERVER_" + strings.ReplaceAll(release, ".", "_")
+		if os.Getenv(binary) == "" {
+			t.Fatalf("Bazel grant tests need the declared nats_servers tool to set %s", binary)
+		}
+	}
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
 	// The server's configuration reads JSON, but not Go's HTML escaping of '>' as \u003e.

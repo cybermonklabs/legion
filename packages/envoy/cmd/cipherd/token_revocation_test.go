@@ -334,8 +334,9 @@ func requireBeforeDeadline(t *testing.T, deadline time.Time, observation string)
 // TestTheBinaryBoundsScalarValidity drives the real scalar route on an isolated database.
 // Token lifetimes stay unchanged. Only the expiry rows are shortened through endAccessTokens.
 // A fresh process reads changed hold decisions instead of sleeping out Dispatch's cache.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the zero-validity expiry 1.9 s ahead and the 6 s not_held_until).
 func TestTheBinaryBoundsScalarValidity(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the zero-validity expiry 1.9 s ahead and the 6 s not_held_until).
 	const (
 		heldPerson        = "ivy@example.com"
 		deadlinePerson    = "dan@example.com"

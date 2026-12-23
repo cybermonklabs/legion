@@ -357,7 +357,7 @@ func WritePlanGuidance(contents []byte, stateDir, legionID string) error {
 		return writeFailure("create state directory", stateDir, "create the state directory", err)
 	}
 	target := PlanGuidanceCopy(stateDir)
-	body := fmt.Sprintf("# Plan guidance of this deployment (%s)\n\nLegion requires none of this guidance and refuses no plan for a step it lacks.\n\n%s", legionID, contents)
+	body := fmt.Sprintf("# Plan guidance of this deployment (%s)\n\nLegion requires none of this guidance, and refuses a plan for its own rules alone.\n\n%s", legionID, contents)
 	if err := writeAtomically(target, body, paneuser.Modes{}); err != nil {
 		return writeFailure("write", target, "write the plan guidance's copy in the state directory", err)
 	}
@@ -453,19 +453,6 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 	return string(words), err
 }
 
-// ReadRolePrompt is the words of the prompt_file of role, a role of `roles` (Role.PromptFile),
-// read and refused as ReadHookPrompt reads and refuses a hook's, under the key
-// `roles.<name>.prompt_file`: the role's name has passed the role grammar, so the key names it.
-// Boot reads it beside the hooks' (internal/daemon's readBoot), and so `legion config check` and
-// `legion probe-boot` do too.
-func ReadRolePrompt(role Role) ([]byte, error) {
-	return readPromptFile(definedRolePromptField(role.Name), role.PromptFile, role.promptUnshaped, os.ReadFile)
-}
-
-func definedRolePromptField(role claim.Role) string {
-	return rolesKey + "." + string(role) + ".prompt_file"
-}
-
 // readPromptFile is the words of the prompt file at path, which key names, refused naming key and
 // path when the file is missing, unreadable, or blank; where unshaped (the file writes the path in
 // no path's shape, pathShape), the refusal names key and why in fileerr's words (unreadable), never
@@ -557,9 +544,9 @@ func variantCopyNamed(experiment string, variant Variant) string {
 // rolePromptsDir holds the daemon's copy of each role prompt file, one `<name>.md` per role.
 const rolePromptsDir = "role-prompts"
 
-// RolePromptCopy is the daemon's copy of the prompt file of a built-in step role or a role the
-// deployment defines. The two cannot collide: `roles` reserves every built-in name, and role
-// names cannot hold `/`. WriteRolePrompt writes this copy, and the role's launch reads it.
+// RolePromptCopy is the daemon's copy of the prompt file of a built-in step role
+// (`role_prompt_files`), one per role, whose name cannot hold `/`. WriteRolePrompt writes this
+// copy, and the role's launch reads it.
 func RolePromptCopy(stateDir string, name claim.Role) string {
 	return filepath.Join(stateDir, rolePromptsDir, string(name)+".md")
 }

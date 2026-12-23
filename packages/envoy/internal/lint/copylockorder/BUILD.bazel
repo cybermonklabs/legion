@@ -13,14 +13,9 @@ go_library(
 
 go_analysis_test(
     name = "copylockorder_test",
+    size = "small",
     srcs = ["copylockorder_test.go"],
-    data = glob(["testdata/**"]) + [
-        # The census test stats each module file or package directory the analyzer's data names:
-        # the go_files of each package that holds one (internal/lint/internal/linttest).
-        "//packages/envoy/cmd/dispatch:go_files",  # keep
-        "//packages/envoy/internal/dispatch/api:go_files",  # keep
-        "//packages/envoy/internal/dispatch/docs:go_files",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deps = [
         ":copylockorder",
         "//packages/envoy/internal/lint/internal/linttest",

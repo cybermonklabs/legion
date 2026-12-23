@@ -81,12 +81,10 @@ const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
 // delivery rank as the window read it at that pass.
 type Member struct {
-	Number       int
-	Head         string
-	Rank         mergewindow.DeliveryRank
-	Lower        int // the member this pull request is stacked on, 0 for none
-	OrderLink    string
-	OrderHolders []int
+	Number int
+	Head   string
+	Rank   mergewindow.DeliveryRank
+	Lower  int // the member this pull request is stacked on, 0 for none
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
@@ -126,17 +124,19 @@ const (
 	// LeftOutHeld is a pull request the merge window holds.
 	LeftOutHeld LeftOutReason = "held"
 	// LeftOutDraft is a pull request its tree turned back to a draft.
-	LeftOutDraft LeftOutReason = "draft"
+	LeftOutDraft                     LeftOutReason = "draft"
+	LeftOutDispatchClaimUnknownIssue LeftOutReason = "dispatch_claim_unknown_issue"
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
-	// LeftOutIssueAcceptanceNotPassed is a head without a passing acceptance:owner step
-	// at that head or an earlier head with a proved clean-base-merge-only suffix.
+	// LeftOutIssueAcceptanceNotPassed is a head whose pull request's own acceptance has not passed
+	// or, for a Legion pull request, one of whose planned acceptance:owner steps has not passed;
+	// each pass counts at that head or at an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
-	// LeftOutDesignGateNotOpen is a stage- or land-mode head whose Dispatch issue's design gate does
-	// not read open while the base's ruleset does not require Legion verification: closed, unknown,
-	// not published, or published by a daemon older than the verdict. A gate read that fails leaves
-	// the issue's facts not read instead (LeftOutFactNotRead).
+	// LeftOutDesignGateNotOpen is a stage- or land-mode head of a Legion pull request whose Dispatch
+	// issue's design gate does not read open, whatever checks the base's ruleset requires: closed,
+	// unknown, not published, or published by a daemon older than the verdict. A gate read that
+	// fails leaves the issue's facts not read instead (LeftOutFactNotRead).
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
 	// room under Size, or after a unit that closed the group.
@@ -317,16 +317,15 @@ type Staging struct {
 	Commits        []string       // one per member, in order
 	Pushes         []StagingPush  // ascending by N
 	Cancels        map[string]int // observed cancels by work
-	Retried        []string       // targets retried once
+	Retried        []string       // historical target names, displayed in the staging report
 	Verdict        StagingVerdict
-	Halves         [][]int        // split halves by member number
-	ConsumedHalves []int          // one-based half ordinals retired or staged, persisted atomically
-	FirstFailure   FailureContext // written once, unchanged across retries
-	StartedAt      time.Time      // database time
-	StartedMode    string         // the mode it started under; empty for a row from before the mode was recorded
-	EndedAt        time.Time      // database time; zero while in flight
-	EndedMode      string         // the mode its verdict was written under; empty while none was, or for a row from before the mode was recorded
-	TestedAt       time.Time      // database time the run passed; zero for none
+	Halves         [][]int   // split halves by member number
+	ConsumedHalves []int     // one-based half ordinals retired or staged, persisted atomically
+	StartedAt      time.Time // database time
+	StartedMode    string    // the mode it started under; empty for a row from before the mode was recorded
+	EndedAt        time.Time // database time; zero while in flight
+	EndedMode      string    // the mode its verdict was written under; empty while none was, or for a row from before the mode was recorded
+	TestedAt       time.Time // database time the run passed; zero for none
 	RefsDeletedAt  time.Time
 }
 
@@ -351,22 +350,21 @@ type StagingPush struct {
 	N           int
 	Ref         string // automation/merge-bot/<ID>/<N>
 	Reason      string
-	IntendedAt  time.Time // database time
-	SentAt      time.Time // database time; zero before the worker answers
-	CompletedAt time.Time // database time of the first observed attempt-1 completion
-	Run         int64     // zero until found
-	Retry       []RetryPair
+	IntendedAt  time.Time   // database time
+	SentAt      time.Time   // database time; zero before the worker answers
+	CompletedAt time.Time   // database time of the first observed attempt-1 completion
+	Run         int64       // zero until found
+	HasRetry    bool        // older rows can carry retry pairs; the live bot does not load them
+	Retry       []RetryPair // only the historical staging report loads the pairs
 }
 
-// RetryPair is a failed target confirmed flaky at its complete input key, with its members.
-// merge_bot_staging_pushes.retry stores it under these exact keys; a renamed field must keep them.
+func (p StagingPush) isKeyedRetry() bool {
+	return p.Reason == PushRetry || p.HasRetry
+}
+
 type RetryPair struct {
-	Target  string `json:"Target"`
-	Key     string `json:"Key"`
-	Members []int  `json:"Members"`
-	// PassedRun supplied an executed pass at this key on an earlier push of
-	// this same staging. Zero (including older JSON rows) proves nothing.
-	PassedRun int64 `json:"PassedRun,omitempty"`
+	Target string `json:"Target"`
+	Key    string `json:"Key"`
 }
 
 // StagingLeft is one member's notice. Unknown notices come from staging members,
@@ -392,17 +390,4 @@ type StagingLeftTold struct {
 	StagingLeft
 	Told      bool
 	CommentID string
-}
-
-// ExecutedTarget is a test target's status and spawns in an executed-target file.
-type ExecutedTarget struct {
-	Label  string
-	Status string
-	Spawns []ExecutedSpawn
-}
-
-// ExecutedSpawn is one TestRunner spawn at its complete input key.
-type ExecutedSpawn struct {
-	Key      string
-	CacheHit bool
 }

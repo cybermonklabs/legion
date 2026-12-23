@@ -59,52 +59,60 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
 
 /**
  * The whole issues the browser rows of the source's `e2e/issue-layout.e2e.ts` read, and in this
- * tree those of `e2e/issue-page-i.e2e.ts`, for the redesigned issue page. A caller needs
+ * tree those of each row that imports this module, for the redesigned issue page. A caller needs
  * `resetDatabase()` and one of these calls in `beforeEach` and nothing else: each seed makes its
- * own project, component model, repository and sessions.
+ * own project; `seedIssueWithDocuments`, which the whole issue and the request baseline stand on,
+ * also makes the component model, the repository and the sessions; and `seedSpineCases` makes the
+ * sessions.
  *
  * Every write goes through `e2e/api.ts`, as a person for a human's write and under the agent
- * bearer for a session's, with two exceptions that are not Dispatch's own state: the component
- * model and the pull request come from the fake GitHub (`e2e/fake-github-helpers.ts`), and a
- * subscriber is a fake Envoy interest (`e2e/agents.ts`), because Dispatch stores none and its one
- * subscriber write is a DELETE (`packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_subscribers_{session_id}+delete.go`).
- * `resetDatabase()` clears both fakes. Each seed returns the issue key with a name for every
- * block id its tests read, so no test derives an id from rendered text.
+ * bearer for a session's, except state that is not Dispatch's own: the component model, the
+ * repository and the pull request come from the fake GitHub (`e2e/fake-github-helpers.ts`), and
+ * the live sessions and each subscriber from the fake Envoy (`e2e/agents.ts`'s `setLiveSessions`
+ * and `setInterests`). A subscriber is a fake Envoy interest because Dispatch stores none and its
+ * one subscriber write is a DELETE
+ * (`packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_subscribers_{session_id}+delete.go`).
+ * `resetDatabase()` clears both fakes. Each seed returns the issue key, and a test takes each block
+ * id it reads from the seed's answer or from `e2e/issue-layout-seed-text.ts` (`seedPlanOrder`'s
+ * rows read `PLAN_ORDER_TASKS`), so no test derives an id from rendered text.
  *
  * ## What today's model cannot hold, and what is seeded instead
  *
- * - **The summary node.** `blocks.json` is at version 3 and declares five types, `callout`,
- *   `ask`, `requirement`, `plan_task` and `check`, and no summary node, no author of the three
- *   sentences and no `last_read_back_at`, none of which the schema holds yet
- *   (`packages/envoy/internal/dispatch/pmdoc/schema/blocks.json:1-118`, read 2026-11-05). The
- *   three sentences are seeded as a `callout` with the block id `summary`.
- * - **`from` on a requirement.** `requirement` carries no attributes at all
- *   (`blocks.json:70-75`), so there is no `from` edge to seed and *every* seeded requirement's
- *   `from` is absent until the schema adds it. For the disagreement `c-spine` names,
- *   `seedSpineCases` seeds a decision whose block links one requirement while the answered
- *   question a reader would read as that requirement's origin is another node.
- * - **A decision.** A decision is the planner's `decision` block of the spec's `## Decisions`
- *   part, a node of the store, which carries its facts as attributes: the blocks it shaped
+ * - **The summary node.** `blocks.json` declares the types `callout`, `ask`, `requirement`,
+ *   `plan_task`, `check`, `decision`, `reading` and `plan_role`, and no summary node, no author
+ *   of the three sentences and no `last_read_back_at`
+ *   (`packages/envoy/internal/dispatch/pmdoc/schema/blocks.json`). The three sentences are
+ *   seeded as a `callout` with the block id `summary`.
+ * - **`from` on a requirement.** `requirement` carries no attributes at all (its entry in
+ *   `blocks.json`), so there is no `from` edge to seed and every seeded requirement's `from` is
+ *   absent. For the disagreement `c-spine` names, `seedSpineCases` seeds a decision whose block
+ *   links one requirement while the answered question a reader would read as that requirement's
+ *   origin is another node.
+ * - **A decision.** A decision is a node of the store: an agent's is a `decision` block of any of
+ *   the issue's documents, which carries its facts as attributes - the blocks it shaped
  *   (`shaped`), the ask it settles (`from_ask`), how unsure it is (`uncertainty`) and whether a
- *   later one replaced it (`replaced`). Dispatch refuses a document of decisions (409
+ *   later one replaced it (`replaced`) - and a person's is the answered ask's own node. The seeds
+ *   here write every agent decision as the planner's `decision` block of the spec's
+ *   `## Decisions` part. Dispatch refuses a new issue document named `decisions.md` (409
  *   `DECISIONS_ARE_NODES`), and the decisions read answers each decision as an entry (`entries`)
- *   of its node (`packages/envoy/internal/dispatch/api/decisions.go`). A decision's words still
- *   name the blocks it shaped and the ask it settles, as a reader would write them.
- * - **Depth below a document.** `document_blocks` holds no parent and no ordinal
- *   (`packages/envoy/internal/dispatch/store/migrations/0121_block_graph.up.sql:31-42`, read
- *   2026-11-05), and a document is no node of the tree, so a typed block sits directly under the
- *   issue unless its own `serves` places it, and the deepest path a seed reaches is a turn's
- *   replies or a requirement's check and that check's result.
- * - **The five result states this seed can reach, on one issue.** A before-merge result stands
- *   at another commit when its commit is not a stored pull-request head and the check's issue
- *   resolves to a repository Dispatch can read, and is not known only when it cannot read one
- *   (`packages/envoy/internal/dispatch/api/results_comparison.go`'s `commitStands`, read
- *   2026-11-12). So `seedWholeIssue` records its results while the fake GitHub serves the
- *   repository and the pull request and then seeds the fake with no repository: the head results
- *   go on standing at that head, the reworded check's result speaks for words that have moved
- *   and reads `older`, and the one at a commit no pull request names is not known, so no pass of
- *   its check stands and the page draws the `unmarked` state of `NODE_STATE_WORDS.check` as
- *   `Cannot tell`.
+ *   of its node (`packages/envoy/internal/dispatch/api/decisions.go`). A seeded agent decision's
+ *   words still name the blocks it shaped and the ask it settles, as a reader would write them.
+ * - **Depth below a document.** `document_blocks` holds no ordinal (its `create table` in migration
+ *   `0121_block_graph`), and a document is no node of the tree, so a typed block sits directly
+ *   under the issue unless the model gives it a parent of its own (a check or a plan task under
+ *   each requirement its `serves` names, a decision under the ask its `from_ask` settles), and
+ *   the deepest path a seed reaches is a turn's replies or a requirement's check and that check's
+ *   result.
+ * - **The five result states this seed can reach, on one issue.** The checks seeded `unmarked`
+ *   and `no-control` run `after_merge` (`issue-layout-seed-text.ts`'s `verificationDocument`), so
+ *   their results are compared with the default branch, and a result there whose commit no basis
+ *   names is not known where Dispatch cannot read the repository
+ *   (`packages/envoy/internal/dispatch/api/results_comparison.go`'s `commitStands`). So
+ *   `seedWholeIssue` records its results while the fake GitHub serves the repository and the pull
+ *   request and then seeds the fake with no repository: the head results go on standing at that
+ *   head, the reworded check's result speaks for words that have moved and reads `older`, and the
+ *   one at a commit no pull request names is not known, so no pass of its check stands and the
+ *   page draws the `unmarked` state of `NODE_STATE_WORDS.check` as `Cannot tell`.
  *   `seedRequestBaseline` keeps the repository installed, because its three GitHub reads are
  *   part of the measured baseline, so only four of the five states appear there.
  * - **The reply that answers a reply.** `threadHeadOf` in
@@ -112,8 +120,9 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
  *   the thread head before storing, so the entry a comment answered is `comments.answers`
  *   (migration 20261105014808) and never `reply_to`. `seedReplyNesting` writes that thread
  *   through the route a person writes through, so the value the page reads is the server's own.
- * - **A check's `serves` read back.** `GET /api/v1/issues/{key}/verification` is pull request
- *   2754 and not in this build, so `serves` is seeded on the block and read only as coverage.
+ * - **A check's `serves` read back.** This build serves no `GET /api/v1/issues/{key}/verification`,
+ *   so `serves` is seeded on the block, and the page reads it back as the block's own pointer,
+ *   which places each check under each requirement it serves, and as coverage.
  */
 
 export interface WholeIssueSeed {

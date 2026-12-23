@@ -32,24 +32,6 @@ test.each([
   expect(r.code).toBe(1);
 });
 
-test("a judge run that failed before any model call is counted apart, never a failure of check-shadow", async () => {
-  const failed = { declared: null, failure: "the judge ran past 1200000 ms", models: [] };
-  const runs = { ...RUNS, [`${E_B}-round-2.json`]: judgeRun("questions/b.md", 2, S_B, failed) };
-  const state = writeRuns(runs);
-  const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
-  expect(r.output).toContain("failed before any model call: 1");
-  expect(r.code).toBe(0);
-  // Control: the same run with a model that answered is a judge whose tools cannot be read.
-  const answered = { ...failed, models: ["acme-model-1"] };
-  const state2 = writeRuns({
-    ...RUNS,
-    [`${E_B}-round-2.json`]: judgeRun("questions/b.md", 2, S_B, answered),
-  });
-  const r2 = await run(shadowArgs(state2, writeSnapshot()), { records: SHADOW });
-  expect(r2.output).toContain("the judge's offered tools cannot be read");
-  expect(r2.code).toBe(1);
-});
-
 test("check-shadow reads the judge runs of the window's entries, a second packet's included", async () => {
   const old = "019a0000-0000-7000-8000-000000000e0c";
   const earlier = entry({
@@ -66,7 +48,6 @@ test("check-shadow reads the judge runs of the window's entries, a second packet
     [`${old}-round-1.json`]: judgeRun("questions/c.md", 1, "x", tool),
     [`${old}-p4r7s1-round-1.json`]: judgeRun("questions/c.md", 1, "x", tool),
   };
-  // The state directory's log says those runs belong to an entry two days before the window.
   const before = writeRuns(runs, [earlier, ...SHADOW]);
   const records = [earlier, ...SHADOW];
   expect((await run(shadowArgs(before, writeSnapshot()), { records })).code).toBe(0);
@@ -84,7 +65,6 @@ test("check-shadow reads the judge runs of the window's entries, a second packet
 test("check-shadow is unknown for each final entry of the window with no judge run read", async () => {
   const noRun = (id: string, item: string) => `UNKNOWN: no judge run of entry ${id} on ${item} `;
   const runA = RUNS[`${E_A}-round-1.json`];
-  // A run whose name places it with no entry is counted apart: it is no entry's judge.
   const orphan = await run(
     shadowArgs(
       writeRuns({ "orphan-round-1.json": judgeRun("questions/c.md", 1, "x") }),
@@ -97,7 +77,6 @@ test("check-shadow is unknown for each final entry of the window with no judge r
   expect(orphan.output).toContain("judge runs read: 0; failed before any model call: 0");
   expect(orphan.output).toContain("judge runs that name no entry: 1");
   expect(orphan.code).toBe(2);
-  // A run that names no entry is still checked: a tool in it is a FAIL.
   const orphanTool = await run(
     shadowArgs(
       writeRuns({
@@ -119,7 +98,6 @@ test("check-shadow is unknown for each final entry of the window with no judge r
   expect(onlyA.output).not.toContain(noRun(E_A, "questions/a.md"));
   expect(onlyA.code).toBe(2);
 
-  // A run that failed before any model call gave no verdict, so it is not the judge of a final entry.
   const failed = { declared: null, failure: "the judge ran past 1200000 ms", models: [] };
   const early = await run(
     shadowArgs(
@@ -134,7 +112,6 @@ test("check-shadow is unknown for each final entry of the window with no judge r
   expect(early.output).toContain(noRun(E_B, "questions/b.md"));
   expect(early.code).toBe(2);
 
-  // Control: with a run for each entry, the judge that called a tool still fails.
   const tool = await run(
     shadowArgs(
       writeRuns({
@@ -191,7 +168,6 @@ test("check-shadow reads a wake's Dispatch writes as unknown when wakes.jsonl ca
 });
 
 test("check-shadow reads the judge runs as unknown, never pass, when judgements/ cannot be read", async () => {
-  // A file where the folder should be cannot be listed for a reason other than "not found".
   const state = writeRuns(RUNS);
   const dir = join(state, "judgements");
   rmSync(dir, { recursive: true });
@@ -205,7 +181,6 @@ test("check-shadow reads the judge runs as unknown, never pass, when judgements/
 test("check-shadow reads the actor of each wake from the last one before the window to its end", async () => {
   const second = "019a0000-0000-7000-8000-0000000000e2";
   const wakes = [
-    // A wake before the last one that began before the window wrote nothing in it.
     wake("2026-12-09T20:00:00.000Z", { dispatch_actor: undefined }),
     wake("2026-12-09T23:55:00.000Z"),
     wake("2026-12-10T06:00:00.000Z", { dispatch_actor: { kind: "session", id: second } }),

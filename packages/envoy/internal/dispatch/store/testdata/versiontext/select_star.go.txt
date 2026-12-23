@@ -1,0 +1,27 @@
+package selectstar
+
+import "context"
+
+// loadArtifactsByRefKey joins each document's versions, or with latestOnly a lateral that selects
+// every column of the latest one. The statement it sends names no text column itself, so the
+// lateral's star is the one site.
+func loadArtifactsByRefKey(ctx context.Context, q querier, refKeys []string, latestOnly bool) error {
+	versions := `join artifact_versions v on v.artifact_id = a.id`
+	if latestOnly {
+		versions = `join lateral (
+			select * from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
+		) v on true`
+	}
+	rows, err := q.Query(ctx, `
+		select a.id::text, a.ref_key, v.number, v.created_at
+		from artifacts a
+		`+versions+`
+		where a.ref_key = any($1)
+		order by a.ref_key, v.number
+	`, refKeys)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return nil
+}

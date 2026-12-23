@@ -42,14 +42,16 @@ const paneVariables = [
 // XDG_CONFIG_HOME, the DISPATCH_ and ENVOY_ names and cipher-client's alike: this resets what the
 // rows set, and keeps those two, which the preload leaves, from picking the caller's own envoy.json.
 // A test that spawns a subprocess with a literal env needs none of this. A row waits for the
-// Dispatch work it starts before it ends: work that runs after the row's end runs under the values
-// the file started with again, not the row's.
+// Dispatch work it starts before it ends: work that outlives its row runs under the file's own
+// values between rows, which afterEach restores, and under the next row's values once that row
+// starts, since its beforeEach resets them.
 //
 // Set and delete the variables themselves; never replace `process.env` with a copy to restore it.
 // That swaps the runtime's environment object for a plain one, so later writes reach neither the
 // real environment nor `Bun.env`, which other packages' code reads (`@oh-my-pi/pi-utils`'s
-// `refreshShellConfigCache` builds a child shell's environment from `Bun.env`), and `bun test`
-// runs every package's files in one process.
+// `refreshShellConfigCache` builds a child shell's environment from `Bun.env`), and one `bun test`
+// process runs several test files in turn (test:alone's, and each worker of test:main's), so the
+// swap outlives the file that made it.
 export function isolatePaneEnvironment(): void {
   const original = paneVariables.map((name) => [name, process.env[name]] as const)
   let configDirectory = ""

@@ -66,16 +66,19 @@ func SpentTokens(usage agentloop.Usage) int {
 }
 
 // paced is the answerer's model with the quota's pacing taken in its endpoint's Token, which
-// agentloop calls before every HTTP attempt, the retry included, so the quota is charged for each
-// attempt the service is sent. Each attempt reserves the estimate of what it sends
-// (modelpace.Caller.Reserve, with no reply bound, since the request names none): the system
-// prompt, the question and its items, the tool definitions, and the tool output so far. The model
-// call settles that reservation as it ends (answerRun.settle); an attempt whose credential could
-// not be read is never sent, so its reservation is settled to nothing at once. With nil
-// AnswererConfig.Pace, no estimate is charged. Either way the wrapper sets callOut once an HTTP
-// attempt has cleared the pacer and read its credential, as the attempt is sent, so faultCode
-// tells a window that ended while a model call waited on its reply from one that ended while
-// the run waited on anything else.
+// agentloop reads before every HTTP attempt, the retry included, on every kind but
+// azure-anthropic, so the quota is charged for each attempt the service is sent. On
+// azure-anthropic, which cmd/dispatch never builds (it builds openai-chat or
+// anthropic-messages), the token is read once for each model call and again for the resend after
+// a 401, so a retry after an outage is sent uncharged. Each attempt that reads it reserves the
+// estimate of its answer call's request, the system prompt and the call's input
+// (answerRun.prompt), with a reply bound of 0 (modelpace.Caller.Reserve), though the request
+// bounds each reply at answerOutputTokens. The model call settles that reservation as it ends
+// (answerRun.settle); an attempt whose credential could not be read is never sent, so its
+// reservation is settled to nothing at once. With nil AnswererConfig.Pace, no estimate is
+// charged. Either way the wrapper sets callOut once an HTTP attempt has cleared the pacer and
+// read its credential, as the attempt is sent, so faultCode tells a window that ended while a
+// model call waited on its reply from one that ended while the run waited on anything else.
 func (a *Answerer) paced(run *answerRun) agentloop.Model {
 	model := a.model
 	token := model.Endpoint.Token

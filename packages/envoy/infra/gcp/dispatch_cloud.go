@@ -99,8 +99,10 @@ type dispatchDatabase struct {
 	// that the name readers reach Dispatch at comes back only once the instance's in-place restart
 	// is over: the component's own DatabaseInstance, and none for an instance
 	// existingDatabaseInstance names, which the component neither makes nor changes.
-	waitFor  []pulumi.Resource
-	password *random.RandomPassword
+	waitFor []pulumi.Resource
+	// migrateWaitFor holds the database and login the migration Job needs on the first apply.
+	migrateWaitFor []pulumi.Resource
+	password       *random.RandomPassword
 	// signing is the signing-key set, one generated key per generation of
 	// signingKeyGenerations and in that order: the first signs every new cookie, every one
 	// verifies.
@@ -457,11 +459,16 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 	var (
 		connectionName pulumi.StringOutput
 		waitFor        []pulumi.Resource
+		migrateWaitFor []pulumi.Resource
 	)
 	if s.existingDatabaseInstance {
 		connectionName = dispatchDatabaseConnectionName(dispatch, args.ExistingDatabaseInstance)
-	} else if connectionName, waitFor, err = newDispatchOwnInstance(ctx, dispatch, args, s, child, network, connection, password); err != nil {
-		return nil, err
+	} else {
+		instance, prerequisites, err := newDispatchOwnInstance(ctx, dispatch, args, s, child, network, connection, password)
+		if err != nil {
+			return nil, err
+		}
+		connectionName, waitFor, migrateWaitFor = instance.ConnectionName, []pulumi.Resource{instance}, prerequisites
 	}
 	// One key per generation the list names, in its order. Generation 0 keeps the name and the
 	// arguments the single signing key always had, so the key a running deployment already has
@@ -556,7 +563,7 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 		legionStateTokenAccessors = append(legionStateTokenAccessors, accessor)
 	}
 	return &dispatchDatabase{
-		connectionName: connectionName, waitFor: waitFor, password: password, signing: signing,
+		connectionName: connectionName, waitFor: waitFor, migrateWaitFor: migrateWaitFor, password: password, signing: signing,
 		agentToken: agentToken, listenerToken: listenerToken,
 		principal: principal, poolRoot: poolRoot, seedAccessor: seedAccessor, listenerSeedAccessor: listenerSeedAccessor,
 		azureKeyAccessor: azureKeyAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
@@ -613,10 +620,9 @@ func newDispatchSeedGrantByUID(ctx *pulumi.Context, comp *Dispatch, name string,
 // User <hostname>, the database dispatch and the login dispatch with password, which hold
 // Dispatch's tables and so never take another name (dispatchOwnInstanceRefusals). connection is nil
 // with callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program owns the peering
-// and the instance waits for nothing of it. It answers with the instance's connection name and the
-// resources that must come before anything that waits out its in-place restart
-// (dispatchDatabase.waitFor): the DatabaseInstance alone.
-func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *DispatchArgs, s dispatchSettings, child pulumi.ResourceOption, network *compute.Network, connection *servicenetworking.Connection, password *random.RandomPassword) (pulumi.StringOutput, []pulumi.Resource, error) {
+// and the instance waits for nothing of it. It returns the instance and the two resources
+// the migration Job waits for: the database and its login.
+func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *DispatchArgs, s dispatchSettings, child pulumi.ResourceOption, network *compute.Network, connection *servicenetworking.Connection, password *random.RandomPassword) (*sql.DatabaseInstance, []pulumi.Resource, error) {
 	// databaseWaitsFor names a value of a resource the consumer wants the instance's update to
 	// follow, its own step before the restart (deleting the old tailnet device, say). The value
 	// itself reaches no resource here: only the dependencies it carries do, which is all
@@ -643,8 +649,16 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	// create, so Dispatch's boot stops at that migration. Cloud SQL offers the flag on POSTGRES_17
 	// and POSTGRES_18 alone and marks it requiresRestart (`gcloud sql flags list
 	// --database-version=POSTGRES_N` lists no such flag for POSTGRES_15 or POSTGRES_16), so the
-	// apply that sets it restarts an instance where it was off, once. The provider
-	// declares settings.database_flags as an optional set that is not computed
+	// apply that sets it restarts an instance where it was off, once.
+	//
+	// DatabaseFlags also sets pg_textsearch.compress_segments to off, which every server Dispatch
+	// runs on must set (docs/site/src/content/docs/dispatch/server/search.md): pg_textsearch 1.5.1
+	// cannot read a compressed posting block near the end of a segment, and every search that reads
+	// such a block fails until a REINDEX (timescale/pg_textsearch#584, fixed in 1.6.0). Cloud SQL's
+	// list of flags (https://cloud.google.com/sql/docs/postgres/flags) marks this one as needing no
+	// restart.
+	//
+	// The provider declares settings.database_flags as an optional set that is not computed
 	// (resource_sql_database_instance.go:558-563 at the commit above), and its settings update
 	// sends the whole set (:3067-3069 and :3149), so the component declares the instance's whole
 	// list of flags: a flag set on the instance outside this program is removed by the next apply
@@ -656,11 +670,14 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 			Tier:                      pulumi.String(s.databaseTier), Edition: pulumi.String("ENTERPRISE"), AvailabilityType: pulumi.String(s.databaseAvailabilityType), DiskType: pulumi.String("PD_SSD"), DiskSize: pulumi.Int(10), DiskAutoresize: pulumi.Bool(true),
 			IpConfiguration:     &sql.DatabaseInstanceSettingsIpConfigurationArgs{Ipv4Enabled: pulumi.Bool(false), PrivateNetwork: network.ID(), SslMode: pulumi.String("ENCRYPTED_ONLY")},
 			BackupConfiguration: &sql.DatabaseInstanceSettingsBackupConfigurationArgs{Enabled: pulumi.Bool(true), PointInTimeRecoveryEnabled: pulumi.Bool(true), StartTime: pulumi.String("08:00"), TransactionLogRetentionDays: pulumi.Int(7), BackupRetentionSettings: &sql.DatabaseInstanceSettingsBackupConfigurationBackupRetentionSettingsArgs{RetainedBackups: pulumi.Int(14)}},
-			DatabaseFlags:       sql.DatabaseInstanceSettingsDatabaseFlagArray{sql.DatabaseInstanceSettingsDatabaseFlagArgs{Name: pulumi.String("cloudsql.enable_pg_textsearch"), Value: pulumi.String("on")}},
+			DatabaseFlags: sql.DatabaseInstanceSettingsDatabaseFlagArray{
+				sql.DatabaseInstanceSettingsDatabaseFlagArgs{Name: pulumi.String("cloudsql.enable_pg_textsearch"), Value: pulumi.String("on")},
+				sql.DatabaseInstanceSettingsDatabaseFlagArgs{Name: pulumi.String("pg_textsearch.compress_segments"), Value: pulumi.String("off")},
+			},
 		},
 	}, instanceOpts...)
 	if err != nil {
-		return pulumi.StringOutput{}, nil, err
+		return nil, nil, err
 	}
 	// deletionProtection also keeps the database itself: PREVENT refuses its delete, which an
 	// instance replacement would otherwise make first.
@@ -668,15 +685,15 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	if s.deletionProtection {
 		databasePolicy = "PREVENT"
 	}
-	_, err = sql.NewDatabase(ctx, s.hostname, &sql.DatabaseArgs{Instance: instance.Name, Name: pulumi.String(defaultDispatchDatabase), DeletionPolicy: pulumi.String(databasePolicy)}, child)
+	database, err := sql.NewDatabase(ctx, s.hostname, &sql.DatabaseArgs{Instance: instance.Name, Name: pulumi.String(defaultDispatchDatabase), DeletionPolicy: pulumi.String(databasePolicy)}, child)
 	if err != nil {
-		return pulumi.StringOutput{}, nil, err
+		return nil, nil, err
 	}
-	_, err = sql.NewUser(ctx, s.hostname, &sql.UserArgs{Instance: instance.Name, Name: pulumi.String(defaultDispatchDatabase), Password: password.Result}, child)
+	user, err := sql.NewUser(ctx, s.hostname, &sql.UserArgs{Instance: instance.Name, Name: pulumi.String(defaultDispatchDatabase), Password: password.Result}, child)
 	if err != nil {
-		return pulumi.StringOutput{}, nil, err
+		return nil, nil, err
 	}
-	return instance.ConnectionName, []pulumi.Resource{instance}, nil
+	return instance, []pulumi.Resource{database, user}, nil
 }
 
 // dispatchDatabaseConnectionName is existingDatabaseInstance, the connection name of a Cloud SQL

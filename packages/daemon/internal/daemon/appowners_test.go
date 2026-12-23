@@ -177,7 +177,7 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 				for role, want := range map[claim.Role][]string{
 					claim.RoleImplementer: want.implementer, claim.RoleReviewer: want.reviewer, claim.RoleController: want.controller,
 				} {
-					app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+					app, err := appauth.AppRoleFor(role, appauth.Planned{})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -191,31 +191,30 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 	}
 }
 
-// A role the deployment defines is named the owners of the App its github_app setting names, read
-// from the plan's one map of the deployment's roles (plan.deploymentApps): in a pane, which holds
-// its role's own App's bundle, the checker, set to implement, is named the implement App's owners
-// and the critic, set to review, the review App's. A role nothing defines holds no bundle, so its
-// addressing names no owner.
-func TestAppOwnersOfADeploymentRoleAreItsAppsOwners(t *testing.T) {
+func TestAppOwnersOfAPlanRoleAreItsAppsOwners(t *testing.T) {
 	t.Parallel()
 	source := appOwnersSource{installed: map[appauth.AppRole][]string{appauth.Implement: {"acme", "globex"}, appauth.Review: {"acme"}}}
-	p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
-		deploymentApps: appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}}
+	p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut()}
 	p.repositories.fill(ghrepo.MustParse("acme/widgets"))
 	p.repositories.setLive(liveOf(t, "acme/widgets", "globex/gadgets"))
 	for _, app := range appauth.Roles {
 		p.installed.RecordProof(app, source.installed[app])
 	}
 	owners := p.appOwners("tmux")
-	for role, want := range map[claim.Role][]string{"checker": {"acme", "globex"}, "critic": {"acme"}, "ghost": nil} {
-		// The App each launch resolves its role to (resolveClaimRole); ghost resolves to none, the
-		// empty App, which holds no bundle.
-		app, err := appauth.AppRoleFor(role, p.deploymentApps, appauth.Planned{})
+	for role, tc := range map[claim.Role]struct {
+		planned appauth.Planned
+		want    []string
+	}{
+		"builder": {appauth.Planned{Defines: true, Type: "implementation"}, []string{"acme", "globex"}},
+		"critic":  {appauth.Planned{Defines: true, Type: "review"}, []string{"acme"}},
+		"ghost":   {},
+	} {
+		app, err := appauth.AppRoleFor(role, tc.planned)
 		if (err != nil) != (role == "ghost") {
 			t.Fatalf("appauth.AppRoleFor(%s) = %q, %v; want an error for ghost alone", role, app, err)
 		}
-		if got := owners(app, role); !slices.Equal(got, want) {
-			t.Errorf("appOwners(%s) = %q, want %q", role, got, want)
+		if got := owners(app, role); !slices.Equal(got, tc.want) {
+			t.Errorf("appOwners(%s) = %q, want %q", role, got, tc.want)
 		}
 	}
 }
@@ -284,7 +283,7 @@ func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
 			p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut()}
 			p.repositories.fill(ghrepo.MustParse("acme/widgets"))
 			p.repositories.setLive(liveOf(t, "acme/widgets"))
-			if err := proveAppKeys(context.Background(), source, p.installed, tc.oneApp, newStartWaits(productionAppCalls()), quietLogger()); err != nil {
+			if err := proveAppKeys(context.Background(), source.InstalledOwners, p.installed, tc.oneApp, newStartWaits(productionAppCalls()), quietLogger()); err != nil {
 				t.Fatalf("proveAppKeys: %v", err)
 			}
 			if !maps.Equal(source.reads, tc.reads) {
@@ -292,7 +291,7 @@ func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
 			}
 			owners := p.appOwners("tmux")
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-				app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+				app, err := appauth.AppRoleFor(role, appauth.Planned{})
 				if err != nil {
 					t.Fatal(err)
 				}

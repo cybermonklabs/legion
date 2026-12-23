@@ -10,8 +10,7 @@
 -- hand-on releases only waiters, so such a row would wait for ever. This migration writes, for each
 -- running row of the issue's current generation with step_wait = 'agent' and agent_wait_effect = 0,
 -- what the core's busy entry writes for its own wait (core/workflow/agent_wait.go, waitAgent), the
--- loader contract on migrated rows (the copy's Cores/Workflow/LegacyWaits.lean, Migrated and
--- MigratedHold). It writes nothing for any other row.
+-- held start the loader needs to build a waiter. It writes nothing for any other row.
 --
 -- The release before wrote such a wait at a step or at a retro (main 689380f4 record/plan.go:814-819,
 -- StepOfPlace: the retro is run by the task's last step of the type implementation), never at a merge

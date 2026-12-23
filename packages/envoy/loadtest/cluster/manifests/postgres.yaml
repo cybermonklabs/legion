@@ -18,8 +18,11 @@
 #   The page's own examples (45 GB: shared_buffers 15085 MB, effective_cache_size 18537160 kB)
 #   compute from 45255 MB, a little less than 45 × 1024; the copy computes from the tier's MB, so
 #   its shared_buffers and effective_cache_size can be up to about 2% above the instance's.
-# Every other setting is PostgreSQL's default, except jit=off and pg_textsearch.compress_segments=off,
-# which are Cloud SQL's (at the arguments below), and two of the copy's own:
+# Every other setting is PostgreSQL's default or the image's, such as shared_preload_libraries =
+# 'pg_textsearch' from its postgresql.conf.sample, except jit=off, which is Cloud SQL's, and
+# pg_textsearch.compress_segments=off, which the database flags of Dispatch's Cloud SQL instances
+# set (production's, and each one the gcp:Dispatch component creates), both at the arguments
+# below, and two of the copy's own:
 #   - track_commit_timestamp=on: the delivery latency from commit (loadgen's commit rows);
 #     production runs with it off.
 #   - log_lock_waits=on: lock waits longer than deadlock_timeout go to the log.
@@ -104,10 +107,11 @@ spec:
             # serves.
             - -c
             - jit=off
-            # Production's Cloud SQL sets the database flag pg_textsearch.compress_segments off:
-            # pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end
-            # (timescale/pg_textsearch#584, fixed in 1.6.0), and an index holding one refuses
-            # every search that reads it until REINDEX.
+            # The database flags of Dispatch's Cloud SQL instances set
+            # pg_textsearch.compress_segments off (production's, and each one the gcp:Dispatch
+            # component creates): pg_textsearch 1.5.1 cannot read a compressed posting block near
+            # a segment's end (timescale/pg_textsearch#584, fixed in 1.6.0), and an index holding
+            # one refuses every search that reads it until REINDEX.
             - -c
             - pg_textsearch.compress_segments=off
           env:

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/oplimit"
 )
 
 // ───── messages and subscription settings ───────────────────────────────────
@@ -333,9 +334,23 @@ func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before
 	}
 }
 
-// intakeHoldTTL is the production hold's TTL (delivery.intakeHoldTTL). The observation waits for
-// the database to record a renewal beyond the first expiry plus this TTL, not for a quiet span.
-const intakeHoldTTL = 15 * time.Second
+// intakeHoldTTL answers the TTL of the events intake's hold as delivery declares it
+// (internal/dispatch/delivery/operating_limits.go). It reads oplimit.All while a test runs, never
+// in a package variable's initializer: All seals the registry, and a declaration after that panics.
+func intakeHoldTTL(t *testing.T) time.Duration {
+	t.Helper()
+	for _, row := range oplimit.All() {
+		if row.Package == "internal/dispatch/delivery" && row.Name == "intakeHoldTTL" {
+			ttl, err := time.ParseDuration(row.Value)
+			if err != nil {
+				t.Fatalf("read delivery's intakeHoldTTL %q: %v", row.Value, err)
+			}
+			return ttl
+		}
+	}
+	t.Fatal("delivery declares no intakeHoldTTL among its operating limits")
+	return 0
+}
 
 // bindingCheckEvery is how often a wait reads whether the restarted current build changed the
 // durable's binding: each read copies and scans the process's output and asks NATS for the
@@ -412,7 +427,7 @@ func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged fun
 	var observationErr error
 	var lastBindingCheck time.Time
 	previousExpiry := expiry
-	renewedPast := expiry.Add(intakeHoldTTL)
+	renewedPast := expiry.Add(intakeHoldTTL(t))
 	testwait.Until(t, "the same events intake hold renewed beyond its first expiry plus its TTL", func() (time.Time, bool) {
 		nowHolder, nowToken, expiresAt, err := read()
 		now := time.Now()

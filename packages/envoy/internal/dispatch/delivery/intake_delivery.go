@@ -234,26 +234,24 @@ func stopContext(ctx context.Context, c intakeClock, budget time.Duration) (stop
 // redelivers them at once -- to the next holder, which can then not start a pull request's or run's
 // next message while this process still works on the one before it. A message the callback is
 // handed after that is handed back at once. Each of those hand-backs is made or withheld by one
-// rule (handBack): withheld once the hold's loss deadline has passed, and withheld when the bus
-// reads the stop's connection as down, the messages staying outstanding for the take-over or ack wait.
-// It returns once a drain it began has ended -- at the latest the intake's drainWait after the last
-// handler returned, or as ctx ends if that is sooner, when it unsubscribes instead. The drain gives
-// up the subscription's registration on the client (bus.Client.DrainSubscription), so that no
-// reconnect binds it again and a later subscribe on the same client starts afresh. Every
-// drain, unsubscribe and message answer the stop waits for waits for NATS at most the intake's
-// callWait on its tuning's callClock (callNATS; bus.ConnLockWait on the real clock outside tests).
-// Connection checks use the bus's own bounded status read (natsConnected). nats.go holds its
-// connection lock through a reconnect's dial and handshake. A hand-back
-// NATS has not taken by then is published later, and the hold is released only once every
-// hand-back has reached the server, renewing until then (publishHandBack, heldDurable.stop). Once
-// its drain has ended, or it has unsubscribed, no hand-back of this subscription begins any more
-// (seal), so the hold's release waits for every hand-back there will be.
-// While the drain ends, the stop reads the connection between short sleeps (awaitDrain). The bus
-// reading the connection as down, a take of the client's next connection event that does not
-// answer within bus.ConnLockWait, the drain's own deadline (drainWait) or the handling context
-// cuts the wait short and logs the unsubscribe at ERROR. A buffered message not handled by the
-// callback then waits for take-over. A callback in progress either reserves its hand-back before
-// seal or leaves the message with the durable (admitHandBack).
+// rule (handBack): withheld once the hold's loss deadline has passed, withheld unless NATS took the
+// stop's drain on a live link, withheld once the delivery is sealed, and withheld when the bus
+// reads the stop's connection as down, the messages staying outstanding for the take-over or ack
+// wait. It returns once a drain it began has ended, or once it has unsubscribed where awaitDrain
+// gives up the wait for that end. The drain gives up the subscription's registration on the client
+// (bus.Client.DrainSubscription), so that no reconnect binds it again and a later subscribe on the
+// same client starts afresh. Every drain, unsubscribe and message answer the stop waits for waits
+// for NATS at most the intake's callWait on its tuning's callClock (callNATS; bus.ConnLockWait on
+// the real clock outside tests). Connection checks use the bus's own bounded status read
+// (natsConnected). nats.go holds its connection lock through a reconnect's dial and handshake. A
+// hand-back NATS has not taken by then is published later, and the hold is released only once
+// every hand-back has reached the server or been discarded with a reset of the socket that
+// carried it, renewing until then (publishHandBack, heldDurable.stop). Once its drain has ended,
+// or it has unsubscribed, no hand-back of this subscription begins any more (seal), so the hold's
+// release waits for every hand-back there will be.
+// A message the client had buffered and the callback had not handled when it unsubscribes waits
+// for take-over. A callback in progress either reserves its hand-back before seal or leaves the
+// message with the durable (admitHandBack).
 //
 // run calls it as its ctx ends, under its stop deadline (stopContext), and when the hold is lost
 // or the durable no longer delivers here, under a budget of its own (stopDeliveringWithin). It is
@@ -509,18 +507,20 @@ func (d *intakeDelivery) handBack(msg *natsgo.Msg) {
 	d.publishHandBack(msg, 0)
 }
 
-// handBackOwn publishes msg's hand-back after after, the answer a handler makes of its own
-// (Intake.deliver's ErrHeadNotStored, errMergeGroupNotRecorded and errCheckStatesNotMarked cases,
-// and legion.Intake's owed read through HeldMessage.HandBackAfter): only while this delivery may
-// answer the durable (mayAnswer), which needs !stopping. The bus's connection read in mayHandBack
-// can therefore withhold only when a stop begins between the two checks and its drain was not
-// taken on a live link or the connection reads down. A live write holding nats.go's lock does
-// not withhold it. The stop waits for the handler that makes this answer.
+// handBackOwn publishes msg's hand-back after after, the answer a handler makes of its own (each
+// case of Intake.deliver's switch that sets notStored, and legion.Intake's owed read through
+// HeldMessage.HandBackAfter): only while this delivery may answer the durable (mayAnswer), which
+// needs !stopping. The bus's connection read in mayHandBack can therefore withhold only when a stop
+// begins between the two checks and its drain was not taken on a live link or the connection reads
+// down. A live write holding nats.go's lock does not withhold it. The stop waits for the handler
+// that makes this answer.
 //
 // It reports publishHandBack's answer, whether the hand-back was admitted for its publish, and not
 // whether NATS took it. It returns false when it withheld the hand-back, and then it logs one line
-// that names the cause. A caller that logs the hand-back it made logs it only when this returns
-// true.
+// that names the cause. legion.Intake logs its hand-back (heldLine) only when this returns true,
+// through HeldMessage.HandBackAfter. Intake.deliver logs that it hands the envelope back before it
+// calls this and reads no answer, so the line this logs when it withholds is what says that
+// hand-back was not made.
 func (d *intakeDelivery) handBackOwn(msg *natsgo.Msg, after time.Duration) bool {
 	if !d.mayAnswer() {
 		d.tuning.log.Warn("dispatch delivery: a stop began or the hold lapsed, so the message is left with the durable for the next holder's take-over",
@@ -722,10 +722,11 @@ func (d *intakeDelivery) holdCovers() bool {
 	return d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())
 }
 
-// mayAnswer reports whether this delivery may answer the durable with a hand-back of its own,
-// which is the one answer no stop of this intake makes for it (handBackOwn, for
-// HeldMessage.HandBackAfter and Intake.deliver's ErrHeadNotStored, errMergeGroupNotRecorded and
-// errCheckStatesNotMarked cases). Two things have to hold, and both are the hold's:
+// mayAnswer reports whether this delivery may answer the durable with a delayed hand-back of its
+// own (handBackOwn, for HeldMessage.HandBackAfter and each case of Intake.deliver's switch that
+// sets notStored). Only a handler makes that answer: a stop of this intake answers a message only
+// with handBack's immediate hand-back, so reading the stop's flag here withholds none of the
+// stop's own. Two things have to hold, and both are the hold's:
 //
 //   - the hold has not passed its loss deadline (holdCovers), so no other process can hold the
 //     durable yet;
@@ -740,9 +741,9 @@ func (d *intakeDelivery) holdCovers() bool {
 // lost by withholding it -- the message is still outstanding, and the next take-over hands it to
 // the new holder once.
 //
-// The second reading is the stop's flag rather than the hold's token read from the database:
-// this path is one a database that refused a write put us on, so a read of the row here would
-// be refused with it, and the token can move to another deliver subject only once this
+// The second reading is the stop's flag rather than the hold's token read from the database.
+// Where Intake.deliver makes this hand-back because a database step failed, a read of the row could
+// fail too; and on every path the token can move to another deliver subject only once this
 // subscription has been stopped. The intake stops it the moment it is no longer the one the
 // durable delivers to -- the hold lost, a check finding the durable bound elsewhere, the
 // process stopping -- and every one of those sets stopping before anything else (stop); its run

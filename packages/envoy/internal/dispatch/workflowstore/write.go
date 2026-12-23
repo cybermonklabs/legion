@@ -52,15 +52,16 @@ var (
 )
 
 // RunsChannel is the Postgres notification channel a write of a run signals its issue on, with the
-// issue's key as its payload. A run's write appends no event (NoEvent), so no event a page follows
-// comes with a run: the live hub listens on this channel to mark an open view of the issue's Legion
-// state owed, whose body carries the count IssueRunsRevision reads, and the Legion facts consumer
-// listens on it to compute the issue's stored row again, since a run of a step of a role the
-// deployment defines is an input of that row (legionfacts.WorkflowSignals). PutStep sends it inside
-// the write's own transaction, so Postgres delivers it at the commit, to every Dispatch process
-// that listens, and never for a write rolled back; and only where the write appended a tuple, so a
-// write sent again, which sets nothing, sends nothing, and each signal comes with a rise of that
-// count. A plan's write (PutPlan) signals PlansChannel instead, so this channel keeps its one
+// issue's key as its payload. The rows a run's write appends carry no source event (NoEvent), and
+// the run's own event is the route's (`step.recorded`, api/steps.go), so inside Dispatch a run
+// write is heard here: the live hub listens on this channel to mark an open view of the issue's
+// Legion state owed, whose body carries the count IssueRunsRevision reads, and the Legion facts
+// consumer listens on it to compute the issue's stored row again, since a run of a step of a role
+// the issue's plan defines is an input of that row (legionfacts.WorkflowSignals). PutStep sends it
+// inside the write's own transaction, so Postgres delivers it at the commit, to every Dispatch
+// process that listens, and never for a write rolled back; and only where the write set a field,
+// so a write sent again, which sets nothing, sends nothing, and each signal comes with a rise of
+// that count. A plan's write (PutPlan) signals PlansChannel instead, so this channel keeps its one
 // meaning: a plan is no run.
 const RunsChannel = "dispatch_workflow_runs"
 
@@ -84,8 +85,11 @@ const RunsChannel = "dispatch_workflow_runs"
 // The commits and the fix_check are set once, as every other field is.
 //
 // A write that appends a tuple signals its issue on RunsChannel inside tx, so the signal goes at
-// the commit and a write rolled back sends none; a write that sets nothing sends nothing.
-func PutStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time) (Step, error) {
+// the commit and a write rolled back sends none; a write that sets nothing sends nothing. It
+// answers the fields it set beside the run, each named as the store names it and in the order the
+// store states them, so its caller can say what this write moved and append its event for it; a
+// write that set none answers none.
+func PutStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time) (Step, []string, error) {
 	return putStep(ctx, tx, write, actor, at, nil)
 }
 
@@ -98,7 +102,8 @@ func PutStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 // whatever session it acted through). A write that names another role than RoleAcceptance or
 // another kind than StepKindStep is refused ErrStepOtherWriter too: such a run is the daemon's
 // record alone, and so is a write that states a field an acceptance does not have
-// (ownAttributes), each field only the daemon's run of an agent has among them.
+// (ownAttributes), each field only the daemon's run of an agent has among them. It answers the
+// fields it set beside the run, as PutStep does.
 //
 // Its id is a random (version 4) uuid, or the acceptance id of the record's own pull request and
 // head (AcceptanceStepID), a version 5 uuid, so a client's retry of one acceptance is the same
@@ -108,15 +113,15 @@ func PutStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 // acceptance id is judged against the pull request and the head the record holds after the write,
 // each the node's where it holds it and else the write's, so the write that makes the run names
 // both (ownAcceptanceID).
-func PutOwnAcceptance(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time) (Step, error) {
+func PutOwnAcceptance(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time) (Step, []string, error) {
 	if parsed, err := uuid.Parse(write.ID); err == nil && parsed.Version() != 4 && parsed.Version() != 5 {
-		return Step{}, refusal(ErrStepInput, "id %s is a version %d uuid: an acceptance a person records takes a random (version 4) uuid, or its acceptance id, a version 5 uuid (AcceptanceStepID)", parsed, parsed.Version())
+		return Step{}, nil, refusal(ErrStepInput, "id %s is a version %d uuid: an acceptance a person records takes a random (version 4) uuid, or its acceptance id, a version 5 uuid (AcceptanceStepID)", parsed, parsed.Version())
 	}
 	if write.Role != nil && *write.Role != "" && *write.Role != RoleAcceptance {
-		return Step{}, fmt.Errorf("%w: role %q is not %s: this writer records an acceptance alone, and a run of any other role is the daemon's record", ErrStepOtherWriter, *write.Role, RoleAcceptance)
+		return Step{}, nil, fmt.Errorf("%w: role %q is not %s: this writer records an acceptance alone, and a run of any other role is the daemon's record", ErrStepOtherWriter, *write.Role, RoleAcceptance)
 	}
 	if write.Kind != nil && *write.Kind != "" && *write.Kind != StepKindStep {
-		return Step{}, fmt.Errorf("%w: kind %q is not %s: an acceptance is a run of a step a plan names, and a run of any other kind is the daemon's record", ErrStepOtherWriter, *write.Kind, StepKindStep)
+		return Step{}, nil, fmt.Errorf("%w: kind %q is not %s: an acceptance is a run of a step a plan names, and a run of any other kind is the daemon's record", ErrStepOtherWriter, *write.Kind, StepKindStep)
 	}
 	return putStep(ctx, tx, write, actor, at, func(id string, stated []attribute, held map[string]json.RawMessage) error {
 		if others := outsideOwnAttributes(stated); len(others) > 0 {
@@ -195,13 +200,13 @@ func ownAcceptanceID(id string, write StepWrite, held map[string]json.RawMessage
 // putStep is the write PutStep and PutOwnAcceptance make. own, nil for the daemon's write, holds
 // the write to a node actor made, and judges what it states and the node it reaches, the
 // attributes that node holds before it ({} for the node this write makes), first in the check.
-func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time, own func(id string, stated []attribute, held map[string]json.RawMessage) error) (Step, error) {
+func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time, own func(id string, stated []attribute, held map[string]json.RawMessage) error) (Step, []string, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
-		return Step{}, err
+		return Step{}, nil, err
 	}
 	missing := write.missingIdentity()
-	written, appended, err := putNode(ctx, tx, nodeWrite{
+	written, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindStep, id: id, issue: write.Issue, stated: stated, makes: len(missing) == 0,
 		actor: actor, at: at, ownOnly: own != nil,
 		check: func(held map[string]json.RawMessage) error {
@@ -255,21 +260,25 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 	var other *nodeOfAnotherIssue
 	switch {
 	case errors.Is(err, errNoNode):
-		return Step{}, unmadeError{refusal(ErrStepInput, "step %s holds no node yet, and this write, which would make it, does not name its %s: the first write of a step names its task, kind, step, role and generation",
+		return Step{}, nil, unmadeError{refusal(ErrStepInput, "step %s holds no node yet, and this write, which would make it, does not name its %s: the first write of a step names its task, kind, step, role and generation",
 			id, strings.Join(missing, ", "))}
 	case errors.As(err, &other):
-		return Step{}, fmt.Errorf("%w: step %s is part of %s, and this write names %s", ErrStepOtherIssue, id, other.issue, write.Issue)
+		return Step{}, nil, fmt.Errorf("%w: step %s is part of %s, and this write names %s", ErrStepOtherIssue, id, other.issue, write.Issue)
 	case errors.Is(err, errOtherMaker):
-		return Step{}, fmt.Errorf("%w: step %s was made by another writer, and this writer writes only an acceptance it made itself", ErrStepOtherWriter, id)
+		return Step{}, nil, fmt.Errorf("%w: step %s was made by another writer, and this writer writes only an acceptance it made itself", ErrStepOtherWriter, id)
 	case err != nil:
-		return Step{}, err
+		return Step{}, nil, err
 	}
-	if appended {
+	if len(set) > 0 {
 		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, write.Issue); err != nil {
-			return Step{}, fmt.Errorf("signal the runs of %s: %w", write.Issue, err)
+			return Step{}, nil, fmt.Errorf("signal the runs of %s: %w", write.Issue, err)
 		}
 	}
-	return stepFrom(id, written.attributes, written.madeBy)
+	step, err := stepFrom(id, written.attributes, written.madeBy, written.madeAt)
+	if err != nil {
+		return Step{}, nil, err
+	}
+	return step, set, nil
 }
 
 // nodeWrite is one write of one node of the store: its kind, its id and the issue it is part of,
@@ -318,24 +327,25 @@ func (other *nodeOfAnotherIssue) Error() string { return "the node is part of " 
 // each as the row holds it.
 type writtenNode struct {
 	attributes, madeBy []byte
+	madeAt             time.Time
 }
 
 // putNode is the one write of a node, a run's, a plan's or an attestation's, inside the caller's
-// transaction, and answers the node as it stands after it, and whether it appended a tuple, which a
-// write that sets nothing does not. It sets each attribute the write states that the node does not
-// hold yet or that the write replaces (nodeWrite.replaces), where the write sets it
-// (nodeWrite.sets), appending one value tuple for each, and leaves every other the node holds,
-// appending nothing for it; the write that makes the node states its `part_of` relation to the
-// issue. A refusal comes before anything is moved, but the node a refused write made is the
-// caller's to roll back with its transaction.
+// transaction, and answers the node as it stands after it, and the attributes it set, in the order
+// the write states them, which a write that sets nothing answers none of. It sets each attribute
+// the write states that the node does not hold yet or that the write replaces
+// (nodeWrite.replaces), where the write sets it (nodeWrite.sets), appending one value tuple for
+// each, and leaves every other the node holds, appending nothing for it; the write that makes the
+// node states its `part_of` relation to the issue. A refusal comes before anything is moved, but
+// the node a refused write made is the caller's to roll back with its transaction.
 //
 // Two writes of one id at one time take turns: the insert that makes the node comes before the
 // read of what it holds, and that read locks the row (for update), so the second write waits for
 // the first to commit and then reads everything the first wrote, its maker included.
-func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, bool, error) {
+func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []string, error) {
 	writer, err := json.Marshal(write.actor)
 	if err != nil {
-		return writtenNode{}, false, fmt.Errorf("encode the writer of %s %s: %w", write.kind, write.id, err)
+		return writtenNode{}, nil, fmt.Errorf("encode the writer of %s %s: %w", write.kind, write.id, err)
 	}
 	made := false
 	if write.makes {
@@ -350,56 +360,57 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, bool
 		case err == nil:
 			made = true
 		case !errors.Is(err, pgx.ErrNoRows):
-			return writtenNode{}, false, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
+			return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
 		}
 	}
 
 	var node writtenNode
 	err = tx.QueryRow(ctx, `
-		select attributes, made_by from workflow_nodes where kind = $1 and id = $2 for update
-	`, write.kind, write.id).Scan(&node.attributes, &node.madeBy)
+		select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update
+	`, write.kind, write.id).Scan(&node.attributes, &node.madeBy, &node.madeAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return writtenNode{}, false, errNoNode
+		return writtenNode{}, nil, errNoNode
 	}
 	if err != nil {
-		return writtenNode{}, false, fmt.Errorf("read %s %s: %w", write.kind, write.id, err)
+		return writtenNode{}, nil, fmt.Errorf("read %s %s: %w", write.kind, write.id, err)
 	}
 	var held map[string]json.RawMessage
 	if err := json.Unmarshal(node.attributes, &held); err != nil {
-		return writtenNode{}, false, fmt.Errorf("decode the attributes of %s %s: %w", write.kind, write.id, err)
+		return writtenNode{}, nil, fmt.Errorf("decode the attributes of %s %s: %w", write.kind, write.id, err)
 	}
 	if !made {
 		issue, err := heldString(held, AttributeIssue)
 		if err != nil {
-			return writtenNode{}, false, fmt.Errorf("decode the issue of %s %s: %w", write.kind, write.id, err)
+			return writtenNode{}, nil, fmt.Errorf("decode the issue of %s %s: %w", write.kind, write.id, err)
 		}
 		if issue != write.issue {
-			return writtenNode{}, false, &nodeOfAnotherIssue{issue: issue}
+			return writtenNode{}, nil, &nodeOfAnotherIssue{issue: issue}
 		}
 		if write.ownOnly {
 			same, err := sameMaker(node.madeBy, write.actor)
 			if err != nil {
-				return writtenNode{}, false, fmt.Errorf("decode the maker of %s %s: %w", write.kind, write.id, err)
+				return writtenNode{}, nil, fmt.Errorf("decode the maker of %s %s: %w", write.kind, write.id, err)
 			}
 			if !same {
-				return writtenNode{}, false, errOtherMaker
+				return writtenNode{}, nil, errOtherMaker
 			}
 		}
 	}
 	if write.check != nil {
 		if err := write.check(held); err != nil {
-			return writtenNode{}, false, err
+			return writtenNode{}, nil, err
 		}
 	}
 	var replaced []string
 	if write.replaces != nil {
 		if replaced, err = write.replaces(held); err != nil {
-			return writtenNode{}, false, err
+			return writtenNode{}, nil, err
 		}
 	}
 
 	setting := map[string]any{}
 	texts := map[string]string{}
+	var set []string
 	var tuples []tuple
 	for _, attribute := range write.stated {
 		if _, holds := held[attribute.name]; holds && !slices.Contains(replaced, attribute.name) {
@@ -410,6 +421,7 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, bool
 		}
 		setting[attribute.name] = attribute.value
 		texts[attribute.name] = attribute.text
+		set = append(set, attribute.name)
 		tuples = append(tuples, tuple{kind: attribute.name, toKind: KindValue, toID: attribute.text})
 	}
 	if made {
@@ -418,25 +430,25 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, bool
 	if write.relations != nil {
 		tuples = append(tuples, write.relations(texts)...)
 	}
-	if len(setting) == 0 {
-		return node, false, nil
+	if len(set) == 0 {
+		return node, nil, nil
 	}
 
 	moved, err := json.Marshal(setting)
 	if err != nil {
-		return writtenNode{}, false, fmt.Errorf("encode the attributes of %s %s: %w", write.kind, write.id, err)
+		return writtenNode{}, nil, fmt.Errorf("encode the attributes of %s %s: %w", write.kind, write.id, err)
 	}
 	if err := tx.QueryRow(ctx, `
 		update workflow_nodes set attributes = attributes || $3::jsonb
 		where kind = $1 and id = $2
 		returning attributes
 	`, write.kind, write.id, moved).Scan(&node.attributes); err != nil {
-		return writtenNode{}, false, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
+		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
 	}
 	if err := appendTuples(ctx, tx, write.kind, write.id, tuples, writer, write.at); err != nil {
-		return writtenNode{}, false, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
+		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
 	}
-	return node, true, nil
+	return node, set, nil
 }
 
 // sameMaker reports whether the maker a node row holds, madeBy, is actor (model.Actor.SameAs): a
@@ -874,7 +886,7 @@ type stepAttributes struct {
 // and its reason together or neither, an experiment of "" is a run that holds none, since a write
 // sets an experiment and its variant together or neither, and a repo of "" is a run that holds no
 // pull request, for the same reason.
-func stepFrom(id string, attributes, madeBy []byte) (Step, error) {
+func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, error) {
 	var held stepAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
 		return Step{}, fmt.Errorf("decode the attributes of step %s: %w", id, err)
@@ -888,7 +900,7 @@ func stepFrom(id string, attributes, madeBy []byte) (Step, error) {
 		Role: held.Role, Type: held.Type, Agent: held.Agent, Session: held.Session, Model: held.Model,
 		SetModel: held.SetModel, Profile: held.Profile, Answers: held.Answers, Result: held.Result, Report: held.Report,
 		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
-		StartedAt: held.StartedAt, EndedAt: held.EndedAt,
+		StartedAt: held.StartedAt, EndedAt: held.EndedAt, MadeAt: madeAt,
 		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck, MadeBy: maker,
 	}
 	if held.Rating != 0 {

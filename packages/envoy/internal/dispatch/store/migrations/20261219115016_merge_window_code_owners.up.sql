@@ -43,7 +43,7 @@
 --   base_ref   takes them only while the pull request's head row holds both.
 --   files      each changed file's path, a renamed file's earlier path too, sorted.
 --   unread     why the read is no read of them, '' where it is one.
---   read_at    when the read was recorded.
+--   read_at    when the file listing started, so a move during the read makes it stale.
 --
 -- pull_request_window_facts gains GitHub's review decision of the pull request, as the reconcile's
 -- last read of the open pull request answered it (reviewDecision): review_decision is APPROVED,

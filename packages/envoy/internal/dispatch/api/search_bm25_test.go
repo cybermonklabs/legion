@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -240,9 +241,11 @@ func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
 // end of its segment (timescale/pg_textsearch#584, fixed in 1.6.0): the reader reads a fixed 898
 // bytes from the block's start, past the segment's last page, and every search that reads the
 // block fails with XX000 "Invalid logical page" until REINDEX. So every server Dispatch runs on
-// sets pg_textsearch.compress_segments off, as production's Cloud SQL flag does, and an
-// uncompressed segment holds no such block. One comment of seven 1,030-letter words and zymurgy,
-// spilled from the comment index's memtable, makes a one-page segment whose last posting block,
+// must set pg_textsearch.compress_segments off, as the database flags of Dispatch's Cloud SQL
+// instances do (production's, and each one the gcp:Dispatch component creates), and an
+// uncompressed segment holds no such block.
+// One comment of seven 1,030-letter words and zymurgy, spilled from the comment index's memtable,
+// makes a one-page segment whose last posting block,
 // zymurgy's, starts that near the page's end (lengths of 980 to 1,080 letters do). The search names
 // its author, so it reads narrow (searchBM25PathFor) and reads the comment index that was spilled; a
 // search of every project with no filter reads wide, through searchBM25Index, which the spill does
@@ -861,7 +864,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 func drainSearchItems(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
 	for {
-		taken, err := database.DrainSearchItemsQueue(ctx)
+		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain the search items queue: %v", err)
 		}

@@ -11,9 +11,10 @@ import { expect, test } from "bun:test";
 import { readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 
+import { withoutRepositoryVariables } from "../tools/census/base";
 import { compareRule, updateRuleBaseline } from "../tools/census/items";
 import { rule as specChoices } from "../tools/census/rules/spec-choices";
-import { rowLimit } from "./bounded-subprocess";
+import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
   baselineFile,
   censusCommand,
@@ -25,7 +26,8 @@ import {
   writeFiles,
 } from "./census-command";
 
-const { scratch, withoutGit, started, commit, census } = censusCommand("census-command");
+const { scratch, withoutGit, git, rowEnvironment, started, commit, census } =
+  censusCommand("census-command");
 
 const noBehaviour = "/** A spec of the scratch tree.\n *  @stack real */\nexport const p = true;\n";
 const noDeclarationItem = `${plantedSpec}: Start the file with a /** JSDoc comment at the first byte.`;
@@ -375,6 +377,33 @@ test.skipIf(withoutGit)(
     expect(code).toBe(1);
   },
   rowLimit("short", "short", "short", "short", "short", "short", "short", "short", "short")
+);
+
+test.skipIf(withoutGit)(
+  "the census's git leaves out each variable git names as local to a repository, and keeps the settings git passes on",
+  async () => {
+    const listed = await runBounded({
+      argv: [git, "rev-parse", "--local-env-vars"],
+      bound: "short",
+      cwd: scratch("variables"),
+      env: rowEnvironment(),
+      from: import.meta.url,
+    });
+    expect(listed.code, `${listed.named} exited ${listed.code}:\n${listed.stderr}`).toBe(0);
+    const kept = {
+      GIT_CONFIG_PARAMETERS: "'core.quotepath'='false'",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.quotepath",
+      GIT_CONFIG_VALUE_0: "false",
+    };
+    const env: Record<string, string> = { ...kept };
+    for (const name of listed.stdout.split("\n")) {
+      if (name !== "" && !(name in kept)) env[name] = "/another/repository";
+    }
+    expect(Object.keys(env)).toContain("GIT_SHALLOW_FILE");
+    expect(withoutRepositoryVariables(env)).toEqual(kept);
+  },
+  rowLimit("short")
 );
 
 test("an item cannot insert a tab or a line break into the baseline format", () => {
