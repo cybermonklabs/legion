@@ -116,6 +116,170 @@ func input(t *testing.T, delivery string, wake bool, text string) event.Event {
 	})
 }
 
+type appendTrace struct{ queries []string }
+
+func (tr *appendTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	tr.queries = append(tr.queries, q.SQL)
+	return ctx
+}
+
+func (*appendTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	trace := new(appendTrace)
+	cfg := l.pool.Config()
+	cfg.ConnConfig.Tracer = trace
+	raw, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := &PG{pool: pg.Wrap(raw)}
+	t.Cleanup(writer.Close)
+
+	events := []event.Event{
+		mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"}),
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "c", Turn: 1, Placement: event.PlacementExecutor}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "c"}),
+		mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c", Status: event.StatusOK}),
+	}
+	for i, ev := range events {
+		trace.queries = trace.queries[:0]
+		var seqs []int64
+		if ev.Kind == event.KindToolResult {
+			seqs, err = writer.AppendResult(ctx, sid, ev)
+		} else {
+			seqs, err = writer.Write(ctx, sid, epoch, ev)
+		}
+		if err != nil || !slices.Equal(seqs, []int64{int64(i + 1)}) {
+			t.Fatalf("%s: got %v, %v; want [%d], nil", ev.Kind, seqs, err, i+1)
+		}
+		q := trace.queries
+		if len(q) != 3 || q[0] != "begin isolation level read committed" || q[2] != "commit" {
+			t.Errorf("%s sent %d statements, want BEGIN, one body statement, COMMIT: %q", ev.Kind, len(q), q)
+		}
+	}
+	if got := actorHead(t, l, sid); got.HeadSeq != 4 || len(got.OpenCalls) != 0 {
+		t.Fatalf("head after the tool step: seq %d, open calls %v", got.HeadSeq, got.OpenCalls)
+	}
+}
+
+// The outer SELECT can take its snapshot before the cancel commits. The call check still
+// has to see the cancel after acquiring the row lock.
+func TestToolStartWaitingOnCancelSeesItsCommit(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: "c", Placement: event.PlacementExecutor}))
+	cancelled := mustEvent(t, event.KindCancelApplied, event.AuthorDriver, event.CancelApplied{Turn: 1})
+	start := mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "c"})
+	held := make(chan int32, 1)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	cancelDone := make(chan error, 1)
+	go func() {
+		cancelDone <- l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			if _, err := l.Write(ctx, sid, epoch, cancelled); err != nil {
+				return err
+			}
+			var pid int32
+			if err := tx.QueryRow(ctx, pg.Observe(`select pg_backend_pid()`)).Scan(&pid); err != nil {
+				return err
+			}
+			held <- pid
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	var holder int32
+	select {
+	case holder = <-held:
+	case err := <-cancelDone:
+		t.Fatalf("cancel before holding the transaction: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	startDone := make(chan error, 1)
+	go func() {
+		_, err := l.Write(ctx, sid, epoch, start)
+		startDone <- err
+	}()
+	testwait.Eventually(t, "tool start to wait for the cancel's session lock", func() bool {
+		select {
+		case err := <-startDone:
+			t.Fatalf("start returned before cancel committed: %v", err)
+		default:
+		}
+		var waiting bool
+		if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Observe(`select exists (
+				select 1 from pg_stat_activity where datname = current_database()
+				and $1 = any(pg_blocking_pids(pid)))`, holder)).Scan(&waiting)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	unblock()
+	if err := testwait.Receive(t, "cancel commit", cancelDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "start refusal", startDone); !errors.Is(err, ErrCancelled) {
+		t.Fatalf("start after the cancel committed: %v, want ErrCancelled", err)
+	}
+	if got := actorHead(t, l, sid).HeadSeq; got != 2 {
+		t.Fatalf("refused start advanced the head to %d; want 2", got)
+	}
+}
+
+func TestToolStepAppendSettlesALostCommitReply(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.Database(t, "legion_step_settle")
+	observer, _ := openLogAt(t, dsn, time.Minute)
+	sid := newSession(t, observer)
+	epoch := acquire(t, observer, sid, "driver")
+	through, fault := testdb.CommitFaults(t, dsn)
+	writer, err := Open(ctx, through, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(writer.Close)
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"})
+
+	fired := fault.Cut("", testdb.CutBeforeCommit)
+	seqs, err := writer.Write(ctx, sid, epoch, reply)
+	testdb.Met(t, fired)
+	if err == nil || len(seqs) != 0 {
+		t.Fatalf("append whose COMMIT never reached Postgres returned %v, %v; want an error and no sequence", seqs, err)
+	}
+	if h := actorHead(t, observer, sid); h.HeadSeq != 0 {
+		t.Fatalf("aborted append advanced the head to %d", h.HeadSeq)
+	}
+
+	fired = fault.Cut("", testdb.CutAfterCommit)
+	seqs, err = writer.Write(ctx, sid, epoch, reply)
+	testdb.Met(t, fired)
+	if err != nil || !slices.Equal(seqs, []int64{1}) {
+		t.Fatalf("append whose COMMIT reached Postgres returned %v, %v; want [1], nil", seqs, err)
+	}
+	if h := actorHead(t, observer, sid); h.HeadSeq != 1 {
+		t.Fatalf("committed append left the head at %d; want 1", h.HeadSeq)
+	}
+}
+
 func TestAcquireRefusesALiveLease(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

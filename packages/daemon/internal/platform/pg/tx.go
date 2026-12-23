@@ -67,6 +67,29 @@ func (p *Pool) Write(ctx context.Context, fn func(ctx context.Context, tx Tx) er
 	return p.transact(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
 }
 
+// WriteRow executes a write returning one value and scans it into dest before committing.
+// It reads the top-level transaction ID after the write in the same statement, so lost
+// COMMIT replies still go through settlement without a separate ID query. As with Write,
+// an open transaction uses a savepoint. Its top-level ID stays assigned even if a later
+// rollback cuts the savepoint's writes.
+func (p *Pool) WriteRow(ctx context.Context, s Statement, dest any) error {
+	if s.kind != KindWrite {
+		return fmt.Errorf("%w: WriteRow needs a write, got %s", ErrStatementClass, s.kind)
+	}
+	s.sql = `with written as materialized (` + s.sql + `)
+		select written.*, pg_current_xact_id_if_assigned()::text from written`
+	return p.Write(ctx, func(ctx context.Context, tx Tx) error {
+		var xid *string
+		if err := tx.QueryRow(ctx, s).Scan(dest, &xid); err != nil {
+			return err
+		}
+		if xid != nil {
+			scopeOf(ctx).xid = *xid
+		}
+		return nil
+	})
+}
+
 // Read runs fn in one READ ONLY transaction at iso, in the class ctx names (ClassOf), through the
 // machinery Write uses. Its transaction refuses a Write, a Copy and a Batch that holds a Write,
 // before it sends anything.

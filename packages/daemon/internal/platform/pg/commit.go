@@ -216,6 +216,7 @@ type commitScope struct {
 	tx                pgx.Tx
 	pool              BeginPool
 	options           pgx.TxOptions
+	xid               string // top-level transaction ID captured by WriteRow
 	writing           atomic.Bool
 	savepointNotEnded error
 }
@@ -364,9 +365,9 @@ func LoggerOf(ctx context.Context) *slog.Logger {
 //     errSavepointNotEnded, with that write's error and the savepoint statement's, even when write
 //     returned nil, and nothing commits: pgx leaves the transaction open after a failed savepoint
 //     statement, so a commit would keep the rows of a join that answered an error. No hook runs.
-//   - The transaction's id is read. No id means the transaction wrote nothing. A read-only
-//     transaction, in which PostgreSQL refuses every write to a table or a sequence (SQLSTATE
-//     25006), reads none.
+//   - The transaction's id is read if WriteRow has not already captured it. No id means the
+//     transaction wrote nothing. A read-only transaction, in which PostgreSQL refuses every write
+//     to a table or a sequence (SQLSTATE 25006), reads none.
 //   - A caller's context that has ended is returned as its error, and nothing commits: a context
 //     that ended inside write already fails the id read, and this refuses one that ended after it.
 //   - The commit runs on a context that the caller's cancel ends only commitReplyBound after that
@@ -420,8 +421,8 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	if scope.savepointNotEnded != nil {
 		return fmt.Errorf("%w: %w", ErrSavepointNotEnded, scope.savepointNotEnded)
 	}
-	xid := ""
-	if options.AccessMode != pgx.ReadOnly {
+	xid := scope.xid
+	if xid == "" && options.AccessMode != pgx.ReadOnly {
 		var assigned *string
 		if err := tx.QueryRow(ctx, "select pg_current_xact_id_if_assigned()::text").Scan(&assigned); err != nil {
 			return fmt.Errorf("read the transaction's id: %w", err)

@@ -422,8 +422,11 @@ func TestFollowYieldsEveryCommit(t *testing.T) {
 	mustAppend(t, l, sid, input(t, "q1", false, "x"), AppendOpts{})
 	mustAppend(t, l, sid, input(t, "q1", false, "x"), AppendOpts{})
 	mustAppend(t, l, sid, input(t, "q2", false, "x"), AppendOpts{})
-	if got := []Notice{next("the first commit"), next("the second commit")}; !slices.Equal(got, []Notice{{sid, 1}, {sid, 2}}) {
-		t.Fatalf("Follow yielded %v, want {%s 1} then {%s 2}", got, sid, sid)
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"}))
+	mustAppend(t, l, sid, input(t, "q3", false, "barrier"), AppendOpts{})
+	if got := []Notice{next("the first commit"), next("the second commit"), next("the step append"), next("the barrier")}; !slices.Equal(got, []Notice{{sid, 1}, {sid, 2}, {sid, 3}, {sid, 4}}) {
+		t.Fatalf("Follow yielded %v, want seqs 1, 2, 3, 4 for %s", got, sid)
 	}
 	var cut int
 	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
@@ -436,9 +439,9 @@ func TestFollowYieldsEveryCommit(t *testing.T) {
 	if n := next("the redial's marker"); n.Session != uuid.Nil {
 		t.Fatalf("after the cut Follow yielded %v, want the uuid.Nil marker", n)
 	}
-	mustAppend(t, l, sid, input(t, "q3", false, "x"), AppendOpts{})
-	if n := next("a commit after the redial"); n != (Notice{sid, 3}) {
-		t.Fatalf("after the redial Follow yielded %v, want {%s 3}", n, sid)
+	mustAppend(t, l, sid, input(t, "q4", false, "x"), AppendOpts{})
+	if n := next("a commit after the redial"); n != (Notice{sid, 5}) {
+		t.Fatalf("after the redial Follow yielded %v, want {%s 5}", n, sid)
 	}
 }
 
