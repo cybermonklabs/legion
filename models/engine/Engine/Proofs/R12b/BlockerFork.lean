@@ -819,11 +819,14 @@ private theorem settledLedger (faulty : Bool) (i : IssueId) :
   rw [free]
   cases (NativeDrain.world (sample faulty 11).fleet).dispatch.issues i <;> exact ⟨⟨_, rfl⟩, rfl⟩
 
+theorem settledEmpty (faulty : Bool) : (fleet (sample faulty 11)).occupied = [] := by cases faulty <;> rfl
+
 theorem settledAfterBlocker (faulty : Bool) : Settled.CutQuiet (sample faulty 11) (sender faulty 11) := by
   refine {
     unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_,
     ready := ?_, noReleaseActor := ?_, ended := ?_,
-    noCandidate := settledNoCandidate faulty, noSlot := ?_, noAge := ?_, noRetry := ?_,
+    noCandidate := settledNoCandidate faulty, noAdmitted := Settled.noAdmittedOfEmpty (settledEmpty faulty),
+    noAge := ?_, noRetry := ?_,
     noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_, noWork := ?_,
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
     noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
@@ -842,8 +845,8 @@ theorem settledAfterBlocker (faulty : Bool) : Settled.CutQuiet (sample faulty 11
 
 def policy (faulty : Bool) : FairContinuation.Policy (rules faulty) Nat Unit := by
   cases faulty
-  · exact Settled.policy (settledAfterBlocker false) .original
-  · exact Settled.policy (settledAfterBlocker true) .staleBlocker
+  · exact Settled.policy (settledAfterBlocker false) .original (settledEmpty false)
+  · exact Settled.policy (settledAfterBlocker true) .staleBlocker (settledEmpty true)
 
 #print axioms settledAfterBlocker
 

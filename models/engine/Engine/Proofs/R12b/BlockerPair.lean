@@ -149,7 +149,7 @@ theorem blockerMatchedRuns :
   have bFit := prefixCausalInputs b bRuns.1 bStarts bMail bLabels
   have aSlots (n : Nat) : (fleet (a.state n)).occupied = [] := by
     rw [(aRuns.2 n).1]
-    exact (settledAfterBlocker false).noSlot
+    exact settledEmpty false
   have stale : StaleReservation bad (input true) := capturesStaleReservation b bRuns.1 bStarts bMail
   refine ⟨good, bad, joinedBoots a aRuns.1 aStarts aMail, joinedBoots b bRuns.1 bStarts bMail,
     aFit, bFit, rfl, matchedScript, causalScript a b aRuns.1 aStarts aMail bRuns.1 bStarts bMail, ?_, ?_,

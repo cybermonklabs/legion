@@ -373,6 +373,9 @@ private theorem settledMailComplete (faulty : Bool) (req : RequestRef)
   | work id => cases faulty <;> exact (durable rfl).elim
   | parent id => cases faulty <;> exact (durable rfl).elim
 
+private theorem settledEmpty (faulty : Bool) : (fleet (settled faulty)).occupied = [] :=
+  (workerShutdown faulty).2.1
+
 theorem settledWorkerQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) settledSender := by
   have drainDefault (i : IssueId) : (settled faulty).native.drain.control i = none := by cases faulty <;> rfl
   have ledger (i : IssueId) :
@@ -384,7 +387,8 @@ theorem settledWorkerQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) s
   refine {
     unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_,
     ready := ?_, noReleaseActor := ?_, ended := settledAttempts faulty, noCandidate := settledNoCandidate faulty,
-    noSlot := ?_, noAge := ?_, noRetry := ?_, noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_,
+    noAdmitted := Settled.noAdmittedOfEmpty (settledEmpty faulty),
+    noAge := ?_, noRetry := ?_, noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_,
     noWork := ?_, noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
     noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
     ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2, grantAnswered := ?_,
@@ -617,8 +621,8 @@ private theorem workerCausalComparison (good : Runner Original) (bad : Runner un
 
 private noncomputable def workerPolicy (faulty : Bool) : Policy (workerRules faulty) Nat Unit := by
   cases faulty
-  · exact Settled.policy (settledWorkerQuiet false) .original
-  · exact Settled.policy (settledWorkerQuiet true) .unsolicited
+  · exact Settled.policy (settledWorkerQuiet false) .original (settledEmpty false)
+  · exact Settled.policy (settledWorkerQuiet true) .unsolicited (settledEmpty true)
 
 private theorem workerReleaseCarry (faulty : Bool) : (settledPrefix faulty).ReleaseCarry := by
   intro n early episode active _
