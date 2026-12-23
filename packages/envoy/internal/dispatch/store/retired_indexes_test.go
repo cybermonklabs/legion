@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -18,23 +19,16 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// retiredGraph is the one index this release retires, as IndexRetired reads it.
 const retiredGraph = "public.embeddings_cosine"
 
-// perKindGraphs are the HNSW indexes of embeddings that the meaning arms read, which no retirement
-// touches, by name.
 var perKindGraphs = []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
 
-// embeddingsIndex is one index of embeddings as the catalog holds it.
 type embeddingsIndex struct {
 	oid                uint32
 	method             string
 	valid, ready, live bool
 }
 
-// embeddingsIndexes reads every index of embeddings but its primary key and the btree and GIN
-// indexes no test here makes: each HNSW index, and each index whose name begins
-// embeddings_cosine, by name.
 func embeddingsIndexes(t *testing.T, store *Store) map[string]embeddingsIndex {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `select c.relname, c.oid, am.amname, i.indisvalid, i.indisready, i.indislive
@@ -58,9 +52,6 @@ func embeddingsIndexes(t *testing.T, store *Store) map[string]embeddingsIndex {
 	return found
 }
 
-// requireRetiredGraphStands holds embeddings_cosine to standing, valid, ready and live, as
-// migration 0072 built it, and answers it: the control that embeddingsIndexes sees the graph
-// whose absence the tests read later.
 func requireRetiredGraphStands(t *testing.T, store *Store, when string) embeddingsIndex {
 	t.Helper()
 	indexes := embeddingsIndexes(t, store)
@@ -71,9 +62,6 @@ func requireRetiredGraphStands(t *testing.T, store *Store, when string) embeddin
 	return graph
 }
 
-// requireOnlyPerKindGraphs holds the HNSW indexes of embeddings, and the indexes named like
-// embeddings_cosine, to the three per-kind graphs, each valid, ready and live under the oid it had
-// in before, and the indexes kept, each as it was in before.
 func requireOnlyPerKindGraphs(t *testing.T, store *Store, before map[string]embeddingsIndex, kept []string, when string) {
 	t.Helper()
 	want := map[string]embeddingsIndex{}
@@ -94,11 +82,6 @@ func requireOnlyPerKindGraphs(t *testing.T, store *Store, before map[string]embe
 	}
 }
 
-// failUnderLockTimeout runs each of statements, in turn, on a connection of its own whose
-// lock_timeout is 300 ms, while a transaction of another connection holds hold's lock, and
-// requires each to fail at that lock timeout (SQLSTATE 55P03): a concurrent build, a REINDEX
-// CONCURRENTLY or a concurrent drop that gives up in one of its waits after it committed its
-// catalog rows, and so leaves what any login's failed statement leaves.
 func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ...string) {
 	t.Helper()
 	ctx := context.Background()
@@ -117,9 +100,8 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 	for _, statement := range statements {
 		_, err := failing.Exec(ctx, statement)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-			t.Fatalf("%q while a session holds %q answered %v; want it to give up at its lock timeout (55P03)", statement, hold, err)
+		if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Fatalf("%q while a session holds %q answered %v; want it to give up at its lock timeout (%s)", statement, hold, err, pgerrcode.LockNotAvailable)
 		}
 	}
 	if err := tx.Rollback(ctx); err != nil {
@@ -127,10 +109,6 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 }
 
-// IndexRetired answers true for embeddings_cosine, schema-qualified as the catalog spells it, and
-// for no other name: not for a per-kind graph, not for a leftover of a rebuild of the graph, and
-// not for the graph's name without its schema. RetiredIndexes lists it alone, and a caller that
-// changes the list it gets back changes no later answer.
 func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	t.Parallel()
 	if !IndexRetired(retiredGraph) {
@@ -154,10 +132,6 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	}
 }
 
-// The retired graph's definition, by which RetireIndexes knows a leftover of a rebuild of it, is
-// the one migration 0072 builds, as pg_get_indexdef writes it; and the rebuild a rollback runs
-// (RetiredIndexRebuildsForTest) builds that same index again. The store's head template keeps the
-// graph 0072 built, since its ladder runs no retirement, so the test reads the migration's own.
 func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -189,10 +163,6 @@ func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
 	}
 }
 
-// RetireIndexes drops embeddings_cosine, which migration 0072 built, and answers its name; the HNSW
-// indexes of embeddings are then the three per-kind graphs alone, each the index it was. A second
-// call finds nothing owed and answers nothing, and so does a call while another session holds the
-// retirement's key, since it takes no key where nothing is owed.
 func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -215,8 +185,6 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the second retirement")
 }
 
-// While another session holds the retirement's key, RetireIndexes drops nothing and answers
-// ErrIndexRetirementHeld; once the key is free, the next call drops the graph.
 func TestRetireIndexesDropsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -241,15 +209,6 @@ func TestRetireIndexesDropsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {
 	}
 }
 
-// Maintenance of embeddings, a vacuum or a concurrent rebuild, holds SHARE UPDATE EXCLUSIVE on the
-// table, which a concurrent drop waits for. RetireIndexes waits for it no longer than its
-// IndexBuildTimeout, 3 s here for production's five minutes, and answers ErrIndexRetirementDeferred
-// joined to the runner's *pgmigrate.LockTimeoutError marked Drop, having dropped nothing: the graph
-// stands as it was, since the drop waits for its first lock before it marks anything. While the
-// drop waits, a write of embeddings takes its lock at once under a lock_timeout of a second, since
-// the drop's queued SHARE UPDATE EXCLUSIVE does not conflict with a writer's ROW EXCLUSIVE. Once the
-// maintenance has ended, the next call drops the graph. The store's clock is a fake the test never
-// moves, so the lock watch never reads.
 func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -314,11 +273,6 @@ func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the later retirement")
 }
 
-// A drop that a stop of its process or a restart of the database cuts short, once it has marked
-// the graph not valid, leaves the graph standing, not valid. The test cuts one short as a stopped
-// process does: a session's DROP INDEX CONCURRENTLY marks the graph not valid, commits that and
-// waits for a reader's transaction, and the test ends its backend. RetireIndexes then drops the
-// graph the drop left, by its name, and answers it.
 func TestRetireIndexesFinishesADropAStoppedProcessCutShort(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -368,14 +322,6 @@ func TestRetireIndexesFinishesADropAStoppedProcessCutShort(t *testing.T) {
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the retirement finished the drop")
 }
 
-// REINDEX CONCURRENTLY of the graph that fails leaves a leftover of it: its new index,
-// embeddings_cosine_ccnew, not valid and not ready, where it gives up waiting for a writer before
-// its build, and the old graph, embeddings_cosine_ccold, not valid but ready and live, so every
-// write still inserts into it, where it gives up waiting for a reader after its swap. RetireIndexes
-// drops the graph and both leftovers, by their table, their definition, their state and the
-// progress of index builds, and leaves alone every index a name alone would take for one: a
-// leftover of a failed rebuild of a per-kind graph, a btree named like a leftover, and a valid
-// copy of the graph under another name. The per-kind graphs stand as they were.
 func TestRetireIndexesDropsTheLeftoversOfAConcurrentRebuildAndNothingNamedLikeThem(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -412,12 +358,6 @@ func TestRetireIndexesDropsTheLeftoversOfAConcurrentRebuildAndNothingNamedLikeTh
 	requireOnlyPerKindGraphs(t, store, before, []string{"embeddings_cosine_issue_ccnew", "embeddings_cosine_ccold9", "embeddings_cosine_copy"}, "after the retirement")
 }
 
-// An index build of embeddings in progress may own an index the catalog reads as not valid, so
-// RetireIndexes drops no leftover while one runs: with a leftover of the graph standing and a
-// session's concurrent build of a copy of the graph waiting for a writer, it answers at once
-// ErrIndexRetirementDeferred, naming the build's backend, and no lock timeout, and drops nothing;
-// the build goes on under the oid it started with. Once the build has been cancelled, which
-// leaves its index not valid, the next call drops the leftover and the cancelled build's index.
 func TestRetireIndexesLeavesAnIndexBuildInProgressAlone(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -487,9 +427,6 @@ func TestRetireIndexesLeavesAnIndexBuildInProgressAlone(t *testing.T) {
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the build was cancelled")
 }
 
-// heldBuild is a session's concurrent build of embeddings_build_probe on embeddings (content_hash),
-// another index than any the retirement owes, held in pg_stat_progress_create_index by a writer's
-// transaction that it waits for, until release. started is when it was first seen there.
 type heldBuild struct {
 	pid     uint32
 	built   chan error
@@ -497,9 +434,6 @@ type heldBuild struct {
 	started time.Time
 }
 
-// holdABuild starts a heldBuild and returns once pg_stat_progress_create_index lists it. Its
-// writer and build each have a connection of their own; the writer's transaction is rolled back
-// when the test ends, if release has not done it.
 func holdABuild(t *testing.T, ctx context.Context, store *Store, when string) *heldBuild {
 	t.Helper()
 	writer := connectForTest(t, ctx, store)
@@ -527,9 +461,6 @@ func holdABuild(t *testing.T, ctx context.Context, store *Store, when string) *h
 	return build
 }
 
-// requireDeferredAtOnce holds err and dropped to what a retirement that met b answers: dropped as
-// want, ErrIndexRetirementDeferred naming b's backend and each of names, no lock timeout, and the
-// answer within bound of b's start; and b still running.
 func (b *heldBuild) requireDeferredAtOnce(t *testing.T, dropped []string, err error, want []string, bound time.Duration, names ...string) {
 	t.Helper()
 	var timedOut *pgmigrate.LockTimeoutError
@@ -552,7 +483,6 @@ func (b *heldBuild) requireDeferredAtOnce(t *testing.T, dropped []string, err er
 	}
 }
 
-// release cancels b's build, which leaves its index not valid, and ends its writer's transaction.
 func (b *heldBuild) release(t *testing.T, ctx context.Context, store *Store) {
 	t.Helper()
 	var cancelled bool
@@ -567,16 +497,6 @@ func (b *heldBuild) release(t *testing.T, ctx context.Context, store *Store) {
 	}
 }
 
-// RetireIndexes sends no drop at all, the retired graph's own included, while an index build of
-// its table runs. A DROP INDEX CONCURRENTLY takes a snapshot before it queues for the table's SHARE
-// UPDATE EXCLUSIVE lock, which the build holds for its whole run, and a concurrent build waits in
-// its later phase for every snapshot older than its own: the queued drop would wait for the build
-// and the build for the drop, and Postgres would end the build with "deadlock detected". So with
-// the graph standing and a session's concurrent build of another index of embeddings waiting for
-// a writer, RetireIndexes answers at once ErrIndexRetirementDeferred naming the build's backend,
-// with no lock timeout, drops nothing, and leaves the build running; once the build has been
-// cancelled, the next call drops the graph. Control: drop the graph before reading the builds, as
-// the leftovers alone were guarded, and the call queues behind the build until its lock bound.
 func TestRetireIndexesSendsNoDropWhileAnIndexBuildOfItsTableRuns(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -594,16 +514,6 @@ func TestRetireIndexesSendsNoDropWhileAnIndexBuildOfItsTableRuns(t *testing.T) {
 	}
 }
 
-// RetireIndexes reads the index builds of the table again before each drop, not once before the
-// first: its drop of the graph can wait out its lock bound before the leftover's drop is sent, and a
-// build that started in between would meet that drop queued behind it. So with the graph and a
-// leftover of it standing, and a session's concurrent build of another index of embeddings started
-// once the graph's drop has returned (retirementHooks.afterDrop) and left waiting for a writer,
-// RetireIndexes answers the graph dropped and, at once, ErrIndexRetirementDeferred naming the
-// leftover and the build's backend, with no lock timeout, and leaves the leftover and the build
-// alone; once the build has been cancelled, the next call drops the leftover. Control: read the
-// builds once, before the graph's drop, and the leftover's drop queues behind the build until its
-// lock bound.
 func TestRetireIndexesReadsTheBuildsAgainBeforeEachDrop(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -619,7 +529,6 @@ func TestRetireIndexesReadsTheBuildsAgainBeforeEachDrop(t *testing.T) {
 		if gone != retiredGraph || build != nil {
 			return
 		}
-		// The build's writer comes only now: held during the graph's drop, it would hold that drop up too.
 		build = holdABuild(t, ctx, store, "started between the drops")
 	}
 	store.locking.IndexBuildTimeout = 2 * time.Second
@@ -638,14 +547,6 @@ func TestRetireIndexesReadsTheBuildsAgainBeforeEachDrop(t *testing.T) {
 	}
 }
 
-// RetireIndexes picks each drop from a read of the catalog made just before it, not from a list
-// read once: a drop can wait out its lock bound, and in that time a rebuild can finish a leftover,
-// which then is a valid index of the graph's definition that no rule drops, or leave another. So
-// with the graph and a leftover embeddings_cosine_ccnew standing, where, once the graph's drop has
-// returned (retirementHooks.afterDrop), the leftover is replaced by a valid index of that name and a
-// new leftover embeddings_cosine_ccold is left, RetireIndexes drops the graph and the new leftover
-// and leaves the valid index standing. Control: drop the list read before the first drop, and it
-// drops the valid index by its name and leaves the new leftover for no one.
 func TestRetireIndexesPicksEachDropFromAFreshReadOfTheCatalog(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -686,10 +587,6 @@ func TestRetireIndexesPicksEachDropFromAFreshReadOfTheCatalog(t *testing.T) {
 	}
 }
 
-// A leftover that stands again once its drop has returned is being made again by some session, so
-// RetireIndexes does not chase it: it answers ErrIndexRetirementDeferred naming it, having dropped
-// what it dropped, and the next call drops it. Control: return once the list read before the first
-// drop is done, and the call answers success with the leftover standing.
 func TestRetireIndexesDefersALeftoverThatStandsAgainAfterItsDrop(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -722,13 +619,6 @@ func TestRetireIndexesDefersALeftoverThatStandsAgainAfterItsDrop(t *testing.T) {
 	}
 }
 
-// The retirement's last check of the catalog for a drop runs on the drop's own session once that
-// session is set up, just before the drop is sent, not before the setup's own round trips. So with
-// the graph standing, and a session's concurrent build of another index of embeddings started
-// while the drop's session is being set up (retirementHooks.beforeCheck) and left waiting for a
-// writer, RetireIndexes answers at once ErrIndexRetirementDeferred naming the graph and the build's
-// backend, with no lock timeout, drops nothing and leaves the build running. Control: check only
-// before the setup, and the drop is sent and queues behind the build until its lock bound.
 func TestRetireIndexesChecksForBuildsOnTheDropsSessionJustBeforeTheDrop(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -756,15 +646,6 @@ func TestRetireIndexesChecksForBuildsOnTheDropsSessionJustBeforeTheDrop(t *testi
 	}
 }
 
-// An index the loop's read owed a drop, and that the drop's last check finds no longer owed, is
-// skipped and the loop reads again, rather than holding the whole attempt back or ending it: with
-// the graph and two leftovers, embeddings_cosine_ccnew and embeddings_cosine_ccold, standing,
-// where, once the first leftover's drop has set up its session (retirementHooks.beforeCheck), that
-// leftover is replaced by a valid index of its name, as a rebuild that finished would leave it,
-// RetireIndexes drops the graph and the other leftover, answers success and leaves the valid index
-// standing. Controls: answer the refusal as a deferral, and the call answers
-// ErrIndexRetirementDeferred; end the attempt there instead of reading again, and the other
-// leftover stays.
 func TestRetireIndexesSkipsAnIndexItsLastCheckFindsNoLongerOwed(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -803,13 +684,6 @@ func TestRetireIndexesSkipsAnIndexItsLastCheckFindsNoLongerOwed(t *testing.T) {
 	}
 }
 
-// A drop that timed out answers ErrIndexRetirementDeferred joined to the runner's
-// *pgmigrate.LockTimeoutError, which holds its holders' diagnosis pending until the attempt returns
-// and finishIndexBuildSession runs DiagnoseLockTimeout. The joined error must render its message
-// when it is read, so that diagnosis, filled after the join, reaches the WARN: a fmt.Errorf wrap
-// would freeze the message before the diagnosis exists and leave it out (pgmigrate's
-// DiagnoseLockTimeout doc). The error still answers to errors.Is for the sentinel and errors.As for
-// the *pgmigrate.LockTimeoutError.
 func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testing.T) {
 	t.Parallel()
 	timedOut := &pgmigrate.LockTimeoutError{
@@ -818,10 +692,9 @@ func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testin
 		Drop:             true,
 		CallerRetries:    true,
 		Timeout:          pgmigrate.IndexBuildLockTimeout,
-		Err:              &pgconn.PgError{Code: "55P03"},
+		Err:              &pgconn.PgError{Code: pgerrcode.LockNotAvailable},
 	}
 	deferred := deferredRetirementError(timedOut)
-	// DiagnoseLockTimeout fills Diagnoses after the attempt returns, which is after the join.
 	timedOut.Diagnoses = []string{"pid 4242 is idle in transaction for 9m0s, query: lock table embeddings"}
 	if !errors.Is(deferred, ErrIndexRetirementDeferred) {
 		t.Errorf("deferredRetirementError does not answer to errors.Is for ErrIndexRetirementDeferred: %v", deferred)

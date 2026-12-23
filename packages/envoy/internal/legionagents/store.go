@@ -17,37 +17,19 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// ReadTimeout bounds each call the store makes on the bucket: the legacy handle's JetStream
-// MaxWait for a get (openHandle), a context's bound for a write (claim, putIndexKeys), and the idle
-// bound of a listing's scan on the real clock (list). A test sets an option in place of each
-// (WithReadWait, a get's and a write's bound; WithScanClock, the scan's clock); production opens the
-// store with neither, so all are ReadTimeout on the real clock there. The listener bounds a
-// route's whole read with it too (legionAgentReadContext in cmd/listener), as
-// roleHolderReadTimeout bounds the session bucket's, and a listing's scan takes that context, so a
-// route answers inside the listener's 10 s HTTP write timeout while NATS does not.
 const ReadTimeout = 2 * time.Second
 
-// openTimeout bounds the bucket's open, which creates it on a first start, as store.Open's, unless
-// a test sets another (WithOpenWait).
 const openTimeout = 10 * time.Second
 
-// Store reads and writes the registry. It keeps no cache: every read is a key read or a filtered
-// listing of the bucket itself, so an absence it answers is the bucket's.
 type Store struct {
-	// kvMu guards kv, which Reopen moves to a replacement connection.
-	kvMu sync.RWMutex
-	kv   bus.KeyValue
-	now  func() time.Time
-	log  *slog.Logger
-	// scanClock is the clock a listing's scan idle bound runs on (WithScanClock); nil is the real
-	// clock (kvwatch.ScanExistingKeysOn).
+	kvMu      sync.RWMutex
+	kv        bus.KeyValue
+	now       func() time.Time
+	log       *slog.Logger
 	scanClock clock.Clock
-	// readWait bounds each get and write (WithReadWait): the legacy handle's JetStream MaxWait
-	// for a get, and a context's timeout for each write. Reopen keeps the same wait.
-	readWait time.Duration
+	readWait  time.Duration
 }
 
-// Option configures a Store.
 type Option func(*options)
 
 type options struct {
@@ -59,53 +41,30 @@ type options struct {
 	openWait  time.Duration
 }
 
-// WithReplicas sets the bucket's replica count when Open creates it, the listener's NATS replicas.
-// Use 1 for a single-node test NATS.
 func WithReplicas(n int) Option {
 	return func(o *options) { o.replicas = n }
 }
 
-// WithClock sets the clock recorded_at reads. Tests set it to tell a first write from a rewrite.
 func WithClock(now func() time.Time) Option {
 	return func(o *options) { o.now = now }
 }
 
-// WithLogger sets the logger the one line a listing's failed watch stop writes goes to, the
-// listener's own handler (store.WithLogger says why not slog.SetDefault). The default is
-// slog.Default().
 func WithLogger(log *slog.Logger) Option {
 	return func(o *options) { o.log = log }
 }
 
-// WithScanClock sets the clock the idle bound of a listing's scan runs on (ReadTimeout, list): a
-// listing whose watch delivers no key for ReadTimeout on c gives up as timed out. nil, or no
-// WithScanClock, is the real clock (kvwatch.ScanExistingKeysOn reads a nil clock as clock.Real()),
-// the clock production's listings run on. A test sets a clocktest.Fake it never moves, so each
-// listing ends with its last key or its caller's context however slowly the machine runs, never on
-// the wall clock.
 func WithScanClock(c clock.Clock) Option {
 	return func(o *options) { o.scanClock = c }
 }
 
-// WithReadWait sets the bound of each get and write the store makes on the bucket: the legacy
-// handle's JetStream MaxWait for a get (openHandle), and a context's timeout for a write. Reopen
-// keeps the same bound. Zero or less, or no WithReadWait, is ReadTimeout. A test whose rows need
-// each call answered sets the time left to its shared give-up (testwait.GiveUpAt).
 func WithReadWait(d time.Duration) Option {
 	return func(o *options) { o.readWait = d }
 }
 
-// WithOpenWait sets the JetStream MaxWait of the bucket's open (Open's create or raise of the
-// bucket, bus.EnsureKeyValue), openTimeout (10 s) unless a test sets it: a test whose rows need
-// each call answered sets the time left to its shared give-up, so an open the server answers late
-// is not ended at 10 s. A d of zero or less keeps openTimeout. No deployment sets it.
 func WithOpenWait(d time.Duration) Option {
 	return func(o *options) { o.openWait = d }
 }
 
-// Open opens the registry's bucket on conn, creating it when it does not exist: file storage, no
-// TTL, one value per key, the replicas WithReplicas names. ctx bounds the open's waits on the
-// cluster (bus.EnsureKeyValue).
 func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) {
 	o := options{replicas: 1, now: time.Now, log: slog.Default()}
 	for _, opt := range opts {
@@ -136,12 +95,6 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	return &Store{kv: kv, now: o.now, log: o.log, scanClock: o.scanClock, readWait: o.readWait}, nil
 }
 
-// openHandle opens the bucket on conn under wait, the legacy handle's JetStream MaxWait, which
-// bounds every get. Open passes the store's wait, ReadTimeout unless WithReadWait set another,
-// and Reopen the same one. A write goes through the jetstream handle under the caller's context
-// and the same wait (claim, putIndexKeys). A listing watches through that handle too, so its
-// consumer create and its wait for the next key are bounded by the read's context, and by
-// ReadTimeout on the store's scan clock as the scan's idle bound (list, WithScanClock).
 func openHandle(ctx context.Context, conn *nats.Conn, wait time.Duration) (bus.KeyValue, error) {
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(wait))
 	if err != nil {
@@ -154,9 +107,6 @@ func openHandle(ctx context.Context, conn *nats.Conn, wait time.Duration) (bus.K
 	return kv, nil
 }
 
-// Reopen moves the store to conn. The listener's reconnect hook calls it, so after the bus replaces
-// a closed connection the registry reads and writes on the new one; its requests are made under
-// ctx, the hook's run. A failure leaves the store on the connection it had.
 func (s *Store) Reopen(ctx context.Context, conn *nats.Conn) error {
 	kv, err := openHandle(ctx, conn, s.readWait)
 	if err != nil {
@@ -180,14 +130,6 @@ func issuePrefix(issue string) string { return "issue." + issue + "." }
 
 func rolePrefix(token string) string { return "role." + token + "." }
 
-// Get answers the session's entry with its replacement within its role token: the session key,
-// then the role token's listing. A session the bucket holds no key for is ErrNotFound, and a
-// record either read finds that does not decode is ErrMalformedRecord (read, list).
-//
-// The session key is claimed before the index keys are written, so a write that ended between them
-// leaves the role token listing the session's older entry, or not listing it yet. The listing's
-// entry for the session is therefore replaced with the session key's, or the session key's added,
-// before the replacements are derived, and the write's retry brings the role key up to date.
 func (s *Store) Get(ctx context.Context, sessionID string) (Agent, error) {
 	if err := ValidateSessionID(sessionID); err != nil {
 		return Agent{}, err
@@ -196,7 +138,6 @@ func (s *Store) Get(ctx context.Context, sessionID string) (Agent, error) {
 	if err != nil {
 		return Agent{}, err
 	}
-	// A session key holding another session's entry is no entry of this session (list).
 	if entry.SessionID != sessionID {
 		s.log.Warn("legion agent registry passed over an entry that names another key than the one it is stored under",
 			slog.String("key", sessionKey(sessionID)), slog.String("session_id", entry.SessionID))
@@ -211,9 +152,6 @@ func (s *Store) Get(ctx context.Context, sessionID string) (Agent, error) {
 	return agents[slices.IndexFunc(agents, func(agent Agent) bool { return agent.SessionID == sessionID })], nil
 }
 
-// ByRoleToken answers every session of the role token, newest first, each with its replacement:
-// the first is the role's current holder. A token no session holds answers none, and a key of the
-// token's that does not decode fails the read with ErrMalformedRecord (list).
 func (s *Store) ByRoleToken(ctx context.Context, token string) ([]Agent, error) {
 	if err := ValidateRoleToken(token); err != nil {
 		return nil, err
@@ -225,10 +163,6 @@ func (s *Store) ByRoleToken(ctx context.Context, token string) ([]Agent, error) 
 	return succession(entries), nil
 }
 
-// ByIssue answers every session of the issue, by role in the order of the default steps
-// (legionclaim.Roles), each other role after them by name, then newest first, each with its
-// replacement within its role token. An issue no session worked answers none, and a key of the
-// issue's that does not decode fails the read with ErrMalformedRecord (list).
 func (s *Store) ByIssue(ctx context.Context, issue string) ([]Agent, error) {
 	if err := ValidateIssue(issue); err != nil {
 		return nil, err
@@ -240,8 +174,6 @@ func (s *Store) ByIssue(ctx context.Context, issue string) ([]Agent, error) {
 	return issueOrder(entries), nil
 }
 
-// read reads the session key and the revision it is at, ErrNotFound when the bucket holds none and
-// ErrMalformedRecord, naming the session, when what it holds does not decode.
 func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return Entry{}, 0, err
@@ -260,20 +192,6 @@ func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, erro
 	return entry, found.Revision(), nil
 }
 
-// list reads every key under prefix, an issue's or a role token's, from one scan of the keys under
-// it (kvwatch.ScanExistingKeysOn, which lists them from the bucket's stream and fails a scan that
-// did not hand over every listed key the bucket still holds). The scan takes ctx, so the whole of
-// it -- its reads of the bucket's stream, the watch's consumer create and every wait for the next
-// key -- ends with the caller's read, and its idle bound is ReadTimeout on the store's scan clock
-// (WithScanClock, the real one in production), so a scan under a context that cannot end gives up
-// no later than one of the store's other calls would.
-//
-// It answers only the entries of their keys: one stored under prefix and the session id it names,
-// which names what prefix names (of: the issue or the role token). The write stores each entry
-// under exactly those keys (putIndexKeys), but any writer of the bucket can store any entry under
-// any key, so an entry naming another issue, role token or session than its key is passed over and
-// logged, as no entry of the listing. A key holding what does not decode as an entry at all fails
-// the listing with ErrMalformedRecord naming the key.
 func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -299,13 +217,8 @@ func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([
 	return entries, nil
 }
 
-// claimAttempts bounds how often one write claims its session key: a claim another write's moved
-// the key under is read again and claimed at the revision read, and a key that keeps moving fails
-// the write, which the caller retries.
 const claimAttempts = 3
 
-// Put records one entry and answers it as stored (prepare, then write). A session whose stored
-// entry does not decode is ErrMalformedRecord, with nothing written: prepare reads it first.
 func (s *Store) Put(ctx context.Context, entry Entry) (Entry, error) {
 	if err := Validate(entry); err != nil {
 		return Entry{}, err
@@ -317,15 +230,6 @@ func (s *Store) Put(ctx context.Context, entry Entry) (Entry, error) {
 	return s.write(ctx, next)
 }
 
-// PutAll records entries in order and answers them as stored. Every entry is validated, then every
-// session's stored entry read and checked, before the first write, so a bad entry (a *BatchError
-// naming its index, wrapping ErrInvalid or a *ConflictError) refuses the whole batch with nothing
-// written. Any failure after that, a read or a write the bucket did not answer, a stored entry
-// that does not decode (ErrMalformedRecord), or a session another write claimed in the meantime,
-// is a *PartialWriteError naming how many entries were written whole, 0 when it came before the
-// first write, and wrapping the failed entry's *BatchError. Every write is idempotent, so the
-// caller sends the batch again; a batch that met a stored entry that does not decode meets it
-// again.
 func (s *Store) PutAll(ctx context.Context, entries []Entry) ([]Entry, error) {
 	if len(entries) > MaxBatch {
 		return nil, fmt.Errorf("%w: this batch holds %d", ErrTooMany, len(entries))
@@ -359,18 +263,11 @@ func (s *Store) PutAll(ctx context.Context, entries []Entry) ([]Entry, error) {
 	return stored, nil
 }
 
-// prepared is an entry as the registry will store it, with the revision of the session key it was
-// prepared against, 0 for a session the bucket holds no key for.
 type prepared struct {
 	entry    Entry
 	revision uint64
 }
 
-// prepare is entry as the registry will store it: refused with a *ConflictError when the session
-// is recorded for another Legion project, issue or role, and carrying the recorded_at of its first
-// write, or now when this is its first. earlier holds the entries a batch prepared before this one,
-// which its writes will have stored by the time this one's are made; the revision such an entry
-// carries is stale by then, so this one's claim reads the key again (write).
 func (s *Store) prepare(ctx context.Context, entry Entry, earlier map[string]prepared) (prepared, error) {
 	current, found := earlier[entry.SessionID]
 	if !found {
@@ -394,17 +291,6 @@ func (s *Store) prepare(ctx context.Context, entry Entry, earlier map[string]pre
 	return prepared{entry: entry, revision: current.revision}, nil
 }
 
-// write claims the session key, then puts the entry under its role key and its issue key, and
-// answers the entry as stored. The claim is a compare-and-swap at the revision prepare read: a
-// create for a session the bucket holds no key for, an update at that revision for a recorded one.
-// So of two writes moving one session to different issues only one claims it, and the index keys,
-// which every listing reads, are written only by the write that holds the session key. A claim
-// another write moved the key under is read again: a session now recorded for another issue or role
-// is a *ConflictError, and one recorded for the same one is claimed again at the new revision. A
-// write that ends after its claim leaves the session key alone, which refuses a move as any recorded
-// session does, and which the same write sent again completes: every write of a recorded session
-// writes its index keys again. Validate's bounds keep every key well inside what NATS takes, so no
-// index key is refused after a claim.
 func (s *Store) write(ctx context.Context, next prepared) (Entry, error) {
 	kv := s.bucket()
 	for attempt := 1; ; attempt++ {
@@ -431,8 +317,6 @@ func (s *Store) write(ctx context.Context, next prepared) (Entry, error) {
 	}
 }
 
-// claim writes value under the session key at the revision next was prepared against, under ctx
-// and the store's per-call bound (WithReadWait).
 func (s *Store) claim(ctx context.Context, kv bus.KeyValue, next prepared, value []byte) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("write legion agent %s: %w", next.entry.SessionID, err)
@@ -452,8 +336,6 @@ func (s *Store) claim(ctx context.Context, kv bus.KeyValue, next prepared, value
 	return nil
 }
 
-// putIndexKeys writes value under entry's role key, then its issue key, each under ctx and a
-// per-call bound of its own (WithReadWait).
 func (s *Store) putIndexKeys(ctx context.Context, kv bus.KeyValue, entry Entry, value []byte) error {
 	for _, key := range []string{rolePrefix(entry.RoleToken) + entry.SessionID, issuePrefix(entry.Issue) + entry.SessionID} {
 		if err := ctx.Err(); err != nil {

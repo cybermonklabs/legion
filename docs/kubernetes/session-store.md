@@ -46,7 +46,7 @@ The flag picks the directory and nothing else: it grants no permission and adds 
 A fresh launch's `--session-id <id>` names an id the runtime chose just then, which no stored session holds, so it resumes nothing and carries no such flag.
 
 A pod this daemon makes runs the configured image, which the image probe held to `omp-resume-in-cwd=taken`.
-The known-support threshold is the `task-branch-adoption` entry (`api.DaemonAPITaskBranchAdoption`, already read as `Contracts.TaskBranch`).
+The known-support threshold is the `task-branch-adoption` entry (`api.DaemonAPITaskBranchAdoption`, read as `Contracts.ResumeInCWD`).
 Its worker image pins Oh My Pi `18.18.6-sami.20261203-095017`, which takes the option, and the image probe requires the image's plugin to declare the maker's own contract.
 Every later pin also takes the option.
 So a pod alive at rollout whose maker is recorded at or above that entry resumes with the flag, even on another image than the configured one.

@@ -18,29 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// onePasswordE2ELive is true in this build: the onepassword e2e store is the test vault.
 const onePasswordE2ELive = true
 
-// onePasswordLiveSettings are what the onepassword e2e store needs on the test vault: the broker's
-// own settings, which it opens the store with as cipherd does (BROKER_ONEPASSWORD_TOKEN_FILE names
-// the read-only token's file); the read-write token the CLI's 1Password writer signs in with
-// (OP_SERVICE_ACCOUNT_TOKEN, read as 1Password's own tools read it); and the rig's database.
 var onePasswordLiveSettings = []string{
 	"BROKER_ONEPASSWORD_VAULT", "BROKER_ONEPASSWORD_TOKEN_FILE", "BROKER_ONEPASSWORD_DAILY_REQUESTS",
 	"OP_SERVICE_ACCOUNT_TOKEN", "BROKER_TEST_DATABASE_URL",
 }
 
-// onePasswordE2ERig is an e2e rig on the test vault. A missing setting (onePasswordLiveSettings)
-// fails t, naming each: a live run whose tests skipped would count as failed, so none skips, and
-// the rig's database is among them, since the rig would skip without it. The broker then opens the
-// store as cipherd does (ciphertest.WithOpenedSecretStore), reading with the read-only token under
-// a title prefix of this run's own (onepasswordtest.LivePrefix), so a setting its ParseConfig or
-// OpenStore refuses fails t before any call to 1Password. The vault named Agent is refused next, by
-// name or by ID (onepasswordtest.GuardLiveVault, the rig's store check), before the rig's first
-// read of the vault: the guard's lookup reads the vault list, and every call after it can write.
-// The rig's two fixtures are made in the vault through the read-write token, and every active item
-// under the prefix is archived when t ends (onepasswordtest.ArchiveUnder). The CLI's writer opens
-// with 1Password's own sign-in, through the SDK with the read-write token.
 func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.Rig, e2eStore, *testStores) {
 	t.Helper()
 	var missing []string
@@ -55,15 +39,10 @@ func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.
 	ctx := testwait.Context(t)
 	vault, readWrite := os.Getenv("BROKER_ONEPASSWORD_VAULT"), os.Getenv("OP_SERVICE_ACCOUNT_TOKEN")
 	prefix := onepasswordtest.LivePrefix(t)
-	// The registry's entry, as cipherd mounts it: the lookup is the test's, so ciphertest links no
-	// store of its own.
 	backend, err := backends.Lookup(onepassword.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The guard runs once the store is open, so the settings the broker refuses refuse first, and
-	// before the rig's first read of the vault, since its lookup reads the vault list and every call
-	// after it can write.
 	guard := func(ctx context.Context) error {
 		return onepasswordtest.GuardLiveVault(ctx, vault, onepasswordtest.VaultTitle(readWrite))
 	}
@@ -73,10 +52,6 @@ func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { onepasswordtest.ArchiveUnder(t, writer, prefix) })
-	// raw is the SDK itself, signed in with the read-write token, for what the store's own code
-	// must not answer: an item deleted for good, which no onepassword.Client call does (Archive
-	// leaves it in the vault's Archive, where the store still lists it), and the stored value,
-	// read from the item's credential field.
 	raw, err := sdk.NewClient(ctx, sdk.WithServiceAccountToken(readWrite), sdk.WithIntegrationInfo("cipher live test", "1"))
 	if err != nil {
 		t.Fatalf("sign in to the SDK with the read-write token: %v", err)
@@ -91,7 +66,6 @@ func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.
 	}
 	stores := newTestStores(t)
 	stores.onepassword = onepassword.Options{}
-	// titled is every item of the vault whose title is the one a session asks for as name.
 	titled := func(name string) []onepassword.Overview {
 		overviews, err := writer.List(ctx)
 		if err != nil {

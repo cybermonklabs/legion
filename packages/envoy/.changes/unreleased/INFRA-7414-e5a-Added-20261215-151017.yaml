@@ -1,0 +1,34 @@
+kind: Added
+body: |-
+  Dispatch: a project's owner names who sees it. `GET /api/v2/projects/{key}/access` reads its
+  owner, visibility and list; `PUT` changes its owner, or switches a private project public, and
+  `PUT` and `DELETE .../access/persons/{email}` add and remove a person. A switch to private is
+  refused `409 PRIVATE_SWITCH_UNAVAILABLE` in this release; a later release lifts it. Only the
+  owner or an administrator (`DISPATCH_ADMINS`), each a full member, changes the record. An
+  administrator signed in as themselves reaches every project's access record, a private one's
+  included, and none of its content unless its list names them. Through an agent credential of
+  theirs they write only a project that credential's own list names, and they read a private
+  project's record only where it names it, as every full member's credential does.
+  Administrators, signed in as themselves, list the members (`GET /api/v2/members`) and make a
+  person full (`PUT /api/v2/members/{email}`). Making a person restricted is refused `409
+  RESTRICTED_MEMBER_UNAVAILABLE` in this release, before anything is written; a later release
+  lifts it, and from then a person who owns a project or a group is not made restricted. A
+  project's create makes its default assignee its owner, so a create whose default assignee is a
+  restricted member is refused `400 ASSIGNEE_NOT_ALLOWED`, with the one message a login nobody
+  has signed in with gets, which names nobody; a key a project already holds is answered `409
+  PROJECT_EXISTS` before the default is read, whoever it names.
+  A personal agent token's mint takes `projects`, the projects it lists, each one its maker sees: a
+  restricted member's token lists at least one, and a full member's token reads a private project
+  only where it lists it. `GET /api/v1/whoami` and `GET /api/v2/me` answer the caller's
+  `member_kind`. The secrets broker's answers, `GET /api/v1/projects/{key}/membership` and `GET
+  /api/v1/access/person`, answer only the service accounts `DISPATCH_ACCESS_ACCOUNTS` names, each
+  entry written as `DISPATCH_PROJECT_REPOSITORY_READERS`'s are: a subject beside one bare issuer
+  URL, and `<subject>=<issuer name>` beside named issuers, so a service account of the same name
+  in another trusted cluster is not one. It is a list of its own beside the repository readers:
+  while either names any entry, a service-account token is accepted only at its own list's routes,
+  these two answers at both versions for an access account, so the secrets broker's account keeps
+  reading them once a repository reader is listed, and every other service-account token is `401
+  UNAUTHORIZED`.
+time: 2026-12-15T15:10:17Z
+custom:
+  Issue: INFRA-7414

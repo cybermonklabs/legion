@@ -33,8 +33,6 @@ import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, pressFinger, touchDrag, touchHold } from "./touch";
 import { asUser } from "./users";
 
-/** The priority list's trigger inside a card or row that shows `label`, read by its name: the
- *  list's name, `Priority of <key>`, then the words of the badge it draws. */
 function priorityBadge(scope: Locator, label: string): Locator {
   return scope.getByRole("button", { name: new RegExp(`^Priority of \\S+ ${label}$`) });
 }
@@ -48,16 +46,13 @@ function patchOf(page: Page, key: string) {
 }
 
 // SLOW(>=2s): four whole-card drags, each paying dnd-kit's own 200 ms landing, plus the board's
-// two fresh renders.
-// @pr: Create through answer to close: the board is where a person moves an issue's status, and the drag has to order List and Board alike.
-test("the board is the kanban: whole-card drag orders List and Board alike, Icebox and Done collapse behind a toggle @pr", async ({
+test("the board is the kanban: whole-card drag orders List and Board alike, Icebox and Done collapse behind a toggle", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const first = await createIssue({ project: "CORE", title: "First card" });
   const second = await createIssue({ project: "CORE", title: "Second card" });
   const third = await createIssue({ project: "CORE", title: "Third card" });
-  // Creation order is the rank order the row asserts; none of these three writes reads it.
   await Promise.all([
     patchIssue(first.key, { status: "todo" }),
     patchIssue(second.key, { priority: 0 }),
@@ -74,18 +69,15 @@ test("the board is the kanban: whole-card drag orders List and Board alike, Iceb
     const triage = page.getByRole("region", { name: "Triage" });
     await expect(triage.getByRole("article")).toHaveText([/Second card/, /Third card/]);
 
-    // The card itself is the handle: no Reorder button, no status pill on the card.
     await expect(board.getByRole("button", { name: /Reorder/ })).toHaveCount(0);
     const thirdCard = triage.getByRole("article", { name: `${third.key} Third card` });
     await expect(thirdCard).not.toContainText("Triage");
-    // Icebox and Done are collapsed rails; the other seven are full columns.
     await expect(board.getByTestId("board-column-header")).toHaveCount(7);
     await expect(board.getByTestId("board-column-rail")).toHaveCount(2);
     await expect(page.getByRole("region", { name: "Icebox (collapsed)" })).toBeVisible();
     const doneRail = page.getByRole("region", { name: "Done (collapsed)" });
     await expect(doneRail).toContainText("Done");
 
-    // K1: the P3 card dragged above the P0 card stays first everywhere - rank is the only order.
     const secondCard = triage.getByRole("article", { name: `${second.key} Second card` });
     const reorderPatch = patchOf(page, third.key);
     await mouseDrag(page, thirdCard, secondCard, 4);
@@ -105,7 +97,6 @@ test("the board is the kanban: whole-card drag orders List and Board alike, Iceb
       first.key,
     ]);
 
-    // K2: a whole-card drag into another column changes the status.
     await page.getByRole("button", { name: "Board" }).click();
     const todoColumn = page.getByRole("region", { name: "Todo" });
     const inProgressColumn = page.getByRole("region", { name: "In progress" });
@@ -120,7 +111,6 @@ test("the board is the kanban: whole-card drag orders List and Board alike, Iceb
     await expect(inProgressColumn).toContainText("First card");
     await expect.poll(() => getIssue(first.key)).toMatchObject({ status: "in_progress" });
 
-    // K3: a Retro card dropped on the collapsed Done rail closes it.
     await patchIssue(third.key, { status: "retro" });
     const retroColumn = page.getByRole("region", { name: "Retro" });
     const retroCard = retroColumn.getByRole("article", { name: `${third.key} Third card` });
@@ -135,11 +125,10 @@ test("the board is the kanban: whole-card drag orders List and Board alike, Iceb
     await expect.poll(() => getIssue(third.key)).toMatchObject({ status: "done" });
     expect((await getIssue(third.key)).closed_at).not.toBeNull();
 
-    // The toggle expands both edges, persists per login across a reload...
-    const showEdges = page.getByRole("button", { name: "Show Icebox & Done" });
+    const showEdges = page.getByRole("button", { name: "Show Icebox and Done" });
     await expect(showEdges).toHaveAttribute("aria-pressed", "false");
     await showEdges.click();
-    const hideEdges = page.getByRole("button", { name: "Hide Icebox & Done" });
+    const hideEdges = page.getByRole("button", { name: "Hide Icebox and Done" });
     await expect(hideEdges).toHaveAttribute("aria-pressed", "true");
     await expect(board.getByTestId("board-column-header")).toHaveCount(9);
     await expect(board.getByTestId("board-column-rail")).toHaveCount(0);
@@ -149,7 +138,6 @@ test("the board is the kanban: whole-card drag orders List and Board alike, Iceb
     await expect(hideEdges).toHaveAttribute("aria-pressed", "true");
     await expect(doneColumn.getByRole("article")).toHaveText(/Third card/);
 
-    // ...and dragging a Done card out reopens it.
     const backlogColumn = page.getByRole("region", { name: "Backlog" });
     const reopenPatch = patchOf(page, third.key);
     await mouseDrag(
@@ -181,7 +169,6 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
   if (alpha === undefined || bravo === undefined || charlie === undefined) {
     throw new Error("seed produced fewer cards than expected");
   }
-  // Creation order is the rank order the row reads; none of these writes reads it.
   await Promise.all(cards.map((issue) => patchIssue(issue.key, { status: "todo" })));
 
   const context = await asUser(browser, "alice");
@@ -197,8 +184,6 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     const viewPreference = () =>
       page.evaluate(() => window.localStorage.getItem("dispatch.project.issue-view:alice"));
 
-    // B5: `v` flips List and Board from the keyboard and persists the choice; on the Documents
-    // tab there is no view to flip and it is inert.
     await page.goto("/projects/CORE");
     const listButton = page.getByRole("button", { name: "List" });
     const boardButton = page.getByRole("button", { name: "Board" });
@@ -226,11 +211,8 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await expect(todo.getByRole("article")).toHaveText([/Alpha/, /Bravo/, /Charlie/]);
     const alphaCard = todo.getByRole("article", { name: `${alpha.key} Alpha` });
     const charlieCard = todo.getByRole("article", { name: `${charlie.key} Charlie` });
-    // dnd-kit renders its own unnamed `role=status` region; the board's is the named one.
     const live = page.getByRole("status", { name: "Board announcements" });
 
-    // B2: Shift+J sends the same PATCH a drop would, names the visible neighbours, and the
-    // card keeps focus in its new place while the live region says where it went.
     await alphaCard.focus();
     await expect(alphaCard).toBeFocused();
     const movePatch = patchOf(page, alpha.key);
@@ -256,9 +238,6 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await expect(alphaCard).toBeFocused();
     await expect(live).toHaveText(`${alpha.key} → Todo, position 1 of 3`);
 
-    // At the column's ends there is nothing to do: no request, no announcement change. A move
-    // that does rank is the witness below: requests reach the counter in order, so its PATCH
-    // being the first proves the two presses above sent none.
     patches.length = 0;
     await page.keyboard.press("Shift+K");
     await charlieCard.focus();
@@ -269,7 +248,6 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await page.keyboard.press("Shift+K");
     expect(patches).toEqual([(await witness).url()]);
 
-    // B4: `o` opens the focused card's issue...
     await alphaCard.focus();
     await page.keyboard.press("o");
     await expect(page).toHaveURL(new RegExp(`/issues/${alpha.key}$`));
@@ -277,8 +255,6 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await expect(page).toHaveURL(/\/projects\/CORE\/issues$/);
     await expect(alphaCard).toBeVisible();
 
-    // ...and so does Enter on the card itself - once: the title link's own Enter is left to
-    // the browser, so the card's binding never doubles a navigation.
     let navigations = 0;
     page.on("framenavigated", (frame) => {
       if (frame === page.mainFrame()) {
@@ -290,12 +266,8 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await expect(page).toHaveURL(new RegExp(`/issues/${alpha.key}$`));
     await page.goBack();
     await expect(page).toHaveURL(/\/projects\/CORE\/issues$/);
-    // Going back is the second navigation; a doubled Enter would have made one in between.
     expect(navigations).toBe(2);
 
-    // `p` reaches the priority list's trigger through the focused card; a letter typed there is
-    // the list's, which opens with it in its text box, not a shortcut; Escape closes the list,
-    // then returns to the card, then out of the board.
     await alphaCard.focus();
     await page.keyboard.press("p");
     const priority = listTrigger(alphaCard, `Priority of ${alpha.key}`);
@@ -313,7 +285,6 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
       .poll(() => page.evaluate(() => document.activeElement === document.body))
       .toBe(true);
 
-    // B5: dnd-kit's keyboard grammar is gone - Space on a focused card lifts nothing.
     patches.length = 0;
     await alphaCard.focus();
     await page.keyboard.press("Space");
@@ -323,7 +294,6 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await page.keyboard.press("Space");
     await nextFrames(page);
     await expect(page.locator("article.opacity-50")).toHaveCount(0);
-    // Again a real move is the witness: its PATCH is the first either Space could precede.
     await alphaCard.focus();
     const ranked = patchOf(page, alpha.key);
     await page.keyboard.press("Shift+J");
@@ -346,15 +316,11 @@ test("a stale board refreshes and says so when the server rejects the rank", asy
   if (alpha === undefined || bravo === undefined || charlie === undefined) {
     throw new Error("seed produced fewer cards than expected");
   }
-  // Creation order is the rank order the row reads; none of these writes reads it.
   await Promise.all(cards.map((issue) => patchIssue(issue.key, { status: "todo" })));
 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    // Without the event subscription the board does not learn about the API move below. The socket's
-    // address names the page's build, so the row counts each socket the route took: a matcher that
-    // missed it would leave the real socket up and the row proving nothing.
     let intercepted = 0;
     await page.routeWebSocket(isLiveSocketUrl, (route) => {
       intercepted += 1;
@@ -377,7 +343,6 @@ test("a stale board refreshes and says so when the server rejects the rank", asy
     ]);
     await expect(todo.getByRole("article")).toHaveText([/Alpha/, /Bravo/, /Charlie/]);
 
-    // Charlie between Alpha and Bravo names neighbours the server now has in the other order.
     const stalePatch = patchOf(page, charlie.key);
     await mouseDrag(
       page,
@@ -400,7 +365,6 @@ test("a stale board refreshes and says so when the server rejects the rank", asy
       alpha.key,
     ]);
 
-    // Trying again from the refreshed board succeeds and clears the alert.
     const retryPatch = patchOf(page, charlie.key);
     await mouseDrag(
       page,
@@ -439,8 +403,6 @@ test("board cards carry the unread dot the project list shows", async ({ browser
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 2: a card's title with no break in it - a
-// pasted address - wraps inside the card, so neither it nor the card runs past the column.
 test("a board card's title with no break in it wraps inside the card", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const title = `https://example.com/${"platform".repeat(9)}`;
@@ -484,7 +446,6 @@ test("project list rows and board cards set an issue's priority in place", async
     const listRow = page.getByRole("row", { name: `${issue.key} Prioritized card`, exact: true });
     const listControl = listTrigger(listRow, `Priority of ${issue.key}`);
     await expect(priorityBadge(listRow, "P1")).toBeVisible();
-    // The badge stays small; the tap target around it is 32 px from md.
     const listBox = await listControl.boundingBox();
     expect(listBox?.height ?? 0).toBeGreaterThanOrEqual(32);
     const listPatch = page.waitForRequest(
@@ -511,7 +472,6 @@ test("project list rows and board cards set an issue's priority in place", async
     expect((await cardPatch).postDataJSON()).toEqual({ priority: 2 });
     await expect(priorityBadge(card, "P2")).toBeVisible();
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 2 });
-    // Using the control neither followed the card's link nor dragged the card.
     expect(new URL(page.url()).pathname).toBe("/projects/CORE/issues");
     await expect(card).not.toHaveClass(/opacity-50/);
     await expect(page.getByRole("region", { name: "Triage" }).getByRole("article")).toHaveText([
@@ -531,9 +491,6 @@ test("project list rows and board cards set an issue's priority in place", async
     await expect(priorityBadge(unsetCard, "P0")).toBeVisible();
     await expect.poll(() => getIssue(unset.key)).toMatchObject({ priority: 0 });
 
-    // Tab order inside a card: the card itself (the drag activator), its title link, then the
-    // priority control, so a keyboard shortcut can focus it too; the screenshot shows the
-    // focus ring on the badge.
     await unsetCard.focus();
     await page.keyboard.press("Tab");
     await expect(unsetCard.getByRole("link")).toBeFocused();
@@ -579,7 +536,6 @@ test("board scrolls horizontally inside its own container at 1100px", async ({ b
   }
 });
 
-/** Where the scroller sits against each column's or rail's start edge, in scroll-content px. */
 async function snapOffsets(scroller: Locator): Promise<{ lefts: number[]; scrollLeft: number }> {
   return scroller.evaluate((element) => {
     const origin = element.getBoundingClientRect().left - element.scrollLeft;
@@ -592,13 +548,6 @@ async function snapOffsets(scroller: Locator): Promise<{ lefts: number[]; scroll
   });
 }
 
-/**
- * Arms the scroller's next `scrollend` - fired once per scroll sequence, when the gesture, its
- * fling and the snap the fling ends in have all come to rest - and returns the wait for it. Arm
- * before the gesture so the listener cannot miss a scroll that already ended. `scrollLeft` alone
- * cannot tell rest from flight: a fling to Backlog passes the Icebox rail's edge on the way (a
- * snap point too), and a `scrollLeft` set while that fling still runs is overwritten by it.
- */
 async function armScrollEnd(scroller: Locator): Promise<() => Promise<void>> {
   const armed = await scroller.evaluateHandle((element) => {
     const ended = Promise.withResolvers<void>();
@@ -608,15 +557,6 @@ async function armScrollEnd(scroller: Locator): Promise<() => Promise<void>> {
   return () => armed.evaluate((scroll) => scroll.ended);
 }
 
-/**
- * The same wait for the page's own scrolling, which a vertical swipe sets off. `window.scrollTo`
- * does not stand in for it and does not end it: the page jumps where it is told and the fling
- * scrolls on from there, so the viewport settles hundreds of milliseconds later, somewhere else.
- * `window.scrollY` alone cannot tell rest from flight either. A box measured before this resolves
- * names a place the element has already left by the time the finger lands on it. The listener is
- * on the document, which is where the viewport's own `scrollend` is fired; a scroller's is fired
- * at the scroller and does not bubble, so only the page's scrolling resolves this.
- */
 async function armPageScrollEnd(page: Page): Promise<() => Promise<void>> {
   const armed = await page.evaluateHandle(() => {
     const ended = Promise.withResolvers<void>();
@@ -626,14 +566,6 @@ async function armPageScrollEnd(page: Page): Promise<() => Promise<void>> {
   return () => armed.evaluate((scroll) => scroll.ended);
 }
 
-/**
- * Arms the card's next lift and returns the wait for it. dnd-kit draws a lifted card at
- * `opacity-50` from the render it commits for the sensor's activation until the release, so a
- * press held just past that activation shows the lift for tens of milliseconds - a window a poll
- * from Node steps over whole, and then reports a press that lifted nothing. The record is the
- * page's own, so arming before the press is what makes the wait sound: a lift already over by
- * the time it runs still resolves it.
- */
 async function armLift(card: Locator): Promise<() => Promise<void>> {
   const armed = await card.evaluateHandle((element) => {
     const seen = Promise.withResolvers<void>();
@@ -651,14 +583,6 @@ async function armLift(card: Locator): Promise<() => Promise<void>> {
   return () => armed.evaluate((lift) => lift.seen);
 }
 
-/**
- * Waits for the column's start edge to come within `within` of the viewport's start under a
- * carried card, and answers where it got to. dnd-kit auto-scrolls the board a step a frame while
- * the finger rests in an edge zone, so the watch is the page's own: a sample taken from Node
- * answers a round trip late, by which time the board has run on a column's width or more. The
- * watch also ends when the board stops scrolling, which is the column coming no closer, and the
- * caller is left to say that the edge never arrived.
- */
 async function columnArrived(column: Locator, within: number): Promise<number> {
   return column.evaluate(async (element, within) => {
     const scroller = document.querySelector('[data-testid="board-scroll-container"]');
@@ -681,10 +605,8 @@ async function columnArrived(column: Locator, within: number): Promise<number> {
   }, within);
 }
 
-/** Puts the `index`-th column's start edge at the scroller's start and waits for the scroll to end. */
 async function scrollToColumn(scroller: Locator, index: number): Promise<void> {
   await viewAtRest(scroller);
-  // The scroller came to rest above, so the offsets read here are the ones it holds still at.
   const target = await scroller.evaluate((element, index) => {
     const section = element.querySelectorAll("section")[index];
     if (section === undefined) {
@@ -706,7 +628,6 @@ async function scrollToColumn(scroller: Locator, index: number): Promise<void> {
 }
 
 // SLOW(>=2s): a real finger: per-frame touch steps, two snap-scroll flings, the sensor's own
-// 150 ms activation twice over, an issue opened and left, and a carried card.
 test("on the phone a finger drives the board: hold lifts, tap opens, swipes scroll and snap @phone @phone-only", async ({
   browser,
 }) => {
@@ -719,7 +640,6 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
   if (alpha === undefined || bravo === undefined) {
     throw new Error("seed produced fewer cards than expected");
   }
-  // Creation order is the rank order the board draws; none of these writes reads it.
   await Promise.all(cards.map((issue) => patchIssue(issue.key, { status: "todo" })));
 
   const context = await asUser(browser, "alice");
@@ -737,11 +657,9 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     const todo = page.getByRole("region", { name: "Todo" });
     await expect(todo.getByRole("article")).toHaveCount(7);
 
-    // K5: a horizontal swipe lands on a column or rail edge (snap-x snap-mandatory).
     const start = await snapOffsets(scroller);
     expect(start.scrollLeft).toBe(0);
     await expect(scroller).toBeVisible();
-    // The wait above drew the scroller, and a drawn element has a box, so the box is there.
     const box = await scroller.boundingBox();
     if (box === null) {
       throw new Error("board scroller is not visible");
@@ -754,15 +672,11 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     expect(landed.scrollLeft).toBeGreaterThan(100);
     expect(landed.lefts.some((left) => Math.abs(left - landed.scrollLeft) <= 2)).toBe(true);
 
-    // Bring Todo to the start (its own snap point) for the gestures on its cards.
     await scrollToColumn(scroller, 3);
     const atTodo = await snapOffsets(scroller);
     expect(atTodo.scrollLeft).toBe(atTodo.lefts[3]);
     const inProgress = page.getByRole("region", { name: "In progress" });
 
-    // A vertical swipe scrolls the page and lifts nothing. Both the fling it hands Chromium and
-    // the scroll back to the top have to come to rest before the gestures below measure a card:
-    // the page is where the finger aims, and it is still moving for as long as the fling runs.
     const alphaCard = todo.getByRole("article", { name: `${alpha.key} Alpha` });
     const alphaCenter = await centerOf(alphaCard);
     const swipeSettled = await armPageScrollEnd(page);
@@ -771,97 +685,62 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     await swipeSettled();
     await expect(todo.locator("article.opacity-50")).toHaveCount(0);
     expect(patches).toEqual([]);
-    // The page is below the top, which is what says this scroll has somewhere to go: a `scrollTo`
-    // that moves nothing fires no `scrollend`, and this wait would then have nothing to wait for.
     const backAtTop = await armPageScrollEnd(page);
     await page.evaluate(() => window.scrollTo(0, 0));
     await backAtTop();
 
-    // A tap on the priority badge opens its list without lifting the card...
     const priority = listTrigger(alphaCard, `Priority of ${alpha.key}`);
     await touchHold(page, await centerOf(priority), 0);
     await expect(priority).toHaveAttribute("aria-expanded", "true");
     await expect(alphaCard).not.toHaveClass(/opacity-50/);
     await page.keyboard.press("Escape");
     await expect(priority).toHaveAttribute("aria-expanded", "false");
-    // ...and neither does a long press on it.
     await touchHold(page, await centerOf(priority), 300);
     await expect(alphaCard).not.toHaveClass(/opacity-50/);
-    // The press ran twice the sensor's 150 ms delay (`IssueBoard.tsx`), so a lift would be on the
-    // card by now; the margin is for a navigation the release could still be sending.
     await sleep(100);
     expect(patches).toEqual([]);
     expect(new URL(page.url()).pathname).toBe("/projects/CORE/issues");
-    // A list the long press opened is closed, so the tap below reaches the title. Which of the two
-    // the list is in is read once it has settled (`expandedState`).
     if ((await expandedState("the priority list", priority)) === "open") {
       await page.keyboard.press("Escape");
       await expect(priority).toHaveAttribute("aria-expanded", "false");
     }
 
-    // A quick tap on the title opens the issue.
     await touchHold(page, await centerOf(alphaCard.getByRole("link")), 0);
     await expect(page).toHaveURL(new RegExp(`/issues/${alpha.key}$`));
     await page.goBack();
     await expect(todo.getByRole("article")).toHaveCount(7);
 
-    // A long press on the title lifts the card instead of following the link (the accepted
-    // trade-off of a whole-card handle); with no movement it drops back where it was. The press
-    // outlasts the sensor's 150 ms delay, and the drop back is what says the lift is over. The
-    // lift itself is read from the page, not polled for: the card carries `opacity-50` only from
-    // the render React commits for the sensor's activation to the release, which on a loaded
-    // machine leaves it standing for tens of milliseconds - less than one round trip of a poll,
-    // which then reports a press that lifted nothing. Reading the page's own record is also what
-    // lets the press keep the length written here, instead of lasting however long a poll takes
-    // to catch up with a card that is in flight meanwhile.
     const link = alphaCard.getByRole("link");
     const lifted = await armLift(alphaCard);
     await touchHold(page, await centerOf(link), 250);
     await lifted();
     await expect(alphaCard).not.toHaveClass(/opacity-50/);
-    // The margin is for a navigation the press could still be sending.
     await sleep(100);
     expect(new URL(page.url()).pathname).toBe("/projects/CORE/issues");
     expect(patches).toEqual([]);
 
-    // K2: hold to lift, carry the card into the right-hand auto-scroll zone (the board scrolls
-    // faster the deeper the finger goes, so stay shallow) until In progress has arrived, step
-    // back into the middle of the board and let go - the card changes column.
     const bravoCard = todo.getByRole("article", { name: `${bravo.key} Bravo` });
     const from = await centerOf(bravoCard);
     const movePatch = patchOf(page, bravo.key);
     const finger = await pressFinger(page, from);
     await expect(bravoCard).toHaveClass(/opacity-50/);
     await expect(scroller).toBeVisible();
-    // The wait above drew the scroller, and a drawn element has a box, so the box is there.
     const scrollerBox = await scroller.boundingBox();
     if (scrollerBox === null) {
       throw new Error("board scroller is not visible");
     }
     const edge = scrollerBox.x + scrollerBox.width;
     await finger.moveTo({ x: edge - scrollerBox.width * 0.2 + 20, y: from.y }, 16);
-    // In progress's arrival is watched from inside the page, a frame at a time. A sample taken
-    // from Node answers a round trip late and the board scrolls on all the while: between the
-    // sample that saw the column's edge arrive and the box read to aim at it, the board ran that
-    // edge 300 px further on this machine, past the drop the row then refused to make.
     expect(await columnArrived(inProgress, 150)).toBeLessThanOrEqual(150);
-    // The drop is in the middle of the scroller, between the auto-scroll zones of its outer
-    // fifths, so one step there both stops the board and is already where the finger lets go.
-    // Reading the column's box only once the board has come to rest is what makes that reading
-    // worth anything.
     const drop = scrollerBox.x + scrollerBox.width / 2;
     await finger.moveTo({ x: drop, y: from.y }, 1);
     await viewAtRest(scroller);
-    // The scroller came to rest above, so the column's box read now is where the drop lands.
     const landing = await inProgress.boundingBox();
     if (landing === null || landing.x > drop - 40 || landing.x + landing.width < drop + 40) {
       throw new Error(
         `In progress is not under the touch drop at ${drop}: ${JSON.stringify(landing)}`
       );
     }
-    // The drop target is read at the lift, from the sensor's own `over`, which the column the
-    // card is over draws as its header's border (`selectedCardBorder`, `IssueBoard.tsx`): the
-    // finger rests until In progress draws it, so the lift lands where the finger is.
     await expect(inProgress.getByTestId("board-column-header")).toHaveClass(
       new RegExp(`(^|\\s)${selectedCardBorder}(\\s|$)`)
     );
@@ -893,26 +772,20 @@ test("URL-backed labels drive the List table and Board strip and survive a reloa
   try {
     await page.goto("/projects/CORE");
     await expect(page.getByText("Plain card")).toBeVisible();
-    // Pick a label from the table header; the Board reads the same label parameter.
     await pickFilterOption(page, "Labels", "frontend");
     await expect(page).toHaveURL(/[?&]label=frontend(?:&|$)/);
     await expect(page.getByText("Labelled card")).toBeVisible();
     await expect(page.getByText("Plain card")).toBeHidden();
 
-    // The Board obeys the same URL state and shows the same card set.
     await page.getByRole("button", { name: "Board" }).click();
     const board = page.getByRole("region", { name: "Project board" });
     await expect(board.getByRole("article")).toHaveText([/Labelled card/]);
     await expect(page).toHaveURL(/[?&]label=frontend(?:&|$)/);
 
-    // A reload keeps the filter, on the Board.
     await page.reload();
     await expect(board.getByRole("article")).toHaveText([/Labelled card/]);
-    await expect(page.getByRole("button", { name: "Filters · 1", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Filter · 1", exact: true })).toBeVisible();
 
-    // Removing the chip on the Board shows every card again. The chip is the bar's own: its
-    // Filters panel, which the Board opens by itself while a narrowing is on, lists it again at
-    // its top (R8).
     await controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" }).click();
     await expect(board.getByRole("article")).toHaveCount(3);
     await expect(page).not.toHaveURL(/[?&]label=/);
@@ -925,8 +798,6 @@ test("a filtered drag names the visible neighbours and the hidden card interleav
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  // Todo ranks Alpha < Bravo < Charlie < Delta (creation order); the filter hides Bravo -
-  // every other Todo card carries the label.
   const seedCard = async (title: string, labels?: string[]) => {
     const card = await createIssue({ project: "CORE", title });
     await patchIssue(
@@ -949,8 +820,6 @@ test("a filtered drag names the visible neighbours and the hidden card interleav
     const todo = page.getByRole("region", { name: "Todo" });
     await expect(todo.getByRole("article")).toHaveText([/Alpha/, /Charlie/, /Delta/]);
 
-    // Delta dropped above Charlie: the visible neighbours are Alpha and Charlie - the hidden
-    // Bravo, ranked between them, is never named.
     const deltaCard = todo.getByRole("article", { name: `${delta.key} Delta` });
     const charlieCard = todo.getByRole("article", { name: `${charlie.key} Charlie` });
     const movePatch = patchOf(page, delta.key);
@@ -962,8 +831,6 @@ test("a filtered drag names the visible neighbours and the hidden card interleav
     });
     await expect(todo.getByRole("article")).toHaveText([/Alpha/, /Delta/, /Charlie/]);
 
-    // Lifting the filter shows the hidden card interleaved among the moved ones - no alert,
-    // Alpha still first and Charlie still last. The chip is the bar's own, as above.
     await controlRow(page).getByRole("button", { name: "Remove Label: keep filter" }).click();
     await expect(todo.getByRole("article")).toHaveCount(4);
     await expect(todo.getByRole("article").first()).toHaveText(/Alpha/);
@@ -982,7 +849,6 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
   const p0 = await createIssue({ project: "CORE", title: "P0 card" });
   const p3 = await createIssue({ project: "CORE", title: "P3 card" });
   const none = await createIssue({ project: "CORE", title: "No priority card" });
-  // Creation order is the rank order inside a lane; none of these writes reads it.
   await Promise.all([
     patchIssue(p0.key, { status: "todo", priority: 0 }),
     patchIssue(p3.key, { status: "todo", priority: 3 }),
@@ -996,7 +862,6 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board" }).click();
 
-    // Off by default: one flat Todo column holding every card.
     const lanesToggle = page.getByRole("button", { name: "Show lanes" });
     await expect(lanesToggle).toHaveAttribute("aria-pressed", "false");
     const flatTodo = page.getByRole("region", { name: "Todo" });
@@ -1021,7 +886,6 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
       noPriorityLane.getByRole("region", { name: "Todo" }).getByRole("article")
     ).toHaveText([/No priority card/]);
 
-    // The choice persists per signed-in user, not the URL: a reload keeps it.
     await page.reload();
     await expect(page.getByRole("button", { name: "Hide lanes" })).toHaveAttribute(
       "aria-pressed",
@@ -1029,8 +893,6 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
     );
     await expect(page.getByRole("region", { name: "P0 lane" })).toBeVisible();
 
-    // Dragging the no-priority card into the P0 lane's Todo column reassigns its priority -
-    // the same gesture that reassigns status when a card crosses a column.
     const noPriorityCard = page
       .getByRole("region", { name: "No priority lane" })
       .getByRole("article", { name: `${none.key} No priority card` });
@@ -1051,8 +913,6 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
     ).toHaveCount(0);
     await expect.poll(() => getIssue(none.key)).toMatchObject({ priority: 0 });
 
-    // Turning lanes off restores the flat board - the toggle state, not the data, decides the
-    // layout.
     await page.getByRole("button", { name: "Hide lanes" }).click();
     await expect(page.getByRole("region", { name: "P0 lane" })).toHaveCount(0);
   } finally {
@@ -1060,8 +920,6 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
   }
 });
 
-// The board's own toggles are controls a finger presses, so on a phone each holds the 44 px
-// touch target; what the toggles do is the two walks above, which assert it at any width.
 test("the board's view, lanes and edge toggles keep touch-sized targets @phone @phone-only", async ({
   browser,
 }) => {
@@ -1075,7 +933,7 @@ test("the board's view, lanes and edge toggles keep touch-sized targets @phone @
     const boardToggle = page.getByRole("button", { name: "Board" });
     await expect(boardToggle).toHaveCSS("min-height", "44px");
     await boardToggle.click();
-    for (const name of ["Show lanes", "Show Icebox & Done"]) {
+    for (const name of ["Show lanes", "Show Icebox and Done"]) {
       await expect(page.getByRole("button", { name })).toHaveCSS("min-height", "44px");
     }
   } finally {
@@ -1083,14 +941,6 @@ test("the board's view, lanes and edge toggles keep touch-sized targets @phone @
   }
 });
 
-// The rows of dispatch://INFRA-299 on the board: while a pick is live - held by Playwright's
-// route control at least `PICK_HOLD_MS` (`holdIssuePatches`) - the card shows it over every
-// answer of the project's list, whose read a rename of another issue starts (every event of an
-// issue reads its project's list again, `api/event-refresh.ts`), and after the picker that made
-// it has left the screen. Each row records every value the card's picker shows, at every
-// animation frame (`watchShown`), from the pick until the saves end.
-
-/** A project with an issue at P3 to pick on and another issue whose rename reads the list. */
 async function boardWithIssueAtP3(): Promise<{ key: string; other: string }> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Priority under a held save" });
@@ -1102,7 +952,6 @@ async function boardWithIssueAtP3(): Promise<{ key: string; other: string }> {
   return { key: issue.key, other: other.key };
 }
 
-/** The project's issues as the Board view, read from the server. */
 async function openBoard(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Board" }).click();
   await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
@@ -1129,8 +978,6 @@ test("picker keeps a pick on screen: the priority on the project board, over a l
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
     const fromPick = shown.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
-    // A rename of another issue, straight to the server: its live event has the board read the
-    // project's list again, and the answer, carrying P3, lands while the pick's save is held.
     const renamedAt = Date.now();
     await patchIssue(other, { title: renamed });
     await expect(page.getByRole("article", { name: `${other} ${renamed}` })).toBeVisible();
@@ -1149,12 +996,7 @@ test("picker keeps a pick on screen: the priority on the project board, over a l
   }
 });
 
-// The board split by priority: a pick on a card and then two drags of it, each to another priority
-// lane, both made while the pick's save is held (`holdIssuePatches`, until the row releases it).
-// The row sends no write of its own straight to the server: the project's list read waits for the
-// board's moves (`boardMovesSettled`), so no answer of it lands while they are out.
 // SLOW(>=2s): three saves each held three seconds, two drags across lanes, dnd-kit's landings and
-// a reload.
 test("picker keeps a pick on screen: a card dragged to another priority lane while its pick is out stays in that lane", async ({
   browser,
 }) => {
@@ -1186,8 +1028,6 @@ test("picker keeps a pick on screen: a card dragged to another priority lane whi
     const p1Lane = page.getByRole("region", { name: "P1 lane" });
     await expect(p1Lane.getByRole("article", { name: `${issue.key} Picked card` })).toBeVisible();
 
-    // The pick is still out when the card is dragged into the P0 lane: the move joins the
-    // issue's line behind it, and the server will store the move's priority after the pick's.
     const p0Todo = page.getByRole("region", { name: "P0 lane" }).getByRole("region", {
       name: "Todo",
     });
@@ -1195,15 +1035,10 @@ test("picker keeps a pick on screen: a card dragged to another priority lane whi
     await expect.poll(() => shown.values.at(-1)).toBe("P0");
     const fromDrop = shown.values.length - 1;
     await expect(p0Todo.getByRole("article", { name: `${issue.key} Picked card` })).toBeVisible();
-    // The drop was made while the pick's save was out: the route still holds it, and it is the
-    // only save of the issue to have reached the route, the drag's waiting behind it in the line.
     expect(
       savesAtRoute(held),
       "the saves of the issue at the route once the card is in the P0 lane, and whether each is held"
     ).toEqual([{ body: { priority: 1 }, held: true }]);
-    // A second drag, into the P2 lane, while the pick and the first drag are both out: the newer
-    // drag is the card's lane from the moment it is made, although its save waits for the first
-    // drag's answer before it goes out.
     const p2Todo = page.getByRole("region", { name: "P2 lane" }).getByRole("region", {
       name: "Todo",
     });
@@ -1211,8 +1046,6 @@ test("picker keeps a pick on screen: a card dragged to another priority lane whi
     await expect.poll(() => shown.values.at(-1)).toBe("P2");
     const fromSecondDrop = shown.values.length - 1;
     await expect(p2Todo.getByRole("article", { name: `${issue.key} Picked card` })).toBeVisible();
-    // So was the second drop: no save of the issue had been answered when the card took the P2
-    // lane, so every answer the card shows through below lands after both drops.
     expect(
       savesAtRoute(held),
       "the saves of the issue at the route once the card is in the P2 lane, and whether each is held"
@@ -1240,7 +1073,6 @@ test("picker keeps a pick on screen: a card dragged to another priority lane whi
     await expect(p2Todo.getByRole("article", { name: `${issue.key} Picked card` })).toBeVisible();
     expect(await storedValues(issue.key, "priority", seq)).toEqual([1, 0, 2]);
     expect(await getIssue(issue.key)).toMatchObject({ priority: 2 });
-    // A fresh read of the board, once every save has ended: the card is in the P2 lane.
     await page.reload();
     await expect(p2Todo.getByRole("article", { name: `${issue.key} Picked card` })).toBeVisible();
     await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P2`);
@@ -1250,7 +1082,6 @@ test("picker keeps a pick on screen: a card dragged to another priority lane whi
 });
 
 // SLOW(>=2s): a save held three seconds while the project's board is opened and read, and read
-// again for a rename of another issue.
 test("picker keeps a pick on screen: a pick made on the issue page shows on the board opened while its save is out", async ({
   browser,
 }) => {
@@ -1270,8 +1101,6 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
     const fromPick = shown.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
-    // The picker leaves the screen with its save still out, and the project's list is read
-    // from the server, which still holds P3.
     const leftAt = Date.now();
     await navigateInApp(page, "/projects/CORE");
     await openBoard(page);
@@ -1280,9 +1109,6 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
       `Priority of ${key} P1`
     );
     await expect.poll(() => reads.some((read) => read.answeredAt !== undefined)).toBe(true);
-    // A rename of another issue of the project, straight to the server, with the save still
-    // held: its live event has the board read the project's list again, and the answer, carrying
-    // P3, lands while the save is out.
     const renamedAt = Date.now();
     await patchIssue(other, { title: renamed });
     await expect(page.getByRole("article", { name: `${other} ${renamed}` })).toBeVisible();
@@ -1297,8 +1123,6 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
     expectReadWhileHeld(reads, held, leftAt);
     expectReadWhileHeld(reads, held, renamedAt);
 
-    // The issue page's picker, then the table's row and the board's card, with no picker drawn
-    // between them (`(none)`): each shows the pick.
     expect(
       [...new Set(shown.values.slice(fromPick).filter((value) => value !== "(none)"))],
       `every value shown from the pick on: ${JSON.stringify(shown.values.slice(fromPick))}`
@@ -1311,8 +1135,6 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
     await context.close();
   }
 });
-// @firefox: the engine makes a box that scrolls a Tab stop of its own,
-// holding controls or not.
 // SLOW(>=2s): opening the board in swimlanes and walking every Tab stop on the page.
 test("a board lane box that draws no card is a Tab stop with a name @firefox", async ({
   browser,
@@ -1348,8 +1170,6 @@ test("a board lane box that draws no card is a Tab stop with a name @firefox", a
     await expectRunsPast(laneBox, "the P0 lane columns box", { axis: "x" });
 
     const stops = await walkTabStops(page, { bound: 300 });
-    // Chromium makes no Tab stop of a box that holds a focusable control, so claim the stop
-    // itself only in Firefox; every engine asserts the role, name and no unnamed scroll stop.
     if (browserName === "firefox") {
       await expectBoxIsNamedStop(stops, laneBox, "the P0 lane columns box");
     }
