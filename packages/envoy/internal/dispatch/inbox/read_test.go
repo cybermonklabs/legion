@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -289,10 +288,42 @@ func (s *statements) count() int {
 func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
-	for range 497 {
-		created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/asks", map[string]any{
-			"question": "Another?", "asked_of": alice, "actor": sessionActor,
-		}, ""))
+	ask := idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/asks", map[string]any{
+		"question": "Another?", "asked_of": alice, "actor": sessionActor,
+	}, "")))
+	const extraAsks = 496
+	inserted, err := s.db.Pool.Exec(t.Context(), `
+		with copies as materialized (
+			select gen_random_uuid() as ask_id, n
+			from generate_series(1, $2::integer) n
+		), reserved as (
+			update issues set last_seq = last_seq + $2::integer
+			where key = (select issue_key from asks where id = $1::text::uuid)
+			returning key, last_seq - $2::integer as base_seq
+		), opened as (
+			insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
+			select e.issue_key, r.base_seq + c.n, e.type, e.actor,
+			       jsonb_set(e.payload, '{id}', to_jsonb(c.ask_id::text)), e.notify, e.published_at, e.created_at
+			from events e join reserved r on r.key = e.issue_key cross join copies c
+			where e.type = 'ask.opened' and e.payload->>'id' = $1::text
+			returning id, payload->>'id' as ask_id
+		), nodes as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties)
+			select g.kind, o.ask_id, g.supertag, g.visibility, g.state, g.attributes, g.made_at, g.made_by, o.id, g.project_key, g.parties
+			from graph_nodes g cross join opened o
+			where g.kind = 'ask' and g.id = $1::text
+			returning kind, id
+		)
+		insert into asks (id, issue_key, author, question, options, multiple, urgency, state, kind, created_at, asked_of, node_kind, node_address)
+		select n.id::uuid, a.issue_key, a.author, a.question, a.options, a.multiple, a.urgency, a.state, a.kind, a.created_at,
+		       a.asked_of, n.kind, n.id
+		from asks a cross join nodes n
+		where a.id = $1::text::uuid`, ask, extraAsks)
+	if err != nil {
+		t.Fatalf("seed the additional open asks: %v", err)
+	}
+	if got := inserted.RowsAffected(); got != extraAsks {
+		t.Fatalf("seeded %d additional open asks, want %d", got, extraAsks)
 	}
 	exec(t, s.db, `
 		insert into user_threads (login, thread_id, kind, project_key, issue_key, replied_at, read_through)
@@ -641,18 +672,9 @@ func TestReadAtACut(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	var at time.Time
-	if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
+	if err := s.db.Pool.QueryRow(t.Context(), `select max(created_at) from events where issue_key = $1`, s.issue).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
-	// The answer and the new ask must come after the cut: wait for the database's clock, which
-	// stamps them, to read past it.
-	testwait.Until(t, "the database clock to read past the cut", func() (time.Time, bool) {
-		var now time.Time
-		if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
-			t.Fatal(err)
-		}
-		return now, now.After(at)
-	})
 	if response := send(t, s.handler, http.MethodPost, "/api/v1/asks/"+s.mine[0]+"/answer", map[string]any{"text": "Later.", "expected_edited_at": nil}, alice); response.Code != http.StatusOK {
 		t.Fatalf("answer: status=%d body=%s", response.Code, response.Body.String())
 	}
