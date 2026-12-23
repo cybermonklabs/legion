@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // Dispatch's Envoy listener client is a cross-service HTTP call bounded only by its five
@@ -268,7 +269,7 @@ func (s *server) deliveryReach(
 }
 
 func (s *server) deliveryAddressesController(ctx context.Context, route model.Route, session string) (bool, error) {
-	if s.deps.Envoy == nil || (route.Kind == "role" && !isFollowerControllerRole(route.ID)) {
+	if s.deps.Envoy == nil {
 		return false, nil
 	}
 	if route.Kind == "session" {
@@ -305,8 +306,7 @@ func (s *server) isDeliveryControllerHolder(ctx context.Context, controller, ses
 	if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
 		return false, nil
 	}
-	return err == nil && holder.SessionID == session &&
-		(holder.State == dispatchenvoy.StateLive || holder.State == dispatchenvoy.StateUnresponsive), err
+	return err == nil && holder.SessionID == session && roleholder.HoldsControllerRole(holder.State, holder.HolderHandedBack), err
 }
 
 // deliveryTarget is what resolveDeliveryTarget found for a route: the session a delivery goes to,

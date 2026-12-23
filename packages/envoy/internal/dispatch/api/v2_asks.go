@@ -10,6 +10,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -75,8 +77,8 @@ var (
 
 // askRowText is what a description of a route answering asks says of the row it answers.
 const askRowText = "The ask's own fields at top level, ref (its dispatch:// address, " +
-	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
-	"caller's mark on it."
+	"\"\" for an ask no address names); include=thread adds its thread, with only the followers the caller can see, " +
+	"and include=mark (the person scope) adds the caller's mark on it."
 
 func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
@@ -1039,14 +1041,10 @@ func actorIdentity(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
 
-// changeAskFollowerV2 is the follower write the /api/v2 follower routes make, as /api/v1's
-// (changeAskFollower) make it, once the path's ask is held to exist: the session named in the path
-// (followerPathSession) put on or taken off the ask's followers, recorded as who the credential
-// acts for, with readBack, where it is given, reading what the route answers of the ask and the
-// session on the write's own transaction before it commits (writeAskFollower). It writes a refusal
-// itself and answers false.
+// changeAskFollowerV2 writes a follow or unfollow after checking the ask and the writer.
+// A PUT passes answer; a DELETE has no response body.
 func (s *server) changeAskFollowerV2(
-	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
+	w http.ResponseWriter, r *http.Request, follow bool, answer *model.AskFollower,
 ) bool {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -1069,32 +1067,83 @@ func (s *server) changeAskFollowerV2(
 			return false
 		}
 	}
-	var back func(ctx context.Context, q queryer) error
-	if readBack != nil {
-		back = func(ctx context.Context, q queryer) error { return readBack(ctx, q, askID, sessionID) }
-	}
-	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, back)
-}
-
-// followAskV2 answers PUT /api/v2/asks/{id}/followers/{session_id}: 200 with the follower, which
-// /api/v1 answers 204, a follow of a session already following changing nothing
-// (dispatch://INFRA-4071/spec R8: a follower records no setter, so any caller's equal PUT is a
-// no-op). The follower is read on the follow's own transaction, before it commits (askReadBack).
-func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
-	var answer model.AskFollower
-	if !s.changeAskFollowerV2(w, r, true, func(ctx context.Context, q queryer, askID, sessionID string) error {
-		followers, err := asks.Followers(ctx, q, askID)
-		if err != nil {
-			return err
-		}
-		for _, follower := range followers {
-			if follower.SessionID == sessionID {
-				answer = follower
+	var readBack func(context.Context, queryer) error
+	if answer != nil {
+		// Check the actual caller before opening the write transaction. Naming a session in
+		// the body or successfully recording the follow does not make that session visible.
+		if s.canReadFollowSince(r, sessionID) {
+			readBack = func(ctx context.Context, q queryer) error {
+				if err := q.QueryRow(ctx, `select since from ask_followers where ask_id = $1 and session_id = $2`, askID, sessionID).Scan(&answer.Since); err != nil {
+					return fmt.Errorf("load follower %q of ask %q: %w", sessionID, askID, err)
+				}
+				answer.SessionID = sessionID
 				return nil
 			}
+		} else {
+			*answer = freshFollowAnswer(sessionID)
 		}
-		return fmt.Errorf("a session follows ask %s, and its read of the followers finds no such row", askID)
-	}) {
+	}
+	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, readBack)
+}
+
+func freshFollowAnswer(sessionID string) model.AskFollower {
+	return model.AskFollower{SessionID: sessionID, Since: time.Now().UTC().Truncate(time.Microsecond)}
+}
+
+// canReadFollowSince requires both visibility and a known destination. A lookup that cannot
+// establish either must not tell the caller whether the follow already exists.
+func (s *server) canReadFollowSince(r *http.Request, sessionID string) bool {
+	if s.deps.Envoy == nil {
+		return true
+	}
+	ctx := r.Context()
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		return false
+	}
+	if viewer.Session == sessionID {
+		return true
+	}
+	roster, err := s.readRouteRoster(ctx)
+	if err != nil || !roster.answered {
+		return false
+	}
+	judge, err := s.followerRoleJudge(ctx, viewer, nil, nil)
+	if err != nil {
+		return false
+	}
+	if judge != nil {
+		if allowed, err := followerRolesReached(judge, followerRosterRoles(roster, sessionID)); err != nil || !allowed {
+			return false
+		}
+	}
+	// A cached roster can miss recent role claims. The direct session read also distinguishes
+	// a known stopped session from one the listener has never seen.
+	session, err := s.deps.Envoy.SessionIncludingStopped(ctx, sessionID)
+	if err != nil && !errors.Is(err, envoy.ErrNotFound) {
+		return false
+	}
+	known := err == nil
+	token, err := s.followerRegistryRole(ctx, sessionID)
+	if err != nil || (!known && token == "") {
+		return false
+	}
+	if judge == nil {
+		return true
+	}
+	allowed, err := followerRolesReached(judge, session.Roles)
+	if err != nil || !allowed {
+		return false
+	}
+	allowed, err = judge(token)
+	return err == nil && allowed
+}
+
+// followAskV2 returns the stored follower for a destination the caller can see. For any
+// other destination it echoes the requested ID and uses this request's time as since.
+func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
+	var answer model.AskFollower
+	if !s.changeAskFollowerV2(w, r, true, &answer) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

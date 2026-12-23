@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -1216,11 +1217,12 @@ func (c fallbackCopy) ofASessionsOwnTopic() bool {
 // fallbackEvent is the comment.created event a fallback copy is the envelope of, and the slug of
 // its artifact (envelope).
 type fallbackEvent struct {
-	event      model.Event
-	slug       string
-	reach      *copyReach
-	controller *controllerCopies
-	addressed  string
+	event         model.Event
+	slug          string
+	reach         *copyReach
+	controller    *controllerCopies
+	addressed     string
+	askProjection func() (*askReplyProjection, error)
 }
 
 // fallbackRecord is what a fallback pass came to for one row: settled, and published when it
@@ -1727,6 +1729,19 @@ func decideFallbackCopy(
 	} else if by != nil {
 		return fallbackWaitsForAnEarlierEvent, fallbackSend{heldBy: by}, nil
 	}
+	if event.askProjection != nil {
+		projection, err := event.askProjection()
+		if err != nil {
+			return 0, fallbackSend{}, err
+		}
+		payload, err := projection.payload(item.Payload, "")
+		if err != nil {
+			return 0, fallbackSend{}, err
+		}
+		if payload != "" {
+			item.Payload = payload
+		}
+	}
 	// Last, after every read the decision made: the comment must not be deleted. The delete marks
 	// the comment deleted and fails its mention in one commit, so a decision that read the mention
 	// failed by that delete finds the comment deleted here, and publishes nothing of the text the
@@ -1930,6 +1945,12 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 		}
 		item.reach = newCopyReach(ctx, deps, item.event, true)
 		item.controller = controllers
+		if deps.PublicAskSessions != nil {
+			original := item.event
+			item.askProjection = sync.OnceValues(func() (*askReplyProjection, error) {
+				return prepareAskReplyProjection(ctx, deps, original)
+			})
+		}
 		events[item.event.ID] = item
 	}
 	return events, nil

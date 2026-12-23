@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 const (
@@ -81,6 +82,7 @@ func testFollowerControllerReplyToOwnAsk(t *testing.T, unresponsive bool) {
 	database, deps, publisher := followerControllerOutbox(t)
 	if unresponsive {
 		deps.Sessions = unresponsiveControllerHolder{deps.Sessions.(heldRoles)}
+		deps = withTestControllerHolder(deps)
 	}
 	handler := answerRoute(t, database, deps.Broker)
 	ordinary := seedAsk(t, database, "T-1", model.Actor{Kind: "user", ID: "alice"}, "Which region goes first?")
@@ -160,7 +162,18 @@ func followerControllerOutbox(t *testing.T) (*store.Store, Deps, *recordingPubli
 			}
 		}
 	}
-	return database, deps, publisher
+	return database, withTestControllerHolder(deps), publisher
+}
+
+func withTestControllerHolder(deps Deps) Deps {
+	deps.ReadControllerHolder = func(ctx context.Context, role string) (string, error) {
+		result, err := resolveRole(ctx, deps, role)
+		if err != nil || !roleholder.HoldsControllerRole(string(result.HolderState), result.HolderHandedBack) {
+			return "", err
+		}
+		return result.Holder, nil
+	}
+	return deps
 }
 
 func assertFollowerControllerCopies(t *testing.T, deps Deps, publisher *recordingPublisher, eventID int64, want ...string) {

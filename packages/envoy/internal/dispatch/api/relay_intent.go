@@ -204,8 +204,8 @@ func (s *server) settleDeliveryReachError(
 		sessionID, isSession := strings.CutPrefix(intent.Target, "session:")
 		if isSession {
 			failure += " " + sessionID
-		} else {
-			sessionID = ""
+		} else if role, ok := strings.CutPrefix(intent.Target, "role:"); ok {
+			failure = "no holder for role " + role
 		}
 		if message, ok := attempt.(*messageRelay); ok {
 			message.title = ""
@@ -236,7 +236,7 @@ func (w deliveryWriter) judge(
 	roleJudge := sync.OnceValues(func() (func(string) (bool, error), error) {
 		return s.followerRoleJudgeForWriter(ctx, w.actor, w.issueKey, w.artifactID)
 	})
-	return s.writerRouteJudge(ctx, w.actor, roleJudge, true), roleJudge
+	return s.writerRouteJudge(ctx, w.actor, roleJudge), roleJudge
 }
 
 // The send turn may have waited behind another intent. Read the stored writer's reach again

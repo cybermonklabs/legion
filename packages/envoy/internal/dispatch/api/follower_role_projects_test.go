@@ -11,7 +11,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleholder"
 )
+
+func TestControllerClaimCountsLiveAndUnresponsiveHolders(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		state      string
+		handedBack bool
+		want       bool
+	}{
+		{state: "live", want: true},
+		{state: "unresponsive", want: true},
+		{state: "live", handedBack: true},
+		{state: "unresponsive", handedBack: true},
+		{state: "gone"},
+		{state: "stopped"},
+		{state: ""},
+	} {
+		if got := roleholder.HoldsControllerRole(tc.state, tc.handedBack); got != tc.want {
+			t.Errorf("holder state %q, handed back %t: controller claim counts = %t, want %t", tc.state, tc.handedBack, got, tc.want)
+		}
+	}
+}
 
 func TestFollowerRoleReachRequiresEveryImplicatedProject(t *testing.T) {
 	t.Parallel()
@@ -25,14 +47,14 @@ func TestFollowerRoleReachRequiresEveryImplicatedProject(t *testing.T) {
 	// The issue role names PRIV in its claim and OTHR in its issue key. The controller
 	// role names CTK in its claim and both OTHR and PRIV in the configured daemon state.
 	viewers := []struct {
-		name, actor       string
-		grants            []string
-		issue, controller bool
+		name, actor                 string
+		grants                      []string
+		claimKey, issue, controller bool
 	}{
 		{name: "missing PRIV", actor: "without-priv@example.com", grants: []string{"CTK", "OTHR"}},
-		{name: "missing OTHR", actor: "without-othr@example.com", grants: []string{"CTK", "PRIV"}},
-		{name: "missing CTK", actor: "without-ctk@example.com", grants: []string{"OTHR", "PRIV"}, issue: true},
-		{name: "sees every implicated project", actor: followerOwner, grants: []string{"CTK", "OTHR"}, issue: true, controller: true},
+		{name: "missing OTHR", actor: "without-othr@example.com", grants: []string{"CTK", "PRIV"}, claimKey: true},
+		{name: "missing CTK", actor: "without-ctk@example.com", grants: []string{"OTHR", "PRIV"}, claimKey: true, issue: true},
+		{name: "sees every implicated project", actor: followerOwner, grants: []string{"CTK", "OTHR"}, claimKey: true, issue: true, controller: true},
 	}
 	for _, viewer := range viewers {
 		for _, project := range viewer.grants {
@@ -40,16 +62,11 @@ func TestFollowerRoleReachRequiresEveryImplicatedProject(t *testing.T) {
 		}
 	}
 
-	t.Run("SQL RoleClause", func(t *testing.T) {
-		ctx := t.Context()
-		controllers, err := legion.ReadControllerRoles(ctx, f.database.Pool)
-		if err != nil {
-			t.Fatal(err)
-		}
+	t.Run("role claim names", func(t *testing.T) {
 		for _, tc := range viewers {
-			viewer, err := access.RecordedViewer(ctx, f.database.Pool, model.Actor{Kind: "user", ID: tc.actor})
-			if err != nil {
-				t.Fatal(err)
+			judge, err := f.server.followerRoleJudgeForWriter(t.Context(), model.Actor{Kind: "user", ID: tc.actor}, nil, nil)
+			if err != nil || judge == nil {
+				t.Fatalf("%s: could not load a restricted role judge: %v", tc.name, err)
 			}
 			for _, role := range []struct {
 				name string
@@ -57,15 +74,13 @@ func TestFollowerRoleReachRequiresEveryImplicatedProject(t *testing.T) {
 			}{
 				{issueRole, tc.issue},
 				{"PRIV." + issueRole, tc.issue},
+				{"OTHR." + issueRole, false},
+				{"PRIV.lead-reviewer", tc.claimKey},
 				{controllerRole, tc.controller},
+				{"legion-nonexistent-controller", true},
 			} {
-				var got bool
-				q := `select ` + access.RoleClause("$2::text", "$1", "$3")
-				if err := f.database.Pool.QueryRow(ctx, q, access.VisibilityArgument(viewer), role.name, controllers).Scan(&got); err != nil {
-					t.Fatal(err)
-				}
-				if got != role.want {
-					t.Errorf("%s: RoleClause(%q) = %t, want %t", tc.name, role.name, got, role.want)
+				if got, err := judge(role.name); err != nil || got != role.want {
+					t.Errorf("%s: reach of %q = (%t, %v), want (%t, nil)", tc.name, role.name, got, err, role.want)
 				}
 			}
 		}

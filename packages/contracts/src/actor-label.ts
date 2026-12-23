@@ -61,6 +61,7 @@ export function sessionLabel(sessionId: string, title: string | undefined): stri
 /** The name half of an actor's label: a user by login; a session by `sessionLabel`, preferring
  *  the live title in `titles` over the `session_title` stamped on the write. */
 export function actorName(actor: Actor, titles?: ReadonlyMap<string, string>): string {
+  if (actor.kind === "" && actor.id === "") return "Unknown actor";
   if (actor.kind !== "session") {
     return actor.id;
   }

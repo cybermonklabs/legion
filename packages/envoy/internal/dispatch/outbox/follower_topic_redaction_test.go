@@ -252,31 +252,63 @@ func TestFollowerTopicRedactionKeepsOnlyPublicAskReplySessions(t *testing.T) {
 	issue := "T-1"
 	const private, public = "private-follower", "public-follower"
 	ids := []string{private, public}
+	ask := seedAsk(t, db, issue, model.Actor{Kind: "user", ID: "alice"}, "Which release?")
+	for _, id := range ids {
+		seedFollower(t, db, ask, id)
+	}
+	var audienceReads int
+	available := false
 	deps := Deps{Store: db, Publisher: pub, Broker: broker,
-		FollowerTopicVisible: func(_ context.Context, id string) (bool, error) {
-			switch id {
-			case private:
-				return false, nil
-			case public:
-				return true, nil
-			default:
-				return false, fmt.Errorf("unexpected ask owner %q", id)
+		PublicAskSessions: func(_ context.Context, owners []string) ([]string, error) {
+			audienceReads++
+			if !slices.Equal(owners, ids) {
+				return nil, fmt.Errorf("unexpected ask owners %v", owners)
 			}
+			if !available {
+				return nil, fmt.Errorf("session registry cannot answer")
+			}
+			return []string{public}, nil
 		},
 	}
 	event := appendEvent(t, db, broker, model.Event{
 		IssueKey: &issue, Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{"id": "reply", "body": "Ship.", "ask_sessions": ids},
+		Payload: map[string]any{"id": "reply", "ask_id": ask, "body": "Ship.", "ask_sessions": ids},
 	})
-	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+	holder := holding(t, deps).instance
+	if _, err := scanBatch(t.Context(), deps, unfenced{}, holder); err != nil {
 		t.Fatal(err)
 	}
-	gotTopics := 0
+	if audienceReads != 1 || publishedAt(t, db, event.ID) != nil || len(pub.all()) != 0 {
+		t.Fatalf("unreadable audience was read %d times and produced %d sends; want one read, no sends and a pending event",
+			audienceReads, len(pub.all()))
+	}
+	available = true
+	if _, err := db.Pool.Exec(t.Context(), `update events set next_attempt_at = now() where id = $1`, event.ID); err != nil {
+		t.Fatal(err)
+	}
+	audienceReads = 0
+	if _, err := scanBatch(t.Context(), deps, unfenced{}, holder); err != nil {
+		t.Fatal(err)
+	}
+	if audienceReads != 1 {
+		t.Errorf("resolved the public audience %d times; want once for the reply", audienceReads)
+	}
+	wantTopics := map[string][]string{
+		"notifications.dispatch.issue.T-1.comment.created":    {public},
+		"notifications.dispatch.issue.TT.T-1.comment.created": {public},
+		"notifications.agent." + private:                      {private, public},
+		"notifications.agent." + public:                       {public},
+	}
 	for _, sent := range pub.all() {
-		if sent.SourceEventID != fmt.Sprint(event.ID) || destinationKey(sent.Topic) != ownerTopicKey {
+		if sent.SourceEventID != fmt.Sprint(event.ID) {
 			continue
 		}
-		gotTopics++
+		expected, ok := wantTopics[sent.Topic]
+		if !ok {
+			t.Errorf("unexpected reply copy on %s", sent.Topic)
+			continue
+		}
+		delete(wantTopics, sent.Topic)
 		var wire struct {
 			Payload struct {
 				Sessions []string `json:"ask_sessions"`
@@ -284,12 +316,12 @@ func TestFollowerTopicRedactionKeepsOnlyPublicAskReplySessions(t *testing.T) {
 			} `json:"payload"`
 		}
 		if err := json.Unmarshal([]byte(sent.Payload), &wire); err != nil || wire.Payload.Body != "Ship." ||
-			!slices.Equal(wire.Payload.Sessions, []string{public}) {
-			t.Errorf("%s got %s (%v); want reply body and only the public ask owner", sent.Topic, sent.Payload, err)
+			!slices.Equal(wire.Payload.Sessions, expected) {
+			t.Errorf("%s got %s (%v); want reply body and ask owners %v", sent.Topic, sent.Payload, err, expected)
 		}
 	}
-	if gotTopics != 2 {
-		t.Errorf("got %d owner-topic copies, want both issue topics", gotTopics)
+	if len(wantTopics) != 0 {
+		t.Errorf("missing reply copies: %v", wantTopics)
 	}
 	var stored []string
 	if err := db.Pool.QueryRow(t.Context(), `select array(select jsonb_array_elements_text(payload->'ask_sessions'))

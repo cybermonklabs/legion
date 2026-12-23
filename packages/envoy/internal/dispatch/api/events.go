@@ -99,6 +99,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	r, ok = s.withIssueEventViewer(w, r, who)
+	if !ok {
+		return
+	}
 	options, err := parseEventListOptions(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -689,4 +691,48 @@ func TestFollowerReadRedactionAskReplySessions(t *testing.T) {
 		t.Fatalf("replay did not return the stored reply: %s (%v)", frame.Event, err)
 	}
 	check("replay", event, public)
+}
+
+func TestFollowerAskReplyEventsKeepStablePagesForAnUnrestrictedViewer(t *testing.T) {
+	t.Parallel()
+	f := followerProjectionFixture(t)
+	seedExec(t, f.database, "all projects are public", `update projects set visibility = 'public'`)
+	f.mustFollow(t, "/api/v1/asks/"+f.askID, privateFollower, followerOwner)
+	reply := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/TEST-1/comments",
+		map[string]string{"ask_id": f.askID, "body": "Ship the release."}, followerOwner)
+	if reply.Code != http.StatusCreated {
+		t.Fatalf("write ask reply: %d %s", reply.Code, reply.Body.String())
+	}
+	var event model.Event
+	var payload json.RawMessage
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select id, type, payload from events where type = 'comment.created' and payload->>'id' = $1`,
+		decodeBody[model.Comment](t, reply).ID).Scan(&event.ID, &event.Type, &payload); err != nil {
+		t.Fatal(err)
+	}
+	event.Payload = payload
+	view := func(ctx context.Context) (model.Viewer, error) {
+		return access.RecordedViewer(ctx, f.database.Pool, model.Actor{Kind: "user", ID: followerReader})
+	}
+	events := []model.Event{event}
+	if dynamic, changed, err := f.server.projectFollowerEvents(t.Context(), events, view); dynamic || changed || err != nil {
+		t.Errorf("public-only deployment projected (%t, %t, %v); want the stable stored page", dynamic, changed, err)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		path := fmt.Sprintf("/api/%s/issues/TEST-1/events?ids=%d", version, event.ID)
+		first := followerProjectionGET(t, f, path, followerReader)
+		tag := first.Header().Get("ETag")
+		if tag == "" || !strings.Contains(first.Body.String(), privateFollower) {
+			t.Fatalf("%s without private projects: ETag %q, body %s", version, tag, first.Body.String())
+		}
+		if res := followerProjectionConditionalGET(f, path, followerReader, tag); res.Code != http.StatusNotModified {
+			t.Errorf("%s repeated page returned %d; want 304", version, res.Code)
+		}
+		seedExec(t, f.database, "the follower's project becomes private", `update projects set visibility = 'private' where key = $1`, privateTestProject)
+		res := followerProjectionConditionalGET(f, path, followerReader, tag)
+		if res.Code != http.StatusOK || strings.Contains(res.Body.String(), privateFollower) {
+			t.Errorf("%s after visibility change returned %d %s; want a fresh redacted page", version, res.Code, res.Body.String())
+		}
+		seedExec(t, f.database, "the project is public again", `update projects set visibility = 'public' where key = $1`, privateTestProject)
+	}
 }

@@ -7,6 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+const followerReferenceReadText = "A followed_by edge is omitted when the caller cannot see the follower session. "
+
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/references",
@@ -17,6 +19,7 @@ var _ = declareRoute(routeDecl{
 		"of to for backlinks or from for outgoing links. Dispatch parses the reference without applying the " +
 		"text index length limit. kind accepts a comma-separated list of structural edge kinds and block[] " +
 		"attribute names. A kind this build does not emit returns no edges and appears in unknown_kinds. " +
+		followerReferenceReadText +
 		"since returns only mentions whose event ID is greater than the supplied ID. The response contains " +
 		"node and edges. Each edge contains the other node and can carry excerpt, created_at and source_seq. " +
 		"For a document backlink, excerpt comes from the block that contains the mention. The queried node, " +

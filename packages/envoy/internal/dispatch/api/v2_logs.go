@@ -381,6 +381,11 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	who := s.requestReader(r)
+	r, ok := s.withIssueEventViewer(w, r, who)
+	if !ok {
+		return
+	}
 	key := r.PathValue("key")
 	lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), key)
 	if err != nil {
@@ -402,7 +407,6 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if s.writeCachedIssueEventPage(w, r, kept) {
 		return
 	}
-	who := s.requestReader(r)
 	events, err := s.readOwnerEventsV2(r.Context(), who, issueOwner(key), read)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

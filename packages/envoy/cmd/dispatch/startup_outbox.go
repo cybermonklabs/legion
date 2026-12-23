@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // Open the pools before starting the intakes, so a pool failure takes no intake hold.
@@ -58,6 +59,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.KeptLanes = natsClient
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.FollowerTopicVisible = startup.background.FollowerTopicVisible
+		deps.PublicAskSessions = startup.background.PublicAskSessions
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Metrics = met
@@ -93,6 +95,13 @@ func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	if startup.natsClient != nil {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders
+		deps.ReadControllerHolder = func(ctx context.Context, role string) (string, error) {
+			holder, err := roles.ResolveHolder(ctx, holders, holders, role)
+			if err != nil || !roleholder.HoldsControllerRole(string(holder.HolderState), holder.HolderHandedBack) {
+				return "", err
+			}
+			return holder.Holder, nil
+		}
 	}
 	deps.WriterJudge = func(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error) {
 		judge := startup.writerJudge.Load()

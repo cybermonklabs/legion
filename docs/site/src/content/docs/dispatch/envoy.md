@@ -300,7 +300,9 @@ read a thread with the token
 
 Before Dispatch sends a direct event copy or mention, it checks whether the writer can reach the destination.
 A previous follower or route write does not grant later writers access. An answer or reply addressed to a project's controller still reaches it.
-Dispatch can save a follow while the registry is unavailable, but an unchecked unfollow is treated as absent. Follower lists, references, event reads, and shared-topic copies of ask replies omit follower identities their audience cannot see.
+Dispatch can save a follow while the registry is unavailable, but an unchecked unfollow is treated as absent. Follower lists, references, and event reads omit follower identities the reader cannot see.
+An issue or document topic does not receive a follow receipt if a public-project viewer cannot see the follower. If the registry cannot answer, the outbox retries that receipt and holds later sends for the same issue or document until the topic copy is settled.
+Copies of ask replies list only public followers, except that a session's own topic can also name that session. Role forwards and fallback copies use the public list.
 The check may use a roster up to five seconds old. Redaction in a read does not change stored event payloads.
 
 Dispatch publishes every change it records to NATS itself, under the thing it belongs to:

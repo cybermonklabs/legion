@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -203,8 +204,9 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 // is a route that commits no recovery point, rereads no post, and answers those refusals as every
 // route does.
 type keyedRoute struct {
-	replay  keyedReplay
-	resumes bool
+	replay         keyedReplay
+	resumes        bool
+	followReadback bool
 	// refuse answers err, a refusal the keyed layer decides itself, in the route's own shape, with
 	// recovery the point the key held when the layer decided it. A KEY_IN_FLIGHT answered before
 	// the repeat's body is judged (answerDrainedRepeat's Expect: 100-continue and drain-error
@@ -479,6 +481,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		run = s.slowedByTestHook(handler)
 	}
 	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	base.followReadback = method == http.MethodPut && pattern == "/api/v2/asks/{id}/followers/{session_id}"
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {
@@ -1533,6 +1536,20 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
 		body := s.refreshWriteRecipients(r.Context(), held.response)
+		if route.followReadback && *held.status == http.StatusOK && !s.canReadFollowSince(r, r.PathValue("session_id")) {
+			// Refresh only the timestamp; keep the rest of the write receipt.
+			first, last, found := topLevelMember(body, "since")
+			if !found {
+				s.writeHandlerError(w, r, errors.New("stored follow answer has no timestamp"))
+				return
+			}
+			fresh, err := json.Marshal(freshFollowAnswer(r.PathValue("session_id")).Since)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			body = slices.Concat(body[:first], fresh, body[last:])
+		}
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)

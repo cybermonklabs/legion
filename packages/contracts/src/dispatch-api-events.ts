@@ -263,7 +263,10 @@ interface DispatchEventBase {
   readonly trees?: Readonly<Record<string, DisplayTree>>;
 }
 
-type ReadFollowerEvent<Payload extends { readonly by: unknown }> = Omit<Payload, "session_id" | "by"> & {
+type ReadFollowerEvent<Payload extends { readonly by: unknown }> = Omit<
+  Payload,
+  "session_id" | "by"
+> & {
   readonly session_id?: string;
   readonly by?: Payload["by"];
 };

@@ -15,6 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"links, exactly one (400 INVALID_REFERENCE); kind=<kind>,<kind>... keeps those edge kinds, and a kind this build " +
 			"does not emit is listed in unknown_kinds beside the page rather than refused. With no kind, an ask's backlinks " +
 			"leave out its own replies and parts, and a document's, an ask's, a comment's or a message's leave out part_of. " +
+			followerReferenceReadText +
 			"Position: source_seq, the mention's publication position in events.id. A late block index publishes an unlisted " +
 			"mention at the references.published event its own transaction appends; published mentions keep their positions. " +
 			"after=<source_seq> keeps the mentions above " +

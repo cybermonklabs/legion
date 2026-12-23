@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -60,6 +61,28 @@ func (s *server) followerTopicVisible(ctx context.Context, session string) (bool
 	return false, nil
 }
 
+func (s *server) publicAskSessions(ctx context.Context, sessions []string) ([]string, error) {
+	judge := s.writerJudge(ctx, model.Actor{}, nil, nil)
+	var visible []string
+	for i, id := range sessions {
+		allowed, err := judge(model.Route{Kind: "session", ID: id})
+		if err != nil {
+			return nil, err
+		}
+		if !allowed && visible == nil {
+			visible = make([]string, 0, len(sessions)-1)
+			visible = append(visible, sessions[:i]...)
+		}
+		if allowed && visible != nil {
+			visible = append(visible, id)
+		}
+	}
+	if visible == nil {
+		return sessions, nil
+	}
+	return visible, nil
+}
+
 // projectFollowerEvents replaces payloads and actors only in the caller-owned event slice.
 // The fetched JSON and actors may be shared with the relay and are never changed in place.
 func (s *server) projectFollowerEvents(ctx context.Context, events []model.Event, view func(context.Context) (model.Viewer, error)) (present, changed bool, err error) {
@@ -93,7 +116,6 @@ func (s *server) projectFollowerEvents(ctx context.Context, events []model.Event
 		}
 		if event.Type == "comment.created" {
 			if len(destination.AskSessions) != 0 {
-				present = true
 				payloads = append(payloads, followerPayload{index: i, askSessions: destination.AskSessions})
 				sessions = append(sessions, destination.AskSessions...)
 			}
@@ -106,7 +128,15 @@ func (s *server) projectFollowerEvents(ctx context.Context, events []model.Event
 		payloads = append(payloads, followerPayload{index: i, session: destination.Session})
 		sessions = append(sessions, destination.Session)
 	}
-	hidden, err := s.hiddenSessionsOf(ctx, sessions, view)
+	if len(sessions) == 0 {
+		return false, false, nil
+	}
+	viewer, err := view(asof.WithoutCut(ctx))
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return present, false, err
+	}
+	present = true
+	hidden, err := s.hiddenSessionsOf(ctx, sessions, func(context.Context) (model.Viewer, error) { return viewer, nil })
 	if err != nil {
 		return present, false, err
 	}
@@ -193,6 +223,20 @@ func (s *server) readEventResponse(w http.ResponseWriter, r *http.Request, who m
 	attachEventTrees(events, reader)
 	reader.resolve()
 	return present, true
+}
+
+// Resolve the cache key's sight even when the sight gate has not needed the viewer yet.
+// A reader that loses access must not reuse a full event page for the same event sequence.
+func (s *server) withIssueEventViewer(w http.ResponseWriter, r *http.Request, who model.Actor) (*http.Request, bool) {
+	if s.deps.Envoy == nil {
+		return r, true
+	}
+	r = requestWithViewer(r, who)
+	if _, err := s.requestViewer(r.Context()); err != nil {
+		s.writeHandlerError(w, r, err)
+		return r, false
+	}
+	return r, true
 }
 
 // Only follower-free pages enter this cache, so a hit also proves the metadata validator can

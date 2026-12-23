@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -26,14 +25,11 @@ func (s *server) followerSessionReachAtWrite(ctx context.Context, viewer model.V
 		return err == nil, err
 	}
 	// A write must not miss a live claim made after the roster was read.
-	entry, err := s.deps.Envoy.Session(ctx, sessionID)
+	reached, err := s.followerLiveRolesReached(ctx, judgeRole, sessionID)
 	if errors.Is(err, envoy.ErrUnavailable) || errors.Is(err, envoy.ErrRefilling) {
 		return false, nil
 	}
-	if err != nil && !errors.Is(err, envoy.ErrNotFound) {
-		return false, err
-	}
-	if reached, err := followerRolesReached(judgeRole, entry.Roles); err != nil || !reached {
+	if err != nil || !reached {
 		return false, err
 	}
 	token, err := s.followerRegistryRole(ctx, sessionID)
@@ -51,13 +47,13 @@ func (s *server) writerJudge(ctx context.Context, actor model.Actor, issueKey, a
 	roleJudge := sync.OnceValues(func() (func(string) (bool, error), error) {
 		return s.followerRoleJudgeForWriter(ctx, actor, issueKey, artifactID)
 	})
-	return s.writerRouteJudge(ctx, actor, roleJudge, false)
+	return s.writerRouteJudge(ctx, actor, roleJudge)
 }
 
 // A delivery cannot trust a cached roster alone: a session may have taken a protected role in
 // the meantime. Check its live record as well as the roster and persistent Legion registry.
 func (s *server) writerRouteJudge(
-	ctx context.Context, actor model.Actor, roleJudge func() (func(string) (bool, error), error), checkLive bool,
+	ctx context.Context, actor model.Actor, roleJudge func() (func(string) (bool, error), error),
 ) func(model.Route) (bool, error) {
 	rosterOf := sync.OnceValues(func() (routeRoster, error) {
 		return s.readRouteRoster(ctx)
@@ -87,18 +83,22 @@ func (s *server) writerRouteJudge(
 			return false, roster.err
 		}
 		reached, err := s.followerSessionReached(ctx, judgeRole, route.ID, followerRosterRoles(roster, route.ID))
-		if err != nil || !reached || !checkLive {
+		if err != nil || !reached {
 			return reached, err
 		}
-		entry, err := s.deps.Envoy.Session(ctx, route.ID)
-		if errors.Is(err, envoy.ErrNotFound) {
-			return true, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		return followerRolesReached(judgeRole, entry.Roles)
+		return s.followerLiveRolesReached(ctx, judgeRole, route.ID)
 	}
+}
+
+func (s *server) followerLiveRolesReached(ctx context.Context, judgeRole func(string) (bool, error), sessionID string) (bool, error) {
+	entry, err := s.deps.Envoy.Session(ctx, sessionID)
+	if errors.Is(err, envoy.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return followerRolesReached(judgeRole, entry.Roles)
 }
 
 func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, view func(context.Context) (model.Viewer, error)) (map[string]bool, error) {
@@ -224,6 +224,9 @@ func (s *server) followerRoleJudge(ctx context.Context, viewer model.Viewer, iss
 		return err == nil && posted == project, err
 	}
 	return func(token string) (bool, error) {
+		if token == "" {
+			return true, nil
+		}
 		claim, err := contracts.RoleClaimOf(token)
 		if err != nil {
 			return false, nil
@@ -233,23 +236,17 @@ func (s *server) followerRoleJudge(ctx context.Context, viewer model.Viewer, iss
 				return false, err
 			}
 		}
-		if isFollowerControllerRole(claim.Role) {
-			projects, err := controllers()
-			if err != nil {
+		projects, err := controllers()
+		if err != nil {
+			return false, err
+		}
+		for _, project := range projects[claim.Role] {
+			if allowed, err := checkProject(project); err != nil || !allowed {
 				return false, err
-			}
-			for _, project := range projects[claim.Role] {
-				if allowed, err := checkProject(project); err != nil || !allowed {
-					return false, err
-				}
 			}
 		}
 		return true, nil
 	}, nil
-}
-
-func isFollowerControllerRole(token string) bool {
-	return len(token) > len("legion--controller") && strings.HasPrefix(token, "legion-") && strings.HasSuffix(token, "-controller")
 }
 
 func followerRosterRoles(roster routeRoster, sessionID string) []string {

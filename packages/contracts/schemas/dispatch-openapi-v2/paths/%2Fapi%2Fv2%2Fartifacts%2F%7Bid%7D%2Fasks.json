@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "List a project document's asks, oldest first, each as GET /api/v2/asks answers it. state=all (the default), open, answered or resolved. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the caller's mark on it. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; an issue's document is 400 ARTIFACT_LINKED, its asks being GET /api/v2/issues/{key}/asks, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND.",
+    "description": "List a project document's asks, oldest first, each as GET /api/v2/asks answers it. state=all (the default), open, answered or resolved. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names); include=thread adds its thread, with only the followers the caller can see, and include=mark (the person scope) adds the caller's mark on it. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; an issue's document is 400 ARTIFACT_LINKED, its asks being GET /api/v2/issues/{key}/asks, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND.",
     "operationId": "getApiV2ArtifactsByIdAsks",
     "parameters": [
       {

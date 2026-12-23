@@ -252,6 +252,8 @@ type Session struct {
 	// such a listener answers with is one it holds live, so reading it as anything else would
 	// retire working sessions during a rollout.
 	State string `json:"state"`
+	// HolderHandedBack is set only on a role lookup and is not part of the session roster.
+	HolderHandedBack bool `json:"-"`
 }
 
 // normalize fills in what a listener may leave out: the id of the one session that was asked
@@ -918,14 +920,15 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 	}
 	// An older listener names no holder_state, which normalize reads as live.
 	holder := Session{
-		SessionID:    answer.Holder,
-		Title:        answer.Title,
-		Dir:          answer.Dir,
-		MachineID:    answer.MachineID,
-		Host:         answer.Host,
-		Roles:        []string{role},
-		Capabilities: answer.Capabilities,
-		State:        string(answer.HolderState),
+		SessionID:        answer.Holder,
+		Title:            answer.Title,
+		Dir:              answer.Dir,
+		MachineID:        answer.MachineID,
+		Host:             answer.Host,
+		Roles:            []string{role},
+		Capabilities:     answer.Capabilities,
+		State:            string(answer.HolderState),
+		HolderHandedBack: answer.HandedBack,
 	}
 	if answer.LastSeen != nil {
 		holder.LastSeen = *answer.LastSeen
@@ -956,6 +959,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 	if refusal.Holder != "" && refusal.HolderState == StateUnresponsive {
 		holder, err := c.Session(ctx, refusal.Holder)
 		if err == nil {
+			holder.HolderHandedBack = refusal.HandedBack
 			return holder, nil
 		}
 		if !errors.Is(err, ErrNotFound) {

@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask. A session can follow itself; a credential with the person scope can add a session. A bearer without the person scope names its session in actor. Returns the follower, without changing an existing follow.",
+    "description": "Follow an ask. A session can follow itself; a credential with the person scope can add a session. A bearer without the person scope names its session in actor. An existing follow does not change. The response echoes session_id. For a known session the caller can see, since is the stored follow time. For an unknown session or one the caller cannot see, since is the time of the request.",
     "operationId": "putApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {

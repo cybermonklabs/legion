@@ -1077,6 +1077,7 @@ func (s *server) background() Background {
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		WriterJudge:               s.writerJudge,
 		FollowerTopicVisible:      s.followerTopicVisible,
+		PublicAskSessions:         s.publicAskSessions,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
@@ -1092,6 +1093,7 @@ type Background struct {
 	WriterJudge func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error)
 	// FollowerTopicVisible checks the audience shared by owner topics, not the writer.
 	FollowerTopicVisible func(context.Context, string) (bool, error)
+	PublicAskSessions    func(context.Context, []string) ([]string, error)
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
 	// ListenAgent binds the private socket the worker supervisor uses.

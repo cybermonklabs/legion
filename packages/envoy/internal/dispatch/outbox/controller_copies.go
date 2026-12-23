@@ -5,20 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 )
 
 // controllerCopies reads daemon settings only if a candidate copy is addressed to a
 // controller. Each batch or write-recipient read shares the settings and holder results.
 type controllerCopies struct {
-	ctx      context.Context
-	deps     Deps
-	resolved map[string]roleResolution
+	ctx  context.Context
+	deps Deps
 
 	rolesRead bool
 	roles     map[string][]string
@@ -42,9 +42,6 @@ func controllerAddresses(event model.Event, found *lookups) map[string]struct{} 
 			}
 			subject := contracts.LegacyAgentSubject(route.ID)
 			if route.Kind == "role" {
-				if !strings.HasPrefix(route.ID, "legion-") || !strings.HasSuffix(route.ID, "-controller") {
-					continue
-				}
 				subject = contracts.RoleTopicPrefix + route.ID
 			}
 			if addressed == nil {
@@ -109,7 +106,7 @@ func (c *controllerCopies) allows(reach *copyReach, subject, way string, address
 
 func (c *controllerCopies) isController(subject string) (bool, error) {
 	role, roleTarget := strings.CutPrefix(subject, contracts.RoleTopicPrefix)
-	if c.deps.ReadControllerRoles == nil || (!roleTarget && (c.deps.RoleClaims == nil || c.deps.Sessions == nil)) {
+	if c.deps.ReadControllerRoles == nil || (!roleTarget && c.deps.ReadControllerHolder == nil) {
 		return false, nil
 	}
 	if !c.rolesRead {
@@ -129,31 +126,29 @@ func (c *controllerCopies) isController(subject string) (bool, error) {
 	}
 	if !c.holdersRead {
 		c.holdersRead = true
-		var missing []string
-		for role := range c.roles {
-			if _, ok := c.resolved[role]; !ok {
-				missing = append(missing, role)
-			}
+		roles := slices.Sorted(maps.Keys(c.roles))
+		results := make([]struct {
+			holder string
+			err    error
+		}, len(roles))
+		var reads errgroup.Group
+		reads.SetLimit(8)
+		for i, role := range roles {
+			reads.Go(func() error {
+				results[i].holder, results[i].err = c.deps.ReadControllerHolder(c.ctx, role)
+				return nil
+			})
 		}
-		if len(missing) > 0 {
-			if c.resolved == nil {
-				c.resolved = make(map[string]roleResolution, len(missing))
+		_ = reads.Wait()
+		for i, result := range results {
+			if result.err != nil && c.holdersErr == nil {
+				c.holdersErr = fmt.Errorf("resolve controller role %q for a session copy: %w", roles[i], result.err)
 			}
-			maps.Copy(c.resolved, resolveRoles(c.ctx, c.deps, missing))
-		}
-		for role := range c.roles {
-			result := c.resolved[role]
-			if result.err != nil {
-				if c.holdersErr == nil {
-					c.holdersErr = fmt.Errorf("resolve controller role %q for a session copy: %w", role, result.err)
-				}
-				continue
-			}
-			if (result.resolution.State == roles.Live || result.resolution.HolderState == session.Unresponsive) && !result.resolution.HolderHandedBack {
+			if result.holder != "" {
 				if c.holders == nil {
 					c.holders = make(map[string]struct{})
 				}
-				c.holders[result.resolution.Holder] = struct{}{}
+				c.holders[result.holder] = struct{}{}
 			}
 		}
 	}

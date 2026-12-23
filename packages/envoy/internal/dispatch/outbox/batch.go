@@ -66,6 +66,7 @@ type destination struct {
 	subject       string
 	label         string
 	id            string
+	copyPayload   string
 	role          string
 	dedupeKey     string
 	mentionKeys   map[string]string
@@ -130,8 +131,7 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	item         contracts.Envelope
-	ownerPayload string
+	item contracts.Envelope
 	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
 	// of its refused_destinations: every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -989,8 +989,8 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 
 func (event *batchEvent) envelopeFor(dest destination) contracts.Envelope {
 	item := event.item
-	if event.ownerPayload != "" && dest.key() == ownerTopicKey {
-		item.Payload = event.ownerPayload
+	if dest.copyPayload != "" {
+		item.Payload = dest.copyPayload
 	}
 	return item
 }

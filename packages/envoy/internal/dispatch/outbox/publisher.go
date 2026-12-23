@@ -120,8 +120,12 @@ type Deps struct {
 	WriterJudge func(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error)
 	// ReadControllerRoles maps configured controller roles to their projects.
 	ReadControllerRoles func(context.Context) (map[string][]string, error)
+	// ReadControllerHolder returns a live or unresponsive holder that has not handed back its role.
+	ReadControllerHolder func(context.Context, string) (string, error)
 	// FollowerTopicVisible checks whether a public-project viewer can see a follower.
 	FollowerTopicVisible func(context.Context, string) (bool, error)
+	// PublicAskSessions evaluates the public audience once for the whole reply.
+	PublicAskSessions func(context.Context, []string) ([]string, error)
 	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the
 	// API server's own (api.Background.RelayIntent): the one function that sends a mention, a
 	// direct message or a broadcast's copy and settles its attempt.
@@ -415,6 +419,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		return batchResult{}, err
 	}
 	resolveRoleHolders(ctx, deps, events, resolvedRoles)
+	projectAskReplyCopies(ctx, deps, events)
 	chains := planChains(events)
 
 	changed := deps.Publisher.ConnectionChanged()
@@ -1251,7 +1256,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	if deps.WriterJudge != nil {
-		found.controllers = &controllerCopies{ctx: ctx, deps: deps, resolved: resolved}
+		found.controllers = &controllerCopies{ctx: ctx, deps: deps}
 	}
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
@@ -1259,9 +1264,6 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
-	}
-	if found.controllers != nil {
-		resolved = found.controllers.resolved
 	}
 	return resolved, nil
 }
@@ -1529,26 +1531,6 @@ func checkFollowerOwnerTopics(ctx context.Context, visible func(context.Context,
 	if event.IssueKey == nil && event.ArtifactID == nil {
 		return nil
 	}
-	if event.Type == "comment.created" {
-		sessions := payloadStrings(event.Payload, "ask_sessions")
-		if len(sessions) == 0 {
-			return nil
-		}
-		for _, dest := range selected.list {
-			if _, sent := selected.delivered[dest.subject]; dest.key() == ownerTopicKey && !sent {
-				err := projectPublicAskReply(ctx, visible, item, sessions)
-				if err != nil {
-					for i := range selected.list {
-						if selected.list[i].key() == ownerTopicKey {
-							selected.list[i].waiting = true
-						}
-					}
-				}
-				return err
-			}
-		}
-		return nil
-	}
 	switch event.Type {
 	case "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
 	default:
@@ -1584,42 +1566,6 @@ func checkFollowerOwnerTopics(ctx context.Context, visible func(context.Context,
 		}
 		break
 	}
-	return nil
-}
-func projectPublicAskReply(ctx context.Context, visible func(context.Context, string) (bool, error), item *batchEvent, sessions []string) error {
-	worker := poolguard.ForConcurrentWorker(ctx)
-	var kept []string
-	for i, session := range sessions {
-		allowed, err := visible(worker, session)
-		if err != nil {
-			return fmt.Errorf("check ask follower visibility for owner topics: %w", err)
-		}
-		if !allowed && kept == nil {
-			kept = make([]string, 0, len(sessions)-1)
-			kept = append(kept, sessions[:i]...)
-		}
-		if allowed && kept != nil {
-			kept = append(kept, session)
-		}
-	}
-	if kept == nil {
-		return nil
-	}
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(item.item.Payload), &envelope); err != nil {
-		return fmt.Errorf("decode ask reply envelope: %w", err)
-	}
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(envelope["payload"], &payload); err != nil {
-		return fmt.Errorf("decode ask reply payload: %w", err)
-	}
-	payload["ask_sessions"], _ = json.Marshal(kept)
-	envelope["payload"], _ = json.Marshal(payload)
-	encoded, err := json.Marshal(envelope)
-	if err != nil {
-		return fmt.Errorf("encode public ask reply: %w", err)
-	}
-	item.ownerPayload = string(encoded)
 	return nil
 }
 

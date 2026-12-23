@@ -34,6 +34,12 @@ func IsNoHolderReason(reason string) bool {
 	return reason == Unclaimed || reason == HolderLapsed
 }
 
+// HoldsControllerRole reports whether the session state and claim still qualify for
+// the controller delivery exception. An unresponsive holder keeps its claim.
+func HoldsControllerRole(state string, handedBack bool) bool {
+	return !handedBack && (state == "live" || state == "unresponsive")
+}
+
 // KeptRoleWindow bounds forwarding a kept role copy by default and retries of a refused
 // role-marked send. Dispatch can ask the listener to use a different keep window for a copy, up
 // to bus.KeptRoleWindowMax.
