@@ -531,6 +531,12 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)
 	require.NoError(t, callout.Ready(t.Context()))
+	// The callout subscribes on second, and first learns of that subscription only over the route.
+	// A WSS client of first starts in the global account, where first publishes its authorization
+	// request; before the interest arrives, first drops the request and waits out its 2s auth
+	// timeout, and the client's 2s connect timeout ends Connect first, as an i/o timeout.
+	require.Eventually(t, func() bool { return first.GlobalAccount().SubscriptionInterest(natsserver.AuthCalloutSubject) },
+		10*time.Second, 20*time.Millisecond, "the callout's subscription on the second server did not reach the first over the route")
 
 	firstURL, err := url.Parse(first.WebsocketURL())
 	require.NoError(t, err)
