@@ -169,8 +169,8 @@ var cloneEntries = []struct {
 	}},
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process, for the reason TestTmuxBootRewritesEveryOlderClonesCredentialHelper says.
 func TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process, for the reason TestTmuxBootRewritesEveryOlderClonesCredentialHelper says.
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skipf("no git at %s: %v", realGit, err)
 	}
@@ -219,8 +219,8 @@ func TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process, as TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones does.
 func TestTheBootsCredentialFixUpWithNoPaneUserStopsAtWhatItStoppedAt(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process, as TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones does.
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skipf("no git at %s: %v", realGit, err)
 	}
@@ -245,8 +245,8 @@ func TestTheBootsCredentialFixUpWithNoPaneUserStopsAtWhatItStoppedAt(t *testing.
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process, as TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones does, and shortens the fix-up's bound (cloneCredentialFixUpBound), a variable of the whole test binary.
 func TestTheBootsCredentialFixUpWithNoPaneUserNamesItsBound(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process, as TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones does, and shortens the fix-up's bound (cloneCredentialFixUpBound), a variable of the whole test binary.
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skipf("no git at %s: %v", realGit, err)
 	}

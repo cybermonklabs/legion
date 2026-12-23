@@ -569,8 +569,8 @@ func TestResolveToolsRefusesAJJOlderThanTheLayoutProvisioningReliesOn(t *testing
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestTheJJVersionCheckGetsNoNATSSeed(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	paneSeed, daemonSeed := envlisting.Unique("pane-seed-"), envlisting.Unique("daemon-seed-")
 	t.Setenv("NATS_NKEY_SEED", paneSeed)
 	t.Setenv("NATS_DAEMON_NKEY_SEED", daemonSeed)

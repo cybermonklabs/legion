@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-//nolint:paralleltest // t.Setenv changes PATH for the whole process.
 func TestHostReviewerUsesCompiledGitBehindTheWorkspaceWrapper(t *testing.T) {
+	// Not parallel: t.Setenv changes PATH for the whole process.
 	const git = "/usr/bin/git"
 	version, err := exec.CommandContext(t.Context(), git, "--version").Output()
 	if err != nil {
