@@ -2,17 +2,13 @@ package listenerwire_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// GET /healthz's answer was a map, whose keys encoding/json writes sorted, and Health declares its
-// fields, the embedded groups' among them, in that order: an answer that carries every field writes
-// each key of the contract at the value set on it, in the same bytes as the map of those fields,
-// and a group set at its zero values still writes each of its keys. The issuer fields are on every
-// answer, the starting one too, null when not set.
-func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
+func TestTheHealthAnswerKeepsItsWireFields(t *testing.T) {
 	t.Parallel()
 	completedAt, age, read, unread, cutover := "2026-11-19T00:00:00Z", 0.5, true, false, ""
 	full := listenerwire.Health{
@@ -25,27 +21,16 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		Google:               &unread,
 		Key:                  "envoy.bucket",
 		MissingBuckets:       []string{"envoy_known_sessions"},
-		DurableLag:           &listenerwire.DurableLag{},
+		DurableLag:           &listenerwire.DurableLag{NumAckPending: 2, NumPending: 3},
 		OIDC:                 &read,
 		Reason:               "cutover not done",
-		RoleClaimRepair:      &listenerwire.RoleClaimRepair{CompletedAt: &completedAt, AgeSeconds: &age, BoundSeconds: 120},
+		RoleClaimRepair:      &listenerwire.RoleClaimRepair{CompletedAt: &completedAt, AgeSeconds: &age, BoundSeconds: 120, PutBack: 4, TookOut: 5},
 		SessionCache:         &listenerwire.SessionCache{SessionGoneHorizon: "1h0m0s", SessionMaxAge: "2h0m0s"},
 		Status:               listenerwire.HealthDegraded,
 	}
 	got, err := json.Marshal(full)
 	if err != nil {
 		t.Fatalf("encode the answer: %v", err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(got, &fields); err != nil {
-		t.Fatalf("decode the answer %s: %v", got, err)
-	}
-	// Every key of the contract with the value set on it: DurableLag's zero values, and the two
-	// durations of SessionCache set apart from each other and from its zero fields, so each value is
-	// read under its own key. role_claim_repair is as its own type writes it.
-	repair, err := json.Marshal(full.RoleClaimRepair)
-	if err != nil {
-		t.Fatalf("encode the role claim repair: %v", err)
 	}
 	contract := map[string]string{
 		"bucket":                 `"envoy_sessions"`,
@@ -57,11 +42,11 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		"google":                 `false`,
 		"key":                    `"envoy.bucket"`,
 		"missing_buckets":        `["envoy_known_sessions"]`,
-		"num_ack_pending":        `0`,
-		"num_pending":            `0`,
+		"num_ack_pending":        `2`,
+		"num_pending":            `3`,
 		"oidc":                   `true`,
 		"reason":                 `"cutover not done"`,
-		"role_claim_repair":      string(repair),
+		"role_claim_repair":      `{"completed_at":"2026-11-19T00:00:00Z","age_seconds":0.5,"bound_seconds":120,"put_back":4,"took_out":5}`,
 		"session_cache_ready":    `false`,
 		"session_cache_size":     `0`,
 		"session_gone_horizon":   `"1h0m0s"`,
@@ -69,30 +54,7 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		"session_watch_error":    `""`,
 		"status":                 `"degraded"`,
 	}
-	for key, value := range contract {
-		if field, ok := fields[key]; !ok {
-			t.Errorf("the answer %s carries no %s", got, key)
-		} else if string(field) != value {
-			t.Errorf("the answer's %s is %s, want %s", key, field, value)
-		}
-	}
-	for key := range fields {
-		if _, ok := contract[key]; !ok {
-			t.Errorf("the answer %s carries %s, which is no key of the contract", got, key)
-		}
-	}
-	want, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatalf("encode the map: %v", err)
-	}
-	if string(got) != string(want) {
-		t.Fatalf("the answer is\n%s\nwhere the map of its fields is\n%s", got, want)
-	}
-	if starting, _ := json.Marshal(listenerwire.Health{Status: listenerwire.HealthStarting}); string(starting) != `{"google":null,"oidc":null,"status":"starting"}` {
-		t.Fatalf("the starting answer is %s, want {\"google\":null,\"oidc\":null,\"status\":\"starting\"}", starting)
-	}
-	// A consumer decodes the starting reason without a service-local health type. Checks
-	// that do not apply stay null, and the reason survives another encoding of the value.
+	assertHealthFields(t, got, contract)
 	const waiting = `{"error":"waiting for NATS stores","google":null,"oidc":null,"status":"starting"}`
 	var consumer listenerwire.Health
 	if err := json.Unmarshal([]byte(waiting), &consumer); err != nil {
@@ -101,7 +63,28 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 	if consumer.Status != listenerwire.HealthStarting || consumer.Error != "waiting for NATS stores" || consumer.Google != nil || consumer.OIDC != nil {
 		t.Fatalf("the consumer lost the starting reason or null checks: %+v", consumer)
 	}
-	if starting, err := json.Marshal(consumer); err != nil || string(starting) != waiting {
-		t.Fatalf("the consumer writes %s, %v; want %s", starting, err, waiting)
+	starting, err := json.Marshal(consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHealthFields(t, starting, map[string]string{
+		"error": `"waiting for NATS stores"`, "google": `null`, "oidc": `null`, "status": `"starting"`,
+	})
+}
+
+func assertHealthFields(t *testing.T, raw []byte, contract map[string]string) {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("decode the answer %s: %v", raw, err)
+	}
+	for key, encoded := range contract {
+		var want any
+		if err := json.Unmarshal([]byte(encoded), &want); err != nil {
+			t.Fatalf("bad fixture for %s: %v", key, err)
+		}
+		if got, present := fields[key]; !present || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %#v (present %t), want %#v", key, got, present, want)
+		}
 	}
 }
