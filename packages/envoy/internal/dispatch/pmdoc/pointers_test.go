@@ -473,7 +473,13 @@ func withoutIssueTreeNeeds(t *testing.T, schema BlockSchema) BlockSchema {
 
 //nolint:paralleltest // each case installs a process-wide block schema.
 func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
-	const reader, writer = 21, 22
+	// The writer is the version that creates needs into the issue tree, and the reader the one
+	// before it, which reads every element the shipped manifest declares.
+	needs, declared := embedded.types["plan_task"].Attributes.Lookup("needs")
+	if !declared || needs.IssueTreeCreatableSince <= BuiltSchemaVersion() {
+		t.Fatalf("plan_task.needs = %+v (declared %v), want its issue-tree creation staged above this build's version %d", needs, declared, BuiltSchemaVersion())
+	}
+	reader, writer := needs.IssueTreeCreatableSince-1, needs.IssueTreeCreatableSince
 	for _, c := range []struct {
 		name        string
 		override    bool

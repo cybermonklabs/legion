@@ -125,6 +125,9 @@ type Instance struct {
 	EmbedderIdentity string
 	// FileStore is whether the process stores uploaded files in a bucket.
 	FileStore bool
+	// GoingRunShape is the highest saved command-bar run shape this process can work.
+	// Zero means it runs none and registers NULL.
+	GoingRunShape int
 	// MergeableReadSince is this print process's database-clock boot cutoff. Zero registers no
 	// mergeability barrier. It is retained across re-admission but is not a liveness clock.
 	MergeableReadSince time.Time
@@ -300,6 +303,26 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 	return collectLive(rows)
 }
 
+// EveryLiveServes reports whether every live process (Live) serves commit, comparing each
+// process's commit with it as it is: an unstamped build's empty commit is one build with every
+// other unstamped one, so a fleet of test binaries or devbox builds serves one build, and a fleet
+// that mixes stamped and unstamped processes does not. A step whose effect a process of another
+// build would undo or misread waits while this answers false: the check states settler's backlog
+// (api's checkStatesSettler.pass) and the move of the parent pull requests
+// (delivery.Reconcile.ReadParentPullRequests).
+func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool, error) {
+	live, err := Live(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	for _, process := range live {
+		if process.Commit != commit {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // QueueLive queues in b the read Live makes, for a caller that sends it beside other reads in one
 // round trip: once b has run, live holds what Live would have returned. The fleet guard of an ask
 // block's write is its one caller (docs' blockWriteReads).
@@ -331,6 +354,24 @@ func collectLive(rows pgx.Rows) ([]Process, error) {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
 	return live, nil
+}
+
+// LiveGoingRunShape returns the highest saved command-bar run shape a live process can work,
+// or 0 when none can. It holds registryLock until tx ends, serializing the decision with
+// registration and renewal. Read the database's clock after taking the lock so a heartbeat
+// that lapsed while this transaction waited no longer protects queued work.
+func LiveGoingRunShape(ctx context.Context, tx pgx.Tx) (int, error) {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		return 0, fmt.Errorf("lock the live run capability: %w", err)
+	}
+	var shape int
+	if err := tx.QueryRow(ctx, `
+		select coalesce(max(going_run_shape), 0) from server_processes
+		where heartbeat_at > clock_timestamp() - make_interval(secs => $1)
+	`, LiveWindow.Seconds()).Scan(&shape); err != nil {
+		return 0, fmt.Errorf("read the live run capability: %w", err)
+	}
+	return shape, nil
 }
 
 // Bucketless returns the live processes (Live) with no bucket: each one started without
@@ -584,8 +625,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				legion_state_intake, going_run_shape)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0))
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), ranks as (
@@ -610,7 +651,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape); err != nil {
 		return nil, err
 	}
 	return nil, nil
