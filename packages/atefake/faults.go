@@ -70,8 +70,6 @@ func (s *Server) checkContext(ctx context.Context) error {
 	}
 }
 
-// begin and commit run under mu. Only the barrier releases mu; a blocked RPC
-// must not block observations or unrelated actors.
 func call[T any](ctx context.Context, s *Server, method string, begin func() error, commit func() (T, error)) (T, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

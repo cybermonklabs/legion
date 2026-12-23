@@ -126,8 +126,6 @@ go_module_proxy_repository(
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
-# The fake's Go workspace stays separate so its fork's dependencies cannot
-# change the versions the daemon links. Use the same archive as Go does.
 go_deps.module(
     path = "go.ate.dev/substrate",
     version = "v0.0.0-20261222091443-ef10c1dfc027",

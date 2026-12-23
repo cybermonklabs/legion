@@ -196,8 +196,6 @@ func readTaskStat(path string) (byte, int, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	// The command field can itself contain parentheses; state and parent
-	// PID follow the last right parenthesis and one space.
 	end := bytes.LastIndexByte(data, ')')
 	if end < 0 || end+3 >= len(data) || data[end+1] != ' ' || data[end+3] != ' ' {
 		return 0, 0, fmt.Errorf("invalid process stat: %s", path)
