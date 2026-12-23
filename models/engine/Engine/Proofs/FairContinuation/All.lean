@@ -1,4 +1,5 @@
 import Engine.Proofs.FairContinuation.Clock
+import Engine.Proofs.FairContinuation.ClockFrame
 import Engine.Proofs.FairContinuation.Enumeration
 import Engine.Proofs.FairContinuation.InputBoundary
 import Engine.Proofs.FairContinuation.ModelSchedule
