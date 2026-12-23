@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheListenerClientKeepsMoreThanTwoIdleConnections: the client New builds, given no
-// WithHTTPClient, makes ten Sessions reads at once, the most mentions one comment resolves at
-// once, twice over, and the second round opens no connection: each of the ten the first round
-// opened is kept idle (listenerIdleConnections) and taken again. The stand-in listener holds every
-// read of a round until all ten have arrived, so the ten are open together and each has a
-// connection of its own.
 func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	const atOnce = 10
 	var opened atomic.Int32
@@ -56,14 +50,10 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	}
 	listener.Start()
 	t.Cleanup(listener.Close)
-	// Registered after the listener's Close, so it runs before it: a read a failed round left
-	// held at the stand-in ends, and Close does not wait on it.
 	t.Cleanup(func() { close(done) })
 	client := New(listener.URL)
 	t.Cleanup(client.httpClient.CloseIdleConnections)
 
-	// round makes atOnce reads at once, releases them once all have arrived, waits for every
-	// answer, and returns how many connections the round opened.
 	round := func(name string) int32 {
 		t.Helper()
 		before := opened.Load()
@@ -97,12 +87,6 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	}
 }
 
-// The transport New builds bounds a dial, a TLS handshake and the wait for an answer's head by
-// the client's window, which it reads once every option has run: CallWindow, or what WithTimeout
-// names, on the real clock whether or not WithClock named it. A client whose window runs on a
-// test's clock or ends at a call deadline keeps the default transport's timeouts, so no real-time
-// timeout ends a call the test holds before its own clock does. A client WithHTTPClient names is
-// used as it is.
 func TestTheListenerTransportsTimeoutsAreTheWindowOnTheRealClockAlone(t *testing.T) {
 	defaults := http.DefaultTransport.(*http.Transport)
 	for _, row := range []struct {

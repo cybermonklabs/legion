@@ -1,7 +1,9 @@
 import { Button } from "../ui/Button";
 import { Collapsible } from "../ui/Collapsible";
 import { CopyButton } from "../ui/CopyButton";
+import { IconButton } from "../ui/IconButton";
 import type { IconName } from "../ui/icons";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/Menu";
 
 export interface ButtonActionValue {
   readonly kind: "button";
@@ -20,7 +22,17 @@ export interface CopyActionValue {
   readonly text: string;
 }
 
-export type ActionValue = ButtonActionValue | CopyActionValue;
+export interface MenuActionValue {
+  readonly kind: "menu";
+  readonly label: string;
+  readonly items: readonly {
+    readonly label: string;
+    readonly onPress: () => void;
+    readonly disabled?: boolean;
+  }[];
+}
+
+export type ActionValue = ButtonActionValue | CopyActionValue | MenuActionValue;
 export type StatusTone = "muted" | "attention" | "progress" | "success" | "danger";
 
 export interface StatusMessageValue {
@@ -60,6 +72,30 @@ function ButtonAction({ action }: { readonly action: ButtonActionValue }) {
   );
 }
 
+function MenuAction({ action }: { readonly action: MenuActionValue }) {
+  const occurrences = new Map<string, number>();
+  return (
+    <Menu>
+      <MenuTrigger render={<IconButton icon="more" label={action.label} />} />
+      <MenuPopup align="end" aria-label={action.label}>
+        {action.items.map((item) => {
+          const occurrence = occurrences.get(item.label) ?? 0;
+          occurrences.set(item.label, occurrence + 1);
+          return (
+            <MenuItem
+              disabled={item.disabled ?? false}
+              key={`${occurrence}:${item.label}`}
+              onClick={item.onPress}
+            >
+              {item.label}
+            </MenuItem>
+          );
+        })}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 export function PlaceActions({ actions }: { readonly actions: readonly ActionValue[] }) {
   const occurrences = new Map<string, number>();
   return (
@@ -71,6 +107,8 @@ export function PlaceActions({ actions }: { readonly actions: readonly ActionVal
         const key = `${occurrence}:${name}`;
         return action.kind === "copy" ? (
           <CopyButton key={key} label={action.label} text={action.text} />
+        ) : action.kind === "menu" ? (
+          <MenuAction key={key} action={action} />
         ) : (
           <ButtonAction key={key} action={action} />
         );

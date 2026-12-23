@@ -5,6 +5,7 @@ import { actorText } from "../actor-text";
 describe("actorText", () => {
   const person: Actor = { kind: "user", id: "ana@example.com" };
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["a person writing directly", person, "user ana@example.com"],
     [
