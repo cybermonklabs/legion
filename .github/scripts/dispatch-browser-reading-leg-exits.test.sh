@@ -5,8 +5,8 @@
 # leg. Each case builds the $RUNNER_TEMP the merge job's earlier steps leave - the jobs list with
 # one failed job, and the selected blob reports and manifests - and reads the step summary.
 #
-# A stand-in `bunx` requires the merge config used for sandbox reports. It records the reports
-# it received and sums their fixture counts.
+# The stand-in `bunx` requires a config because reports from different sandboxes
+# need one test root. It records the reports it received and sums their fixture counts.
 #
 # NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
 #
@@ -29,9 +29,17 @@ mkdir -p "$work/bin"
 cat > "$work/bin/bunx" <<'BUNX'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $# == 6 && $1 == playwright && $2 == merge-reports && $3 == --config && -r $4 && $5 == --reporter=json ]]
-printf '%s\n' "$6"/*.zip >> "$RUNNER_TEMP/seen"
-jq -s '{stats: {unexpected: (map(.stats.unexpected) | add)}}' "$6"/*.zip > "$PLAYWRIGHT_JSON_OUTPUT_NAME"
+config=
+while (( $# > 1 )); do
+  case $1 in
+    --config|-c) config=$2; shift ;;
+    --config=*) config=${1#*=} ;;
+  esac
+  shift
+done
+[[ $# == 1 && -r $config ]]
+printf '%s\n' "$1"/*.zip >> "$RUNNER_TEMP/seen"
+jq -s '{stats: {unexpected: (map(.stats.unexpected) | add)}}' "$1"/*.zip > "$PLAYWRIGHT_JSON_OUTPUT_NAME"
 BUNX
 chmod +x "$work/bin/bunx"
 
