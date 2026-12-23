@@ -528,7 +528,7 @@ private theorem noDuty {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {duty atte
 
 theorem wakeTailTemporal (m : OpaqueMerge.State) (bad : Bool) : Temporal (wakeRetryTail m bad) := by
   apply temporalOfServices (attachment := R9.modeAttachmentFixed (wakeRetryTail m bad))
-  · exact fun _ _ need => retryTailNativeServices m bad need
+  · exact retryTailNativeServices m bad
   · intro selects need first recurring
     obtain ⟨n, _, e, t, selected, step, _⟩ := recurring first (Nat.le_refl _)
     rw [policyAt] at step
@@ -565,8 +565,8 @@ private theorem onlyDroppedWake : SingleFault (profile true) := by
   refine ⟨by decide, ?_⟩
   intro p listed
   simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
-  rcases listed with same | same | same | same | same | same | same | same |
-    same | same | same | same | same | same | same | same <;> subst p <;> exact fun invalid => invalid rfl
+  rcases listed with rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact fun invalid => invalid rfl
 
 theorem answerWithoutArchitectOfR9B (original : R9B) : r12_02_answerWithoutArchitect := by
   let m := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
