@@ -294,12 +294,7 @@ private theorem duplicateStopReady (fault : Bool) (merge : OpaqueMerge.State) :
 
 private theorem duplicateAnswerReady (fault : Bool) (merge : OpaqueMerge.State) :
     WorkStop.CanAnswer (WorkStop.submitted (duplicateEnd fault merge)) := by
-  have onlyRoot : ∀ i, i ≠ 0 → (world (WorkStop.submitted (duplicateEnd fault merge))).dispatch.issues i = none := by
-    intro i other
-    cases fault <;>
-      change put (put (fun _ => none) 0 (some ({ row := ⟨.todo, true, ⟨1, 0⟩⟩ } : Issue))) 0 (some row) i = none <;>
-      simp [put, other]
-  cases fault <;> exact ⟨rfl, rfl, rfl, rfl, rfl, onlyRoot, rfl, rfl, rfl, rfl, rfl,
+  cases fault <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
 
 noncomputable def duplicateOriginalRetiredPrefix (merge : OpaqueMerge.State) : Prefix Original 22 :=
@@ -314,13 +309,13 @@ noncomputable def duplicateMutantRetiredPrefix (merge : OpaqueMerge.State) : Pre
 #print axioms duplicateMutantRetiredPrefix
 
 noncomputable def duplicateOriginalSettledPrefix (merge : OpaqueMerge.State) : Prefix Original 29 :=
-  WorkStop.appendExit .original (duplicateOriginalRetiredPrefix merge)
-    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., rfl⟩
+  WorkStop.appendExit .original (duplicateOriginalRetiredPrefix merge) 21
+    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., ⟨_, rfl, rfl⟩⟩
     ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩ rfl
 
 noncomputable def duplicateMutantSettledPrefix (merge : OpaqueMerge.State) : Prefix redelivers 29 :=
-  WorkStop.appendExit .redeliversWorkerFirstTurn (duplicateMutantRetiredPrefix merge)
-    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., rfl⟩
+  WorkStop.appendExit .redeliversWorkerFirstTurn (duplicateMutantRetiredPrefix merge) 21
+    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., ⟨_, rfl, rfl⟩⟩
     ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩ rfl
 
 #print axioms duplicateOriginalSettledPrefix

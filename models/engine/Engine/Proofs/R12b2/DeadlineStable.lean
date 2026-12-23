@@ -115,7 +115,13 @@ private theorem preservesRunnerOwed {s t : RuleRunner.State} {p e}
     exact keepsFreshInsert _ _ _ (by assumption)
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;>
-      first | exact sameOwed rfl | exact preservesTimedOwed (by assumption) | exact keepsFreshInsert _ _ _ (by assumption)
+      try (first | exact sameOwed rfl | exact preservesTimedOwed (by assumption) | exact keepsFreshInsert _ _ _ (by assumption))
+    case cancelWorkerReservation successor allowed =>
+      cases successor with
+      | none => exact sameOwed rfl
+      | some id =>
+        have fresh := allowed.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+        exact keepsFreshInsert _ _ _ fresh
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;>
       first | exact sameOwed rfl | exact preservesDutyOwed (by assumption)

@@ -49,6 +49,10 @@ theorem noScopedHandlerOutsideDrain {rules : Rules} (s : RuleRunner.State)
     obtain ⟨_, _, allowed⟩ := selected
     obtain ⟨_, _, _, _, target, draining, _⟩ := allowed
     exact native i .a2 target draining
+  | preTicketCancellation i attempt source =>
+    obtain ⟨_, _, allowed⟩ := selected
+    obtain ⟨old, target, draining⟩ := allowed.1
+    exact native i old target draining
   | rejectDecision id d => exact noReject id d selected.1
   | conclusion i ep =>
     change (∃ target, e = .drain (.finishSwitch i ep target)) ∨ e = .drain (.abortSwitch i ep) ∨
@@ -222,6 +226,35 @@ def appendNative {rules : Rules} {cut : Nat} (base : Prefix rules cut)
     (move : RuleRunner.Step rules (base.state cut) owner event next)
     (selected : RuleRunner.NativeUrgency.permits rules (base.state cut) event) : Prefix rules (cut + 1) :=
   appendCut base owner event none ⟨next, base.sender cut⟩ ⟨move, rfl, selected⟩
+
+theorem appendCutState {rules cut} (p : Prefix rules cut) {owner event label} {next : Cut}
+    (edge : ComposedStep rules (p.state cut) (p.sender cut) owner event label next.state next.sender)
+    {n : Nat} (early : n ≤ cut) :
+    (appendCut p owner event label next edge).state n = p.state n :=
+  ite_eq_left early
+
+theorem appendCutSender {rules cut} (p : Prefix rules cut) {owner event label} {next : Cut}
+    (edge : ComposedStep rules (p.state cut) (p.sender cut) owner event label next.state next.sender)
+    {n : Nat} (early : n ≤ cut) :
+    (appendCut p owner event label next edge).sender n = p.sender n :=
+  ite_eq_left early
+
+theorem appendNativeState {rules cut} (p : Prefix rules cut) {owner event next}
+    (edge : RuleRunner.Step rules (p.state cut) owner event next)
+    (allowed : RuleRunner.NativeUrgency.permits rules (p.state cut) event) {n : Nat} (early : n ≤ cut) :
+    (appendNative p owner event next edge allowed).state n = p.state n :=
+  ite_eq_left early
+
+theorem appendNativeSender {rules cut} (p : Prefix rules cut) {owner event next}
+    (edge : RuleRunner.Step rules (p.state cut) owner event next)
+    (allowed : RuleRunner.NativeUrgency.permits rules (p.state cut) event) {n : Nat} (early : n ≤ cut) :
+    (appendNative p owner event next edge allowed).sender n = p.sender n :=
+  ite_eq_left early
+
+#print axioms appendCutState
+#print axioms appendCutSender
+#print axioms appendNativeState
+#print axioms appendNativeSender
 
 #print axioms appendCut
 #print axioms appendNative

@@ -14,10 +14,12 @@ structure NoQueuedFleetWork (f : TimedFleet.State) where
   noWorkOffer : ∀ duty : DispatchDuty, ¬ duty.effect.ready f.fleet.engine.world
   askIntents : ∀ id, (f.fleet.engine.world).agents.personAskIntents id = none
   noCandidate : ∀ issue row route, ¬ f.fleet.admission.candidate issue row route
-  noEligibleSince : ∀ key, f.fleet.engine.eligibleSince key = none
+  noOverdue : ∀ (key : ParentDutyKey) since, f.fleet.engine.eligibleSince key.child = some since →
+    ¬ key.current f.fleet.engine.world
   noFailedChild : ∀ (key : ParentDutyKey) retry, f.fleet.engine.retries key.child = some retry →
     ¬ key.current f.fleet.engine.world
-  noPending : ∀ key, f.fleet.engine.pending key = none
+  pendingSettled : ∀ key duty, f.fleet.engine.pending key = some duty →
+    f.fleet.engine.refused key ≠ none ∧ ¬ key.current f.fleet.engine.world
   noOwed : ∀ key, f.fleet.engine.owed key = none
   noParentChoice : ∀ key, f.fleet.engine.parentChoices key = none
   noParentDecision : ∀ key, f.fleet.engine.decisions key = none
@@ -92,8 +94,7 @@ private theorem noDaemonBase {f : TimedFleet.State} (empty : NoQueuedFleetWork f
     case enqueue =>
       cases move
       cases ‹V7.Step _ _ _ _› <;> expose_names
-      · rw [empty.noEligibleSince] at queued
-        cases queued
+      · exact empty.noOverdue _ _ queued (by assumption)
       · exact empty.noFailedChild _ _ recorded (by assumption)
     case engine event =>
       cases event <;> try simp [DaemonFleetNeed, DaemonHandler] at selected
@@ -158,12 +159,11 @@ private theorem noDispatchBase {f : TimedFleet.State} (empty : NoQueuedFleetWork
     all_goals
       cases move
       cases ‹V7.Step _ _ _ _› <;> expose_names <;> first
-        | (rw [empty.noPending] at pending; cases pending)
+        | exact (empty.pendingSettled _ _ (by assumption : f.fleet.engine.pending _ = some _)).1 (by assumption)
+        | exact (empty.pendingSettled _ _ (by assumption : f.fleet.engine.pending _ = some _)).2 (by assumption)
         | (rw [empty.noParentChoice] at sent; cases sent)
         | (rw [empty.noParentDecision] at decided; cases decided)
         | (rw [empty.noOwed] at received; cases received)
-        | (rw [empty.noPending] at sent; cases sent)
-        | (rw [empty.noPending] at found; cases found)
 
 theorem noNeededDispatchFleetStep {f t : TimedFleet.State} (empty : NoQueuedFleetWork f)
     {e : TimedFleet.Event} (move : TimedFleet.Step f .dispatch e t) : ¬ DispatchFleetNeed e := by
@@ -186,27 +186,51 @@ structure NoQueuedNativeWork (s : RuleRunner.State) extends NoQueuedFleetWork s.
   nativeProcess : ∀ issue, (s.native.drain.ledger s.fleet issue).process ≠ .crashed
   attachedProcess : s.mode.process ≠ .crashed
 
+private def SettledFleetVariant (v : Audit.Variant) : Prop :=
+  v = .original ∨ v = .redeliversWorkerFirstTurn ∨ v = .acceptsUnapprovedLateReport ∨
+    v = .delaysStopIntake ∨ v = .sendsIssueNoticeToController ∨ v = .restartsWorkerProgressOnHeartbeat ∨
+    v = .stopsParentOnly ∨ v = .restartsDeadlineOnActivity
+
 structure SettledProfile (rules : Rules) : Prop where
-  fleet : rules.fleet = .original ∨ rules.fleet = .redeliversWorkerFirstTurn ∨ rules.fleet = .acceptsUnapprovedLateReport
+  fleet : SettledFleetVariant rules.fleet
   admission : rules.admission = .original
   parent : rules.parent = .original
 
 private theorem settledFleetMove {v s t p e}
-    (profile : v = .original ∨ v = .redeliversWorkerFirstTurn ∨ v = .acceptsUnapprovedLateReport)
-    (settled : NoQueuedFleetWork s) (move : Audit.MoveWith v s p e t) : TimedFleet.Step s p e t := by
-  rcases profile with rfl | rfl | rfl
-  · exact Audit.originalStep move
-  · cases move <;> first | assumption | contradiction | cases ‹Audit.CloseEvidenceWith .redeliversWorkerFirstTurn _ _›
-  · cases move <;> try (first | assumption | contradiction | cases ‹Audit.CloseEvidenceWith .acceptsUnapprovedLateReport _ _›)
+    (profile : SettledFleetVariant v)
+    (settled : NoQueuedFleetWork s) (move : Audit.MoveWith v s p e t) :
+    TimedFleet.Step s p e t ∨ ∃ i, e = .base (.admission (.eligibility i)) := by
+  rcases profile with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact Or.inl (Audit.originalStep move)
+  · cases move <;> first | exact Or.inl (by assumption) | contradiction | cases ‹Audit.CloseEvidenceWith .redeliversWorkerFirstTurn _ _›
+  · cases move <;> try (first | exact Or.inl (by assumption) | contradiction | cases ‹Audit.CloseEvidenceWith .acceptsUnapprovedLateReport _ _›)
     case acceptsUnapprovedLateReport =>
       cases ‹TimedFleet.Step _ _ _ _›
       cases ‹Fleet.Step _ _ _ _›
       cases ‹WorkStep _ _ _ _› <;> expose_names <;>
         exact False.elim (settled.workSettled _ _ sent pending)
+  · cases move <;> first | exact Or.inl (by assumption) | contradiction | cases ‹Audit.CloseEvidenceWith .delaysStopIntake _ _›
+  · cases move <;> try (first | exact Or.inl (by assumption) | contradiction | cases ‹Audit.CloseEvidenceWith .sendsIssueNoticeToController _ _›)
+    case sendsIssueNoticeToController =>
+      cases ‹TimedFleet.Step _ _ _ _›
+      cases ‹Fleet.Step _ _ _ _›
+      cases ‹V7.Step _ _ _ _› <;> expose_names <;>
+        first | exact False.elim (settled.noOverdue _ _ queued (by assumption))
+              | exact False.elim (settled.noFailedChild _ _ recorded (by assumption))
+  · cases move <;> first | exact Or.inl (by assumption) | contradiction | cases ‹Audit.CloseEvidenceWith .restartsWorkerProgressOnHeartbeat _ _›
+  · cases move <;> try (first | exact Or.inl (by assumption) | contradiction | cases ‹Audit.CloseEvidenceWith .stopsParentOnly _ _›)
+    case stopsParentOnly =>
+      exact False.elim (settled.terminalSettled _ _ (by assumption) (by assumption))
+  · cases move <;> first
+    | exact Or.inl (by assumption)
+    | contradiction
+    | cases ‹Audit.CloseEvidenceWith .restartsDeadlineOnActivity _ _›
+    | exact Or.inr ⟨_, rfl⟩
 
 private theorem bareFleetProjection {rules s t p e}
     (admission : rules.admission = .original) (parent : rules.parent = .original)
-    (native : ∀ {a label f}, Audit.MoveWith rules.fleet s.fleet a label f → TimedFleet.Step s.fleet a label f)
+    (native : ∀ {a label f}, Audit.MoveWith rules.fleet s.fleet a label f →
+      TimedFleet.Step s.fleet a label f ∨ ∃ i, label = .base (.admission (.eligibility i)))
     (move : RuleRunner.Step rules s p (.fleet e) t) :
     TimedFleet.Step s.fleet p e t.fleet ∨ e = .base (.admission .external) ∨
       ∃ issue, e = .base (.admission (.eligibility issue)) := by
@@ -216,7 +240,10 @@ private theorem bareFleetProjection {rules s t p e}
     · exact Or.inl rfl
     · exact Or.inr ⟨_, rfl⟩
   cases move with
-  | fleet actual _ _ _ _ _ _ => exact Or.inl (native actual)
+  | fleet actual _ _ _ _ _ _ =>
+    rcases native actual with step | read
+    · exact Or.inl step
+    · exact Or.inr (Or.inr read)
   | admission actual _ _ _ _ _ _ =>
     rw [admission] at actual
     cases actual <;> first | exact Or.inl (by assumption) | exact Or.inr (observed (by assumption)) | contradiction
@@ -245,7 +272,7 @@ private theorem noLaunchOnEmptySlots {s : RuleRunner.State} {e}
 
 theorem noLaunchWithNoSlot {v s t e} (empty : s.fleet.fleet.occupied = [])
     (move : RuleRunner.Step { mode := v } s .daemon (.fleet e) t) (launch : FleetLaunch e) : False := by
-  rcases bareFleetProjection rfl rfl (fun h => Audit.originalStep h) move with actual | observed
+  rcases bareFleetProjection rfl rfl (fun h => Or.inl (Audit.originalStep h)) move with actual | observed
   · exact noLaunchOnEmptySlots empty launch (Or.inl ⟨_, actual⟩)
   · exact noLaunchOnEmptySlots empty launch (Or.inr observed)
 
@@ -304,6 +331,7 @@ private theorem noSelectedTimed {rules s t e event p} (profile : SettledProfile 
 theorem noNeededNativeWithProfile {rules} (profile : SettledProfile rules) (s : RuleRunner.State)
     (empty : NoQueuedNativeWork s)
     (noLaunch : ∀ {e t}, RuleRunner.Step rules s .daemon (.fleet e) t → FleetLaunch e → False)
+    (noCarry : ∀ attempt, s.native.drain.workerCancellations attempt = none)
     {part selects} (need : NativeNeed part selects) (sender : RuleRunner.SenderState) :
     ¬ NativeOffer rules ⟨s, sender⟩ part selects := by
   rintro ⟨e, t, selected, move, _⟩
@@ -350,6 +378,12 @@ theorem noNeededNativeWithProfile {rules} (profile : SettledProfile rules) (s : 
     subst e; cases move; expose_names
     rw [empty.noReady] at saved
     cases saved
+  | carriedWorkerNudge attempt owed =>
+    subst e
+    cases move
+    obtain ⟨record, found, _⟩ := (by assumption : s.carriedWorkerNudgeEnabled attempt owed _)
+    rw [noCarry] at found
+    cases found
   | session attempt seq =>
     obtain ⟨_, rfl⟩ := selected
     cases move; cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›; expose_names
@@ -370,10 +404,12 @@ theorem noNeededNativeWithProfile {rules} (profile : SettledProfile rules) (s : 
       cases impossible
     case dropFinalization =>
       expose_names
-      rcases profile.fleet with known | known | known <;> rw [known] at fault <;> cases fault
+      rcases profile.fleet with known | known | known | known | known | known | known | known <;>
+        rw [known] at fault <;> cases fault
     case creditWrongDelivery =>
       expose_names
-      rcases profile.fleet with known | known | known <;> simp [RuleRunner.Rules.creditsWrongDelivery, known] at fault
+      rcases profile.fleet with known | known | known | known | known | known | known | known <;>
+        simp [RuleRunner.Rules.creditsWrongDelivery, known] at fault
   | publishFinal key result =>
     subst e; cases move; cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›; expose_names
     rw [empty.noRecord] at recorded
@@ -394,9 +430,10 @@ theorem noNeededNativeWithProfile {rules} (profile : SettledProfile rules) (s : 
 
 theorem noNeededNativeStep {v} (s : RuleRunner.State) (empty : NoQueuedNativeWork s)
     (noLaunch : ∀ {e t}, RuleRunner.Step { mode := v } s .daemon (.fleet e) t → FleetLaunch e → False)
+    (noCarry : ∀ attempt, s.native.drain.workerCancellations attempt = none)
     {part selects} (need : NativeNeed part selects) (sender : RuleRunner.SenderState) :
     ¬ NativeOffer { mode := v } ⟨s, sender⟩ part selects :=
-  noNeededNativeWithProfile ⟨Or.inl rfl, rfl, rfl⟩ s empty noLaunch need sender
+  noNeededNativeWithProfile ⟨Or.inl rfl, rfl, rfl⟩ s empty noLaunch noCarry need sender
 
 #print axioms noSettledLaunchWithNoSlot
 #print axioms noNeededNativeWithProfile
