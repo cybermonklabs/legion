@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { LegionWaitRequest, LegionWaitResponse } from "./legion-api";
+import { LegionWaitEnd, LegionWaitRequest, LegionWaitResponse } from "./legion-api";
 
 test("the wait codecs preserve a typed predicate and still accept an untyped request", () => {
   const wakeAt = "2026-12-23T09:00:00Z";
@@ -18,6 +18,14 @@ test("the wait codecs preserve a typed predicate and still accept an untyped req
   expect(LegionWaitRequest.parse({ ...request, ...waits })).toEqual({ ...request, ...waits });
   const view = { id: waits.wait_id, wakeAt };
   expect(LegionWaitResponse.parse({ wait: view })).toEqual({ wait: view });
+});
+
+test("a review or acceptance wait names the specific Dispatch record it follows", () => {
+  const id = "00000000-0000-4000-8000-000000000022";
+  for (const type of ["review.ready_changed", "evidence.standing_changed"]) {
+    expect(LegionWaitEnd.parse({ type, id })).toEqual({ type, id });
+    expect(LegionWaitEnd.safeParse({ type }).success).toBe(false);
+  }
 });
 
 test("an architect wait has no legacy task, while an A1 wait keeps a named task", () => {
