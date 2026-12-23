@@ -489,7 +489,8 @@ func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *tes
 	t.Parallel()
 	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	const sessionID = "ses_clear_foreign"
 	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
