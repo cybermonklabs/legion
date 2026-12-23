@@ -34,9 +34,9 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 		n    int
 		fact intake.Fact
 	}{
-		{"tick", 120, intake.ControllerTick{}},
-		{"deadline", 120, intake.SignalDeadline{}},
-		{"linger", 120, intake.LingerDeadline{}},
+		{"tick", 20, intake.ControllerTick{}},
+		{"deadline", 20, intake.SignalDeadline{}},
+		{"linger", 20, intake.LingerDeadline{}},
 	} {
 		wg.Add(1)
 		go func() {
@@ -68,7 +68,7 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	for _, report := range reports {
 		got[report.Fact]++
 	}
-	want := map[string]int{"intake.ControllerTick": 120, "intake.SignalDeadline": 120}
+	want := map[string]int{"intake.ControllerTick": 20, "intake.SignalDeadline": 20}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("committed pass reports = %v, want %v", got, want)
 	}

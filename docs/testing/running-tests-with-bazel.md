@@ -33,8 +33,8 @@ Each Bazel package that holds a Go file, in its own directory or in a subdirecto
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
-Every package calls `all_files()` of `bazel/go/defs.bzl`, which declares its `all_files` and the tree aggregates over it (`tree`, `context_tree`, `go_tree`): Gazelle's Go rules call it, and a `BUILD.bazel` written by hand does so itself, with `load("//bazel/go:defs.bzl", "all_files")  # keep` and `all_files()` in place of an `all_files` filegroup.
-A package that does not fails the load of the aggregate above it with `no such target '//<package>:tree'`.
+Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files. Gazelle's Go rules call it; hand-written BUILD files call it directly.
+A target that reads a directory tree uses a flat group declared with `workspace_sources()` at the tree's root. The group joins only the per-package filegroups for the files it reads.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 A Go test's default `test_files` are the package's `.go` files and the files under its `testdata/` directory (`bazel/go/defs.bzl`).
