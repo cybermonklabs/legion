@@ -16,6 +16,7 @@ go packages/envoy/internal/cistore ^TestTheSettlementLineNamesItsRunsInNoGroup$ 
 go packages/envoy/internal/dispatch/delivery ^TestTheWindowReconcileReadsAMarkAsAbsentWithNoApp$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
 go packages/envoy/internal/dispatch/delivery ^TestTheWindowKeepsTheLatestVerificationResultOfEachApp$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
 go packages/envoy/internal/dispatch/delivery ^TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
+go packages/envoy/internal/dispatch/delivery ^TestTheWindowFoldsVerificationResultsByRecordBeforeTime$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
 go packages/envoy/internal/dispatch/delivery ^TestTheWindowReconcileRegroupsTheSameMarkedRunAfterAnAppSettingChange$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
 go packages/daemon/internal/intake ^TestTheDecoderLogsTheSettlementItTakes$ packages/daemon/internal/intake/checks_skipped_test.go
 go packages/envoy/internal/cistore ^TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt$/^a_marked_verification_run_does_not_hold_a_head_with_a_queued_suite$ packages/envoy/internal/cistore/held_head_test.go

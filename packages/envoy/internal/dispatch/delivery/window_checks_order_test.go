@@ -169,6 +169,62 @@ func TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes(t *testing.T) {
 	})
 }
 
+func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
+	t.Parallel()
+	const name = "Dispatch verification"
+	epoch := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
+	record := func(repo, conclusion, observed string, generation uint64, minute int) cistore.State {
+		return cistore.State{Owner: "o", Repo: repo, Number: "1", SHA: "head", Generation: generation,
+			Checks: map[string]cistore.Check{name: {Name: name, CheckRunID: 200, AppID: "5341305",
+				Status: "completed", Conclusion: conclusion, ObservedAt: observed, Verification: true,
+				VerificationUpdatedAt: epoch.Add(time.Duration(minute) * time.Minute).UnixMicro()}}}
+	}
+	check := func(t *testing.T, want, wantRepo string, states ...cistore.State) {
+		t.Helper()
+		view := reduceWindowChecks(nil, cistore.SummaryOf(states[0], true))
+		for _, st := range states[1:] {
+			// Preserve the state in the same JSON form the next admission pass reads.
+			wire, err := json.Marshal(view)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var held cistore.Summary
+			if err := json.Unmarshal(wire, &held); err != nil {
+				t.Fatal(err)
+			}
+			view = reduceWindowChecks(&held, cistore.SummaryOf(st, true))
+		}
+		ref := cistore.CheckRunRef{Name: name, ID: 200, AppID: 5341305, Conclusion: want}
+		if !slices.Contains(windowAppRuns(view), ref) || view.VerificationUpdates[200].Repo != wantRepo {
+			t.Errorf("window got %+v with order %+v, want %q from %s", windowAppRuns(view), view.VerificationUpdates[200], want, wantRepo)
+		}
+		if got := cistore.MergeStates(states...).Checks[name].Conclusion; got != want {
+			t.Errorf("folded CI store chose %q, want %q", got, want)
+		}
+	}
+	clockAhead := record("R", "success", "", 1, 30)
+	datedFailure := record("R", "failure", "2026-11-22T00:10:00Z", 2, 31)
+	t.Run("same_record", func(t *testing.T) {
+		check(t, "failure", "o/R", clockAhead, datedFailure)
+		check(t, "failure", "o/R", datedFailure, clockAhead)
+	})
+	t.Run("earlier_spelling", func(t *testing.T) {
+		losingFailure := record("R", "failure", "2026-11-22T00:10:00Z", 2, 12)
+		winner := record("r", "failure", "2026-11-22T00:20:00Z", 1, 22)
+		check(t, "failure", "o/r", losingFailure, winner, clockAhead)
+	})
+	t.Run("three_observations", func(t *testing.T) {
+		other := record("r", "success", "2026-11-22T00:20:00Z", 1, 22)
+		for _, states := range [][3]cistore.State{
+			{clockAhead, other, datedFailure}, {clockAhead, datedFailure, other},
+			{other, clockAhead, datedFailure}, {other, datedFailure, clockAhead},
+			{datedFailure, clockAhead, other}, {datedFailure, other, clockAhead},
+		} {
+			check(t, "success", "o/r", states[:]...)
+		}
+	})
+}
+
 type windowChecksWriter struct {
 	name      string
 	preceding bool
