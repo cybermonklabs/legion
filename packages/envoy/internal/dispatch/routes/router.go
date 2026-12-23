@@ -255,6 +255,7 @@ type AppContextOptions struct {
 	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See
 	// api.Deps.OutageIssueProjects.
 	OutageIssueProjects []string
+	DeployRecorderRows  api.DeployRecorderRows
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// api.Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []api.ServiceSubject
@@ -442,6 +443,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
 		IssueCreateScope:         opts.IssueCreateScope,
 		OutageIssueProjects:      opts.OutageIssueProjects,
+		DeployRecorderRows:       opts.DeployRecorderRows,
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
 		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,

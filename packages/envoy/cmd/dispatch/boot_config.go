@@ -377,6 +377,8 @@ type bootConfig struct {
 	// project keys whose proven daemon opens its outage issue while IssueCreateScope is on
 	// (api.Deps.OutageIssueProjects); none when unset.
 	OutageIssueProjects []string
+	// DeployRecorderRows is DISPATCH_DEPLOY_RECORDER_ROWS; unset grants no recorder a write.
+	DeployRecorderRows api.DeployRecorderRows
 	// LegionStateTokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, trimmed: the directory of the
 	// read-only bearers the Legion state intake's whole reads present, a file per project key
 	// (legion.StartIntake, daemon API contract entry 20261130025255). It is read at each whole

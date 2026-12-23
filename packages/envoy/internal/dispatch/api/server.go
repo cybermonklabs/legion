@@ -248,6 +248,7 @@ type Deps struct {
 	// outage issue while IssueCreateScope is on (cmd/dispatch:
 	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS; outageIssueGranted). Empty grants no daemon.
 	OutageIssueProjects []string
+	DeployRecorderRows  DeployRecorderRows
 	// ProjectRepositoryReaders are the verified service-account tokens that may read
 	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
 	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses
@@ -651,6 +652,7 @@ type DepsInput struct {
 	IssueCreateScope bool
 	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See Deps.OutageIssueProjects.
 	OutageIssueProjects []string
+	DeployRecorderRows  DeployRecorderRows
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []ServiceSubject
@@ -847,6 +849,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentSecrets:             agentSecretsClient,
 		IssueCreateScope:         input.IssueCreateScope,
 		OutageIssueProjects:      input.OutageIssueProjects,
+		DeployRecorderRows:       input.DeployRecorderRows,
 		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
 		ExclusionRosterReaders:   input.ExclusionRosterReaders,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
