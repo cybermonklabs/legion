@@ -425,7 +425,7 @@ export class OmpProcess {
   ended = false;
 
   private constructor(
-    readonly module: EnvoyModule,
+    readonly module: PooledModule,
     readonly disk: Disk,
     readonly main: Binding,
     first: string
@@ -525,10 +525,11 @@ export class OmpProcess {
 
 /** The extension's module with the record of facts it exports for a suite. */
 type PooledModule = EnvoyModule & {
-  readonly ompLiveRecordForTests?: () => {
+  readonly ompLiveRecordForTests?: (withOpen?: boolean) => {
     readonly sessions: readonly string[];
     readonly agents: readonly string[];
     readonly kept: readonly string[];
+    readonly open?: readonly string[];
   };
 };
 

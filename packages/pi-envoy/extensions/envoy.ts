@@ -533,12 +533,13 @@ const liveRuns = new OmpLiveRuns();
 
 /** The sessions and subagents the module-level record of facts holds, and the sessions it keeps a
  *  cut or an ended serving of, for a suite's row on its bound. Production callers never call this. */
-export function ompLiveRecordForTests(): {
+export function ompLiveRecordForTests(withOpen = false): {
   readonly sessions: readonly string[];
   readonly agents: readonly string[];
   readonly kept: readonly string[];
+  readonly open?: readonly string[];
 } {
-  return liveRuns.record();
+  return liveRuns.record(withOpen);
 }
 
 const NATS_RETRY_INTERVAL_MS = 15_000;

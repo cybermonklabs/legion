@@ -1192,6 +1192,12 @@ class Trial {
   readonly shown = new Map<string, number | undefined>();
   /** The polls of the children no binding of this run reports (`watchChildSession`). */
   readonly polls = new Set<() => void>();
+  /** Each run (`key#count`) a move cut: when, whether a binding of this process ran it then, and
+   *  when the module's record first read it as owning no work begun then. */
+  readonly cutRuns = new Map<
+    string,
+    { readonly at: number; readonly bound: boolean; closed?: number }
+  >();
   /** Whether the host hears nothing of the turn of the session's agent: a switch disconnects it
    *  before its abort (`session/agent-session.ts:17963`, `:20097`). */
   #disconnected = false;
@@ -2053,6 +2059,33 @@ function check(trial: Trial, views: Views): Violation[] {
       flag(own === "in_progress" ? 2 : 3, "page calls", agent.key, detail);
     }
   }
+  // (8) A move's cut ends for good the work a run of one of the session's own subagents owns where
+  // no binding of this process ran it then, as the release cancelled its job; one a binding ran
+  // owns work until its own end, but no event makes it own work again once the module's one record
+  // of it read it as owning none. Every serving that holds the run and what the process kept read
+  // that one record, so a late end frame dates the end of its records alone. Each is read on the
+  // clock past the time it holds, since an event's hooks can run before the previous event's did.
+  const open = new Set(trial.process.module.ompLiveRecordForTests?.(true).open);
+  const now = Date.now();
+  for (const agent of model.agents.values()) {
+    const run = agent.runs.at(-1);
+    if (run === undefined || agent.depth !== 1 || agent.process !== model.process) continue;
+    const counted = `${agent.key}#${agent.runs.length}`;
+    if (run.cut === true && run.end !== undefined && !trial.cutRuns.has(counted)) {
+      trial.cutRuns.set(counted, { at: run.end, bound: agent.bound });
+    }
+    const cut = trial.cutRuns.get(counted);
+    if (cut === undefined) continue;
+    const key = `${trial.sessionId(agent.session)}:${agent.name}`;
+    if (!open.has(key)) {
+      cut.closed ??= now;
+    } else if (!cut.bound && now > cut.at) {
+      flag(8, "cut run owns work", agent.key, `${key} owns work at ${now}, cut at ${cut.at}`);
+    } else if (cut.closed !== undefined && now >= cut.closed) {
+      const detail = `${key} owns work at ${now}, none at ${cut.closed}`;
+      flag(8, "cut run owns work again", agent.key, detail);
+    }
+  }
   // (7) Every notice reads alike live and on a replay: there or not, its words and its place.
   const live = JSON.stringify(views.live.notices);
   const replayed = JSON.stringify(views.replayed.notices);
@@ -2604,6 +2637,16 @@ const CARRIED: readonly (readonly [string, readonly Event[]])[] = [
       row({ agent: "A@a", k: "end", pause: false, stop: "aborted" }),
       row({ agent: "A@a", k: "frame", status: "aborted" }),
       row({ k: "switch", update: false }, { idle: true, long: true }),
+    ],
+  ],
+  [
+    "a worker child's run a move cut owns no work again once its end frame comes after the host is back",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ agent: "A@a", k: "frame", status: "aborted" }),
     ],
   ],
 ];
