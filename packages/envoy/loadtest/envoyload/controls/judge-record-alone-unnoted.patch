@@ -1,0 +1,18 @@
+Control judge-record-alone-unnoted of the judge: a record judged alone (-record) is reported as
+one judged from its run's attempts in storage, with no note that the judge cannot know whether a
+later attempt of the run refused it.
+It must fail TestAJudgementOfARecordAloneSaysALaterAttemptMayHaveRefusedIt:
+  go -C packages/envoy test -count=1 -run '^TestAJudgementOfARecordAloneSaysALaterAttemptMayHaveRefusedIt$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/judge.go
++++ b/packages/envoy/loadtest/envoyload/judge.go
+@@ -457,9 +457,6 @@
+ 		return JudgeReport{}, fmt.Errorf("no check %q in the clause manifest", check)
+ 	}
+ 	report := JudgeReport{Check: check, RunID: opts.RunID, CopyKind: opts.CopyKind, ExpectFail: []string{}, Clauses: []ClauseVerdict{}, Attempts: attemptNames(opts.State)}
+-	if opts.State == nil {
+-		report.Note = recordAloneNote
+-	}
+ 	if rec != nil {
+ 		report.RunID = cmp.Or(report.RunID, rec.RunID)
+ 		if opts.RunID != "" && rec.RunID != opts.RunID {

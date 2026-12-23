@@ -12,6 +12,8 @@ body: |-
   Each arm has a short run file, `runs/native/<arm>/short-p2-s20903.yaml`: a deciding run at 2
   partitions whose one-times phase of 5 minutes, its decision trace off, leads to the full-store
   phase, which turns the trace on, for one short Job of each arm before the deciding runs.
+  `loadgen envoy-judge -record` notes in its report, as text and as JSON (`note`), that a record
+  judged alone cannot show whether a later attempt of its run refused it, so no result cites it.
 time: 2026-12-23T01:45:00Z
 custom:
     Issue: INFRA-8633

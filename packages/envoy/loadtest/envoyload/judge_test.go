@@ -1537,6 +1537,68 @@ func TestTheJudgeReadsEndedManagerJobRecords(t *testing.T) {
 	}
 }
 
+// A record judged alone, from a file (-record), is a development aid: one record cannot show
+// whether a later attempt of its run refused it, as the launcher refuses a deciding run's attempt
+// whose node took another build pod, so the judge's report of it says so, as text and as JSON, and
+// no result cites it. The same record judged from its run's attempts in storage carries no such
+// note, and the command's -record output carries it.
+func TestAJudgementOfARecordAloneSaysALaterAttemptMayHaveRefusedIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const check, note = "h-v-job", "cannot know whether a later attempt of the run refused"
+	m, _ := CheckClauseManifest(check)
+	reg := newJudgeRegistry()
+	reg.addCheck(check, SideA, passingJudge(m, SideA, "", ClausePass))
+	results, err := json.Marshal(judgeBase(check))
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := json.Marshal(StartedRecord{Schema: ResultsSchema, RunID: judgeTestRun, Status: StatusStarted, StartedAt: judgeT0,
+		Attempt: StartedAttempt{PodUID: "pod-1", DeadlineAt: judgeT0.Add(5 * time.Hour)},
+		Job:     JobRecord{Namespace: "builds", Name: "envoy-harness-" + judgeTestRun + "-abcde", UID: "job-uid-1"},
+		Run:     RunMeta{File: "runs/judge.yaml", Checks: []string{check}, Variant: VariantNormal}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := RunPrefix("folder", judgeTestRun) + "pod-1/"
+	state, err := ReadAttemptState(ctx, judgeTestStore{attempt + startedObject: started, attempt + resultsObject: results}, RunPrefix("folder", judgeTestRun), true)
+	if err != nil || state.Newest.End == nil {
+		t.Fatalf("the run's attempt in storage reads %+v (%v), want its end record", state.Newest, err)
+	}
+	for _, row := range []struct {
+		name  string
+		rec   *EndRecord
+		opts  JudgeOptions
+		noted bool
+	}{
+		{"a record judged alone", judgeRecordOf(t, judgeBase(check)), JudgeOptions{}, true},
+		{"the run judged from storage", state.Newest.End, JudgeOptions{RunID: judgeTestRun, State: &state}, false},
+	} {
+		report, err := reg.judge(ctx, check, row.rec, row.opts)
+		if err != nil || !report.Passed {
+			t.Fatalf("%s reads %s (%v), want a pass", row.name, report.Status, err)
+		}
+		for _, asJSON := range []bool{false, true} {
+			var out strings.Builder
+			if err := printJudgeReport(&out, report, asJSON); err != nil {
+				t.Fatal(err)
+			}
+			if noted := strings.Contains(out.String(), note); noted != row.noted {
+				t.Errorf("%s's report (JSON %t) says a later attempt may have refused the record %t, want %t:\n%s", row.name, asJSON, noted, row.noted, out.String())
+			}
+		}
+	}
+	file := filepath.Join(t.TempDir(), "results.json")
+	if err := os.WriteFile(file, results, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	err = runJudgeCommand(ctx, []string{"-check", check, "-record", file}, &out)
+	if !strings.Contains(out.String(), note) {
+		t.Errorf("envoy-judge -record printed %q (%v), want the note that a later attempt may have refused the record", out.String(), err)
+	}
+}
+
 func timingTestVerdict(t *testing.T, record *EndRecord, reader ObjectReader) ClauseVerdict {
 	t.Helper()
 	report, err := sideAJudges().judge(context.Background(), "h-v-event-faults", record, JudgeOptions{Attempt: reader})

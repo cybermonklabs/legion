@@ -315,7 +315,7 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    The judge reads storage with the issue pod's metadata credential, never from the worker after the Job ends.
    It refuses a Job record that is still active or that names another run, and a native run's record whose admission record is missing or shows its Job on a node that is not C4D ("The machine type").
    It prints a verdict for every clause of the check and exits 0 only when every required clause passes, or when the control's exact expected-failure set fails and every other clause passes.
-   `-record <file>` judges a committed record in place of a run; `-copy <kind>` judges a registered copy of a run's record.
+   `-record <file>` judges a committed record in place of a run, a development aid: one record cannot show whether a later attempt of its run refused it ("The attempts of a run"), so its report says so (`note`, as text and in `-json`), no result cites it, and only the judgment of the run from storage is evidence; `-copy <kind>` judges a registered copy of a run's record.
 
 6. Keep the saved Job record with the run's result, then delete the Job on the manager.
 

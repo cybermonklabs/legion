@@ -60,7 +60,8 @@ const (
 )
 
 // JudgeReport is the judge's reading of one check from one record: a verdict for every required
-// clause, the expanded expected failures, and whether the check passed.
+// clause, the expanded expected failures, whether the check passed, and a note on what the reading
+// cannot show, "" where none.
 type JudgeReport struct {
 	Check      string          `json:"check"`
 	Variant    string          `json:"variant"`
@@ -73,6 +74,7 @@ type JudgeReport struct {
 	Clauses    []ClauseVerdict `json:"clauses"`
 	JobEnded   bool            `json:"job_ended"`
 	Attempts   []string        `json:"attempts"`
+	Note       string          `json:"note,omitempty"`
 	Error      string          `json:"error,omitempty"`
 }
 
@@ -406,10 +408,17 @@ func VerifyManagerJobRecord(job ManagerJobRecord, expectedRunID string, rec *End
 // show its pod alone among the Jobs' pods of any namespace on its node (timingRecordErr). A nil rec
 // with an ended Job record is a killed attempt (A5), which fails. Each required clause with no
 // verdict is incomplete, and an incomplete clause never passes. A check with no registered judge is
-// refused with every clause incomplete.
+// refused with every clause incomplete. The report of a record judged without its run's attempts
+// from storage (no State) carries recordAloneNote.
 func JudgeRecord(ctx context.Context, check string, rec *EndRecord, opts JudgeOptions) (JudgeReport, error) {
 	return defaultJudges.judge(ctx, check, rec, opts)
 }
+
+// recordAloneNote is the note of the report of a record judged with none of its run's attempts read
+// from storage, as -record judges a file: one record cannot show whether a later attempt of its run
+// refused it, as the launcher refuses a deciding run's attempt whose node took another build pod, so
+// such a reading is a development aid that no result cites.
+const recordAloneNote = "this record was judged alone, so the judge cannot know whether a later attempt of the run refused it: no result cites this reading; judge the run in storage (-bucket, -results-folder, -run)"
 
 // timingRecordErr refuses a native run's record whose admission record does not show the run's Job
 // on a C4D node (AdmissionRecord.timingMachineErr), and a deciding run's record whose readings of
@@ -448,6 +457,9 @@ func (r *judgeRegistry) judge(ctx context.Context, check string, rec *EndRecord,
 		return JudgeReport{}, fmt.Errorf("no check %q in the clause manifest", check)
 	}
 	report := JudgeReport{Check: check, RunID: opts.RunID, CopyKind: opts.CopyKind, ExpectFail: []string{}, Clauses: []ClauseVerdict{}, Attempts: attemptNames(opts.State)}
+	if opts.State == nil {
+		report.Note = recordAloneNote
+	}
 	if rec != nil {
 		report.RunID = cmp.Or(report.RunID, rec.RunID)
 		if opts.RunID != "" && rec.RunID != opts.RunID {
@@ -974,6 +986,9 @@ func printJudgeReport(out io.Writer, report JudgeReport, asJSON bool) error {
 		fmt.Fprintf(&b, ", copy %s", report.CopyKind)
 	}
 	b.WriteString("\n")
+	if report.Note != "" {
+		fmt.Fprintf(&b, "note: %s\n", report.Note)
+	}
 	for _, a := range report.Attempts {
 		fmt.Fprintf(&b, "attempt %s\n", a)
 	}
