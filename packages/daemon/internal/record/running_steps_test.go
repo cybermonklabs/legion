@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// oneTaskPlan is a plan of issue at generation with one task, a, in state at place, whose steps
-// stand for every step phase a task walks: the planner, the implementer, the tester, the reviewer,
-// checker (a role the issue's plan defines, which runs as step) and the owner's acceptance, each
-// agent named for its role as NameAgents names a plan's first agents, and none for the owner's
-// step, whose agent is the issue's own architect (OwnerClaim).
 func oneTaskPlan(issue string, generation uint64, state TaskState, place TaskPlace) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: state, Place: place}}
@@ -39,8 +34,6 @@ func oneTaskPlan(issue string, generation uint64, state TaskState, place TaskPla
 	return v, tasks, steps
 }
 
-// putStandingPlan writes the plan in the requested state, pre-holding a held task before SeedAt.
-// That pre-hold keeps SeedAt on its same-standing path, which opens no extra runs.
 func putStandingPlan(t *testing.T, tx pgx.Tx, issue Issue, state TaskState, place TaskPlace,
 	build func(string, uint64, TaskState, TaskPlace) (PlanVersion, []PlanTask, []PlanStep),
 ) {
@@ -56,10 +49,6 @@ func putStandingPlan(t *testing.T, tx pgx.Tx, issue Issue, state TaskState, plac
 	}
 }
 
-// oneTaskStanding is one row of the guard of an issue of one task: an issue standing in phase,
-// held by hold where it is held, its one task in state at place, and the running steps the issue
-// reads (want). A held issue's task is held for the hold's reason (TaskHeld), or stopped for a
-// stop, so the step a held task stands at reads as held (RunningStep.Held).
 type oneTaskStanding struct {
 	name  string
 	phase phase.Phase
@@ -69,9 +58,6 @@ type oneTaskStanding struct {
 	want  []RunningStep
 }
 
-// oneTaskStandings is one row for each phase of phase.All, and one for each hold an issue of one
-// task takes: a failed claim's, an escalation's, the hold for its children before its retro and
-// its owner's stop of its task.
 func oneTaskStandings() []oneTaskStanding {
 	step := func(position int) TaskPlace { return TaskPlace{Kind: PlaceStep, Position: position} }
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
@@ -114,20 +100,8 @@ func oneTaskStandings() []oneTaskStanding {
 	}
 }
 
-// The guard of every issue of one task: an issue whose plan holds one task, standing in each phase
-// of phase.All and in each hold it can take, reads with the issue exactly the step it stands at,
-// read from its plan rows: at step the step's role, a role the issue's plan defines. An issue that
-// stands at no step (admitted, awaiting_person, awaiting_children, verifying and done) reads none,
-// whatever place its task keeps, and so does one its stopped task holds, whose step is no running
-// step. A held issue reads the step its held task keeps. Which of those steps take work is
-// workflow.OpenStepsOf's to say, and internal/workflow's
-// TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole holds it. Each
-// issue is seeded where its task's rows put it (seedAt over the plan the row writes).
-//
-// The fault it catches is a Running that reads the task's row and not the issue's own standing:
-// an issue awaiting its children, whose running task keeps the step its wait holds, then reads
-// that step, and its row fails.
 func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -170,12 +144,6 @@ func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
 	})
 }
 
-// fiveTasks is a plan of issue at generation with five tasks, each with the steps `implementer
-// reviewer` but c, whose steps are `tester reviewer`, and each with its own agents: a running at
-// step 1, the implementer's step, whose agent is implementer; b running at step 2, the reviewer's
-// step, whose agent is r; c stopped at step 1, the tester's step, a role neither running step
-// works, so a read that took c's step for a running one names an agent no running step names; d
-// waiting at no act; and e done at its merge.
 func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	perTask := map[string]struct {
@@ -212,25 +180,8 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 	return v, tasks, steps
 }
 
-// An issue reads each of its running steps with the issue, from its plan rows: of five tasks, a at
-// the implementer's step, b at the reviewer's, c stopped, d waiting and e done, the issue reads a
-// and b in task id order, with the role, the phase and the agent of each, through Issue, Issues,
-// LiveIssues, SlottedIssues and TreeIssues alike. An issue held from implementing, its two running
-// tasks held for its hold's reason, reads the same two steps, each marked held as its task is.
-// RunningAt(implementing) holds a alone. Each step names two agents (PlaceAgents): the plan's name
-// of its agent (Agent) and the agent of the claim it runs on (RunsAsAgent), which is the step's
-// stored name: b's are r and r. So the running step whose plan agent is "r" is b, and "reviewer",
-// the role of b's step and no plan's name of a running step's agent, names none, nor does
-// "tester": the stopped task c stands at the tester's step, and a stopped task's step is no
-// running step. The run of r's claim, which b's run starts on, is b's (RunOfClaim), the reviewer's
-// own claim runs none, and the agent of the stopped task c runs no step, so its claim has no run.
-// An issue on the default plan of today's line (seedAt) holds one
-// step of the task default, at the place of its phase on that line, with the role of that phase,
-// and none while it stands at admitted, where it has no plan rows.
-//
-// The fault it catches is a reader that sees one running step of several (its control: the read
-// that keeps the first running step alone).
 func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -315,10 +266,6 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 		if got := read.RunningAt(phase.Implementing); !reflect.DeepEqual(got, []RunningStep{a}) {
 			t.Errorf("RunningAt(implementing) of %s = %+v, want a alone: %+v", planned.Key, got, a)
 		}
-		// A fact of an agent names its claim, and its task is the task of that claim's run. Each
-		// step's run starts on the claim the step runs as (RunsAsAgent), so b's run is r's claim's;
-		// the reviewer's own claim, the role of b's step, runs no run (RunOfClaim reads the run's
-		// stored claim alone); and tester-3, the agent of the stopped task c, runs none.
 		token := func(agent claim.Agent) claim.Token {
 			t.Helper()
 			got, err := claim.AgentToken("legion", planned.Key, agent)
@@ -363,8 +310,6 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 		if got, ok := planAgent(""); ok {
 			t.Errorf("the running step of plan agent \"\" of %s = %+v, want none: no running step's agent is named \"\"", planned.Key, got)
 		}
-		// The read of the running steps alone, which a move of a task reads again, answers what
-		// the issue's own read answers.
 		for _, key := range []string{planned.Key, held.Key, bare.Key} {
 			issue, err := records.Issue(ctx, tx, key)
 			must(t, err)
@@ -377,16 +322,8 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 	})
 }
 
-// The step a stop ended is no running step, and is read from the plan rows while the issue's stop
-// holds it (StoppedStep): the role, the phase and the agent of the step the stopped task stands
-// at, here checker's step 5, a role the issue's plan defines, whose role the phase step does not name,
-// read for the stopped task by its id and for the issue that names no task alike. An issue held
-// for an escalation with its task held has none, and so does an issue that is not held, and an
-// issue whose task was stopped before its first step.
-//
-// The fault it catches is the step read from the issue's phase rather than its plan rows (its
-// control), which names no role at step.
 func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -440,9 +377,6 @@ func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
 	})
 }
 
-// builtTask is a plan of issue at generation with one task, a, on `implementer reviewer`, in state
-// at place, whose implementer's step is the agent builder's: a name no role has, so the agent of
-// the task's retro is told from the implementer's own name and from the merger's.
 func builtTask(issue string, generation uint64, state TaskState, place TaskPlace) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: state, Place: place}}
@@ -453,29 +387,12 @@ func builtTask(issue string, generation uint64, state TaskState, place TaskPlace
 	return v, tasks, steps
 }
 
-// A parent held for its children stands at its retro on every line (StandsAt), and reads its
-// running step there: held from merging, its task held at its merge, it reads the step of its
-// retro, the retro's place, the phase retro, the implementer and the agent of the task's last step
-// of the type implementation, exactly as a parent held from retro with its task held at its retro
-// reads it. The issue's own read and the read of the steps alone (RunningSteps) agree on each. A
-// held issue's task is held for the hold's reason (TaskHeld), so the step it reads is marked held.
-//
-// Every other issue whose task stands at its merge reads the merger's step there, whose agent is
-// the merger's own and not the plan step its row carries: one in merging, one held from merging
-// by a failed claim or for an escalation, a read of a held issue's pod, which holds no hold reason
-// (IssueStanding), and the step a stop ended (StoppedStep).
-//
-// The faults it catches are a read of the held parent's steps at the place its task keeps (its
-// control: RunningOf with no reading of the hold), which names the merger at its merge, and a
-// merge row read with the agent of the plan step it carries, which names builder the merge's
-// agent.
 func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
-	// The retro runs on the claim of the stored name of the task's last implementation step,
-	// builder, as every planned step runs on its stored name (PlaceAgents).
 	atRetro := []RunningStep{{Task: "a", Place: retro, At: retro, Role: claim.RoleImplementer, Phase: phase.Retro, Agent: "builder", RunsAsAgent: "builder", Held: true}}
 	atMerge := []RunningStep{{Task: "a", Place: merge, At: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger"}}
 	heldAtMerge := []RunningStep{{Task: "a", Place: merge, At: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger", Held: true}}

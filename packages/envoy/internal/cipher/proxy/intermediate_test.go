@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxy/intermediate_test.go
-// The intermediate a broker pod asks Certificate Authority Service for: the request, the
-// answer it takes and the ones it refuses, its renewal with 2 days left, its retries, the log
-// line of each intermediate, and readiness while it holds none. The service is the stand-in
-// the local stack runs (proxyrulestest.CAStand), and the clock is a row's own.
 package proxy
 
 import (

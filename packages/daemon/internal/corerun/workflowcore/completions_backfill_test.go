@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// backfill runs the statements of migrations.PhaseCompletedAtBackfill on r's database, as the
-// migration runs them.
 func backfill(t *testing.T, r *rig) {
 	t.Helper()
 	all, err := migrations.All()
@@ -37,12 +35,6 @@ func backfill(t *testing.T, r *rig) {
 	})
 }
 
-// A row that holds a completion at the zero time, as migration 0026 left the rows it found and a
-// daemon older than it wrote, loads with Completed 0, which the check of
-// TestEveryLoadedRowWithACompletionIsCompleted reports. The backfill gives the implementer's row at
-// its step its issue's moved_at rounded up to the millisecond, since no entry was raised on the row
-// and its task's real completions come later, and the tester's row 1970-01-01T00:00:00.001Z; each
-// then loads completed, so the check reports nothing.
 func TestTheBackfillCompletesEachRowThatHoldsACompletion(t *testing.T) {
 	t.Parallel()
 	r, _ := planned(t)
@@ -95,12 +87,6 @@ func TestTheBackfillCompletesEachRowThatHoldsACompletion(t *testing.T) {
 	}
 }
 
-// The core writes a row back only where the step changed it (saveRows, save.go:111), with the
-// completion time its loader read (clockOf(TimeOf), save.go:146), which keeps a whole millisecond. A
-// row the backfill set and the core then wrote again, for a change of another field, still holds the
-// time the backfill gave, so its way back finds it and puts the zero time back: for the
-// implementer's row at its step, whose time is its raise rounded up to the millisecond, and for the
-// tester's, 1970-01-01T00:00:00.001Z.
 func TestTheBackfillsWayBackFindsARowTheCoreWroteAgain(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
@@ -162,21 +148,10 @@ func TestTheBackfillsWayBackFindsARowTheCoreWroteAgain(t *testing.T) {
 	}
 }
 
-// roundedUp is t rounded up to the whole millisecond, as the backfill rounds a raise (the store
-// keeps a microsecond).
 func roundedUp(t time.Time) time.Time {
 	return t.Add(999 * time.Microsecond).Truncate(time.Millisecond)
 }
 
-// The report a move carries where no carrier enters the step is the completed row of the task whose
-// completion is the latest (workflowcore's lastReport, which orders rows by completed_at), and the
-// backfill changes which row that is for no task that holds a real completion: a completion with no
-// time sorts before every real completion of its task, as the zero time did. Here the tester's completion is real, a minute before
-// epoch, and the implementer's, written before 0026, has no time; its entry was raised an hour after
-// the tester's completion. After the backfill the implementer's row is completed a millisecond before
-// the tester's, and the move into accepting on a person's approval carries the tester's row
-// (tester_passed). The control: the implementer's entry raised an hour before the tester's completion
-// keeps that raise as its time, and the move carries the tester's row too.
 func TestTheBackfillKeepsTheReportAMoveCarries(t *testing.T) {
 	t.Parallel()
 	testerCompleted := epoch.Add(-time.Minute)

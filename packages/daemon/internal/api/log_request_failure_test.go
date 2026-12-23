@@ -81,8 +81,6 @@ func TestLogRequestFailureLogsWarnOnceTheRequestItselfHasEnded(t *testing.T) {
 			case c.cancelRequest:
 				hangUp()
 			case c.expireRequest:
-				// A deadline already in the past leaves the request's own context ended with
-				// DeadlineExceeded, with no wait for the clock.
 				var expired context.CancelFunc
 				requestContext, expired = context.WithDeadline(request.Context(), time.Now().Add(-time.Minute))
 				defer expired()

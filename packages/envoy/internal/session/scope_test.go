@@ -48,6 +48,16 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 			t.Errorf("a row %s holds layout %+v, want %+v", name, row.stored(), stored)
 		}
 	}
+	for _, principal := range []KnownSession{
+		{Principal: "legacy@example.com"},
+		{PrincipalRecorded: true},
+		{},
+	} {
+		if got := newKnownRow(principal, kvchunk.Layout{}).session(); !reflect.DeepEqual(got, principal) {
+			t.Errorf("a row with principal %q (recorded %t) gives back %q (recorded %t)",
+				principal.Principal, principal.PrincipalRecorded, got.Principal, got.PrincipalRecorded)
+		}
+	}
 	first, second := newKnownRow(record, kvchunk.Layout{}), newKnownRow(record, kvchunk.Layout{})
 	if first.session().Scope != second.session().Scope {
 		t.Errorf("two rows of one scope hold two copies of it")

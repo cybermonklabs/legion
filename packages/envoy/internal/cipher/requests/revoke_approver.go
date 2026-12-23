@@ -1,7 +1,3 @@
-// revoke_approver.go is a person's revoke of a grant (RevokeByApprover): who may end it
-// (mayRevoke), the transaction that ends it on the grant the person rule judged (revokeJudged),
-// and the operator's withhold from every box of the grant's session (lockSessionEnrollments,
-// withholdOnSession, withhold). The person rule it reads first is hide.go's.
 package requests
 
 import (

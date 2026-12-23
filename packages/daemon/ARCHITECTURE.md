@@ -165,7 +165,15 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   State, issue records and the CLI show each standing wait.
 
 - Every role of an issue, the reviewer included, shares the working copy of the branch its task names; the reviewer reads the head and base recorded at its launch, not the working copy's moving head.
-  It reviews its task's pull request while that is open; else, while the issue's own pull request is not open, the pull request and head an architect of its tree assigned it (`assign_review`), while the issue stands at the generation, its tree at the run and its own pull request at the one the assignment was written at; else its task's merged or closed pull request.
+  The built-in reviewer uses an active assignment from its tree's architect (`assign_review`) in preference to its task's pull request, even if the latter is open.
+  The assignment is active only while the issue's generation, its tree's run, and its own pull request still match the assignment's basis.
+  When the reviewer names a pull request, a matching active assignment supplies the head.
+  An unnamed submission still targets the task's own pull request.
+  A confirmed submission clears the exact matching assignment in the transaction that records or reads back the review.
+  Returning an identical confirmed review also fulfills an assignment of the same pull request at the same head, without another post.
+  To replace an unfinished side review, assign the pull request of the task the reviewer serves.
+  When `submit_review` completes that replacement, subsequent launches read the task's pull request at its current head.
+  An issue can record or link an assigned pull request without changing the assignment.
   The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
   An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.
   Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
