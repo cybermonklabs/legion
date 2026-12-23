@@ -16,7 +16,7 @@ func commandOutcomesAt(t *testing.T, f *answersFixture, cut *time.Time, commandO
 	if cut != nil {
 		ctx, since = asof.WithCut(t.Context(), asof.CutAt(*cut)), cut.Add(-72*time.Hour)
 	}
-	items, err := List(ctx, f.database.Pool, answersReader, since, commandOutcomes)
+	items, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, commandOutcomes)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -686,6 +686,17 @@
       "jj": true
     },
     {
+      "script": "proven-sessions.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "PROVEN_SESSIONS_EVIDENCE_DIR",
+      "timeout_minutes": 35,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/proven-sessions.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself twice, the control with the project's proven sessions off and then the proof with them on, and it reaches no outside service; a run takes four to ten minutes",
+      "jj": true
+    },
+    {
       "script": "plan-roles.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -1097,6 +1108,18 @@
     {
       "script": "claude-bridge-redelivery.sh",
       "needs": "bun, sha256sum, a writable TMPDIR short enough for the bridge's Unix socket, and a legion binary built from the commit under test (--legion), whose claude-bridge it runs; its case 3 also needs bunx, which fetches the worker image's pinned Claude Code, and a real model key file (CLAUDE_BRIDGE_REDELIVERY_MODEL_KEY_FILE, default /var/run/model-gateway-key/key), optionally with ANTHROPIC_BASE_URL for a model gateway. It acts as Envoy and the inbox client itself and starts no daemon, no Envoy and no database"
+    },
+    {
+      "script": "single-node-acceptance.sh",
+      "needs": "a devbox, from the operator's own session, whose gh is the proof human: docker with compose and room to build the Envoy image of the checkout it runs, tmux, mise with the Oh My Pi .omp-pin names, bun and this repository's node_modules, jq, curl, python3, git, jj, agent-secrets with the implement App's and the review App's broker github-app secrets (SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET), a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file), the real test repository it writes branches and pull requests on (SINGLE_NODE_REPOSITORY), and a Legion checkout or a prebuilt kit to run (--source, --kit)"
+    },
+    {
+      "script": "prod-run.sh",
+      "needs": "an off-box build kit of a main commit (LIVE_RIG_PREBUILT, its legion, dispatch, driver and envoy-listener), a loopback PostgreSQL (LEGION_TEST_PG_DSN), the pinned Oh My Pi (LEGION_OMP_PATH), an installed nats-server (LEGION_E2E_NATS_BIN) and an authenticated model route (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL and its key command or file)"
+    },
+    {
+      "script": "staging-reader-bundle.sh",
+      "needs": "a pristine checkout of the reviewed source commit with git and bun, the exact bun revision, the trusted bundle's SHA-256 and a new output path; it runs outside the reader Job, never on a hosted runner"
     },
     {
       "script": "multi-task-release.sh",
