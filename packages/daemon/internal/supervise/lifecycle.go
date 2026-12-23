@@ -163,6 +163,11 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 }
 
 func (m *Machine) checkLaunch(ctx context.Context) error {
+	if m.deps.CheckEngineLaunch != nil {
+		if err := m.deps.CheckEngineLaunch(ctx, m.claim); err != nil {
+			return err
+		}
+	}
 	return m.deps.Store.CheckLaunch(ctx, m.claim)
 }
 

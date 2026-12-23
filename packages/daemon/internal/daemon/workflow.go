@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -52,6 +53,7 @@ type workflowRuntime struct {
 	dispatch                                                           dispatch.Client
 	engineEvents                                                       engineEventReader
 	engineFeed                                                         jetstream.Consumer
+	engineSnapshotAtBoot                                               *engineevent.EngineSnapshot
 	engineWaitChanged                                                  chan struct{}
 	engineStartChanged                                                 chan struct{}
 	runner                                                             *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]

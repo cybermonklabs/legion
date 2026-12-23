@@ -1,0 +1,95 @@
+-- A legacy generation remains a historical key, not an authority epoch. Different old
+-- generations can have identical task, step and error keys. Claim generation counts launches.
+alter table issues add column run_epoch bigint check (run_epoch >= 0);
+alter table claims add column run_epoch bigint check (run_epoch >= 0),
+    add column epoch_stop_generation bigint not null default 0;
+alter table outbox add column run_epoch bigint check (run_epoch >= 0);
+
+update issues i set run_epoch = e.run_epoch from engine_issues e where i.key = e.issue_key;
+
+create function daemon_legacy_run_epoch(p_issue text, p_generation bigint) returns bigint
+language sql stable as $$
+    select case when i.generation = p_generation then i.run_epoch else 0 end
+      from issues i where i.key = p_issue
+$$;
+
+create function daemon_bind_issue_run_epoch() returns trigger language plpgsql as $$
+begin
+    if tg_op = 'INSERT' or old.generation is distinct from new.generation then
+        select e.run_epoch into new.run_epoch from engine_issues e where e.issue_key = new.key;
+    end if;
+    return new;
+end
+$$;
+
+create trigger bind_issue_run_epoch before insert or update of generation on issues
+for each row execute function daemon_bind_issue_run_epoch();
+
+create function daemon_bind_claim_run_epoch() returns trigger language plpgsql as $$
+begin
+    if tg_op = 'INSERT' or old.serving_generation is distinct from new.serving_generation then
+        new.run_epoch := daemon_legacy_run_epoch(new.issue, new.serving_generation);
+    end if;
+    return new;
+end
+$$;
+
+update claims c set run_epoch = daemon_legacy_run_epoch(c.issue, c.serving_generation)
+where exists (select 1 from issues i where i.key = c.issue);
+
+create trigger bind_claim_run_epoch before insert or update of serving_generation on claims
+for each row execute function daemon_bind_claim_run_epoch();
+
+create function daemon_bind_plan_run_epoch() returns trigger language plpgsql as $$
+begin
+    if tg_op = 'INSERT' or old.generation is distinct from new.generation then
+        new.run_epoch := coalesce(daemon_legacy_run_epoch(new.issue, new.generation), 0);
+        -- A carry writes the new cursor before it updates the issue's legacy key.
+        if new.run_epoch = 0 then
+            select coalesce(e.run_epoch, 0) into new.run_epoch
+              from issues i join engine_issues e on e.issue_key = i.key
+             where i.key = new.issue and new.generation = i.generation + 1;
+            new.run_epoch := coalesce(new.run_epoch, 0);
+        end if;
+    end if;
+    return new;
+end
+$$;
+
+do $$
+declare
+    target text;
+begin
+    foreach target in array array['issue_plans', 'plan_tasks', 'plan_steps', 'plan_roles',
+        'step_starts', 'task_attestations', 'run_retros', 'plan_branches', 'core_start_errors'] loop
+        execute format('alter table %I add column run_epoch bigint not null default 0 check (run_epoch >= 0)', target);
+        execute format('update %I r set run_epoch = i.run_epoch from issues i where r.issue = i.key and r.generation = i.generation and i.run_epoch is not null', target);
+        execute format('create trigger bind_plan_run_epoch before insert or update of generation on %I for each row execute function daemon_bind_plan_run_epoch()', target);
+    end loop;
+end
+$$;
+
+create function daemon_outbox_run_epoch(p_issue text, p_kind text, p_payload jsonb) returns bigint
+language sql stable as $$
+    select case
+        when p_kind in ('engine_run_stop', 'state_change', 'state_admission', 'state_boot') then null
+        when p_kind = 'engine_request' then (select r.run_epoch from engine_requests r where r.request_id::text = p_payload->>'request_id')
+        when jsonb_typeof(p_payload->'generation') = 'number'
+            then daemon_legacy_run_epoch(p_issue, (p_payload->>'generation')::bigint)
+        else (select run_epoch from engine_issues where issue_key = p_issue)
+    end
+$$;
+
+update outbox set run_epoch = daemon_outbox_run_epoch(issue, kind, payload);
+
+create function daemon_bind_outbox_run_epoch() returns trigger language plpgsql as $$
+begin
+    new.run_epoch := daemon_outbox_run_epoch(new.issue, new.kind, new.payload);
+    return new;
+end
+$$;
+
+create trigger bind_outbox_run_epoch before insert on outbox
+for each row execute function daemon_bind_outbox_run_epoch();
+
+create index outbox_issue_run_epoch on outbox (issue, run_epoch) where run_epoch is not null;

@@ -22,3 +22,21 @@ func readEngineAttemptState(ctx context.Context, tx pgx.Tx, project string) ([]a
 	}
 	return views, nil
 }
+
+func projectIssueRunEpochs(ctx context.Context, tx pgx.Tx, project, issue string, view map[string]api.Issue) error {
+	rows, err := tx.Query(ctx, `select issue_key, run_epoch from engine_issues
+		where project = $1 and ($2 = '' or issue_key = $2)`, project, issue)
+	if err != nil {
+		return err
+	}
+	var key string
+	var epoch int64
+	_, err = pgx.ForEachRow(rows, []any{&key, &epoch}, func() error {
+		if record, ok := view[key]; ok {
+			record.RunEpoch = new(epoch)
+			view[key] = record
+		}
+		return nil
+	})
+	return err
+}

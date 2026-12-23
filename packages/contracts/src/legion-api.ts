@@ -624,6 +624,7 @@ const legionSubmittedReview = z.object({
 const legionIssue = z.object({
   key: nonEmptyString.optional(),
   generation: z.number().int().nonnegative().optional(),
+  runEpoch: z.number().int().nonnegative().optional(),
   phase: z.enum(LEGION_PHASES),
   completionPhase: z
     .enum([
@@ -1083,6 +1084,8 @@ export const LegionStateResponse = z.object({
         role: z.string(),
         sessionId: z.string().optional(),
         state: z.string(),
+        runEpoch: z.number().int().nonnegative().optional(),
+        cause: z.string().optional(),
       })
     )
     .optional(),

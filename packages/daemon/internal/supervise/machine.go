@@ -480,6 +480,7 @@ type Deps struct {
 	PrepareEngineLaunch     func(context.Context, Claim) (runtime.SessionStart, error)
 	EngineSpecs             EngineSpecs
 	RecordEngineEnd         func(context.Context, Claim, string, string) error
+	CheckEngineLaunch       func(context.Context, Claim) error
 	RecordEngineReceipt     func(context.Context, Claim) error
 	EngineOwnsIssue         func(context.Context, string) (bool, error)
 	RecordClaimEnd          func(context.Context, Claim, ClaimEndKind) error
@@ -2527,6 +2528,11 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 			m.claim.SessionRun.WorkerModel = spec.OhMyPiModel()
 		}
 		m.claim.SessionRun.WorkerRelease = m.deps.WorkerRelease
+	}
+	if m.deps.CheckEngineLaunch != nil {
+		if err := m.deps.CheckEngineLaunch(ctx, building); err != nil {
+			return runtime.SpawnSpec{}, err
+		}
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role
 	spec.Generation, spec.BootToken = m.claim.Generation, token

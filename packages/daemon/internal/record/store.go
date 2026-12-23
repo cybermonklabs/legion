@@ -1008,6 +1008,8 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 
 var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
 		where outbox.id = $8 and ` + outboxClaimable + `
+		and (outbox.run_epoch is null or outbox.run_epoch = (
+			select run_epoch from engine_issues where issue_key = outbox.issue))
 		returning ` + outboxColumns
 
 var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running

@@ -320,7 +320,9 @@ func stateFor(state State, restore, strip int, took *tookOff) State {
 			state = applyValueStrip(took, place, row.state, state, restore)
 		}
 	}
-	if restore < DaemonAPIVersion() || strip < DaemonAPIVersion() {
+	// The issue projection adds a wire-only flag. Keep the source untouched for a
+	// simultaneous reader using the legacy contract.
+	if len(state.Issues) != 0 {
 		issues := make(map[string]Issue, len(state.Issues))
 		for key, issue := range state.Issues {
 			issues[key] = shapeIssue(issue, restore, strip, took)
@@ -331,6 +333,7 @@ func stateFor(state State, restore, strip int, took *tookOff) State {
 }
 
 func shapeIssue(issue Issue, restore, strip int, took *tookOff) Issue {
+	issue.hideLegacyRunFacts = true
 	for _, row := range standIns() {
 		if row.issue != nil && restore < row.contract {
 			issue = row.issue(issue)
