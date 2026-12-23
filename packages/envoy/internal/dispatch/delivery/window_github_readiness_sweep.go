@@ -267,7 +267,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
-				p.dismissedReadinessReviews = r.readAppliedDismissals(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
+				p.verifiedReadinessReviews = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
 			}
 		}
 		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation)

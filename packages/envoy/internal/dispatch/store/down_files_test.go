@@ -117,6 +117,30 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	}
 }
 
+func TestWindowGitHubReadinessDownAllowsReapply(t *testing.T) {
+	t.Parallel()
+	const version = 20261223121654
+	const name = "20261223121654_window_github_readiness"
+	ctx := t.Context()
+	store := openMigratedTestStore(t, version)
+	const table = "merge_window_readiness_policy_fences"
+	if !tableExists(t, store, table) {
+		t.Fatalf("%s missing after initial migration", table)
+	}
+	if err := runDownScript(t, store, name, psqlStops); err != nil {
+		t.Fatal(err)
+	}
+	if tableExists(t, store, table) {
+		t.Fatalf("%s survived the down migration", table)
+	}
+	if err := store.migrate(ctx, migrationsThrough(t, version)); err != nil {
+		t.Fatalf("apply readiness again after down: %v", err)
+	}
+	if !tableExists(t, store, table) {
+		t.Fatalf("%s is missing after reapplying: the down migration left the version recorded", table)
+	}
+}
+
 // The down-file walk finds a down file that leaves what its up file added: 0002 adds the column b
 // and its down file drops nothing, so the schema after both still holds b, and the one failure
 // names the down file, its up file and b's own line of the dump after them. The control is the same

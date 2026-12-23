@@ -1053,18 +1053,18 @@ type windowStack struct {
 }
 
 type windowGitHubPull struct {
-	dismissedReadinessReviews map[string]bool
-	Number                    int             `json:"number"`
-	State                     string          `json:"state"`
-	UpdatedAt                 *time.Time      `json:"updatedAt"`
-	Head                      string          `json:"headRefOid"`
-	HeadRef                   string          `json:"headRefName"`
-	BaseRef                   string          `json:"baseRefName"`
-	Cross                     *bool           `json:"isCrossRepository"`
-	Draft                     bool            `json:"isDraft"`
-	Mergeable                 string          `json:"mergeable"`
-	ReviewDecision            json.RawMessage `json:"reviewDecision"`
-	ReadinessBase             *struct {
+	verifiedReadinessReviews map[windowReadinessReviewProof]bool
+	Number                   int             `json:"number"`
+	State                    string          `json:"state"`
+	UpdatedAt                *time.Time      `json:"updatedAt"`
+	Head                     string          `json:"headRefOid"`
+	HeadRef                  string          `json:"headRefName"`
+	BaseRef                  string          `json:"baseRefName"`
+	Cross                    *bool           `json:"isCrossRepository"`
+	Draft                    bool            `json:"isDraft"`
+	Mergeable                string          `json:"mergeable"`
+	ReviewDecision           json.RawMessage `json:"reviewDecision"`
+	ReadinessBase            *struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
 	ReadinessHead       json.RawMessage            `json:"readinessHead"`
