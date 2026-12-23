@@ -34,6 +34,7 @@ structure State where
   outcomes : Table DeliveryKey Result := fun _ => none
   recorded : Table DeliveryKey Result := fun _ => none
   published : Table DeliveryKey Result := fun _ => none
+  openObserved : Table DeliveryKey Unit := fun _ => none
 
 def State.Selected (s : State) (key : DeliveryKey) : Prop :=
   s.selected (key.issue, key.pr) = some key.revision
@@ -79,10 +80,31 @@ def approveFleet (fleet : TimedFleet.State) (key : DeliveryKey) (x : V6.Issue)
   withBasis fleet key.issue x { x.closeBasis with
     results := put x.closeBasis.results ⟨check, key.revision⟩ (some .holds) }
 
+private def withDeliveryStatus (fleet : TimedFleet.State) (key : DeliveryKey) (x : V6.Issue)
+    (status : Option DeliveryResult) : TimedFleet.State :=
+  withBasis fleet key.issue x { x.closeBasis with
+    deliveryResults := put x.closeBasis.deliveryResults key.pr status }
+
 def withDelivery (fleet : TimedFleet.State) (key : DeliveryKey) (x : V6.Issue)
     (result : Option Result) : TimedFleet.State :=
-  withBasis fleet key.issue x { x.closeBasis with
-    deliveryResults := put x.closeBasis.deliveryResults key.pr (result.bind Result.delivery) }
+  withDeliveryStatus fleet key x (result.bind Result.delivery)
+
+/-- Neither selecting work nor missing a finalization says that a pull
+request is open. Only Dispatch's exact observation establishes that status. -/
+def State.selectedStatus (s : State) (key : DeliveryKey) : Option DeliveryResult :=
+  match s.recorded key with
+  | some result => result.delivery
+  | none => if s.openObserved key = some () ∧ s.outcomes key = none then some .open else none
+
+def selectFleet (s : State) (fleet : TimedFleet.State) (key : DeliveryKey)
+    (x : V6.Issue) : TimedFleet.State :=
+  withDeliveryStatus fleet key x (s.selectedStatus key)
+
+def observeOpenFleet (s : State) (fleet : TimedFleet.State) (key : DeliveryKey)
+    (x : V6.Issue) : TimedFleet.State :=
+  if s.selected (key.issue, key.pr) = some key.revision then
+    withDeliveryStatus fleet key x (some .open)
+  else fleet
 
 def recordFleet (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (x : V6.Issue)
     (result : Result) : TimedFleet.State :=
@@ -103,6 +125,7 @@ inductive Event where
   | retract (key : DeliveryKey) (task verifier : Nat)
   | candidate (key : DeliveryKey) (check : Nat)
   | select (key : DeliveryKey)
+  | observeOpen (key : DeliveryKey)
   | outcome (key : DeliveryKey) (result : Result)
   | approve (key : DeliveryKey) (check : Nat)
   | record (key : DeliveryKey) (result : Result)
@@ -131,7 +154,12 @@ inductive StepWith (allowSelfPass : Bool) :
       (found : issueAt fleet key.issue = some x) (changed : ¬ s.Selected key) :
       StepWith allowSelfPass s fleet .dispatch (.select key)
         { s with selected := put s.selected (key.issue, key.pr) (some key.revision) }
-        (withDelivery fleet key x (s.recorded key))
+        (selectFleet s fleet key x)
+  | observeOpen (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (x : V6.Issue)
+      (found : issueAt fleet key.issue = some x) (beforeOutcome : s.outcomes key = none)
+      (beforeRecord : s.recorded key = none) (fresh : s.openObserved key = none) :
+      StepWith allowSelfPass s fleet .dispatch (.observeOpen key)
+        { s with openObserved := put s.openObserved key (some ()) } (observeOpenFleet s fleet key x)
   | outcome (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (result : Result)
       (fresh : s.outcomes key = none) :
       StepWith allowSelfPass s fleet .agent (.outcome key result)
@@ -285,20 +313,26 @@ theorem Step.publishEffects {key : DeliveryKey} {result : Result}
 
 theorem Step.selectEffects {key : DeliveryKey} (move : Step s fleet p (.select key) t next) :
     p = .dispatch ∧ t.Selected key ∧
-      ∃ x, issueAt fleet key.issue = some x ∧ next = withDelivery fleet key x (s.recorded key) := by
+      ∃ x, issueAt fleet key.issue = some x ∧ next = selectFleet s fleet key x := by
   cases move with
   | select =>
     rename_i x found changed
     exact ⟨rfl, by simp [State.Selected, put], x, found, rfl⟩
 
+private theorem withDeliveryStatus_at (fleet : TimedFleet.State) (key : DeliveryKey) (x : V6.Issue)
+    (status : Option DeliveryResult) :
+    ∃ after, issueAt (withDeliveryStatus fleet key x status) key.issue = some after ∧
+      after.closeBasis.deliveryResults key.pr = status := by
+  refine ⟨{ x with closeBasis := { x.closeBasis with
+    deliveryResults := put x.closeBasis.deliveryResults key.pr status } }, ?_, ?_⟩
+  · rw [withDeliveryStatus, withBasis_at, ite_eq_left (rfl : key.issue = key.issue)]
+  · simp [put]
+
 theorem withDelivery_at (fleet : TimedFleet.State) (key : DeliveryKey) (x : V6.Issue)
     (result : Option Result) :
     ∃ after, issueAt (withDelivery fleet key x result) key.issue = some after ∧
-      after.closeBasis.deliveryResults key.pr = result.bind Result.delivery := by
-  refine ⟨{ x with closeBasis := { x.closeBasis with
-    deliveryResults := put x.closeBasis.deliveryResults key.pr (result.bind Result.delivery) } }, ?_, ?_⟩
-  · rw [withDelivery, withBasis_at, ite_eq_left (rfl : key.issue = key.issue)]
-  · simp [put]
+      after.closeBasis.deliveryResults key.pr = result.bind Result.delivery :=
+  withDeliveryStatus_at fleet key x (result.bind Result.delivery)
 
 theorem Step.recordUnselected {key : DeliveryKey} {result : Result}
     (move : Step s fleet p (.record key result) t next) (unselected : ¬ s.Selected key) : next = fleet := by
@@ -325,6 +359,31 @@ theorem Step.publishEnabled (s : State) (fleet : TimedFleet.State) (key : Delive
     ∃ t, Step s fleet .dispatch (.publish key result) t fleet :=
   ⟨_, .publish s fleet key result recorded unpublished⟩
 
+private theorem withDeliveryStatus_protected {fleet : TimedFleet.State} {key : DeliveryKey}
+    {x before after : V6.Issue} {status : Option DeliveryResult} {issue : IssueId} {pr : Nat}
+    (found : issueAt fleet key.issue = some x) (old : issueAt fleet issue = some before)
+    (new : issueAt (withDeliveryStatus fleet key x status) issue = some after)
+    (uncounted : before.closeBasis.deliveryResults pr ≠ some .mergedIntoProtectedBase)
+    (counted : after.closeBasis.deliveryResults pr = some .mergedIntoProtectedBase) :
+    issue = key.issue ∧ pr = key.pr ∧ status = some .mergedIntoProtectedBase := by
+  have sameIssue : issue = key.issue := by
+    by_cases h : issue = key.issue
+    · exact h
+    · have same : before = after := Option.some.inj
+        (old.symm.trans (by simpa [withDeliveryStatus, withBasis_at, h] using new))
+      exact False.elim (uncounted (by simpa only [same] using counted))
+  subst issue
+  have beforeX : before = x := Option.some.inj (old.symm.trans found)
+  subst before
+  rw [withDeliveryStatus, withBasis_at, ite_eq_left (rfl : key.issue = key.issue)] at new
+  rw [← Option.some.inj new] at counted
+  have samePr : pr = key.pr := by
+    by_cases h : pr = key.pr
+    · exact h
+    · exact False.elim (uncounted (by simpa [put, h] using counted))
+  subst pr
+  exact ⟨rfl, rfl, by simpa [put] using counted⟩
+
 private theorem withDelivery_protected {fleet : TimedFleet.State} {key : DeliveryKey}
     {x before after : V6.Issue} {result : Option Result} {issue : IssueId} {pr : Nat}
     (found : issueAt fleet key.issue = some x) (old : issueAt fleet issue = some before)
@@ -332,26 +391,21 @@ private theorem withDelivery_protected {fleet : TimedFleet.State} {key : Deliver
     (uncounted : before.closeBasis.deliveryResults pr ≠ some .mergedIntoProtectedBase)
     (counted : after.closeBasis.deliveryResults pr = some .mergedIntoProtectedBase) :
     issue = key.issue ∧ pr = key.pr ∧ result = some .landedProtected := by
-  have sameIssue : issue = key.issue := by
-    by_cases h : issue = key.issue
-    · exact h
-    · have same : before = after := Option.some.inj
-        (old.symm.trans (by simpa [withDelivery, withBasis_at, h] using new))
-      exact False.elim (uncounted (by simpa only [same] using counted))
-  subst issue
-  have beforeX : before = x := Option.some.inj (old.symm.trans found)
-  subst before
-  rw [withDelivery, withBasis_at, ite_eq_left (rfl : key.issue = key.issue)] at new
-  rw [← Option.some.inj new] at counted
-  have samePr : pr = key.pr := by
-    by_cases h : pr = key.pr
-    · exact h
-    · exact False.elim (uncounted (by simpa [put, h] using counted))
-  subst pr
-  refine ⟨rfl, rfl, ?_⟩
+  obtain ⟨atIssue, atPr, credit⟩ :=
+    withDeliveryStatus_protected (status := result.bind Result.delivery) found old new uncounted counted
+  refine ⟨atIssue, atPr, ?_⟩
   cases result with
-  | none => simp [put] at counted
-  | some result => cases result <;> simp_all [put, Result.delivery]
+  | none => cases credit
+  | some result => cases result <;> simp_all [Result.delivery]
+
+private theorem State.selectedProtectedHasRecord (s : State) (key : DeliveryKey)
+    (credited : s.selectedStatus key = some .mergedIntoProtectedBase) :
+    s.recorded key = some .landedProtected := by
+  cases known : s.recorded key with
+  | none =>
+    simp only [State.selectedStatus, known] at credited
+    split at credited <;> cases credited
+  | some result => cases result <;> simp_all [State.selectedStatus, Result.delivery]
 
 /-- A new protected delivery is sourced either by the same Dispatch commit or
 by an already durable receipt for the revision Dispatch has just selected. -/
@@ -369,8 +423,17 @@ theorem Step.protectedDeliverySource (move : Step s fleet p e t next) {issue : I
     exact uncounted (by simpa only [eq] using counted)
   cases move <;> try exact (impossible rfl).elim
   case select key x found changed =>
-    obtain ⟨atIssue, atPr, receipt⟩ := withDelivery_protected found old new uncounted counted
+    obtain ⟨atIssue, atPr, credit⟩ :=
+      withDeliveryStatus_protected (status := s.selectedStatus key) found old new uncounted counted
+    have receipt := s.selectedProtectedHasRecord key credit
     exact ⟨key, atIssue.symm, atPr.symm, by simp [State.Selected, put], receipt, .inr receipt⟩
+  case observeOpen key x found pending beforeRecord fresh =>
+    by_cases selected : s.selected (key.issue, key.pr) = some key.revision
+    · have updated : issueAt (withDeliveryStatus fleet key x (some .open)) issue = some after :=
+        by simpa [observeOpenFleet, selected] using new
+      have credit := (withDeliveryStatus_protected found old updated uncounted counted).2.2
+      cases credit
+    · exact (impossible (by simp [observeOpenFleet, selected])).elim
   case approve key check x found candidate fresh pending unchecked evidence =>
     by_cases same : issue = key.issue
     · subst issue
@@ -535,6 +598,37 @@ private def selectedFleet : TimedFleet.State := withDelivery firstFleet firstKey
 private def receiptIssue : V6.Issue := { firstIssue with closeBasis := { firstIssue.closeBasis with
   deliveryResults := put firstIssue.closeBasis.deliveryResults firstKey.pr none } }
 
+private def observedOpen : State := { boot with openObserved := put boot.openObserved firstKey (some ()) }
+private def selectedOpen : State := { selected with openObserved := observedOpen.openObserved }
+private def openBeforeSelect := selectFleet observedOpen firstFleet firstKey firstIssue
+private def openAfterSelect := observeOpenFleet selected selectedFleet firstKey receiptIssue
+private def rejectedOpen : State := { selectedOpen with
+  outcomes := put selectedOpen.outcomes firstKey (some .rejected)
+  recorded := put selectedOpen.recorded firstKey (some .rejected) }
+
+theorem observedOpenSelectionControl :
+    boot.selectedStatus firstKey = none ∧ observedOpen.selectedStatus otherRevision = none ∧
+    Step boot firstFleet .dispatch (.observeOpen firstKey) observedOpen firstFleet ∧
+    Step observedOpen firstFleet .dispatch (.select firstKey) selectedOpen openBeforeSelect ∧
+    (∃ row, issueAt openBeforeSelect firstKey.issue = some row ∧
+      row.closeBasis.deliveryResults firstKey.pr = some .open) ∧
+    Step selected selectedFleet .dispatch (.observeOpen firstKey) selectedOpen openAfterSelect ∧
+    (∃ row, issueAt openAfterSelect firstKey.issue = some row ∧
+      row.closeBasis.deliveryResults firstKey.pr = some .open) ∧
+    rejectedOpen.recorded firstKey = some .rejected ∧ rejectedOpen.selectedStatus firstKey = none ∧
+    (∀ fleet next after, ¬ Step rejectedOpen fleet .dispatch (.observeOpen firstKey) next after) := by
+  refine ⟨rfl, rfl, .observeOpen _ _ _ _ rfl rfl rfl rfl, .select _ _ _ _ rfl ?_, ?_,
+    .observeOpen _ _ _ _ ?_ rfl rfl rfl, ?_, rfl, rfl, ?_⟩
+  · simp [State.Selected, observedOpen, boot]
+  · exact withDeliveryStatus_at firstFleet firstKey firstIssue (some .open)
+  · change issueAt (withDeliveryStatus firstFleet firstKey firstIssue none) firstKey.issue = some receiptIssue
+    rw [withDeliveryStatus, withBasis_at, ite_eq_left (rfl : firstKey.issue = firstKey.issue)]
+  · exact withDeliveryStatus_at selectedFleet firstKey receiptIssue (some .open)
+  · intro fleet next after move
+    cases move
+    have late : rejectedOpen.outcomes firstKey = none := by assumption
+    cases late
+
 /-- The external outcome requires no approval. Recording and publication use
 the same exact payload and are separate commits. -/
 theorem finalizationReceiptControl (key : DeliveryKey) (result : Result) :
@@ -585,7 +679,7 @@ end Controls
 Dispatch handlers that approve, record and publish. A repeated or
 inadmissible input can reach intake without writing a second result. -/
 def Event.isInput : Event → Prop
-  | .implementation .. | .pass .. | .retract .. | .candidate .. | .select _ | .outcome .. => True
+  | .implementation .. | .pass .. | .retract .. | .candidate .. | .select _ | .observeOpen _ | .outcome .. => True
   | _ => False
 
 def Event.inputOwner : Event → Part
