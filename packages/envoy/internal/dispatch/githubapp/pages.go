@@ -531,6 +531,45 @@ type BranchRuleResult struct {
 	MergeQueue  bool
 	ETag        string
 	NotModified bool
+	ByRuleset   map[int64][]BranchRuleEvidence
+}
+
+// BranchRuleEvidence preserves the policy returned by GitHub before deriving the aggregate.
+type BranchRuleEvidence struct {
+	Type       string          `json:"type"`
+	Parameters json.RawMessage `json:"parameters,omitempty"`
+}
+
+// BranchRulesetSnapshot is the version and conditions of a single repository-visible ruleset.
+type BranchRulesetSnapshot struct {
+	ID          int64     `json:"id"`
+	Target      string    `json:"target"`
+	Enforcement string    `json:"enforcement"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Conditions  struct {
+		RefName *struct {
+			Include []string `json:"include"`
+			Exclude []string `json:"exclude"`
+		} `json:"ref_name"`
+	} `json:"conditions"`
+	Rules []BranchRuleEvidence `json:"rules"`
+}
+
+// BranchRuleset reads the ruleset through the repository, including inherited rulesets GitHub
+// makes visible there. It does not ask for the source organization's administration history.
+func (c *Client) BranchRuleset(ctx context.Context, token, owner, repo string, id int64) (BranchRulesetSnapshot, error) {
+	var result BranchRulesetSnapshot
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/rulesets/"+strconv.FormatInt(id, 10), owner+"/"+repo)
+	if err != nil {
+		return result, err
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return result, fmt.Errorf("decode ruleset %d: %w", id, ShownErr(err))
+	}
+	if id <= 0 || result.ID != id || result.Target != "branch" || result.UpdatedAt.IsZero() || result.Rules == nil {
+		return result, fmt.Errorf("ruleset %d did not answer a branch ruleset with a revision and rules", id)
+	}
+	return result, nil
 }
 
 // BranchRuleChecks lists required status contexts and code scanning tools, the Apps each context
@@ -577,24 +616,8 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, err)
 		}
 		var rules []struct {
-			Type       string `json:"type"`
-			Parameters struct {
-				Approvals        int  `json:"required_approving_review_count"`
-				CodeOwners       bool `json:"require_code_owner_review"`
-				LastPushApproval bool `json:"require_last_push_approval"`
-				ThreadResolution bool `json:"required_review_thread_resolution"`
-				Reviewers        []struct {
-					MinimumApprovals int `json:"minimum_approvals"`
-				} `json:"required_reviewers"`
-
-				Checks []struct {
-					Context       string `json:"context"`
-					IntegrationID int64  `json:"integration_id"`
-				} `json:"required_status_checks"`
-				Tools []struct {
-					Tool string `json:"tool"`
-				} `json:"code_scanning_tools"`
-			}
+			BranchRuleEvidence
+			RulesetID int64 `json:"ruleset_id"`
 		}
 		if err := json.Unmarshal(body, &rules); err != nil {
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
@@ -608,9 +631,36 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 			result.ETag = header.Get("ETag")
 		}
 		for _, rule := range rules {
+			if rule.RulesetID > 0 {
+				if result.ByRuleset == nil {
+					result.ByRuleset = make(map[int64][]BranchRuleEvidence)
+				}
+				result.ByRuleset[rule.RulesetID] = append(result.ByRuleset[rule.RulesetID], rule.BranchRuleEvidence)
+			}
+			var parameters struct {
+				Approvals        int  `json:"required_approving_review_count"`
+				CodeOwners       bool `json:"require_code_owner_review"`
+				LastPushApproval bool `json:"require_last_push_approval"`
+				ThreadResolution bool `json:"required_review_thread_resolution"`
+				Reviewers        []struct {
+					MinimumApprovals int `json:"minimum_approvals"`
+				} `json:"required_reviewers"`
+				Checks []struct {
+					Context       string `json:"context"`
+					IntegrationID int64  `json:"integration_id"`
+				} `json:"required_status_checks"`
+				Tools []struct {
+					Tool string `json:"tool"`
+				} `json:"code_scanning_tools"`
+			}
+			if len(rule.Parameters) != 0 {
+				if err := json.Unmarshal(rule.Parameters, &parameters); err != nil {
+					return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
+				}
+			}
 			switch rule.Type {
 			case "pull_request":
-				p, reviews := rule.Parameters, &result.Reviews
+				p, reviews := parameters, &result.Reviews
 				reviews.Approvals = max(reviews.Approvals, p.Approvals)
 				reviews.CodeOwners = reviews.CodeOwners || p.CodeOwners
 				reviews.LastPushApproval = reviews.LastPushApproval || p.LastPushApproval
@@ -619,14 +669,14 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 					reviews.RequiredReviewers = reviews.RequiredReviewers || reviewer.MinimumApprovals > 0
 				}
 			case "required_status_checks":
-				for _, check := range rule.Parameters.Checks {
+				for _, check := range parameters.Checks {
 					names[check.Context] = struct{}{}
 					if check.Context != "" && check.IntegrationID > 0 && !slices.Contains(apps[check.Context], check.IntegrationID) {
 						apps[check.Context] = append(apps[check.Context], check.IntegrationID)
 					}
 				}
 			case "code_scanning":
-				for _, tool := range rule.Parameters.Tools {
+				for _, tool := range parameters.Tools {
 					names[tool.Tool] = struct{}{}
 				}
 			case "merge_queue":
