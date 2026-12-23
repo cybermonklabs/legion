@@ -76,6 +76,8 @@ out=$2
 for command in git tar go curl jq psql python3; do
   command -v "$command" >/dev/null || fail "the command $command is necessary. Install it and run this script again."
 done
+python=$(python3 -c 'import sys; print(sys.executable)')
+readonly python
 database_url=${CAPTURE_DATABASE_URL:-}
 [[ -n "$database_url" ]] || fail "CAPTURE_DATABASE_URL must name an empty Postgres database on a loopback host for the server to migrate."
 
@@ -341,13 +343,15 @@ for ((attempt = 1; attempt <= server_starts; attempt++)); do
   server_log=$work/server-$attempt.log
   # python3 gives the server that environment and PATH alone, as card-questions.sh does: env -i
   # would put DATABASE_URL, which can hold a password, on a command line any local user reads.
+  # The interpreter runs by its own path (python, above): a version manager's python3 shim would
+  # look for it under the server's empty HOME.
   (
     names=PATH
     for assignment in "${environment[@]}" "${port_environment[@]}"; do
       export "${assignment?}"
       names+=" ${assignment%%=*}"
     done
-    exec python3 -c 'import os, sys; os.execvpe(sys.argv[2], sys.argv[2:], {name: os.environ[name] for name in sys.argv[1].split()})' \
+    exec "$python" -I -c 'import os, sys; os.execvpe(sys.argv[2], sys.argv[2:], {name: os.environ[name] for name in sys.argv[1].split()})' \
       "$names" "$work/envoy-dispatch"
   ) >"$server_log" 2>&1 &
   server_pid=$!

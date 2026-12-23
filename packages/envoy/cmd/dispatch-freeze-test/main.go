@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 type options struct {
@@ -347,6 +348,12 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 		return err
 	}
 	if which == "seed" {
+		// The seed gets the password in PGPASSWORD, which pgx reads where the URL gives none, so
+		// no process's arguments hold it.
+		bare, password, given, split := pgdsn.WithoutPassword(dsn)
+		if split != nil {
+			return split
+		}
 		seedLog := filepath.Join(dir, "seed.log")
 		log, open := os.OpenFile(seedLog, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 		if open != nil {
@@ -356,8 +363,11 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 		// One writer takes both of its streams to seed.log and to this command's standard output,
 		// which the shell helper copies to the builds Job log.
 		endSeed := stage(which + "/dispatch-seed")
-		seed := exec.CommandContext(ctx, o.seedBinary, "--database-url", dsn, "--scale", "1")
+		seed := exec.CommandContext(ctx, o.seedBinary, "--database-url", bare, "--scale", "1")
 		seed.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR")}
+		if given {
+			seed.Env = append(seed.Env, "PGPASSWORD="+password)
+		}
 		output := &seedCapture{log: log}
 		seed.Stdout, seed.Stderr = output, output
 		seedErr := seed.Run()

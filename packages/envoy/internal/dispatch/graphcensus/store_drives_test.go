@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // StoredKind is one kind of tuple a writer of the store appends: the kind of the node the tuple is
@@ -583,8 +585,16 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		},
 		Drive: func(t *testing.T) {
 			t.Helper()
-			process = cmdtest.Start(t, "dispatch-seed", exec.Command(binary,
-				"--database-url", database.Pool.Config().ConnString(), "--scale", seedScale, "--no-migrate"))
+			// The seed gets the password in PGPASSWORD, so no process's arguments hold it.
+			bare, password, given, err := pgdsn.WithoutPassword(database.Pool.Config().ConnString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed := exec.Command(binary, "--database-url", bare, "--scale", seedScale, "--no-migrate")
+			if given {
+				seed.Env = append(os.Environ(), "PGPASSWORD="+password)
+			}
+			process = cmdtest.Start(t, "dispatch-seed", seed)
 			queuedAt(t, asks, "asks", "insert into asks")
 		},
 		// The issues' nodes, which the seed writes before their documents, each document's node,

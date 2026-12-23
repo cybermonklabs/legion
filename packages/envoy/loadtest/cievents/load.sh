@@ -209,13 +209,17 @@ start_dispatch() {
     ENVOY_URL="$LISTENER_URL" ENVOY_TOKEN="$LISTENER_KEY" NATS_URLS="$NATS_URLS")
   # python3 gives the server that environment and PATH alone, as scripts/card-questions.sh does:
   # env -i would put DATABASE_URL, which can hold a password, on a command line any local user reads.
+  # The interpreter is found by its own path first: a version manager's python3 shim would look
+  # for it under the server's empty HOME.
+  local python
+  python=$(python3 -c 'import sys; print(sys.executable)')
   (
     names=PATH
     for assignment in "${environment[@]}"; do
       export "${assignment?}"
       names+=" ${assignment%%=*}"
     done
-    exec python3 -c 'import os, sys; os.execvpe(sys.argv[2], sys.argv[2:], {name: os.environ[name] for name in sys.argv[1].split()})' \
+    exec "$python" -I -c 'import os, sys; os.execvpe(sys.argv[2], sys.argv[2:], {name: os.environ[name] for name in sys.argv[1].split()})' \
       "$names" "$DATA/bin/dispatch"
   ) >> "$OUT/dispatch.log" 2>&1 &
   DPID=$!

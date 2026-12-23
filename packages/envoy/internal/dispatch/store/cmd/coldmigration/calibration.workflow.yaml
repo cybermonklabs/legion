@@ -109,7 +109,8 @@ jobs:
           log="$RUNNER_TEMP/calibration/calibration.log"
           mkdir -p "${log%/*}"
           printf 'runner: %s\njob: %s (run %s, attempt %s)\n' "$RUNNER_NAME" "$JOB_ID" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$log"
-          "$BINARY" --calibrate --database-url "postgres://postgres:ci@127.0.0.1:$SERVER_PORT/postgres?sslmode=disable" 2>&1 | tee -a "$log"
+          # The password reaches the binary in PGPASSWORD, which pgx reads where the URL gives none.
+          PGPASSWORD=ci "$BINARY" --calibrate --database-url "postgres://postgres@127.0.0.1:$SERVER_PORT/postgres?sslmode=disable" 2>&1 | tee -a "$log"
       - name: Keep the calibration's log and the server's
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

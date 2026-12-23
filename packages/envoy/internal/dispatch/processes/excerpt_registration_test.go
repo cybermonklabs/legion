@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // registrationSchemaCase is one database shape the registration tests run on: a fresh head
@@ -466,11 +468,19 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 }
 
 // runRegistrationCheck runs scripts/excerpt-writes.sh --registration-check on databaseURL and
-// answers the script's exit code and its output, standard error included.
+// answers the script's exit code and its output, standard error included. The script takes a URL
+// with no password, as its header says, and its psql reads the password from PGPASSWORD.
 func runRegistrationCheck(t *testing.T, databaseURL string) (int, string) {
 	t.Helper()
+	bare, password, given, err := pgdsn.WithoutPassword(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	script := filepath.Join("..", "..", "..", "scripts", "excerpt-writes.sh")
-	cmd := exec.CommandContext(context.Background(), "bash", script, "--registration-check", databaseURL)
+	cmd := exec.CommandContext(context.Background(), "bash", script, "--registration-check", bare)
+	if given {
+		cmd.Env = append(os.Environ(), "PGPASSWORD="+password)
+	}
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return 0, string(out)
