@@ -1216,7 +1216,6 @@ GROUPS = [
         "TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther",
         "TestTheSweepWaitsForAReleasesQueuedResumeAndRetiresNothingOfIt",
         "TestTheTerminalCopyDropsTheProbesReportAndShowsAPromptAtOnce",
-        "TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro",
         "TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse",
         "TestTheUnreadPodNoticeStatesTheRestatedTerms",
         "TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames",
