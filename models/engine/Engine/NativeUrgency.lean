@@ -21,8 +21,13 @@ theorem nativeReadyExit {rules : Rules} (s : State) (id : SessionId)
     · exact ⟨_, _, Or.inr (Or.inl rfl), .discardReady _ _ buffered actionable deferred, rfl, rfl⟩
 
 def permits (rules : Rules) (s : State) (event : Event) : Prop :=
-  s.native.limits = none ∨ rules.allowsNormal s.native ∨
+  let ordinary := s.native.limits = none ∨ rules.allowsNormal s.native ∨
     ∃ buffered, s.native.pendingInput = some buffered ∧ handles buffered event
+  if rules.fleet = .redeliversWorkerFirstTurn then
+    match event with
+    | .redeliverReady id => s.native.pendingInput = some (.ready id)
+    | _ => ordinary
+  else ordinary
 
 theorem originalSelectsBuffered {s : State} {buffered : Ingress} {limits : NativeTiming.Limits}
     {event : Event} (configured : s.native.limits = some limits)

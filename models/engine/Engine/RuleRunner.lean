@@ -27,6 +27,28 @@ structure SavedReady where
   stamp : OpaqueModeDrain.Effect
   arrival : Nat
 
+/-- This issue is owned by the stepless decider at this run and mode epoch.
+Process availability is a separate condition, not a test of who owes work. -/
+def nativeDeciderOwns (drain : NativeDrain.State) (f : TimedFleet.State) (key : EscalationKey) : Prop :=
+  ∃ row, (NativeDrain.world f).dispatch.issues key.issue = some row ∧
+    key = row.key key.issue ∧ row.stepless = true ∧
+    (drain.ledger f key.issue).phase = .active .a2 ∧
+    (drain.ledger f key.issue).epoch = row.modeEpoch
+
+/-- One exact committed request authorizes this worker ID in the current
+mode. This does not identify which request disposition an ID answers. -/
+def currentWorkerAuthorization (drain : NativeDrain.State) (f : TimedFleet.State)
+    (key : EscalationKey) (id : SessionId) : Prop :=
+  let w := NativeDrain.world f
+  let rows := drain.rows key.issue
+  ∃ req work, w.dispatch.work key.issue req = some work ∧ req.runEpoch = key.epoch ∧ work.worker = id ∧
+    ∃ row decisionId decision, w.dispatch.issues key.issue = some row ∧
+      w.agents.decisions decisionId = some decision ∧
+      decision.key = key ∧ decision.modeEpoch = row.modeEpoch ∧ decision.request = req ∧ decision.work = work ∧
+      w.dispatch.decided decisionId = some work ∧
+      rows.effects (.workDecision, decisionId) = some ⟨decisionId, .workDecision, .a2, row.modeEpoch⟩ ∧
+      rows.receipts (.workDecision, decisionId) = some row.modeEpoch
+
 structure ReleaseDebt where
   architect : Nat → EscalationKey → Prop := fun _ _ => False
   worker : Nat → EscalationKey → SessionId → Prop := fun _ _ _ => False
@@ -114,12 +136,12 @@ private def NativeState.captureReleaseDebt (s : NativeState) (before : TimedFlee
   | some _, .finishRelease episode =>
     { debt with
       architect := fun gap key => gap = episode ∧ before.fleet.release = .active episode ∧
-        before.fleet.admission.wanted key ∧ ¬ LiveOrReplacing before.fleet.engine.world key
+        before.fleet.admission.wanted key ∧ ¬ LiveOrReplacing before.fleet.engine.world key ∧
+        nativeDeciderOwns s.drain before key
       worker := fun gap key id => gap = episode ∧ before.fleet.release = .active episode ∧
         before.current key ∧ before.fleet.hasAdmittedSlot key ∧
         before.fleet.engine.world.daemon.attempts id = none ∧
-        ∃ req work, before.fleet.engine.world.dispatch.work key.issue req = some work ∧
-          req.runEpoch = key.epoch ∧ work.worker = id }
+        nativeDeciderOwns s.drain before key ∧ currentWorkerAuthorization s.drain before key id }
   | some _, .start key id =>
     { debt with issued := fun j => debt.issued j ∨
       j = id ∧ ∃ gap, before.fleet.release = .ready gap ∧ debt.architect gap key }
@@ -212,6 +234,7 @@ structure Rules where
   parent : ParentCapacityControls.Variant := .original
   replacesUnread : Bool := false
   dropsCrashedReady : Bool := false
+  authorsForeignStart : Bool := false
 
 /-- A planted fault makes dispatching an owed start depend on the protected head.
     The correct engine receives only the recorded start intent. -/
@@ -296,7 +319,13 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     rules.allowsNormal s.native ∧
     match e with
     | .connected _ => False
-    | .start key _ | .worker key _ => rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key
+    | .start key _ =>
+      rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
+      (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true)
+    | .worker key id =>
+      rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
+      (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
+      (currentWorkerAuthorization s.native.drain s.fleet key id ∨ rules.fleet = .startsUnrequestedWorker)
     | .send id =>
       rules.permitsCompetingStart s ∧
       ∀ attempt, s.fleet.fleet.engine.world.daemon.attempts id = some attempt →
@@ -619,6 +648,7 @@ inductive Event where
   | ingress (event : Ingress)
   | acceptReady (attempt : SessionId)
   | discardReady (attempt : SessionId)
+  | redeliverReady (attempt : SessionId)
   | retainReady (attempt : SessionId)
   | recoverReady (attempt : SessionId)
   | retireReady (attempt : SessionId)
@@ -759,6 +789,24 @@ def Rules.authorizesReady (rules : Rules) (s : State) (ticket : StartClock) : Pr
   rules.authorizesStartAction s.fleet ticket.key ticket.role ∧
     (s.native.limits = none ∨ rules.permitsEpoch s.fleet ticket.key)
 
+def Rules.canRedeliverWorker (rules : Rules) (s : State) (id : SessionId) (turn : WorkerTurn) : Prop :=
+  let w := s.fleet.fleet.engine.world
+  let ledger := s.native.drain.ledger s.fleet turn.key.issue
+  turn.attempt = id ∧ turn.request.runEpoch = turn.key.epoch ∧ turn.work.worker = id ∧
+  s.native.limits.isSome = true ∧
+  w.daemon.workerTickets id = some turn ∧ turn ∈ w.daemon.workerOutbox ∧
+  w.dispatch.work turn.key.issue turn.request = some turn.work ∧
+  w.daemon.attempts id = some ⟨turn.key, .worker, .running⟩ ∧
+  w.daemon.runtimeOutbox id = some turn.key ∧ s.fleet.sent id = some () ∧
+  (∃ row, w.dispatch.issues turn.key.issue = some row ∧ row.stepless = true ∧ row.modeEpoch = turn.modeEpoch) ∧
+  ledger.process ≠ .crashed ∧ ledger.phase = .active .a2 ∧ ledger.epoch = turn.modeEpoch ∧
+  ledger.effects (.executionGrant, id) = some ⟨id, .executionGrant, .a2, turn.modeEpoch⟩ ∧
+  ledger.receipts (.executionGrant, id) = some turn.modeEpoch ∧
+  ledger.dispositions (.executionGrant, id) = none ∧
+  ∃ ticket atFirst,
+    s.fleet.starts id = some ticket ∧ ticket.key = turn.key ∧ ticket.role = .worker ∧
+    s.fleet.results id = some (.running atFirst) ∧ rules.authorizesReady s ticket ∧ s.fleet.now < ticket.dueAt
+
 /-- An ordinary ready frame can immediately consume the stamped execution
 grant. A crash can instead park that exact frame outside the global buffer. -/
 def Rules.readyPermitted (rules : Rules) (s : State) (id : SessionId) : Prop :=
@@ -848,6 +896,13 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (inactive : ¬ rules.readyPermitted s id)
       (notDeferred : ¬ ∃ frame, rules.deferReady s id frame) :
       Step rules s .daemon (.discardReady id) { s with native := { s.native with pendingInput := none } }
+  | redeliverReady (s : State) (id : SessionId) (turn : WorkerTurn)
+      (fault : rules.fleet = .redeliversWorkerFirstTurn)
+      (buffered : s.native.pendingInput = some (.ready id))
+      (ready : rules.canRedeliverWorker s id turn) :
+      Step rules s .daemon (.redeliverReady id) { s with
+        fleet := NativeTiming.mapDaemon s.fleet fun d => { d with workerOutbox := turn :: d.workerOutbox }
+        native := { s.native with pendingInput := none } }
   | retainReady (s : State) (id : SessionId) (frame : SavedReady)
       (buffered : s.native.pendingInput = some (.ready id))
       (retain : rules.deferReady s id frame) :
@@ -1263,6 +1318,7 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
     (step : Step rules s p event t) :
     t.modeIssue = s.modeIssue ∧ (s.keepsMode s.fleet → t.keepsMode t.fleet) := by
   cases step
+  case redeliverReady => exact ⟨rfl, id⟩
   case retainReady => exact ⟨rfl, id⟩
   case recoverReady => exact ⟨rfl, fun _ => by assumption⟩
   case retireReady => exact ⟨rfl, id⟩

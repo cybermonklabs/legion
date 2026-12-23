@@ -319,7 +319,8 @@ theorem grantLaunchStep (merge : OpaqueMerge.State) (n : Nat) (within : n < 6) :
   have p3 := liftCapture (s := eligible) reserve rfl rfl trivial ⟨trivial, trivial⟩ reserveCapture
   have p4 := liftCapture (s := reserved) grant rfl rfl trivial ⟨trivial, trivial⟩ replyCapture
   have p5 := liftCapture (s := granted) sameIdStart rfl rfl trivial
-    ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl⟩ intentCapture
+    ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl,
+      Or.inl ⟨grantIssue, rfl, rfl, rfl, rfl, rfl⟩⟩ intentCapture
   have sending : Rules.permitsNativeFleet {} pending (.send 3) grantSent := by
     refine ⟨trivial, trivial, ?_⟩
     intro a known
@@ -614,6 +615,97 @@ theorem grantHandoverKeepsCapacity (merge : OpaqueMerge.State) :
         simp [put, same]
     exact ⟨_, .reserve gap 1 4 handoverIssue .needsGrant candidate (by change 0 < 1; decide) rfl first, rfl⟩
 
+private def a1Working : Issue := {
+  row := ⟨.in_progress, true, ⟨2, 0⟩⟩
+  stepless := false
+  modeEpoch := 1 }
+
+private noncomputable def a1StartWritten (merge : OpaqueMerge.State) : TimedFleet.State :=
+  let s := (handoverReplied merge).fleet
+  let w := s.fleet.engine.world
+  { s with
+    fleet := { s.fleet with engine := { s.fleet.engine with world := { w with daemon := { w.daemon with
+      attempts := put w.daemon.attempts 3 (some grantAttempt) } } } }
+    starts := put s.starts 3 (some grantTicket) }
+
+private theorem a1TimedAuthoring (merge : OpaqueMerge.State) :
+    TimedFleet.Step (handoverReplied merge).fleet .daemon (.start grantKey 3) (a1StartWritten merge) := by
+  let s := (handoverReplied merge).fleet
+  have admitted : s.fleet.hasAdmittedSlot grantKey :=
+    ⟨handoverReservation, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+  have noLive : ¬ LiveOrReplacing s.fleet.engine.world grantKey := by
+    rintro ⟨_, _, found, _⟩
+    cases found
+  have noWait : ¬ s.fleet.engine.world.openPersonWait grantKey := by
+    rintro ⟨_, _, found, _⟩
+    cases found
+  exact .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ grantKey 3 a1Working 0 rfl rfl
+    (Or.inl rfl) (List.mem_cons_self ..) rfl noWait (Nat.le_refl 0)) trivial ⟨⟨0, rfl⟩, admitted⟩)
+    (Nat.le_refl 0) noLive rfl rfl
+
+private theorem a1AuthoringCapture (merge : OpaqueMerge.State) :
+    ({} : Rules).permitsDrainFleet (handoverReplied merge) (.start grantKey 3) (a1StartWritten merge) := by
+  let s := handoverReplied merge
+  let t := a1StartWritten merge
+  refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    change (if decide (3 = id ∧ grantKey.issue = i ∧ s.fleet.starts id = none) &&
+        (t.starts id).any (fun ticket => decide (ticket.key = grantKey)) then
+      (NativeDrain.world s.fleet |>.dispatch.issues i).map
+        (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = some effect at queued
+    by_cases atId : id = 3
+    · subst id
+      by_cases atIssue : i = 0
+      · subst i
+        have exact := Option.some.inj queued
+        subst effect
+        refine ⟨rfl, ?_, a1Working, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
+        let fenced := handoverFenced merge
+        let passed := fenced.native.drain.handoverGrants fenced.fleet 0 .a1 1
+        change (passed.rows 0).effects (.start, 3) = none
+        simp [passed, NativeDrain.State.handoverGrants, NativeDrain.State.setRows] <;> rfl
+      · simp [grantKey, Ne.symm atIssue] at queued
+    · simp [Ne.symm atId] at queued
+  · rintro i ⟨kind, id⟩ received
+    cases kind <;> cases received
+
+/-- Finishing the real switch leaves an active issue and a valid grant, but
+the native decider no longer owns its start. -/
+theorem nativeAuthoringRejectsA1 (merge : OpaqueMerge.State) (t : State) :
+    ¬ Step {} (handoverReplied merge) .daemon (.fleet (.start grantKey 3)) t := by
+  intro impossible
+  have wrongMode : ¬ nativeDeciderOwns (handoverReplied merge).native.drain (handoverReplied merge).fleet grantKey := by
+    rintro ⟨row, found, _, stepless, _⟩
+    have exactRow : a1Working = row := Option.some.inj found
+    subst row
+    cases stepless
+  cases impossible <;>
+    (obtain ⟨next, guard⟩ : ∃ next, ({} : Rules).permitsNativeFleet (handoverReplied merge)
+        (.start grantKey 3) next := ⟨_, by assumption⟩
+     rcases guard.2.2.2 with owner | fault
+     · exact wrongMode owner
+     · cases fault)
+
+/-- The old authoring rule creates an actual pending ticket after A2 hands the
+same held reservation to A1; the send guard is too late to prevent this write. -/
+theorem oldAuthoringWritesA1Ticket (merge : OpaqueMerge.State) :
+    let s := handoverReplied merge
+    ∃ t, Step {} (handoverBefore merge) .dispatch (.drain (.fence 0 .a1)) (handoverFenced merge) ∧
+      Step {} (handoverFenced merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (handoverSwitched merge) ∧
+      Step {} (handoverSwitched merge) .dispatch (.fleet grantEdge) s ∧
+      Step { authorsForeignStart := true } s .daemon (.fleet (.start grantKey 3)) t ∧
+      s.fleet.fleet.hasAdmittedSlot grantKey ∧
+      (NativeDrain.world s.fleet).dispatch.issues 0 = some a1Working ∧
+      t.fleet.pending 3 grantTicket := by
+  exact ⟨_, handoverFences merge, handoverSwitches merge, handoverReplies merge,
+    .fleet (handoverReplied merge) (.native (a1TimedAuthoring merge)) (by intro i impossible; cases impossible)
+      rfl trivial (Or.inl rfl) ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl, Or.inr rfl⟩
+      (a1AuthoringCapture merge),
+    ⟨handoverReservation, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩, rfl, rfl, rfl, rfl⟩
+
+#print axioms nativeAuthoringRejectsA1
+#print axioms oldAuthoringWritesA1Ticket
 #print axioms grantHandoverKeepsCapacity
 
 end GrantAddress

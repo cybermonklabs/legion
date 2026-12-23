@@ -22,6 +22,7 @@ inductive Variant where
   | dropsSilentReplacement
   | ignoresSpentWorkerBudget
   | renudgesAfterRetention
+  | redeliversWorkerFirstTurn
   | ignoresReadyPriority | delaysStopIntake
   | dropsDutyReceipt
   | acceptsSelfPass
@@ -895,7 +896,7 @@ theorem releaseDrainControl :
     · subst id
       cases notSent
     · simp [same] at registered
-  · obtain ⟨key, wanted, notStarted, _⟩ := architect
+  · obtain ⟨key, _, wanted, notStarted, _⟩ := architect
     obtain ⟨_, r, member, same, _⟩ := wanted
     change r ∈ [_] at member
     simp only [List.mem_singleton] at member
@@ -903,7 +904,7 @@ theorem releaseDrainControl :
     have eq : root = key := same
     subst key
     exact notStarted ⟨8, ⟨root, .architect, .pending⟩, rfl, rfl, rfl, Or.inr rfl⟩
-  · obtain ⟨_, _, _, _, _, impossible, _⟩ := worker
+  · obtain ⟨_, _, _, _, _, _, impossible, _⟩ := worker
     cases impossible
 
 private theorem reserveGuard {s t : State} {id : Nat}
