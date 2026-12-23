@@ -3,13 +3,14 @@ package sandbox
 import (
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -233,7 +234,14 @@ func TestAnEndWhoseSandboxCannotBeReadIsUncertain(t *testing.T) {
 
 func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withLaggingSandboxInformer(300*time.Millisecond))
+	release := make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	defer letGo()
+	name := SandboxName(workerToken)
+	g := newRig(t, nil, withHeldSandboxEvents(release, func(event watch.Event) bool {
+		u, ok := event.Object.(*unstructured.Unstructured)
+		return ok && u.GetName() == name && u.GetAnnotations()[displacedAnnotation] != ""
+	}))
 	testerLoc := g.spawn(workerSpec(t))
 	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer)); err != nil {
 		t.Fatal(err)
@@ -254,6 +262,10 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	if !ended.Displaced || ended.Locator != testerLoc {
 		t.Errorf("the tester's end behind a lagging Sandbox store: %s, Displaced %t, at %+v (%s); want it displaced at its recorded locator", ended.Kind, ended.Displaced, ended.Locator, ended.Detail)
 	}
+	if cached, err := g.r.storedSandbox(name); err != nil || names(cached, testerLoc) {
+		t.Fatalf("the cached Sandbox is %+v (%v), want one that has not heard the displacement yet", cached, err)
+	}
+	letGo()
 	if err := testwait.Receive(t, "the reviewer's Spawn", spawned); err != nil {
 		t.Fatalf("Spawn the reviewer: %v", err)
 	}
@@ -386,9 +398,14 @@ func TestAnEndedPodsRecordIsReadPastALaggingSandboxStore(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
 	name := SandboxName(workerToken)
+	release := make(chan struct{})
+	defer close(release)
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels),
 		podObject(name, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning})},
-		withoutController(), withLaggingSandboxInformer(2*time.Second))
+		withoutController(), withHeldSandboxEvents(release, func(event watch.Event) bool {
+			u, ok := event.Object.(*unstructured.Unstructured)
+			return ok && u.GetName() == name && u.GetAnnotations()[endedPodAnnotation] == recorded
+		}))
 	want := runtime.PodEnd("Evicted", evictedMessage)
 
 	stored, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)

@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -1289,19 +1290,62 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 	for _, launches := range []int{1, 2} {
 		t.Run(fmt.Sprintf("launch %d", launches), func(t *testing.T) {
 			t.Parallel()
-			g := newRig(t, nil, withLaggingSandboxInformer(300*time.Millisecond))
+			release := make(chan struct{})
+			defer close(release)
+			var afterGeneration atomic.Int64
+			var holdNext atomic.Bool
+			g := newRig(t, nil, withHeldSandboxEvents(release, func(event watch.Event) bool {
+				if !runningSandboxEvent(event, SandboxName(workerToken)) {
+					return false
+				}
+				return event.Object.(*unstructured.Unstructured).GetGeneration() > afterGeneration.Load() && holdNext.Swap(false)
+			}))
 			name := SandboxName(workerToken)
 			var loc runtime.Locator
 			for launch := range launches {
 				spec := workerSpec(t)
+				var previous types.UID
 				if launch > 0 {
+					previous = g.pod(name).UID
+					afterGeneration.Store(g.sandbox(name).Generation)
 					g.update(g.pod(name), func(p *corev1.Pod) {
 						p.Status = corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{terminated(workerContainer, 137, "Error")}}
 					})
 					g.eventually("the store to see the pod fail", func() bool { return terminal(g.r.storedPod(name)) })
 					spec.Generation = uint64(launch + 1)
 				}
-				loc = g.spawn(spec)
+				holdNext.Store(true)
+				g.launcher(spec.Claim)
+				type answer struct {
+					loc runtime.Locator
+					err error
+				}
+				result := make(chan answer, 1)
+				go func() {
+					loc, err := g.r.Spawn(g.ctx, spec)
+					result <- answer{loc, err}
+				}()
+				g.eventually("the store to see the new pod while the Running patch is held", func() bool {
+					select {
+					case got := <-result:
+						t.Fatalf("Spawn returned %+v before the Running patch reached the store", got)
+					default:
+					}
+					pod := g.r.storedPod(name)
+					return pod != nil && pod.UID != previous && !holdNext.Load()
+				})
+				select {
+				case got := <-result:
+					t.Fatalf("Spawn returned %+v while the Running patch was held", got)
+				case release <- struct{}{}:
+				case <-g.ctx.Done():
+					t.Fatalf("release the Running patch: %v", g.ctx.Err())
+				}
+				got := testwait.Receive(t, "Spawn after the Running patch reached the store", result)
+				if got.err != nil {
+					t.Fatal(got.err)
+				}
+				loc = got.loc
 			}
 			stored, err := g.r.storedSandbox(name)
 			if err != nil || stored == nil {
