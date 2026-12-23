@@ -2,12 +2,13 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "model",
-    srcs = [
-        "delivery_intent.go",
-        "kept_delivery.go",
-        "model.go",
-        "write_recipients.go",
-    ],
+    # Every Go file of the directory but its tests: a structural move that splits a file of the
+    # directory applies with no edit here (tools/moves/README.md, "A Go file split"). Gazelle keeps
+    # the glob (keep) and still writes deps.
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
