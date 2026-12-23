@@ -90,11 +90,22 @@ type shape struct {
 	settled, bodyReads, quiet bool
 	// faults are what the call reports on every walk that enters it, strict what it reports
 	// besides on a judge's walk and a pin walk.
-	faults []string
+	faults []callFault
 	strict string
 	// group marks an errgroup.Group's Go, whose functions a judge's walk enters only where the
 	// group's Wait result is carried.
 	group, carried bool
+}
+
+// callFault is what a call reports on a walk that enters it: fault, what the walk meets there, and
+// advice, what to change.
+type callFault struct {
+	fault, advice string
+}
+
+// message is f as a finding words it, its fault and then its advice after ": ".
+func (f callFault) message() string {
+	return f.fault + ": " + f.advice
 }
 
 // unreading is the run's reading of the calls a walk cannot follow: the table's Deps fields, each
@@ -144,12 +155,12 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 		s.settled = true
 		return s
 	}
-	if message := r.c.unmatched(n, c); message != "" {
-		s.faults = append(s.faults, message)
+	if f := r.c.unmatched(n, c); f.fault != "" {
+		s.faults = append(s.faults, f)
 	}
-	for _, message := range []string{r.c.unlisted(c), r.c.typeParamCall(n, c)} {
-		if message != "" {
-			s.faults = append(s.faults, message)
+	for _, f := range []callFault{r.c.unlisted(c), r.c.typeParamCall(n, c)} {
+		if f.fault != "" {
+			s.faults = append(s.faults, f)
 		}
 	}
 	if c.site != nil && c.site.Callee.Path == errgroupPath && c.site.Callee.Name[strings.LastIndex(c.site.Callee.Name, ".")+1:] == "Go" {
@@ -214,14 +225,14 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 			}
 		}
 		if wide.unread || len(wide.seams) > 0 {
-			s.faults = append(s.faults, "it calls "+expression+", which "+key.fn.function()+" stores from its parameter "+paramName(key)+", and a call of "+
-				key.fn.function()+" passes there a value the census cannot follow: "+paramAdvice)
+			s.faults = append(s.faults, callFault{"it calls " + expression + ", which " + key.fn.function() + " stores from its parameter " + paramName(key) +
+				", and a call of " + key.fn.function() + " passes there a value the census cannot follow", paramAdvice})
 		}
 	}
 	for _, name := range got.seams {
-		s.faults = append(s.faults, "it calls "+expression+", "+name+", a func-typed variable or field that no non-test file of its package stores, which "+
-			"Census.Seams does not name a test seam, nor Census.DepsFields a field main wires in: name it in one with its reason, or store the "+
-			"functions it calls")
+		s.faults = append(s.faults, callFault{"it calls " + expression + ", " + name + ", a func-typed variable or field that no non-test file of its package " +
+			"stores, which Census.Seams does not name a test seam, nor Census.DepsFields a field main wires in", "name it in one with its reason, or store the " +
+			"functions it calls"})
 	}
 	if len(got.params)+len(got.captured) > 0 && len(s.params) == 0 && len(got.fns) == 0 && len(got.held) == 0 && !got.unread {
 		s.settled = true
@@ -229,10 +240,10 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 	}
 	switch {
 	case got.unread:
-		s.faults = append(s.faults, "it calls "+expression+", a func value the census cannot follow"+because(got.reasons)+", so a rule or a write beneath it is unread: "+
-			unreadAdvice)
+		s.faults = append(s.faults, callFault{"it calls " + expression + ", a func value the census cannot follow" + because(got.reasons) + ", so a rule or a " +
+			"write beneath it is unread", unreadAdvice})
 	case len(got.fns) == 0 && len(s.params) == 0 && len(got.held) == 0 && !inert && len(got.seams) == 0:
-		s.faults = append(s.faults, "it calls "+expression+", a func value that names no function, so a rule or a write beneath it is unread: "+unreadAdvice)
+		s.faults = append(s.faults, callFault{"it calls " + expression + ", a func value that names no function, so a rule or a write beneath it is unread", unreadAdvice})
 	case slices.ContainsFunc(got.fns, func(fn *node) bool { return !fn.literal() && !slices.Contains(got.free, fn) }):
 		s.strict = "it calls " + expression + ", a func value that is no function literal, which a judge's walk and a stop's pin walk follow only where " +
 			"they can name the literal it runs: call the function by its name"
@@ -259,8 +270,8 @@ func (r *run) tableStores(through value, expression string, s *shape) (value, bo
 			r.unread.met[name] = true
 			continue
 		}
-		s.faults = append(s.faults, "it calls "+expression+", a func-typed field of Deps that main wires in through DepsInput, which Census.DepsFields "+
-			"does not name: name it there with what the write does with its error and its results, checked against main's implementation")
+		s.faults = append(s.faults, callFault{"it calls " + expression + ", a func-typed field of Deps that main wires in through DepsInput, which " +
+			"Census.DepsFields does not name", "name it there with what the write does with its error and its results, checked against main's implementation"})
 	}
 	return rest, stored
 }
@@ -296,10 +307,10 @@ func callText(n *node, c *call) string {
 
 // unmatched is the report of c, a call of n's syntax in package api, where no call the summary
 // keeps matches it though it names a function of the module the summary keeps, a method of an
-// interface of the module, or passes a function the summary keeps; "" for any other call.
-func (r *reader) unmatched(n *node, c *call) string {
-	if !n.api || c.expr == nil || c.site != nil || r.typeParamCall(n, c) != "" {
-		return ""
+// interface of the module, or passes a function the summary keeps; none for any other call.
+func (r *reader) unmatched(n *node, c *call) callFault {
+	if !n.api || c.expr == nil || c.site != nil || r.typeParamCall(n, c).fault != "" {
+		return callFault{}
 	}
 	kept := func(fn *node) bool { return fn != nil && fn.fn != nil && r.live(fn.fn) }
 	names := false
@@ -309,10 +320,10 @@ func (r *reader) unmatched(n *node, c *call) string {
 	}
 	passes := slices.ContainsFunc(c.expr.Args, func(argument ast.Expr) bool { return kept(r.functionValue(argument)) })
 	if !names && !passes {
-		return ""
+		return callFault{}
 	}
-	return "it calls " + types.ExprString(c.expr.Fun) + ", which no call the program summary keeps at its place matches, so the walk cannot tell what it runs: " +
-		"call the function or the method by its name"
+	return callFault{"it calls " + types.ExprString(c.expr.Fun) + ", which no call the program summary keeps at its place matches, so the walk cannot tell " +
+		"what it runs", "call the function or the method by its name"}
 }
 
 // live reports whether a call of fn can run something the census reads, so that the summary keeps
@@ -323,33 +334,33 @@ func (r *reader) live(fn *program.Func) bool {
 
 // typeParamCall is the report of c, a call of n's syntax in package api, where it calls a method of
 // a type parameter: each instantiation runs its own type argument's method, which the generic body
-// names no function of; "" for any other call.
-func (r *reader) typeParamCall(n *node, c *call) string {
+// names no function of; none for any other call.
+func (r *reader) typeParamCall(n *node, c *call) callFault {
 	if !n.api || c.expr == nil || c.called != nil && program.Rendering(c.called) {
-		return ""
+		return callFault{}
 	}
 	selector, ok := ast.Unparen(c.expr.Fun).(*ast.SelectorExpr)
 	if !ok {
-		return ""
+		return callFault{}
 	}
 	receiver := r.pass.TypesInfo.TypeOf(selector.X)
 	if pointer, ok := receiver.(*types.Pointer); ok {
 		receiver = pointer.Elem()
 	}
 	if _, ok := receiver.(*types.TypeParam); !ok {
-		return ""
+		return callFault{}
 	}
 	if method, ok := r.pass.TypesInfo.Uses[selector.Sel].(*types.Func); ok && program.Rendering(method) {
-		return ""
+		return callFault{}
 	}
-	return "it calls " + types.ExprString(c.expr.Fun) + ", a method of its type parameter, which each instantiation runs on its own type argument and the " +
-		"generic body names no function of, so the walk cannot tell what it runs: take the function as a parameter, or call it by its name"
+	return callFault{"it calls " + types.ExprString(c.expr.Fun) + ", a method of its type parameter, which each instantiation runs on its own type argument " +
+		"and the generic body names no function of, so the walk cannot tell what it runs", "take the function as a parameter, or call it by its name"}
 }
 
 // unlisted is the report of c where it calls a method of an interface of the module whose
 // implementations the program cannot list, and the program makes a value of the interface, or of
 // a module interface it takes values of (program.Conversion's Via), of a type that is neither a
-// named type of the module nor one outside it (a type assertion of any among them); "" for any
+// named type of the module nor one outside it (a type assertion of any among them); none for any
 // other call. The summary keeps the method of each named type of the module that can run
 // something a rule reads (CallSite.Named), so where it keeps none, theirs run nothing the census
 // reads. An interface only main wires in has no conversion in the program, and one whose values
@@ -358,29 +369,29 @@ func (r *reader) typeParamCall(n *node, c *call) string {
 // implement, which are named types of the module. An interface Census.Implementers names runs the
 // types it lists, which the summary keeps as it keeps any other, so it is read where the program
 // holds each of them; the pass of cmd/dispatch checks the list (servedImplementers).
-func (r *reader) unlisted(c *call) string {
+func (r *reader) unlisted(c *call) callFault {
 	if c.site == nil || c.site.Call.Names.Interface == 0 || len(c.site.Named) > 0 {
-		return ""
+		return callFault{}
 	}
 	held := c.site.Func.Package.Interfaces[c.site.Call.Names.Interface-1]
 	if held.Name == "" || !report.InModule(c.site.Callee.Path) || unexportedMethod(held, c.site.Call.Names.Method) {
-		return ""
+		return callFault{}
 	}
 	if !r.unknownValues(held.Key) {
-		return ""
+		return callFault{}
 	}
 	if listed, named := r.implementers[held.Name]; named {
 		r.implementersMet[held.Name] = true
 		missing := slices.DeleteFunc(slices.Clone(listed), r.holdsType)
 		if len(missing) == 0 {
-			return ""
+			return callFault{}
 		}
-		return "it calls " + c.site.Name + ", whose implementers in Census.Implementers include " + strings.Join(missing, ", ") + ", which package api's " +
-			"program does not hold, so the walk cannot follow them: call a function the program holds, or make package api's program hold the type"
+		return callFault{"it calls " + c.site.Name + ", whose implementers in Census.Implementers include " + strings.Join(missing, ", ") + ", which package " +
+			"api's program does not hold, so the walk cannot follow them", "call a function the program holds, or make package api's program hold the type"}
 	}
-	return "it calls " + c.site.Name + ", a method of an interface of the module whose implementations the program cannot list, so the walk cannot tell what " +
-		"it runs: call a function the program holds, make the value a type of the module that implements it, or name the interface in " +
-		"Census.Implementers with the types whose method runs something a rule reads"
+	return callFault{"it calls " + c.site.Name + ", a method of an interface of the module whose implementations the program cannot list, so the walk cannot " +
+		"tell what it runs", "call a function the program holds, make the value a type of the module that implements it, or name the interface in " +
+		"Census.Implementers with the types whose method runs something a rule reads"}
 }
 
 // unknownValues reports whether the program makes a value of the interface key, or of a module

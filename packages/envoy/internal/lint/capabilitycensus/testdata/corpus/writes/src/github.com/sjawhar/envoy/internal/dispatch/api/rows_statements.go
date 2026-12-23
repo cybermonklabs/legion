@@ -581,6 +581,23 @@ func sprawledColumn(wide bool, column string) string {
 	return ""
 }
 
+// A statement built at run time, under its entry of Census.BuiltReads, whose code can build more
+// texts than the census reads, and whose call of setseed the code splits across two string
+// literals, its name in one and its arguments in the next: the report names it.
+// corpus: writes/built-read-past-the-cap-call-split-across-literals
+func readStepsSprawledSeeded(ctx context.Context, q queryer, wide bool) error {
+	_, err := q.Exec(ctx, sprawledSeededStatement(heldStepsTable, wide))
+	return err
+}
+
+// sprawledSeededStatement is a read of the keys of table that seeds the session's random numbers,
+// with eleven more columns where wide.
+func sprawledSeededStatement(table string, wide bool) string {
+	return "select setseed" + "(0.5), key" + sprawledColumn(wide, ", a") + sprawledColumn(wide, ", b") + sprawledColumn(wide, ", c") +
+		sprawledColumn(wide, ", d") + sprawledColumn(wide, ", e") + sprawledColumn(wide, ", f") + sprawledColumn(wide, ", g") +
+		sprawledColumn(wide, ", h") + sprawledColumn(wide, ", i") + sprawledColumn(wide, ", j") + sprawledColumn(wide, ", k") + " from " + table
+}
+
 // A call of a function whose quoted name is NOW, which Postgres reads as no built-in now.
 // corpus: writes/quoted-uppercase-now
 func readStepsAtQuotedNow(ctx context.Context, q queryer) error {
