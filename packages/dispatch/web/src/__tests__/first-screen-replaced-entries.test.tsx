@@ -562,7 +562,11 @@ test("a load of the old Replies address times the Inbox's Comment and Message ro
     "/replies",
     async ({ mark, paint, startView }) => {
       const content = await inboxContent();
-      expect(`${location.pathname}${location.search}`).toBe("/?type=comment%2Cmessage");
+      // From the split width the reading column writes the row it picks by itself beside the
+      // narrowing the old address became.
+      const narrowing = new URLSearchParams(location.search);
+      narrowing.delete("item");
+      expect(`${location.pathname}?${narrowing}`).toBe("/?type=comment%2Cmessage");
       expect(startView).toHaveBeenLastCalledWith("/");
       expect(firstScreenMarks(mark)).toEqual([]);
 

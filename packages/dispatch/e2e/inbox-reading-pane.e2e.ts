@@ -69,7 +69,7 @@ import {
   savesEnded,
   watchShown,
 } from "./pick-writes";
-import { isPhone } from "./reading-pane";
+import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { spendPageClock } from "./round-trips";
 import {
   expectBoxIsNamedStop,
@@ -102,7 +102,7 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     const pane = inboxPane(page);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
 
-    // The column shows from 1280 px, so both widths draw the same two columns, select the same
+    // The column shows from the split width, so both widths draw the same two columns, select the same
     // first row, and place the same section heading at the top of the right column.
     for (const width of [1440, 1280]) {
       await page.setViewportSize({ height: 900, width });
@@ -341,19 +341,20 @@ test("a question the server withdraws under the focus in its answer box with no 
   }
 });
 
-// The same withdrawal below 1280 px, where the reading view stands in the list's place: the view
+// The same withdrawal below the split width, where the reading view stands in the list's place:
+// the view
 // gives way to the list, which says the item left, and the focus stays on the page's body with
 // nothing scrolled (`components/focus-place.ts`'s doc has the rule). `@webkit` for the focus
 // fixup that takes the answer box away with no `focusout`, which the `webkit` project lists.
 // SLOW(>=2s): seed the Inbox, open a question in the reading view, then receive its withdrawal.
-test("below 1280 px a question the server withdraws under the focus in its reading view, with no press of the reader's, leaves the focus on the body and scrolls nothing @webkit", async ({
+test("below the split width a question the server withdraws under the focus in its reading view, with no press of the reader's, leaves the focus on the body and scrolls nothing @webkit", async ({
   browser,
 }) => {
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.setViewportSize({ height: 800, width: PHONE_LAYOUT_WIDTH });
     await page.goto(inboxAt(seed.anchoredAskId));
     const view = readingView(page);
     await expect(view).toHaveAttribute("data-inbox-reading-row", seed.anchoredAskId);
@@ -913,7 +914,7 @@ test("Open page opens the document of the question, at its section, for each kin
   }
 });
 
-// Below 1280 px the Inbox lists short rows and reads the row a reader opens in place of the list
+// Below the split width the Inbox lists short rows and reads the row a reader opens in place of the list
 // (INFRA-5200), in the column's own pane: what the column offers beside the list, the view offers
 // at a phone's width. This row presses the controls of the old narrow card no other phone row does.
 // SLOW(>=2s): six questions seeded, then a decision block answered, an approval stepped through
@@ -1063,7 +1064,8 @@ test("on a phone Skip to the answer slides the strip away @phone @phone-only", a
   }
 });
 
-// Below 1280 px a key's pick of an option opens the row's reading view and presses the option
+// Below the split width a key's pick of an option opens the row's reading view and presses the
+// option
 // once the view has drawn it, and a decision block's options are drawn only once its document is
 // read: the view draws a skeleton until then. A focus on the page's body as the block draws says
 // only that a control went, not who took it. Here the document's read is held while the reader
@@ -1085,7 +1087,7 @@ test("an option key's pick whose decision block draws after a live update took a
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.setViewportSize({ height: 800, width: PHONE_LAYOUT_WIDTH });
     await page.goto(INBOX);
     await expect(inboxList(page)).toBeVisible();
     await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
@@ -1110,8 +1112,9 @@ test("an option key's pick whose decision block draws after a live update took a
     const block = inboxPane(page).locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block, "the block drew before its document was read").toHaveCount(0);
 
-    // While the document is out the reader moves to Un-snooze, and their other session ends the
-    // snooze in Dispatch.
+    // While the document is out the reader moves to Un-snooze, under the strip's More in the
+    // phone layout, and their other session ends the snooze in Dispatch.
+    await view.getByRole("button", { exact: true, name: "More" }).click();
     const unsnooze = view.getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();

@@ -21,6 +21,7 @@ import { control } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { hidePhoneOptions, inboxSearchBox, openFilterFields } from "./inbox-filter";
+import { recordNumbers } from "./inbox-layout-widths";
 import {
   backToList,
   headControls,
@@ -35,7 +36,7 @@ import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
-import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -157,14 +158,6 @@ function screenNumbers(
     },
     { height: visible, scrollerSelector: scroller }
   );
-}
-
-/** Writes a row's measured numbers into its results and its log, also when a limit fails, so a
- *  failure says by how much. */
-async function recordNumbers(testInfo: TestInfo, numbers: Record<string, number>): Promise<void> {
-  const body = JSON.stringify(numbers);
-  console.log(`phone numbers: ${testInfo.title}: ${body}`);
-  await testInfo.attach("phone-numbers", { body, contentType: "application/json" });
 }
 
 /** A new page of `user`'s at a phone's whole screen. */
@@ -292,7 +285,7 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
     await options.click();
     await expect(page.getByRole("button", { exact: true, name: "Filter" })).toBeHidden();
   } finally {
-    await recordNumbers(testInfo, numbers);
+    await recordNumbers(testInfo, numbers, "phone");
     await alice.close();
   }
 });
@@ -386,7 +379,7 @@ test("on a phone an opened item's card body starts within 56 px of the top, unde
     await expect(controls.locator(`[data-inbox-dismiss="${seed.thread}"]`)).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-thread-more.png") });
   } finally {
-    await recordNumbers(testInfo, numbers);
+    await recordNumbers(testInfo, numbers, "phone");
     await alice.close();
   }
 });
@@ -431,7 +424,7 @@ test("on a phone with the keyboard up an opened item holds at most 44 px still a
     expect.soft(numbers.questionBottom).toBeLessThanOrEqual(above);
     expect.soft(numbers.boxBottom).toBeLessThanOrEqual(above);
   } finally {
-    await recordNumbers(testInfo, numbers);
+    await recordNumbers(testInfo, numbers, "phone");
     await alice.close();
   }
 });

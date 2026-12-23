@@ -128,9 +128,9 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
   expect(designOf(reading), `the bar, ${Math.round(reading.width)}px wide`).toEqual(
     barDesign("Inbox", narrow)
   );
-  expect(reading.controls[1]?.shown, "Blocked on you's words").toBe(
-    narrow ? "You · 5" : "Blocked on you 5"
-  );
+  // Blocked on you is found by its words: the one-row head holds Done before the switch.
+  const blocked = reading.controls.find((each) => /^(Blocked on you|You ·)/.test(each.shown ?? ""));
+  expect(blocked?.shown, "Blocked on you's words").toBe(narrow ? "You · 5" : "Blocked on you 5");
   await control(bar, CONTROL.moreMenu).click();
   const more = page.getByRole("menu", { name: "More" });
   for (const item of narrow ? ["View", "Mark all read"] : ["Mark all read"]) {
@@ -267,7 +267,7 @@ test("a band folds and stays folded, and a thread the reader has read stays in t
   await expect(listed).toHaveCount(rows.length);
 });
 
-test("the divider resizes the two columns, the width survives a reload, and the pane opens at about 60%", async ({
+test("the divider resizes the two columns, the width survives a reload, and the list opens at most 520 px wide beside a pane of at least 480 px", async ({
   page,
   scene,
 }) => {
@@ -290,11 +290,18 @@ test("the divider resizes the two columns, the width survives a reload, and the 
     return { list: listBox.width + reach, pane: paneBox.width };
   };
   const opened = await widths();
-  expect(opened.pane / (opened.pane + opened.list)).toBeCloseTo(0.6, 2);
+  // The list starts at its default width (`DEFAULT_LIST_WIDTH`, 520 px) and gives way where the
+  // window leaves the pane less than its 480 px minimum, as it does beside the docked sidebar.
+  expect(opened.list, "the list's width as it opens").toBeLessThanOrEqual(521);
+  expect(opened.pane, "the pane's width as it opens").toBeGreaterThanOrEqual(479);
+  expect(
+    opened.list >= 519 || opened.pane <= 481,
+    `the list (${opened.list} px) is at its default or the pane (${opened.pane} px) at its minimum`
+  ).toBe(true);
 
   // Dragging the line left widens the pane and narrows the list.
   const divider = page.getByTestId("inbox-pane-divider");
-  await expect(divider).toHaveAttribute("aria-label", "Resize reading pane");
+  await expect(divider).toHaveAttribute("aria-label", "Resize the list");
   await expect(divider).toBeVisible();
   // The wait above drew the divider, and a drawn element has a box, so the box is there.
   const handle = await divider.boundingBox();

@@ -42,10 +42,10 @@ export const RowDismissContext = createContext<RowDismiss | undefined>(undefined
  * On the short row it shows while the pointer is on the row or something in it holds the focus,
  * always on the row the reading column is showing (`shown`), and always on a device a reader
  * taps - one with no hover, or with any coarse pointer - at every width: there no hover reveals
- * it, so a hidden Dismiss would be a control a reader taps without seeing it - below 1280 px in a
- * row they meant to open, and beside the column, on a tablet held wide, in a row they meant to
- * select. The column's own head and the card draw it beside their other controls, where there is
- * room for it. It is held while its write is out (`heldPress`).
+ * it, so a hidden Dismiss would be a control a reader taps without seeing it - below the split
+ * width in a row they meant to open, and beside the column, on a tablet held wide, in a row they
+ * meant to select. The column's own head and the card draw it beside their other controls, where
+ * there is room for it. It is held while its write is out (`heldPress`).
  *
  * It acts on the first click of a pointer's run of clicks alone (`detail` 1), and on Enter and
  * Space as ever (`detail` 0). Its press takes the row out of the list at once

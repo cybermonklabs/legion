@@ -20,7 +20,7 @@ import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { pressOnceTheShellListens } from "./keyboard";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
@@ -152,8 +152,8 @@ test("the Inbox's reading pane declines a question with no note at all", async (
     session
   );
 
-  // The reading column draws from 1280 px, which is the width this row reads the card at.
-  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+  // The reading column draws from the split width, which is the width this row reads the card at.
+  await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
   await page.goto("/");
   await selectRow(page, ask.id);
   const pane = inboxPane(page);

@@ -13,7 +13,7 @@ import {
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
-import { asSession, replyRowId } from "./inbox-threads";
+import { asSession, COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
 import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import {
   type BlockPlaceGroup,
@@ -23,7 +23,7 @@ import {
   visitBlockPlaces,
 } from "./markdown-table-places";
 import { engineTables } from "./read-back";
-import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
+import { isPhone } from "./reading-pane";
 import { conversationTurn, expandedComment, referenceSession } from "./reference-surfaces";
 import { settledValue, standingValue } from "./settled";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
@@ -642,7 +642,9 @@ test("a Markdown table with long text takes the width of the Conversation tab @w
 test("a Markdown table with long text takes the width of the Inbox's reading pane @webkit @firefox", async ({
   page,
 }, testInfo) => {
-  await page.setViewportSize(WIDE);
+  // The pane takes what the list's 520 px leave (`DEFAULT_LIST_WIDTH`), so the Inbox is read as a
+  // wide place at 1652 px, where its pane is wider than main's 60 % share of a 1440 px window.
+  await page.setViewportSize(DESKTOP);
   const threads = await seedWideThreads();
 
   await pinFontFaces(page);
@@ -1021,8 +1023,11 @@ test.describe("a Markdown table takes its frame's width before it scrolls, in ea
     // @webkit @firefox: each engine must size each host's table from its columns' one-line
     // widths and keep what overflows inside the table's own box.
     test(`${title} @phone @webkit @firefox`, async ({ browser, page }, testInfo) => {
-      // At this desktop width the Inbox draws its split pane and wider hosts still overflow.
-      if (!isPhone(page)) await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
+      // At this desktop width the sidebar docks, the Inbox draws its split pane and the issue
+      // page its docked margin, and wider hosts still overflow.
+      if (!isPhone(page)) {
+        await page.setViewportSize({ ...DESKTOP, width: COMPACT_VIEWPORT_WIDTH });
+      }
       let specLook: Record<string, string> | undefined;
       await visitBlockPlaces(
         browser,
