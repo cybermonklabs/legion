@@ -41,6 +41,15 @@ var (
 var splitBin, joinBin string
 
 func TestMain(m *testing.M) {
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		split, join := os.Getenv("GOSPLIT_SPLIT_FIXTURE"), os.Getenv("GOSPLIT_JOIN_FIXTURE")
+		if split == "" || join == "" {
+			fmt.Fprintln(os.Stderr, "gosplit_test must declare the split and join fixture binaries")
+			os.Exit(1)
+		}
+		splitBin, joinBin = filepath.Join(root, split), filepath.Join(root, join)
+		os.Exit(testwait.Run(m))
+	}
 	dir, err := os.MkdirTemp("", "gosplit-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
