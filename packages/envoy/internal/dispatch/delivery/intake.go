@@ -656,12 +656,13 @@ func consumerGenerationMetadata() map[string]string {
 // The messages below are also handed back, for as many deliveries as the bound allows,
 // when their writes fail. One is a pull request's envelope whose head row could
 // not be stored at all (ErrHeadNotStored, handlePullRequestEnvelope): no reconcile pass catches
-// that up, because the passes read only the rows a write left unread (ListStalePullRequestHeads),
-// so an acknowledged envelope loses that pull request's head, or the move of it, until its next
-// event, and with it every `before_merge` result measured against it. The write claims the
-// envelope's delivery in its own transaction before it writes anything (claimEffect,
-// effectPullRequestHead), so a redelivery of an envelope whose write had in fact landed writes
-// nothing, and one whose write did not land writes it whole. The next is a settlement of a pull
+// that up, because the passes read only rows the table holds (ListStalePullRequestHeads), so an
+// acknowledged envelope loses that pull request's head, or the move of it, until its next event or
+// the read-through a recorded result makes, and with it every `before_merge` result measured
+// against it. The write claims the envelope's delivery in its own transaction before it writes
+// anything (claimEffect, effectPullRequestHead), so a redelivery of an envelope whose write had in
+// fact landed writes nothing, and one whose write did not land writes it whole. The next is a
+// settlement of a pull
 // request's checks whose issues could not be marked owed (errCheckStatesNotMarked,
 // handleChecksEnvelope): no table stores an open head's CI run, so no other write marks the issues
 // when a run concludes, and an acknowledged settlement leaves the state of a check CI proves as it

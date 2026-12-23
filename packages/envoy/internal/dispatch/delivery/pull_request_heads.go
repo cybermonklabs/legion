@@ -2717,9 +2717,10 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // failed to return the list now, any failure but those it refuses for good
 // (commitReadUnanswered, commitReadRefusedForGood). The caller's write adds no issue and deletes
 // none (UpsertPullRequestHead). The intake and the read-through carry no read time on it, and
-// neither does the reconcile's refresh for an unanswered read (readPullRequestHead): the row is
-// left incomplete and unread, keeping its issue and its rule, for the reconcile's next pass to
-// read again. A commit list GitHub refuses for good (a status that is no outage, a page past
+// neither does the reconcile's refresh for an unanswered read of a row with no read_via
+// (readPullRequestHead, which says why it stamps a parent's pull request's): the row is left
+// incomplete and unread, keeping its issue and its rule, for the reconcile's next pass to read
+// again. A commit list GitHub refuses for good (a status that is no outage, a page past
 // commitPageLimit, a page that does not decode, a repository the App cannot read) the refresh
 // stamps under the current rule, keeping the row's issue, so the row is not read again at every
 // pass. A rate limit is returned rather than swallowed:
