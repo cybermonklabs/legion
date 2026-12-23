@@ -123,23 +123,31 @@ func QueueLockObservations(batch *pgx.Batch) {
 var errObservationsBusy = errors.New("another transaction holds the Legion observations' lock")
 
 // insertObservations runs insert, a statement that inserts into legion_observations, in tx under
-// the observations' lock, and answers how many rows it inserted. It tries the lock in a statement
-// of its own first and sends the insert only once it holds it, answering errObservationsBusy where
-// another transaction holds it. A transaction that began holding ObservationsKey holds the lock
-// already, which the try is granted again.
+// the observations' lock, and answers how many rows it inserted. It tries the lock first
+// (tryObservationsLock) and sends the insert only once it holds it.
 func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...any) (int64, error) {
-	var taken bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1, 0)`, ObservationsLockKey).Scan(&taken); err != nil {
-		return 0, fmt.Errorf("try the Legion observations' lock: %w", err)
-	}
-	if !taken {
-		return 0, errObservationsBusy
+	if err := tryObservationsLock(ctx, tx); err != nil {
+		return 0, err
 	}
 	tag, err := tx.Exec(ctx, insert, args...)
 	if err != nil {
 		return 0, err
 	}
 	return tag.RowsAffected(), nil
+}
+
+// tryObservationsLock tries the observations' lock in tx in a statement of its own, answering
+// errObservationsBusy where another transaction holds it. A transaction that began holding
+// ObservationsKey holds the lock already, which the try is granted again.
+func tryObservationsLock(ctx context.Context, tx pgx.Tx) error {
+	var taken bool
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1, 0)`, ObservationsLockKey).Scan(&taken); err != nil {
+		return fmt.Errorf("try the Legion observations' lock: %w", err)
+	}
+	if !taken {
+		return errObservationsBusy
+	}
+	return nil
 }
 
 // errPositionBusy is a write of a project's position - of legion_observations, of the cursor, or
