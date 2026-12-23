@@ -204,7 +204,7 @@ private theorem tickLateStep (s : RuleRunner.State) (unattached : s.modeIssue = 
     RuleRunner.Step Original s .daemon (.fleet .tick) (tickLate s) := by
   have native : Original.permitsNativeFleet s .tick (tickLate s).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, config]
-    exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], trivial⟩
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], by intro id impossible; cases impossible⟩
   have drain : Original.permitsDrainFleet s .tick (tickLate s).fleet := by
     rw [RuleRunner.Rules.permitsDrainFleet, config]
     refine ⟨fun _ x row => ⟨x, row, rfl, rfl⟩, ?_, ?_⟩
@@ -296,7 +296,7 @@ private theorem previousStillEligible (p : Stage n) :
   have oldRow : (world (checked p)).dispatch.obligations n = (world p.state).dispatch.obligations n := by
     change put (world p.state).dispatch.obligations (n + 1)
       (some ⟨lateKey, p.state.fleet.now, p.state.fleet.now + p.state.fleet.startLimit⟩) n = _
-    simp [put, show n ≠ n + 1 by omega]
+    simp [put]
   refine NativeDutyDrain.eligibleOfSource ?_ issue ?_ ?_
   · change ((world (checked p)).dispatch.obligations n).map _ = some p.debt
     rw [oldRow]
@@ -313,39 +313,34 @@ private def advance (p : Stage n) : Stage (n + 1) := by
   have limits : t.native.limits = some {} := p.limits
   refine ⟨t, nextRow p, checkedRow p, p.key, p.active, p.revision, ?_, limits, p.quiet, p.unattached, p.untracked,
     ?_, ?_, p.undecided, p.noSnapshot, p.noInherited, p.noDisposition, ?_, freshDebt p, rfl, checkedEligible p⟩
-  · change (if (p.state.native.limits).isSome then
-        (p.state.native.drain.afterFleet (carried p).fleet .tick t.fleet).control 0
-      else p.state.native.drain.control 0) = some ⟨.draining .a2 .a1, 1, .running⟩
-    simp [p.limits, NativeDrain.State.afterFleet, p.control]
+  · have configured : (carried p).native.limits = some {} := p.limits
+    change ((carried p).native.captureFleet (carried p).fleet .tick t.fleet).drain.control 0 = _
+    simpa [RuleRunner.NativeState.captureFleet, NativeDrain.State.afterFleet, configured] using p.control
   · intro i later
     have different : lateSubject i ≠ lateSubject (n + 1) := fun same => by
       have equal := congrArg CheckSubject.check same
       change i = n + 1 at equal
       omega
     change put p.row.closeBasis.results (lateSubject (n + 1)) (some .holds) (lateSubject i) = none
-    rw [put, if_neg different]
-    exact p.freshCheck i (by omega)
+    simpa only [put, ite_eq_right different] using p.freshCheck i (by omega)
   · intro i later
     have different : i ≠ n + 1 := by omega
     have old := p.freshOwed i (by omega)
     constructor
-    · change (if p.state.native.limits.isSome then
-          ((checked p).native.duties.captureFleet (carried p).fleet t.fleet .tick).sources i
-        else (checked p).native.duties.sources i) = none
-      rw [p.limits]
+    · have configured : (carried p).native.limits = some {} := p.limits
+      change ((carried p).native.captureFleet (carried p).fleet .tick t.fleet).duties.sources i = none
+      simp only [RuleRunner.NativeState.captureFleet, configured, Option.isSome_some, Bool.true_eq,
+        ite_true, NativeDuties.State.captureFleet]
       change put p.state.native.duties.sources (n + 1) (some (.check (lateSubject (n + 1)), lateKey)) i = none
-      rw [put, if_neg different]
-      exact old.1
+      simpa only [put, ite_eq_right different] using old.1
     · change put (world p.state).dispatch.obligations (n + 1)
         (some ⟨lateKey, p.state.fleet.now, p.state.fleet.now + p.state.fleet.startLimit⟩) i = none
-      rw [put, if_neg different]
-      exact old.2
+      simpa only [put, ite_eq_right different] using old.2
   · intro i later
     have different : addr i ≠ addr n := fun same => by
       exact (by omega : i ≠ n) (NativeDuties.Duty.work.inj (congrArg Prod.snd (congrArg Prod.snd same)))
     change put p.state.native.dutyDrain.proposals (addr n) (some ⟨p.debt, .carry⟩) (addr i) = none
-    rw [put, if_neg different]
-    exact p.freshProposal i (by omega)
+    simpa only [put, ite_eq_right different] using p.freshProposal i (by omega)
 
 private def stage (merge : OpaqueMerge.State) : (n : Nat) → Stage n
   | 0 => seed merge
