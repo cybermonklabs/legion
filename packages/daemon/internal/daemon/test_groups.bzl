@@ -1,13 +1,19 @@
 """The groups of //packages/daemon/internal/daemon's top-level tests that its race targets run apart,
 each about as long as the others.
 
-Each group but the last is a go_test_part of the package with a -test.run of its names, a shared
-part that runs daemon_test's one race binary; the package's own go_test skips them, so it runs the
-last group, and a test added later lands there with no edit. Every group runs four tests at a time,
-TestMain's daemonTestParallelism. deal_test_groups.py, beside this file, deals GROUPS[2:] again
-from their test logs in CI; GROUPS[0] and GROUPS[1] (daemon_group1_test and daemon_group2_test)
-keep their tests.
+Each group but the last runs in parts of the shared race binary. daemon_test skips the earlier
+groups and runs the last group plus any new tests. Each part runs four tests at a time.
+deal_test_groups.py redeals GROUPS[2:] from the test logs; GROUPS[0] and GROUPS[1] keep their tests.
 """
+
+def race_parts(group, count, split):
+    """Split only the slow parts again; the other targets keep their membership and names."""
+    parts = [group[n::count] for n in range(count)]
+    for n in split:
+        names = parts[n]
+        parts[n] = names[::2]
+        parts.append(names[1::2])
+    return parts
 
 GROUPS = [
     [
@@ -1254,7 +1260,27 @@ GROUPS = [
         "TestAscendingStatusWritesKeepTheEarlierPersonsRequest",
         "TestDaemonCompletesAMigrationLongerThanTheOrdinaryBootBudget",
         "TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin",
-        "TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest",
+        "TestCausalRequestArchitectArchitect",
+        "TestCausalRequestArchitectControllerLanded",
+        "TestCausalRequestArchitectControllerOther",
+        "TestCausalRequestArchitectControllerRetried",
+        "TestCausalRequestArchitectPersonLanded",
+        "TestCausalRequestArchitectPersonOther",
+        "TestCausalRequestArchitectPersonRetried",
+        "TestCausalRequestControllerArchitect",
+        "TestCausalRequestControllerControllerLanded",
+        "TestCausalRequestControllerControllerOther",
+        "TestCausalRequestControllerControllerRetried",
+        "TestCausalRequestControllerPersonLanded",
+        "TestCausalRequestControllerPersonOther",
+        "TestCausalRequestControllerPersonRetried",
+        "TestCausalRequestPersonArchitect",
+        "TestCausalRequestPersonControllerLanded",
+        "TestCausalRequestPersonControllerOther",
+        "TestCausalRequestPersonControllerRetried",
+        "TestCausalRequestPersonPersonLanded",
+        "TestCausalRequestPersonPersonOther",
+        "TestCausalRequestPersonPersonRetried",
         "TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt",
         "TestNativeReceiptDaemonLifecycle",
         "TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember",

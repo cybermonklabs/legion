@@ -1,28 +1,35 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -85,19 +92,18 @@ const idleRigSender = "idle-rig-sender"
 //
 // Every pod of the rig is launched and made quiet, and one pass of the daemon's own idle tick
 // releases them all: each live claim suspended with the source `released`, and the pod, its disk
-// and its Sandbox deleted. The held-stop pod's role process takes idleRigStopDelay to exit, and a
-// direct message is sent to its session while that stop is held; the release wave waits for it
-// with the rest. Each subtest then drives its own pods' wakes, and those subtests run at once
-// (subtestsAtOnce): each reads and back-dates only its own issues' rows (quietIssues), and none
-// stops anything the others use. The two that count what the five-wake pass drove follow them, and
-// the restart of the daemon comes last.
+// and its Sandbox deleted. The held-stop pod's role process waits for both wake reports and
+// a retry of the stored wake before it exits. The other pod releases proceed at the same time.
+// Each subtest drives its own pods' wakes: each reads and back-dates only its own issues' rows
+// (quietIssues), and none stops anything the others use. The two that count what the five-wake
+// pass drove follow them, and the restart of the daemon comes last.
 func TestIdleReleaseAndWake(t *testing.T) {
 	t.Parallel()
 	// The rig is given every plan that sets a field a role process reads as it starts (idleRigPlan):
 	// the topics the two subscribed pods' sessions take, as `envoy_subscribe` does, and how each
 	// just-released pod's process ends. The held-stop pod's session stops as a session whose
 	// plugin still has work on its way out does: it deletes its session record at its SIGTERM and
-	// exits idleRigStopDelay later. The stuck pod's plan is left alone until its own subtest,
+	// waits for the test to let it exit. The stuck pod's plan is left alone until its own subtest,
 	// which can set it then, since TakeTurn is read at each task (idleRigPlan): a session that
 	// acknowledges a task and takes no turn has a turn due, which is a pod the rule keeps.
 	endsAsReleased := idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
@@ -108,7 +114,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigJustReleasedRole:   endsAsReleased,
 		idleRigJustReleasedRouted: endsAsReleased,
 		idleRigJustReleasedOutbox: endsAsReleased,
-		idleRigHeldStop:           {TakeTurn: true, StopDelaySeconds: int(idleRigStopDelay / time.Second)},
+		idleRigHeldStop:           {TakeTurn: true, HoldsStop: true},
 	},
 		idleRigDelivery, idleRigChecks, idleRigRoleWake, idleRigAgentWake, idleRigBackstop,
 		idleRigKeepNone, idleRigSubscribed, idleRigStuck, idleRigRestart, idleRigLapsed, idleRigFreed,
@@ -117,20 +123,25 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigPastLingerChild, idleRigStopped, idleRigExitedArchitect)
 
 	held := rig.issue(idleRigHeldStop)
+	letStopEnd := func() { rig.agents.setPlan(held.key, string(held.role), idleRigPlan{TakeTurn: true}) }
+	t.Cleanup(letStopEnd)
 	rig.quiet()
-	heldSent := idleRigSendDuringTheStop(t, rig, held)
-	// The held-stop pod's wake can come as soon as its release ends, which can be before the other
-	// pods are seen released. So its role's tasks are counted from here, and the wait below is for
-	// the other pods alone: it back-dates the claims it waits for, and a back-dated woken pod would
-	// be released a second time. The held-stop subtest reads that pod's release from its records.
+	rig.awaitStopping(held)
 	heldPrompts := len(rig.agents.prompts(held.key, string(held.role)))
+	run, wait := subtestsAtOnce(t)
+	run("AWakeDuringAHeldStopBringsThePodBackOnce", func(t *testing.T) {
+		defer letStopEnd()
+		idleRigWakeAfterHeldStop(t, rig, held, heldPrompts, letStopEnd)
+	})
+	// The other pods can finish their release while the held stop waits for the listener.
+	// Do not back-date the held pod's claim once that stop can end and the wake can take it.
 	others := slices.DeleteFunc(slices.Clone(rig.issues), func(issue idleRigIssue) bool { return issue.key == held.key })
 	rig.awaitReleased(others...)
 	// What each role was given before its pod was released — the phase task the daemon's boot
 	// handed it — is what every count below is taken from.
 	rig.markPrompts()
-	// Each parent's phase is read before any subtest starts: the past-linger subtest below ends the
-	// awaiting_children the phase subtest holds a parent to.
+	// Read the parents' phases before starting the remaining wakes. The past-linger subtest
+	// below ends the awaiting_children the phase subtest holds a parent to.
 	parentPhases := map[string]string{}
 	for _, issue := range rig.issues {
 		if idleRigIsParent(issue.name) {
@@ -141,8 +152,6 @@ func TestIdleReleaseAndWake(t *testing.T) {
 			parentPhases[issue.key] = at
 		}
 	}
-	run, wait := subtestsAtOnce(t)
-
 	// First, while the release is moments old: the role claim each of these processes left
 	// standing is freed by the listener's reaper once it has gone a live window unrenewed, and the
 	// role message below must find that claim still naming the released session before then.
@@ -154,68 +163,6 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// pod and then publish while its woken session has not claimed the role yet.
 	run("TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce", func(t *testing.T) {
 		idleRigOutboxWakesJustReleased(t, rig)
-	})
-
-	// The held-stop pod's direct message was sent while its stop was held
-	// (idleRigSendDuringTheStop). The send route reported the wake at once, before the release
-	// recorded the claim as released. The listener's own report of the stored copy came
-	// idleRigAgentWait after the send, while the stop was still held, so it too came before the
-	// release recorded the claim. Each report waits for the release and is applied again, and
-	// the pod comes back once. A daemon that dropped a wake that came during a release would drop
-	// both, and the pod would not come back for the message.
-	run("AWakeDuringAHeldStopBringsThePodBackOnce", func(t *testing.T) {
-		issue := rig.issue(idleRigHeldStop)
-		session := rig.session(issue)
-		rig.awaitResumed(issue, 2)
-		rig.awaitTask(issue, "The wake is a message somebody sent to your session ("+session+")")
-		// The daemon logged the wait, with an error that names the session and the issue whose
-		// release the wake waited for (workflow's listenerWakeInRelease).
-		if waited := rig.loggedWhere("an intake fact waits and is applied again after its delay", func(entry map[string]any) bool {
-			reason := fmt.Sprint(entry["error"])
-			return strings.Contains(reason, session) && strings.Contains(reason, issue.key)
-		}); waited == 0 {
-			t.Errorf("the daemon logged no wait for the wake of %s, want at least one: the wake came while the release still stopped the role", session)
-		}
-		// The wake was taken after the release recorded the claim as released: its resume is
-		// recorded against that release (store.TakePodWake), and a wake taken before the
-		// release was recorded would name none.
-		var releases []api.ReleaseRecord
-		for _, release := range rig.releaseRecords(issue).Releases {
-			if release.Issue == issue.key {
-				releases = append(releases, release)
-			}
-		}
-		resumes := rig.resumesOf(issue)
-		if len(releases) != 1 || len(resumes) != 1 || resumes[0].Release != releases[0].ID || resumes[0].Kind != pods.WakeAgentMessage {
-			t.Errorf("%s has the releases %+v and the resumes %+v, want one release and one %s resume recorded against it",
-				issue.key, releases, resumes, pods.WakeAgentMessage)
-		}
-		// The resume's time is the take's (workflow's wakeReleased), not a report's own. The send
-		// route made its report within idleRigSendReportLag of the send, and the listener made its
-		// own idleRigAgentWait after the send, within that lag again. The take came later, at a
-		// retry of a report after the held stop ended, idleRigStopDelay after the role's SIGTERM.
-		// A daemon that took a report at its own time would record that earlier time. The record
-		// keeps whole seconds.
-		for _, resume := range resumes {
-			at, err := time.Parse(time.RFC3339, resume.At)
-			after := heldSent.Add(idleRigAgentWait + idleRigSendReportLag)
-			if err != nil || !at.After(after) {
-				t.Errorf("%s's resume was taken at %q, want a take after %s: a report taken after its wait for the release, not at its own time",
-					issue.key, resume.At, after.UTC().Format(time.RFC3339))
-			}
-		}
-		// The listener stored the message when it was sent, and the woken session's new
-		// consumer starts at the floor the released one left, so the message reaches it once.
-		idleRigDeliveredOnce(t, rig, issue, idleRigHeldStopMessage)
-		// The two reports are one wake: the take of one of them leaves the other nothing to
-		// take, since the role is coming back by then.
-		if prompts := rig.agents.prompts(issue.key, string(issue.role))[heldPrompts:]; len(prompts) != 1 || !strings.Contains(prompts[0].Text, idleRigWakePreamble) {
-			t.Errorf("%s's woken role was given %v, want exactly one task that says its pod was released and brought back",
-				issue.key, idleRigTexts(prompts))
-		}
-		if started := rig.pods.starts(issue.pod); started != 2 {
-			t.Errorf("%s's pod was started %d times, want twice: once at the rig's start and once for the wake", issue.key, started)
-		}
 	})
 
 	run("AReleasedPodComesBackOnEachOfTheFiveWakes", func(t *testing.T) {
@@ -392,6 +339,8 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigExpiredTreesArchitectRelaunched(t, rig)
 	})
 	wait()
+	// A filtered run might not run the held-stop subtest.
+	letStopEnd()
 
 	// This reads what the pass above drove: the five wakes happen once, and this counts what each
 	// woken role was given for them. The pass above waited for every one of these tasks, so a
@@ -815,23 +764,6 @@ func idleRigStoredForGone(t *testing.T, status int, body string) {
 	}
 }
 
-// idleRigStopDelay is how long the held-stop pod's role process takes to exit after its SIGTERM
-// (idleRigPlan.StopDelaySeconds). It is longer than the daemon's 30 seconds between two tries of
-// a wake that came during a release, so that wake is tried again at least once while the stop is
-// still held. It is longer than the rig listener's agent wait (idleRigAgentWait) with
-// idleRigSendReportLag beside it, so the listener's own report of the stored copy comes while the
-// stop is held too. A try after the stop ends takes the wake. It is inside the rig's stop grace
-// (idleRigStopGrace), so the process exits on its own and the launcher does not kill it.
-const idleRigStopDelay = 40 * time.Second
-
-// idleRigSendReportLag bounds the time of a wake report after the moment it reports from: the
-// send route's report after the send, which the listener makes off the send's answer, and the
-// listener's own report of the stored copy after its agent wait, which is one redelivery and one
-// publish bounded at 2 seconds. The daemon takes either report only after it waited for the
-// release, at least one 30-second retry later. A resume time inside this bound is a report's own
-// time, not the take's.
-const idleRigSendReportLag = 10 * time.Second
-
 // idleRigHeldStopMessage is the direct message sent to the held-stop pod's session while its
 // stop is held.
 const idleRigHeldStopMessage = "sent while the release was still stopping the session"
@@ -841,13 +773,9 @@ const idleRigHeldStopMessage = "sent while the release was still stopping the se
 // that it is stopping, and before the release records the claim as released. The listener knows
 // the session only by its known-session record, so it stores the message, and its send route
 // reports the wake at once (cmd/listener's reportAgentWake). That wake finds the claim live in a
-// release that has not ended. It answers the time just before the send.
-func idleRigSendDuringTheStop(t *testing.T, rig *idleWakeRig, issue idleRigIssue) time.Time {
+// release that has not ended.
+func idleRigSendDuringTheStop(t *testing.T, rig *idleWakeRig, issue idleRigIssue) listenerwire.SendResponse {
 	t.Helper()
-	rig.awaitStopping(issue)
-	// Only this stop is held: the pod that the wake brings back stops as every other pod does.
-	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true})
-	sent := time.Now()
 	status, body := rig.listener.send(map[string]any{
 		"target_session": rig.session(issue), "message": idleRigHeldStopMessage,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": "held-stop-1",
@@ -857,7 +785,236 @@ func idleRigSendDuringTheStop(t *testing.T, rig *idleWakeRig, issue idleRigIssue
 		t.Fatalf("%s's claim was %s by %q when the send was answered, want it still live: the message must reach the listener while the release still stops the role",
 			issue.key, state.State, state.SuspendedBy)
 	}
+	var sent listenerwire.SendResponse
+	if err := json.Unmarshal([]byte(body), &sent); err != nil || sent.EventID == "" || sent.DedupeKey == "" {
+		t.Fatalf("send for %s did not identify its stored message: %q (%v)", issue.key, body, err)
+	}
 	return sent
+}
+
+func idleRigWakeAfterHeldStop(t *testing.T, rig *idleWakeRig, issue idleRigIssue, heldPrompts int, letStopEnd func()) {
+	t.Helper()
+	session := rig.session(issue)
+	notBefore := idleRigRetryHeldWake(t, rig, issue, letStopEnd)
+	rig.awaitResumed(issue, 2)
+	// The held pod can wake before markPrompts, so it uses its own count from before the send.
+	newPrompts := func() []idleRigMessage {
+		return rig.agents.prompts(issue.key, string(issue.role))[heldPrompts:]
+	}
+	task := "The wake is a message somebody sent to your session (" + session + ")"
+	idleRigEventually(t, "the held pod's woken role given its wake's task", func() bool {
+		return idleRigCount(newPrompts(), task) >= 1
+	})
+	if waited := rig.loggedWhere("an intake fact waits and is applied again after its delay", func(entry map[string]any) bool {
+		reason := fmt.Sprint(entry["error"])
+		return strings.Contains(reason, session) && strings.Contains(reason, issue.key)
+	}); waited < 2 {
+		t.Errorf("daemon logged %d waits for the wake of %s, want the original wait and a retry while the release stopped the role", waited, session)
+	}
+	// A wake taken before the release was recorded would be paired with no release.
+	var releases []api.ReleaseRecord
+	for _, release := range rig.releaseRecords(issue).Releases {
+		if release.Issue == issue.key {
+			releases = append(releases, release)
+		}
+	}
+	resumes := rig.resumesOf(issue)
+	if len(releases) != 1 || len(resumes) != 1 || resumes[0].Release != releases[0].ID || resumes[0].Kind != pods.WakeAgentMessage {
+		t.Errorf("%s has the releases %+v and the resumes %+v, want one release and one %s resume recorded against it",
+			issue.key, releases, resumes, pods.WakeAgentMessage)
+	}
+	// The resume must name the later take, not the stored report's time or a retry before exit.
+	for _, resume := range resumes {
+		at, err := time.Parse(time.RFC3339, resume.At)
+		if err != nil || at.Before(notBefore) {
+			t.Errorf("%s's resume was taken at %q, want a take no earlier than %s",
+				issue.key, resume.At, notBefore.UTC().Format(time.RFC3339))
+		}
+	}
+	idleRigDeliveredOnce(t, rig, issue, idleRigHeldStopMessage)
+	if prompts := newPrompts(); len(prompts) != 1 || !strings.Contains(prompts[0].Text, idleRigWakePreamble) {
+		t.Errorf("%s's woken role was given %v, want exactly one task that says its pod was released and brought back",
+			issue.key, idleRigTexts(prompts))
+	}
+	if started := rig.pods.starts(issue.pod); started != 2 {
+		t.Errorf("%s's pod was started %d times, want twice: once at the rig's start and once for the wake", issue.key, started)
+	}
+}
+
+// idleRigRetryHeldWake advances only JetStream's wait. The daemon still asks the server for
+// its full delay, retries the same stored wake while the role is stopping, and takes the wake
+// only on a delivery after the release. The listener's own wait for the stored message is real.
+func idleRigRetryHeldWake(t *testing.T, rig *idleWakeRig, issue idleRigIssue, letStopEnd func()) time.Time {
+	t.Helper()
+	ctx := testwait.Context(t)
+	session := rig.session(issue)
+	const streamName = "ENVOY_NOTIFICATIONS"
+	consumer := streamName + "." + intake.WakeConsumerName(rig.cfg.Project)
+	stream, err := rig.js.Stream(ctx, streamName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := testnats.Connect(t, rig.natsURL)
+	answers, err := conn.SubscribeSync("$JS.ACK." + consumer + ".>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	advisories, err := conn.SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED." + consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	readUntil := func(sub *nats.Subscription, what string, match func(*nats.Msg) bool) {
+		t.Helper()
+		for {
+			message, err := sub.NextMsgWithContext(ctx)
+			if err != nil {
+				t.Fatalf("wait for %s: %v", what, err)
+			}
+			if match(message) {
+				return
+			}
+		}
+	}
+
+	sent := idleRigSendDuringTheStop(t, rig, issue)
+	key := "legion.wake.agent." + session + "." + sent.DedupeKey
+	var seq uint64
+	var reportAt time.Time
+	var accelerated string
+	waitForRetry := func(delivered uint64) string {
+		t.Helper()
+		var subject string
+		readUntil(answers, fmt.Sprintf("the daemon's delayed NAK for delivery %d of %s's held wake", delivered, session), func(answer *nats.Msg) bool {
+			meta, err := (&nats.Msg{Reply: answer.Subject, Sub: answer.Sub}).Metadata()
+			if err != nil {
+				t.Fatalf("decode wake acknowledgement metadata: %v", err)
+			}
+			if seq == 0 {
+				stored, err := stream.GetMsg(ctx, meta.Sequence.Stream)
+				if err != nil {
+					t.Fatalf("read stream message %d: %v", meta.Sequence.Stream, err)
+				}
+				var report listenerwire.Envelope
+				if json.Unmarshal(stored.Data, &report) != nil || report.DedupeKey != key {
+					return false
+				}
+				var wake struct {
+					Kind    string `json:"kind"`
+					Session string `json:"session"`
+					At      int64  `json:"at"`
+				}
+				if err := json.Unmarshal([]byte(report.Payload), &wake); err != nil || wake.Kind != intake.ListenerWakeAgent || wake.Session != session || wake.At <= 0 {
+					t.Fatalf("wake report %s does not name an agent wake with a time for %s: %q", report.EventID, session, report.Payload)
+				}
+				seq, reportAt = meta.Sequence.Stream, time.UnixMilli(wake.At)
+			}
+			if meta.Sequence.Stream != seq || bytes.Equal(answer.Data, []byte("+WPI")) {
+				return false
+			}
+			// The wildcard subscription also sees our own immediate NAK.
+			// Ignore only that exact request, not a wrong reply from the daemon.
+			if answer.Subject == accelerated && bytes.Equal(answer.Data, []byte("-NAK")) {
+				return false
+			}
+			var nak struct {
+				Delay time.Duration `json:"delay"`
+			}
+			payload, ok := bytes.CutPrefix(answer.Data, []byte("-NAK "))
+			if meta.NumDelivered != delivered || !ok || json.Unmarshal(payload, &nak) != nil || nak.Delay != 30*time.Second {
+				t.Fatalf("daemon answered delivery %d of %s's held wake with %q, want a 30 s NAK on delivery %d",
+					meta.NumDelivered, session, answer.Data, delivered)
+			}
+			subject = answer.Subject
+			return true
+		})
+		// The server emits this advisory while applying the NAK under its consumer lock.
+		// Without it the original delayed NAK could overwrite our immediate NAK.
+		readUntil(advisories, fmt.Sprintf("JetStream to accept the delay for delivery %d of %s's wake", delivered, session), func(message *nats.Msg) bool {
+			var taken struct {
+				StreamSeq  uint64 `json:"stream_seq"`
+				Deliveries uint64 `json:"deliveries"`
+			}
+			if err := json.Unmarshal(message.Data, &taken); err != nil {
+				t.Fatalf("decode JetStream's NAK advisory: %v", err)
+			}
+			return taken.StreamSeq == seq && taken.Deliveries == delivered
+		})
+		return subject
+	}
+	redeliver := func(subject string) {
+		t.Helper()
+		accelerated = subject
+		if err := conn.Publish(subject, []byte("-NAK")); err != nil {
+			t.Fatalf("request redelivery of %s's wake: %v", session, err)
+		}
+		if err := conn.FlushWithContext(ctx); err != nil {
+			t.Fatalf("flush redelivery request for %s's wake: %v", session, err)
+		}
+	}
+	redeliver(waitForRetry(1))
+	retry := waitForRetry(2)
+	idleRigEventually(t, "the listener to report the held message from both the send route and the stored copy", func() bool {
+		data, err := os.ReadFile(rig.listener.logs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var copyReported bool
+		var reports int
+		for line := range bytes.SplitSeq(data, []byte("\n")) {
+			var entry struct {
+				Msg       string `json:"msg"`
+				SessionID string `json:"session_id"`
+				EventID   string `json:"event_id"`
+				DedupeKey string `json:"dedupe_key"`
+			}
+			if json.Unmarshal(line, &entry) != nil {
+				continue
+			}
+			// The two routes share one key. The copy identifies itself by the sent event,
+			// and each route logs once that JetStream accepted its report.
+			copyReported = copyReported || (entry.Msg == "listener agent wake reported" && entry.SessionID == session && entry.EventID == sent.EventID)
+			if entry.DedupeKey == key && (entry.Msg == "legion wake report published" || entry.Msg == "legion wake report was already stored") {
+				reports++
+			}
+		}
+		return copyReported && reports >= 2
+	})
+	if state := rig.api.claim(rig.token(issue)); state.State == string(supervise.StateSuspended) {
+		t.Fatalf("%s's claim was already suspended after the two reports and the first retry", issue.key)
+	}
+	releaseRecorded := func() bool {
+		t.Helper()
+		var recorded bool
+		if err := rig.pool.QueryRow(ctx, `select exists (
+			select 1 from pod_releases where project = $1 and issue = $2 and roles <> ''
+		)`, rig.project, issue.key).Scan(&recorded); err != nil {
+			t.Fatalf("read the release of %s: %v", issue.key, err)
+		}
+		return recorded
+	}
+	if releaseRecorded() {
+		t.Fatalf("%s's pod release was recorded before the test let the role exit", issue.key)
+	}
+	// The resume record names whole seconds. Distinguish its take time from the stored
+	// report's second, and rule out a take before the test lets the role exit.
+	notBefore := reportAt.Truncate(time.Second).Add(time.Second)
+	if now := time.Now().Truncate(time.Second); now.After(notBefore) {
+		notBefore = now
+	}
+	letStopEnd()
+	// Claim suspension precedes the pod release record. Wait for the record so this retry
+	// cannot race the teardown and pair the resume with no release.
+	idleRigEventually(t, "the daemon to record the held pod's completed release", releaseRecorded)
+	// The real listener wait normally already separates the two times, but a late report may
+	// have been stored in the current second.
+	idleRigEventually(t, "the take time to be distinguishable from the report's time", func() bool {
+		return !time.Now().Before(notBefore)
+	})
+	redeliver(retry)
+	return notBefore
 }
 
 // stopTopicInterest writes what the listener's reaper would write after its 15-minute

@@ -267,7 +267,9 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 // registers again and is given a task.
 func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, nil, idleRigOwesNothing)
+	// moveBack writes the next entry without publishing a fact. Use the real entry sweep on a
+	// shorter schedule rather than waiting for the production minute to notice the new entry.
+	rig := newIdleWakeRigWith(t, idleRigOptions{entrySweep: 2 * time.Second}, nil, idleRigOwesNothing)
 	issue := rig.issue(idleRigOwesNothing)
 	token := rig.token(issue)
 	rig.awaitStartTask(issue)
@@ -282,14 +284,25 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	}
 	rig.markPrompts()
 
-	// No false wake: forty passes of the rig's idle tick, and the claim stays released.
-	deadline := time.Now().Add(40 * idleRigTick)
-	for time.Now().Before(deadline) {
-		if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) {
+	// The single-issue rig logs one summary after the unowned part of each idle tick. The
+	// first summary can come from a tick already in progress, and the last precedes that
+	// tick's live-claim part. Count 40 ticks between them. Keep the original observation
+	// window for the independent wake ticker, which logs nothing when there is no work.
+	const idlePasses = 40
+	passes := func() int {
+		return rig.logged("unowned release: decided every pod of the project no claim owns", map[string]string{
+			"decided": "1", "released": "0", "held": workflow.IdleHoldUnownedSandboxGone.String() + "=1",
+		})
+	}
+	before := passes()
+	observeUntil := time.Now().Add(idlePasses * idleRigTick)
+	idleRigEventually(t, "the claim to stay released through forty complete idle ticks", func() bool {
+		if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) ||
+			state.SuspendedBy != string(supervise.SuspendedByReleased) {
 			t.Fatalf("%s's %s is %s (suspended by %q) while it owes nothing, want it left released", issue.key, issue.role, state.State, state.SuspendedBy)
 		}
-		time.Sleep(idleRigTick)
-	}
+		return !time.Now().Before(observeUntil) && passes()-before >= idlePasses+2
+	})
 	if prompts := rig.newPrompts(issue); len(prompts) != 0 {
 		t.Fatalf("%s's released %s was given %d tasks while it owed nothing: %v", issue.key, issue.role, len(prompts), idleRigTexts(prompts))
 	}
