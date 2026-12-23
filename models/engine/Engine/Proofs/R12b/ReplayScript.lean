@@ -90,15 +90,22 @@ theorem replayRunTakesOnlyScript {faulty : Bool} {merge : OpaqueMerge.State}
   · have fromPrefix := (p.joinBefore tail uniform atCut mailbox).2 n before
     have marks := prefixLabels merge faulty n before
     exact ⟨fromPrefix.1.trans marks.1, fromPrefix.2.1.trans marks.2.1, fromPrefix.2.2.trans marks.2.2⟩
-  · have same : n = 24 + (n - 24) := by omega
-    rw [same]
+  · obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_lt before)
+    change (p.join tail uniform atCut mailbox).owner (24 + d) = actor (24 + d) ∧
+      (p.join tail uniform atCut mailbox).event (24 + d) = label (24 + d) ∧
+      (p.join tail uniform atCut mailbox).senderEvent (24 + d) = senderLabel (24 + d)
     rw [Prefix.joinOwnerAtTail, Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
-    rcases after (n - 24) with ⟨p, e, s⟩
-    exact ⟨p, e, s⟩
+    have normalized : actor (24 + d) = .daemon ∧ label (24 + d) = .gap (.fleet .tick) ∧
+        senderLabel (24 + d) = none := by
+      rw [Nat.add_comm 24 d]
+      exact ⟨rfl, rfl, rfl⟩
+    exact ⟨(after d).1.trans normalized.1.symm, (after d).2.1.trans normalized.2.1.symm,
+      (after d).2.2.trans normalized.2.2.symm⟩
 
 attribute [local simp] entries label actor senderLabel nativeInputAt Input.isNativeIntake
 attribute [local simp] timedEvent RuleRunner.Event.capturedFleet DispatchCommand RuleRunner.EligibilityVerdict.event
 
+set_option maxHeartbeats 1000000 in
 /-- Exact scripted arrivals are checked against the sampled labels and
 against the causal send and durable authority replies, not just a list. -/
 theorem replayCausalInputs {faulty : Bool} {merge : OpaqueMerge.State}
