@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `asking-well` skill gives one recipe for each ask and approval summary: strict ASD-STE100
+  for the question and every option, about 60 visible words so that a person reads it in about
+  20 seconds, each fact, condition and uncertainty that changes the answer kept in the ask, and a
+  link only to a record the person can open. `dispatch-writing-specs` points to it for the
+  approval summary.
+time: 2026-12-23T19:02:54Z
+custom:
+    Issue: INFRA-9603
