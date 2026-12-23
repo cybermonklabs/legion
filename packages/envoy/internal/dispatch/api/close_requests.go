@@ -82,7 +82,7 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 		}
 	}
 	if _, err := tx.Exec(ctx, `update issues set status='done', closed_at=clock_timestamp(),
-		run_epoch=run_epoch+1, architect_session_attempt=null where key=$1`, issue.Key); err != nil {
+		`+workStopEpochSQL+` where key=$1`, issue.Key); err != nil {
 		return zero, err
 	}
 	if before.Claim != nil {
@@ -94,11 +94,10 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 	if err != nil {
 		return zero, err
 	}
-	payload, err := newIssueEventPayload(ctx, tx, after, model.ReferenceChanges{}, []string{"status", "closed_at"})
+	payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, issueChangedFields(before, after))
 	if err != nil {
 		return zero, err
 	}
-	payload.PreviousRunEpoch = before.RunEpoch
 	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, "issue.closed", payload); err != nil {
 		return zero, err
 	}
@@ -124,16 +123,21 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 	if err != nil {
 		return zero, err
 	}
-	descendants, err := openWorkDescendants(ctx, tx, issue.Key)
-	if err != nil {
-		return zero, err
+	if before.Claim != nil {
+		released, err := s.deps.Events.Append(ctx, tx, claimEvent("issue.released", issue.Key, actor, after, before.Claim, "closed", payload.Ancestors))
+		if err != nil {
+			return zero, err
+		}
+		if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
+			*pending = append(*pending, released)
+		}
 	}
 	writer := issueWriter{actor: actor.Recorded(), credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
 	appendRow := func(row model.Event) (*model.Event, error) {
 		event, err := s.deps.Events.Append(ctx, tx, row)
 		return &event, err
 	}
-	children, err := s.stopWorkDescendants(ctx, tx, appendRow, writer, issue.Key, descendants)
+	children, err := s.stopWorkDescendants(ctx, tx, appendRow, writer, issue.Key, issue.Descendants)
 	if err != nil {
 		return zero, err
 	}
@@ -169,6 +173,7 @@ func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIss
 			return engineevent.EngineHTTPAnswer{}, err
 		}
 	}
+	target.Descendants = descendantsBelow(origin.Descendants, origin.Key, target.Key)
 	if action.Result == "cancelled" && (target.Key == origin.Key || action.Reason == nil || strings.TrimSpace(*action.Reason) == "") {
 		return engineAnswerRefused("writer_not_permitted"), nil
 	}

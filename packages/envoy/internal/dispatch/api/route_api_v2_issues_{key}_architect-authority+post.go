@@ -34,9 +34,6 @@ func (s *server) postArchitectAuthority(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.commitEngineRequest(w, r, r.PathValue("key"), req, nil, func(ctx context.Context, tx pgx.Tx, issue engineIssue, _ model.Actor) (engineevent.EngineHTTPAnswer, error) {
-		if issue.AuthorityEpoch >= in.AuthorityEpoch {
-			return engineAnswerRefused("authority_stale"), nil
-		}
 		if _, err := tx.Exec(ctx, `update issues set architect_authority_epoch = $2, architect_session_attempt = $3 where key = $1`,
 			issue.Key, in.AuthorityEpoch, in.SessionAttempt); err != nil {
 			return engineevent.EngineHTTPAnswer{}, err

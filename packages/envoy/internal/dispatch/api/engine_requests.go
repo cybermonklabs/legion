@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -27,6 +28,7 @@ type engineIssue struct {
 	Key, Project, Mode, Custodian string
 	RunEpoch, ModeEpoch, Revision int64
 	AuthorityEpoch                int64
+	Descendants                   []refs.IssueDescendant
 }
 
 const engineIssueColumns = `key, project_key, mode, coalesce(case when claimed_by->>'kind' = 'session' then claimed_by->>'id' end, ''), run_epoch, mode_epoch, last_seq, coalesce(architect_authority_epoch, 0)`
@@ -117,15 +119,20 @@ func (s *server) storeEngineRequest(
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('engine_request:' || $1, 0))`, req.ID); err != nil {
 		return answer, false, err
 	}
+	var descendants []refs.IssueDescendant
 	if req.MayClose {
 		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
 			return answer, false, err
 		}
-		descendants, err := openWorkDescendants(ctx, tx, key)
+		descendants, err = refs.IssueDescendantRows(ctx, tx, key)
 		if err != nil {
 			return answer, false, err
 		}
-		if err := lockPatchOwners(ctx, tx, key, descendants...); err != nil {
+		owners := make([]string, 0, len(descendants))
+		for _, child := range descendants {
+			owners = append(owners, child.Key)
+		}
+		if err := lockPatchOwners(ctx, tx, key, owners...); err != nil {
 			return answer, false, err
 		}
 	} else if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
@@ -135,6 +142,7 @@ func (s *server) storeEngineRequest(
 	if err != nil {
 		return answer, false, err
 	}
+	issue.Descendants = descendants
 	if actor.Project != nil && *actor.Project != issue.Project {
 		return answer, false, errorf(apicode.IssueNotFound, "issue not found")
 	}

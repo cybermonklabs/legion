@@ -34,6 +34,7 @@ func issueChangedFields(before, after model.Issue) []string {
 	}
 	add("title", before.Title != after.Title)
 	add("status", before.Status != after.Status)
+	add("run_epoch", before.RunEpoch != after.RunEpoch)
 	add("closed_at", (before.ClosedAt == nil) != (after.ClosedAt == nil))
 	add("rank", before.Rank != after.Rank)
 	add("priority", !intPointersEqual(before.Priority, after.Priority))
@@ -98,7 +99,9 @@ func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after m
 	if err != nil {
 		return model.IssueEventPayload{}, err
 	}
-	return newIssueEventPayload(ctx, tx, after, edges, changed)
+	payload, err := newIssueEventPayload(ctx, tx, after, edges, changed)
+	payload.PreviousRunEpoch = before.RunEpoch
+	return payload, err
 }
 
 func (s *server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor model.Actor, payload model.IssueEventPayload, logins *events.Logins) (*model.Event, error) {

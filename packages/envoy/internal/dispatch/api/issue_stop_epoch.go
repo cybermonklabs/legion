@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func isWorkStopStatus(status string) bool {
@@ -16,24 +17,28 @@ func isWorkStopStatus(status string) bool {
 	}
 }
 
-// The caller holds the dependency lock, then takes the owners this walk returns in the
-// same order as a parent change, before the root or any child emits an event.
-func openWorkDescendants(ctx context.Context, tx pgx.Tx, root string) ([]string, error) {
-	rows, err := tx.Query(ctx, `with recursive tree(key, closed_at) as (
-		select key, closed_at from issues where parent_key = $1
-		union all
-		select i.key, i.closed_at from issues i join tree p on i.parent_key = p.key
-	)
-	select key from tree where closed_at is null order by key`, root)
-	if err != nil {
-		return nil, err
+const workStopEpochSQL = "run_epoch = run_epoch + 1, architect_session_attempt = null"
+
+// Only use the locked walk; a child close must not walk a second, larger subtree.
+func descendantsBelow(rows []refs.IssueDescendant, root, target string) []refs.IssueDescendant {
+	if root == target {
+		return rows
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	parents := map[string]bool{target: true}
+	var descendants []refs.IssueDescendant
+	for _, row := range rows {
+		if parents[row.Parent] {
+			parents[row.Key] = true
+			descendants = append(descendants, row)
+		}
+	}
+	return descendants
 }
 
-func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, appendRow func(model.Event) (*model.Event, error), writer issueWriter, root string, descendants []string) ([]*model.Event, error) {
+func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, appendRow func(model.Event) (*model.Event, error), writer issueWriter, root string, descendants []refs.IssueDescendant) ([]*model.Event, error) {
 	var appended []*model.Event
-	for _, key := range descendants {
+	for _, child := range descendants {
+		key := child.Key
 		before, err := s.loadIssue(ctx, tx, key)
 		if err != nil {
 			return nil, err
@@ -42,17 +47,10 @@ func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, appendRow f
 			continue
 		}
 		after := before
-		if err := tx.QueryRow(ctx, `update issues set status = 'backlog', run_epoch = run_epoch + 1,
-			architect_session_attempt = null,
+		if err := tx.QueryRow(ctx, `update issues set status = 'backlog', `+workStopEpochSQL+`,
 			updated_at = `+issueUpdatedNow+` where key = $1 returning status, run_epoch, updated_at`, key).
 			Scan(&after.Status, &after.RunEpoch, &after.UpdatedAt); err != nil {
 			return nil, err
-		}
-		if before.Claim != nil {
-			if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
-				return nil, err
-			}
-			after.Claim = nil
 		}
 		changed := issueChangedFields(before, after)
 		payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, changed)
@@ -69,13 +67,6 @@ func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, appendRow f
 			return nil, err
 		}
 		appended = append(appended, fact...)
-		if before.Claim != nil {
-			released, err := appendRow(claimEvent("issue.released", key, writer.actor, after, before.Claim, "stop_by_parent", payload.Ancestors))
-			if err != nil {
-				return nil, err
-			}
-			appended = append(appended, released)
-		}
 	}
 	return appended, nil
 }

@@ -30,7 +30,8 @@ func TestALateCommittingLowIDIsAfterTheWatermark(t *testing.T) {
 	change := rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+newer.Key, map[string]any{"status": "todo"})
 	requireWorkEngineStatus(t, change, http.StatusOK)
 	path := "/api/v2/engine/snapshot?project=" + project
-	for _, caller := range []string{"missing", "daemon-" + otherControllerProject} {
+	rig.saySession("worker", project, "worker-session")
+	for _, caller := range []string{"missing", "worker", "daemon-" + otherControllerProject} {
 		refused := rig.send(t, caller, http.MethodGet, path, nil)
 		if refused.Code != http.StatusForbidden && refused.Code != http.StatusUnauthorized {
 			t.Fatalf("%s read the project snapshot: HTTP %d: %s", caller, refused.Code, refused.Body)
@@ -81,6 +82,8 @@ func TestCurrentArchitectAuthorityAndRequestDigestAreFenced(t *testing.T) {
 			t.Fatalf("%s wrote architect authority: HTTP %d: %s", token, refused.Code, refused.Body)
 		}
 	}
+	unproven := dispatchRequest(t, rig.handler, http.MethodPost, path+"/architect-authority", authority, "alice")
+	requireWorkEngineStatus(t, unproven, http.StatusForbidden)
 	accepted := postAuthority("daemon")
 	requireWorkEngineStatus(t, accepted, http.StatusOK)
 	requireSameWorkAnswer(t, accepted, postAuthority("daemon"))
@@ -95,7 +98,9 @@ func TestCurrentArchitectAuthorityAndRequestDigestAreFenced(t *testing.T) {
 			t.Fatalf("wanted %s, got %s", expected, response.Body)
 		}
 	}
-	assertRefused(post(workLedgerBody(revision)), "authority_stale")
+	old := workLedgerBody(revision)
+	old["authority_epoch"] = 1
+	assertRefused(post(old), "authority_stale")
 	active := workLedgerBody(revision)
 	active["authority_epoch"] = 2
 	committed := post(active)
@@ -105,11 +110,14 @@ func TestCurrentArchitectAuthorityAndRequestDigestAreFenced(t *testing.T) {
 	assertRefused(post(active), "request_id_reused")
 }
 
-func TestEngineSnapshotRecoversSelectedFactsForTheServingRun(t *testing.T) {
+func TestEngineSnapshotKeepsLaterEligibilityGoalAndPlanSectionsEmpty(t *testing.T) {
 	t.Parallel()
 	rig := newControllerAPIRig(t, testServerOptions{})
 	project := brokerTestProject
 	issue := rig.issue(t, project, "An eligible original plan", nil)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set labels=array['LEGION'] where key=$1`, issue.Key); err != nil {
+		t.Fatal(err)
+	}
 	appendFact := func(kind, payload string) {
 		t.Helper()
 		_, err := rig.database.Pool.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, engine_payload, notify)
@@ -135,19 +143,8 @@ func TestEngineSnapshotRecoversSelectedFactsForTheServingRun(t *testing.T) {
 		return got
 	}
 	got := read()
-	if !got.Issues[0].Eligible || got.Issues[0].EligibilityRevision != 8 || got.Issues[0].GoalID == nil ||
-		*got.Issues[0].GoalID != goal || got.Issues[0].GoalOpenedAt == nil || len(got.Plans) != 1 ||
-		got.Plans[0].PlanRevision != 3 || len(got.Plans[0].Tasks) != 1 || got.Plans[0].Tasks[0].TaskID != "original" {
-		t.Fatalf("snapshot lost serving facts: %+v", got)
-	}
-	appendFact("issue.goal_closed", `{"goal_id":"`+goal+`","reason":"done"}`)
-	if got := read(); got.Issues[0].GoalID != nil || got.Issues[0].GoalOpenedAt != nil {
-		t.Fatalf("closed goal remains open: %+v", got.Issues[0])
-	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set run_epoch=run_epoch+1 where key=$1`, issue.Key); err != nil {
-		t.Fatal(err)
-	}
-	if got := read(); got.Issues[0].Eligible || len(got.Plans) != 0 {
-		t.Fatalf("snapshot revived an old run: %+v", got)
+	if !got.Issues[0].Legion || got.Issues[0].Eligible || got.Issues[0].EligibilityRevision != 0 ||
+		got.Issues[0].GoalID != nil || got.Issues[0].GoalOpenedAt != nil || got.Plans == nil || len(got.Plans) != 0 {
+		t.Fatalf("snapshot treated later-slice facts as current data or lost the case-folded label: %+v", got)
 	}
 }

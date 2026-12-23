@@ -10,7 +10,7 @@ import (
 
 func TestEachStopRaisesTheEpochOfTheIssueAndItsOpenDescendants(t *testing.T) {
 	t.Parallel()
-	for _, stop := range []string{"backlog", "icebox", "triage", "done", "remove-label"} {
+	for _, stop := range []string{"backlog", "icebox", "triage", "done", "remove-label", "remove-upper-label", "rename-label"} {
 		t.Run(stop, func(t *testing.T) {
 			t.Parallel()
 			handler, database := newTestHandlerWithStore(t)
@@ -23,7 +23,13 @@ func TestEachStopRaisesTheEpochOfTheIssueAndItsOpenDescendants(t *testing.T) {
 				map[string]any{"parent": root}, "alice"), http.StatusOK)
 			ctx := t.Context()
 			open := []string{root, child, grandchild, foreign}
-			if _, err := database.Pool.Exec(ctx, `update issues set status = 'in_progress', labels = array['legion'] where key = any($1)`, open); err != nil {
+			label := "legion"
+			if stop == "remove-upper-label" {
+				label = "LEGION"
+			}
+			if _, err := database.Pool.Exec(ctx, `update issues set status = 'in_progress', labels=array[$2::text],
+				claimed_by='{"kind":"user","id":"alice"}', claimed_at=now()
+				where key = any($1)`, open, label); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := database.Pool.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, closed); err != nil {
@@ -32,7 +38,7 @@ func TestEachStopRaisesTheEpochOfTheIssueAndItsOpenDescendants(t *testing.T) {
 			path := "/api/v2/issues/" + root
 			fields := map[string]any{"status": stop}
 			rootStatus := stop
-			if stop == "remove-label" {
+			if stop == "remove-label" || stop == "remove-upper-label" {
 				fields, rootStatus = map[string]any{"labels": []string{}}, "in_progress"
 			}
 			write := func(status int) {
@@ -50,6 +56,14 @@ func TestEachStopRaisesTheEpochOfTheIssueAndItsOpenDescendants(t *testing.T) {
 					t.Fatalf("%s: status %s epoch %d, want %s epoch %d", key, gotStatus, gotEpoch, status, epoch)
 				}
 			}
+			if stop == "rename-label" {
+				fields = map[string]any{"labels": []string{"Legion"}}
+				write(http.StatusOK)
+				for _, key := range open {
+					assertState(key, "in_progress", 1)
+				}
+				return
+			}
 			if _, err := database.Pool.Exec(ctx, `alter table issues add constraint reject_child_stop_control check (key <> '`+grandchild+`' or run_epoch = 1)`); err != nil {
 				t.Fatal(err)
 			}
@@ -63,6 +77,23 @@ func TestEachStopRaisesTheEpochOfTheIssueAndItsOpenDescendants(t *testing.T) {
 			write(http.StatusOK)
 			assertState(root, rootStatus, 2)
 			assertState(closed, "done", 1)
+			for _, key := range open {
+				if key != root || stop != "done" {
+					var holder *string
+					if err := database.Pool.QueryRow(ctx, `select claimed_by->>'id' from issues where key=$1`, key).Scan(&holder); err != nil || holder == nil || *holder != "alice" {
+						t.Errorf("%s lost its existing claim after stop: %v (%v)", key, holder, err)
+					}
+				}
+				var count int
+				kind := "issue.updated"
+				if key == root && stop == "done" {
+					kind = "issue.closed"
+				}
+				if err := database.Pool.QueryRow(ctx, `select count(*) from events where issue_key=$1 and type=$2
+					and payload->>'run_epoch'='2' and payload->>'previous_run_epoch'='1'`, key, kind).Scan(&count); err != nil || count != 1 {
+					t.Errorf("%s: got %d %s events with the prior epoch (want one): %v", key, count, kind, err)
+				}
+			}
 			for _, key := range open[1:] {
 				assertState(key, "backlog", 2)
 				var raw json.RawMessage
