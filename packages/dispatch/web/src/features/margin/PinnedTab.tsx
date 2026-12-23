@@ -12,10 +12,7 @@ import { textSourceKind, textSourceOf } from "../refs/text-references";
 import type { PinnedConversationCard } from "./useMarginItems";
 
 interface PinnedTabProps {
-  /** Conversations pinned from the Conversation tab, each under its own `<kind>:<id>`. */
   conversations: PinnedConversationCard[];
-  /** Events pinned from the Activity tab, and conversations pinned before a card carried its
-   *  own id, which stay their event's line here until the reader pins the card again. */
   events: DispatchEvent[];
   onUnpin(eventId: number): void;
   onUnpinConversation(id: string): void;
@@ -35,9 +32,7 @@ export function PinnedTab({
         <article className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={conversation.id}>
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
-              {/* A handoff names no reference source (`textSourceKind`), so its card's text is
-                  drawn as no record's and its `#id`s name nothing; an ask, a comment and a
-                  message are each drawn as the record they are. */}
+              {}
               <PostBody
                 taskComments={WHOLE_TEXT}
                 deleted={conversation.deleted}

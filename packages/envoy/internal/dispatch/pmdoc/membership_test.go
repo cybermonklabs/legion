@@ -12,8 +12,6 @@ import (
 
 func TestEveryContentAlphabetIsListed(t *testing.T) {
 	t.Parallel()
-	// List the expected groups here rather than deriving them from the helpers
-	// under test: a schema change must account for its membership rules too.
 	blocks := []string{
 		"paragraph", "heading", "blockquote", "bullet_list", "ordered_list",
 		"code_block", "hr", "table", "footnote_definition", "frontmatter",
@@ -247,8 +245,6 @@ func TestCountAndOrderRulesAreNotJudged(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// A marked sibling also exercises CheckMark when the changed block has
-			// no children. Every row visits all four membership functions.
 			doc, err := Parse(row.markdown + "\nUnchanged [link](https://example.com).\n")
 			if err != nil {
 				t.Fatal(err)

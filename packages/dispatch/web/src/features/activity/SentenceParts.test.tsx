@@ -22,7 +22,6 @@ afterEach(cleanup);
 
 const ASK_ID = "ask-1";
 
-/** An `ask.opened` event of CORE-1 whose question is `question`. */
 function opened(question: string): DispatchEvent {
   return {
     actor: { id: "planner", kind: "session" },
@@ -52,9 +51,6 @@ function opened(question: string): DispatchEvent {
   } as unknown as DispatchEvent;
 }
 
-/** A `comment.created` event of CORE-1: a reply to the ask above whose question is `question`,
- *  with the documents the events read named for its reader - the reply's own
- *  (`question_document`) and the quoted ask's (`ask_question_document`). */
 function replied(
   question: string,
   documents: { readonly ask: string | null; readonly reply: string | null }
@@ -88,7 +84,6 @@ function replied(
   } as unknown as DispatchEvent;
 }
 
-/** Draws an event's line as the Activity tab draws it. */
 function line(event: DispatchEvent) {
   return render(
     <MemoryRouter>

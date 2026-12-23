@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// idleRigCheckWatch is the release's runtime with one thing added: it reads the state of the claim
-// whose shim is being asked, at the moment it is asked. Only a shim can read the workspace — it
-// runs the `jj` of the workspace it already works in — and a shim dies with its role's process,
-// so the one thing the check's place in the release has to hold is that the process is still
-// there when the check runs.
 type idleRigCheckWatch struct {
 	runtime.Runtime
 	reader   runtime.WorkspaceWorkReader
@@ -54,12 +49,6 @@ func (w *idleRigCheckWatch) IssueKeepsVolume(issue string, since time.Time) bool
 	return w.pods.IssueKeepsVolume(issue, since)
 }
 
-// A release reads the workspace for work origin does not hold while the role whose shim reads it
-// is still running, and only then stops it. The check is a row of its own
-// (record.IssueWorkspaceCheck) ahead of the release's `release` rows, because the runtime asks the
-// role's shim and refuses a claim with no process — "holds no role process to read it"
-// (sandbox.Runtime.WorkspaceWork). With the check behind those stops, every check would fail, every
-// release would be declined workspace_unread, and no pod would ever be released.
 func TestTheReleaseChecksTheWorkspaceWhileTheRolesProcessIsStillRunning(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -106,16 +95,6 @@ func TestTheReleaseChecksTheWorkspaceWhileTheRolesProcessIsStillRunning(t *testi
 	}
 }
 
-// The workflow engine and the daemon address the pod tables of the idle release under one
-// project. The engine writes `listener_reports` (workflow's listenerWake) and the daemon reads it
-// (workflowRuntime.listenerLive), and the two spellings of a project are not the same string: the
-// key is what an issue's row holds ("LEGION"), the claim token's is what `claims.project` and
-// every table keyed on a claim hold ("legion"). With the engine on the key and the daemon on the
-// token, as it was, the gate R7 reads never opened and no pod was ever released.
-//
-// This writes through the engine and reads through the daemon's own store, which is the only
-// shape that catches a divergence: every test that picks one spelling and uses it on both sides
-// passes either way, which is how it was missed.
 func TestTheEngineAndTheDaemonReadThePodTablesUnderOneProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -129,8 +108,6 @@ func TestTheEngineAndTheDaemonReadThePodTablesUnderOneProject(t *testing.T) {
 		t.Fatal("the project token and the project key are the same string, so this test proves nothing")
 	}
 	cfg := engineConfig(idleRigProjectConfig(), "legion-reviewer[bot]", nil)
-	// The engine is handed the store's own view of the project, which derives that one spelling
-	// (store.Store.PodRecordsOf): the engine carries no second project of its own.
 	if cfg.Pods, err = st.PodRecordsOf(cfg.Project); err != nil {
 		t.Fatal(err)
 	}
@@ -155,8 +132,6 @@ func TestTheEngineAndTheDaemonReadThePodTablesUnderOneProject(t *testing.T) {
 	}
 }
 
-// idleRigProjectConfig is the smallest configuration engineConfig reads: the project whose two
-// spellings this test is about.
 func idleRigProjectConfig() config.Config {
 	return config.Config{Project: "LEGION"}
 }

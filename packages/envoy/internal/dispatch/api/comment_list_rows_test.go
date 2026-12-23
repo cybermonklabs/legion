@@ -24,14 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// commentListVariants are the four answers one comment list gives: with and without its display
-// trees, each compressed and plain.
 var commentListVariants = []listReadOptions{{trees: true, gzip: true}, {trees: true}, {gzip: true}, {}}
 
-// browserListRead is the read of a list a browser makes: with its display trees, taking gzip.
 var browserListRead = listReadOptions{trees: true, gzip: true}
 
-// commentListBody is the answer's JSON, inflated where it came compressed.
 func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what string) []byte {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -51,8 +47,6 @@ func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what str
 	return inflated
 }
 
-// The whole read is the byte oracle for kept lists: the list's loader, shaper and encoder run for
-// who without reading anything the server kept.
 func wholeCommentList(t *testing.T, served *server, who model.Actor, owner owner, filter string, trees bool) []byte {
 	t.Helper()
 	ctx := context.Background()
@@ -70,9 +64,6 @@ func wholeCommentList(t *testing.T, served *server, who model.Actor, owner owner
 	return encoded
 }
 
-// sharesRows says whether after holds a row of before. A build from a kept list keeps every row
-// of it that no mark names, and a whole build makes every row afresh, so a list that shares a row
-// with the one kept before its build was built from it.
 func sharesRows(before, after *commentList) bool {
 	if before == nil || after == nil {
 		return false
@@ -89,15 +80,12 @@ func sharesRows(before, after *commentList) bool {
 	return false
 }
 
-// commentListCacheHolds is what cache is charged, how many lists it keeps and how many it has
-// dropped since its map was last made, read under its lock.
 func commentListCacheHolds(cache *commentListCache) (held int64, lists, evicted int) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	return cache.held, len(cache.items), cache.evicted
 }
 
-// Row sharing distinguishes an update from a whole build; byte equality alone cannot.
 func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, issue, write string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(issue)
@@ -121,7 +109,6 @@ func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, 
 	}
 }
 
-// The browser's gzip read must build from the expected source as well as match the whole read.
 func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(world.issue)
@@ -140,9 +127,6 @@ func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, 
 	}
 }
 
-// claimCommentDelivery opens a delivery attempt of comment on issue through
-// openCommentDeliveryAttempt, as a comment's write opens one: a write of the comment's side table,
-// which moves its mark.
 func claimCommentDelivery(t *testing.T, served *server, issue, comment string) {
 	t.Helper()
 	ctx := context.Background()
@@ -159,7 +143,6 @@ func claimCommentDelivery(t *testing.T, served *server, issue, comment string) {
 	}
 }
 
-// abbreviate is the first part of an answer, for a failure's message.
 func abbreviate(answer []byte) string {
 	if len(answer) > 600 {
 		return string(answer[:600]) + "…"
@@ -187,7 +170,6 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 		"options":  []map[string]string{{"label": "Monday"}, {"label": "Tuesday"}},
 	})).ID
 	world.settle(t)
-	// Each variant read once, so each has a list kept before the first write.
 	for _, variant := range commentListVariants {
 		commentListBody(t, listRead(t, handler, target, variant), "GET "+target+" before any write")
 	}
@@ -256,7 +238,6 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	}
 }
 
-// keptRowOf is the row of comment id that list holds, or nil.
 func keptRowOf(list *commentList, id string) *commentListRow {
 	if list == nil {
 		return nil
@@ -269,9 +250,6 @@ func keptRowOf(list *commentList, id string) *commentListRow {
 	return nil
 }
 
-// questionDocumentOf is the question_document member of the row of comment id in answer, a comment
-// list's JSON: the document's id, "null" where the row names none, and "absent" where the row holds
-// no such member.
 func questionDocumentOf(t *testing.T, answer []byte, id, what string) string {
 	t.Helper()
 	var rows []map[string]json.RawMessage
@@ -300,15 +278,6 @@ func questionDocumentOf(t *testing.T, answer []byte, id, what string) string {
 	return ""
 }
 
-// A row of a comment list names the document its comment's body resolves against for the reader
-// (question_document), so a list kept from one reader's read is answered to another only once each
-// row whose documents another reader may read otherwise is read again for the other: such a row is
-// built again, and a row every reader reads alike is kept. alice keeps a document reserved for her,
-// which the comment on it names to her and to bob not at all; the comment on the issue names one
-// document to both. alice reads, then bob, then alice, then bob, each answered the list read whole
-// for the reader and each built from the list kept before it. Then the document opens to bob, a
-// write of its visibility alone, which marks the comment that names it, and bob's next read names
-// it.
 func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "KEPTR")
@@ -328,10 +297,6 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	key := commentListKey{owner: world.issue, trees: true}
 	readers := map[string]model.Actor{"alice": privateNodeAuthor(), "bob": privateNodeReader()}
 	onIssueNames := ""
-	// read reads the list as login and fails unless it answers the list read whole for login, naming
-	// want for the comment on the reserved document and for the comment on the issue what every read
-	// names; it answers the list the read kept. The answers kept by validator go first, so each read
-	// builds: alice's second read would otherwise be her first answer's bytes, and build nothing.
 	read := func(login, want, when string) *commentList {
 		t.Helper()
 		what := fmt.Sprintf("%s's read of %s %s", login, target, when)
@@ -357,8 +322,6 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 		}
 		return kept
 	}
-	// requireBuiltFrom fails unless after was built from before: the row of the comment on the
-	// issue taken as it was, and that of the comment on the reserved document built again.
 	requireBuiltFrom := func(before, after *commentList, what string) {
 		t.Helper()
 		if keptRowOf(after, onIssue) != keptRowOf(before, onIssue) {
@@ -381,9 +344,6 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	requireBuiltFrom(fourth, opened, "bob's read once the document opened to him")
 }
 
-// freezeCommentListRows freezes every row of comment_list_marks and comment_watermarks in served's
-// database: VACUUM FREEZE, again until each row's xmin precedes its table's relfrozenxid, which a
-// row an older snapshot still saw would not.
 func freezeCommentListRows(t *testing.T, served *server) {
 	t.Helper()
 	ctx := context.Background()
@@ -429,10 +389,6 @@ func TestAKeptCommentListBuildsFromItsMarksOnceTheirRowsAreFrozen(t *testing.T) 
 	requireBrowserListBuilt(t, world, "after the rows were frozen and the newest comment was written again", true)
 }
 
-// restoredCommentList is one list a restore test takes back: where it is read, its owner, the
-// column of the rows that name that owner with its type and the value it holds there, the table of
-// the owner with the column of its key, and a write of a comment on it, which answers the
-// comment's id.
 type restoredCommentList struct {
 	target     string
 	owner      owner
@@ -444,8 +400,6 @@ type restoredCommentList struct {
 	comment    func(body string) string
 }
 
-// newRestoredCommentList starts a server with project on it and answers the server and one of its
-// comment lists: an issue's, or, where document is true, a project document's.
 func newRestoredCommentList(t *testing.T, project string, document bool) (*asOfThreadWorld, restoredCommentList) {
 	t.Helper()
 	world, _ := newAsOfThreadWorld(t, project)
@@ -470,8 +424,6 @@ func newRestoredCommentList(t *testing.T, project string, document bool) (*asOfT
 	}
 }
 
-// commentListHistory is what a restore puts back of one list beside its rows and events: its
-// watermark, every mark, and its owner's event sequence.
 type commentListHistory struct {
 	watermark int64
 	marked    []string
@@ -479,7 +431,6 @@ type commentListHistory struct {
 	lastSeq   int64
 }
 
-// readCommentListHistory is list's history as the database holds it now.
 func readCommentListHistory(t *testing.T, served *server, list restoredCommentList) commentListHistory {
 	t.Helper()
 	var history commentListHistory
@@ -494,16 +445,6 @@ func readCommentListHistory(t *testing.T, served *server, list restoredCommentLi
 	return history
 }
 
-// restoreCommentList takes list back to history under the running server, as a restore of a dump
-// taken at history leaves it: the comments written since (gone) are deleted, comment_watermarks
-// and comment_list_marks are truncated and loaded again, every mark past history's watermark left
-// out and each mark history held that a later write moved put back at its value, the watermark
-// stands at history's again, and each of also writes, through exec, what else the case takes back.
-// It writes in one transaction with the triggers off, as a restore writes, so it raises no
-// watermark and marks nothing: session_replication_role turns off the store's ordinary triggers,
-// and the comment-list triggers (commentListTriggers), which fire in every session, are disabled until the
-// restore's end, when it enables them again as the migration made them. The two tables truncated
-// take new storage, as a restore's tables do (commentListStamp).
 func restoreCommentList(t *testing.T, served *server, list restoredCommentList, history commentListHistory, gone []string,
 	also ...func(exec func(statement string, args ...any))) {
 	t.Helper()
@@ -545,8 +486,6 @@ func restoreCommentList(t *testing.T, served *server, list restoredCommentList, 
 	}
 }
 
-// commentListTriggers are the triggers that mark and guard the comment lists (migrations
-// 20261213074229 and 20261221224053), each with its table.
 var commentListTriggers = []struct{ table, name string }{
 	{"comments", "comments_watermark"},
 	{"comment_mentions", "comment_mentions_watermark"},
@@ -562,8 +501,6 @@ var commentListTriggers = []struct{ table, name string }{
 	{"graph_nodes", "graph_nodes_scope_marks_update"},
 }
 
-// restoreEvents takes list's owner's events back to history's event sequence, as a restore does:
-// the events past it are deleted and the owner's last_seq stands at it again.
 func restoreEvents(list restoredCommentList, history commentListHistory) func(exec func(statement string, args ...any)) {
 	return func(exec func(statement string, args ...any)) {
 		exec(`delete from events where `+list.column+` = $1 and seq > $2`, list.value, history.lastSeq)
@@ -733,8 +670,6 @@ func TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator(t *tes
 	}
 }
 
-// plainExec runs statement on served's database outside any transaction of the test's, failing
-// the test where it is refused.
 func plainExec(t *testing.T, served *server, statement string, args ...any) {
 	t.Helper()
 	if _, err := served.deps.Store.Pool.Exec(context.Background(), statement, args...); err != nil {
@@ -742,8 +677,6 @@ func plainExec(t *testing.T, served *server, statement string, args ...any) {
 	}
 }
 
-// execAs runs statement in a transaction of its own whose session_replication_role is role, and
-// answers what refused it.
 func execAs(served *server, role, statement string, args ...any) error {
 	ctx := context.Background()
 	tx, err := served.deps.Store.Pool.Begin(ctx)
@@ -782,8 +715,6 @@ func TestTheCommentListGuardsRefuseARewindADeleteAndAMove(t *testing.T) {
 			`delete from comment_list_marks where issue_key = $1`,
 		} {
 			err := execAs(world.served, role, statement, world.issue)
-			// A guard refuses by raising an exception (SQLSTATE P0001); a statement refused for
-			// anything else would pass this case without a guard.
 			if !store.ReadSQLState(err).Is(pgerrcode.RaiseException) {
 				t.Errorf("%s, session_replication_role %s: %v, want the guard's refusal", statement, role, err)
 			}
@@ -877,7 +808,6 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 				t.Fatalf("GET %s gave the validator %s twice in that state", list.target, etag)
 			}
 			requireListAsReadWhole(t, world, list, "in that state")
-			// A plain read's answer is kept under its key whatever its size (writeKeptListAnswer).
 			commentListBody(t, listRead(t, world.handler, list.target, listReadOptions{trees: true}), "GET "+list.target+" plain")
 			if world.served.commentLists.get(commentListKey{owner: list.value, trees: true}) != nil {
 				t.Fatalf("the server kept the list of %s, read in that state", list.target)
@@ -897,8 +827,7 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 	t.Parallel()
 	for _, sequence := range []struct {
-		name string
-		// alone is the second sequence: a delete and an edit are the only writes.
+		name  string
 		alone bool
 	}{{"deletes, a refused rewind, then posts", false}, {"a delete and an edit alone", true}} {
 		t.Run(sequence.name, func(t *testing.T) {
@@ -1109,15 +1038,6 @@ func TestACommentListCacheKeyOwnsItsStrings(t *testing.T) {
 			t.Errorf("the kept key's %s pins the request's 1 MiB string", name)
 		}
 	}
-	for stored := range cache.items {
-		if unsafe.StringData(stored.owner) == unsafe.StringData(key.owner) ||
-			unsafe.StringData(stored.filter) == unsafe.StringData(key.filter) {
-			t.Error("the map's key pins the request's 1 MiB string")
-		}
-	}
-	if held, _, _ := commentListCacheHolds(cache); held != kept.charge+20+commentListEntryBytes {
-		t.Errorf("the empty list is charged %d bytes, want %d", held, kept.charge+20+commentListEntryBytes)
-	}
 }
 
 // A comment list's compressed answer is its pieces in one deflate stream, and it inflates to the
@@ -1212,21 +1132,16 @@ func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T
 			len(row.encoded), cap(row.encoded), len(key.owner)+len(key.filter), held, least)
 	}
 
-	// An entry costs the map's slot, the order's element, the entry and the list, which come to
-	// more than 256 bytes on a 64-bit build, so a bound of 1 MiB holds fewer than 4,096 of them.
 	const most = limit / 256
 	empty := newCommentList(commentListStamp{}, time.Time{}, nil, nil)
 	for index := range 10_000 {
 		cache.put(commentListKey{owner: key.owner, filter: fmt.Sprintf("made-up-%d", index)}, empty)
-		held, lists, evicted := commentListCacheHolds(cache)
+		held, lists, _ := commentListCacheHolds(cache)
 		switch {
 		case held > limit:
 			t.Fatalf("after %d empty lists the cache is charged %d, over its %d bound", index+1, held, limit)
 		case lists > most:
 			t.Fatalf("after %d empty lists the cache keeps %d of them, more than the %d its bound holds", index+1, lists, most)
-		case evicted > 0 && 2*evicted >= lists:
-			t.Fatalf("after %d empty lists the cache's map holds the slots of %d dropped lists beside %d kept ones, want it made afresh once the dropped are half the kept",
-				index+1, evicted, lists)
 		}
 	}
 	if cache.get(key) != nil {

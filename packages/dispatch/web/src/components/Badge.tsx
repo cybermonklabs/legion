@@ -2,8 +2,6 @@ import type { ReactNode } from "react";
 
 import { badgeBlocking } from "../theme/shell-classes";
 
-/** The open-ask count on board cards and list rows. Priority uses the same tag shape; its
- *  editable and read-only forms live in `components/list/priority.tsx`. */
 export function AttentionBadge({ count }: { count: number }): ReactNode {
   return (
     <span

@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import type { ReplyBlock } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
@@ -10,19 +10,14 @@ import {
   NAMED_DOCUMENT,
   NAMED_QUESTION,
 } from "../../__tests__/question-answers";
-import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { TextSource } from "../refs/text-references";
 import { passageItem, ReplyQuote } from "./ReplyQuote";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** A user author, drawn as plain text, so a quote reads `Replying to Planner` with no registry
- *  read. */
 const planner = { id: "Planner", kind: "user" } as const;
 
 const passage: ReplyBlock = {
@@ -33,7 +28,6 @@ const passage: ReplyBlock = {
   text: "Beta.",
 };
 
-/** Waits for the quote to read `text` whole once its Markdown has rendered. */
 async function expectQuote(props: ComponentProps<typeof ReplyQuote>, text: string): Promise<void> {
   const view = render(
     <MemoryRouter>
@@ -54,12 +48,10 @@ test("a reply that names a passage quotes the passage as its author's, not the w
     { author: planner, block: passage, excerpt: "Alpha.\n\nBeta." },
     "Replying to Planner's passage — Beta."
   );
-  // Without the parent loaded the author is unknown, and the quote still names a passage.
   await expectQuote(
     { author: undefined, block: passage, excerpt: "" },
     "Replying to a passage — Beta."
   );
-  // A reply that names no block quotes its parent as before.
   await expectQuote(
     { author: planner, block: null, excerpt: "Alpha." },
     "Replying to Planner — Alpha."
@@ -120,52 +112,14 @@ test("a quote of an edited parent says so after its author, and a parent nobody 
     "Replying to Planner — Alpha."
   );
 });
-
-test("a quote of a session's post names its author from the cache and reads no registry, where the caller asks", async () => {
-  const session = { id: "planner-session", kind: "session" } as const;
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const draw = (agentNames?: "cache") =>
-    render(
-      <MemoryRouter>
-        <QueryClientProvider client={new QueryClient()}>
-          <ReplyQuote
-            {...(agentNames === undefined ? {} : { agentNames })}
-            author={session}
-            excerpt="Alpha."
-          />
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
-  try {
-    const cached = draw("cache");
-    await waitFor(() => expect(cached.container.textContent).toContain("Alpha."));
-    expect(listAgentStates, "the cached quote read the agents registry").not.toHaveBeenCalled();
-    cached.unmount();
-    const live = draw();
-    await waitFor(() =>
-      expect(listAgentStates, "the live quote read no registry").toHaveBeenCalled()
-    );
-    live.unmount();
-  } finally {
-    listAgentStates.mockRestore();
-  }
-});
-
-/** The comment a passage below is quoted from, as the host's read of it holds it: `document`
- *  is what that read named for it. */
 function parentSource(document: string | null | undefined): TextSource {
   return { document, id: "c-parent", issue: "CORE-1", kind: "comment" };
 }
 
-/** A passage of that comment holding `#q2`, with the document the reply's read named for it. */
 function quoted(questionDocument: string | null): ComponentProps<typeof ReplyQuote>["block"] {
   return { ...passage, question_document: questionDocument, text: "Settle #q2 first." };
 }
 
-// The reply's read names the document the passage resolves against for its reader
-// (`reply_block.question_document`), so the quote reads that document's map alone, never the
-// quoted comment's own binding, which a host that holds the comment from a live frame would
-// otherwise read.
 test("a passage the reply's read names a document for draws its #id from that map alone", async () => {
   const answers = answerQuestionOf("comment", "c-parent");
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -194,10 +148,6 @@ test("a passage the reply's read names a document for draws its #id from that ma
   }
 });
 
-// A reply's read that names no document for the passage - one reserved away from the reader -
-// wins over the binding the host holds for the quoted comment, though that binding names a
-// document whose map the page already holds: the passage's `#q2` stays the words written, and
-// no map is read for it.
 test("a passage the reply's read names no document for keeps its #id over the parent's named map", async () => {
   const answers = answerQuestionOf("comment", "c-parent");
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

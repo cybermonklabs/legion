@@ -43,14 +43,9 @@ var _ = declareRoute(routeDecl{
 		"now or a document block ID longer than " + strconv.Itoa(text.MaxBlockIDBytes) + " UTF-8 bytes. An absent or unindexed document version, a " +
 		"revision past the current revision, or a pin that did not contain the block also returns 404. The " +
 		"error calls an ask block a part.",
-	Handler:   (*server).getReferences,
-	Successor: successorIs(http.MethodGet, "/references"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "Writes nothing itself. With ?since=, the read waits on the event horizon, as the event log does, and may start the horizon's observation, which runs on a goroutine of its own and writes event_horizon on a context of its own (writePersisted), at most once a second, after the readers that joined the observation have their answer and before the reader that started it has its own: the server's write for every reader alike. Without ?since= it does not read the horizon. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
-	// The references read answers graphReferencesRead, whose node carries its text's tree and
-	// whose pin carries the pinned text's, so the route names that read for the reason
-	// GET /api/v1/projects/{key}/architecture names its own.
-	Shape: routeShape{Status: http.StatusOK, Response: graphReferencesRead{}, Params: referencesQuery{}},
-	// A ?to= reference whose item or block id is written short is resolved by the handler
-	// (wholeReference), which answers 409 ID_AMBIGUOUS for one two items carry.
+	Handler:               (*server).getReferences,
+	Successor:             successorIs(http.MethodGet, "/references"),
+	Read:                  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "Writes nothing itself. With ?since=, the read waits on the event horizon, as the event log does, and may start the horizon's observation, which runs on a goroutine of its own and writes event_horizon on a context of its own (writePersisted), at most once a second, after the readers that joined the observation have their answer and before the reader that started it has its own: the server's write for every reader alike. Without ?since= it does not read the horizon. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
+	Shape:                 routeShape{Status: http.StatusOK, Response: graphReferencesRead{}, Params: referencesQuery{}},
 	ResolvesQueryIDPrefix: true,
 })

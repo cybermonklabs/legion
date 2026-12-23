@@ -871,6 +871,7 @@ export function DeliveryPage(): ReactNode {
             <QueryError
               message={DELIVERY_TIMELINE_NOT_LOADED}
               onRetry={() => void query.refetch()}
+              retrying={query.isFetching}
             />
           ) : null}
 

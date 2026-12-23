@@ -37,9 +37,6 @@ func readEventLogPage(t *testing.T, handler http.Handler, query string) ([]event
 	return rows, byID
 }
 
-// readEventLogBehindHorizon reads the event log's first page until holds accepts it: the log
-// answers only the events at or below the server's safe horizon (sinceHorizon), which an event
-// write of the server's database keeps back for as long as it stays open (awaitHorizonRead).
 func readEventLogBehindHorizon(t *testing.T, handler http.Handler, database *store.Store, what string, holds func([]eventLogRow) bool) ([]eventLogRow, map[int64]json.RawMessage) {
 	t.Helper()
 	type page struct {
@@ -53,9 +50,6 @@ func readEventLogBehindHorizon(t *testing.T, handler http.Handler, database *sto
 	return read.rows, read.byID
 }
 
-// The global log lists every owner's events in id order, without reader-specific fields.
-// Owner pages preserve every original event byte and add the reader's document binding only
-// for events that carry post text.
 func TestEventLogPagesEveryEventAcrossOwnersInIDOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -147,8 +141,6 @@ func TestEventLogPagesEveryEventAcrossOwnersInIDOrder(t *testing.T) {
 	}
 }
 
-// Paging by the last id read with a small limit yields the same events as one page: no gap and
-// no repeat, ending on a short page.
 func TestEventLogPagesByAfterWithoutGapOrRepeat(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -162,8 +154,6 @@ func TestEventLogPagesByAfterWithoutGapOrRepeat(t *testing.T) {
 	}
 	createProjectDocument(t, handler, "CORE", "Paged notes", "# Paged notes\n")
 
-	// Once one page holds them, the horizon stands above every event written so far, so the pages
-	// below read the same log.
 	whole, _ := readEventLogBehindHorizon(t, handler, database, "the event log, at least 5 events to page", func(rows []eventLogRow) bool {
 		return len(rows) >= 5
 	})
@@ -207,8 +197,6 @@ func TestEventLogRefusesAnInvalidQuery(t *testing.T) {
 	}
 }
 
-// The log admits exactly whom the live socket admits: any signed-in human or agent, and no
-// anonymous caller.
 func TestEventLogRefusesAnUnauthenticatedCallerAsTheLiveSocketDoes(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

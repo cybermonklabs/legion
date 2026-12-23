@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
@@ -112,6 +112,17 @@ export function AgentTokensSection(): ReactNode {
   }, [shownToken]);
   /** When the token list was last read again after a mint whose answer was lost. */
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
+  const [replacement, setReplacement] = useState<{
+    lost: LostMint;
+    candidates: readonly AgentToken[];
+  } | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   // A token passes its expiry while the page is open: the list reads the clock on the tick every
   // relative time follows, so the token moves under the ended tokens within it.
@@ -210,18 +221,21 @@ export function AgentTokensSection(): ReactNode {
    *  another label: the press's label and listed tokens, and whether the list has been read
    *  again since it landed. */
   const unanswered = createToken.unanswered;
-  const lost: LostMint | null =
-    unanswered === undefined
+  const lost =
+    replacement?.lost ??
+    (unanswered === undefined
       ? null
       : {
           before: unanswered.variables.before,
           label: unanswered.variables.name,
           listed: rereadAt !== undefined && rereadAt >= unanswered.at,
-        };
-  const candidates = lost === null ? [] : lostTokens(tokens.data, lost);
+        });
+  const candidates =
+    replacement?.candidates ?? (lost === null ? [] : lostTokens(tokens.data, lost));
   /** Revokes `token` - once the reader confirms it, by its label and when it was made - and then
    *  mints another under its label, holding the scopes the lost one held, to the same expiry. */
   const replaceLost = (token: AgentToken) => {
+    if (lost === null) return;
     const made = new Date(token.created_at).toLocaleString();
     if (
       !window.confirm(
@@ -230,17 +244,26 @@ export function AgentTokensSection(): ReactNode {
     ) {
       return;
     }
-    revokeToken.mutate(token.id, {
-      onSuccess: () =>
-        createToken.mutate({
+    // Keep the whole offer in place through both writes. The revoke's list update can change
+    // the choices, and starting the next mint clears the unanswered mint that opened the offer.
+    setReplacement({ candidates, lost });
+    void revokeToken
+      .mutateAsync(token.id)
+      .then(() => {
+        if (!mounted.current) return;
+        return createToken.mutateAsync({
           before: listedIds(),
           expiresAt: token.expires_at,
           name: token.name,
           scopes: heldScopes(token.scopes),
-        }),
-    });
+        });
+      })
+      // The hooks show their own refusals. Release the offer even if another press
+      // replaced either hook's observer before this replacement settled.
+      .catch(() => undefined)
+      .finally(() => setReplacement(null));
   };
-  const replacing = revokeToken.isPending || createToken.isPending;
+  const replacing = replacement !== null || revokeToken.isPending || createToken.isPending;
   const copyToken = () => {
     if (shownToken === undefined) {
       return;

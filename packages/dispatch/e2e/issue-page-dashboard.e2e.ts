@@ -7,42 +7,6 @@
  *  addresses that open Dashboard and Conversation, the reads Dashboard and Details send, and what
  *  each act in place writes. */
 
-// The DOM contract these rows read, which the Dashboard tasks build. For
-// Dashboard itself it is the contract `e2e/issue-dashboard-today.e2e.ts` states, drawn inside the
-// new page's root `[data-issue-page]` rather than in today's tab panel:
-//
-// - Dashboard is the first control of the view row (`presetRow` of `e2e/issue-page.ts`). From
-//   1280 px up it is the first toggle, whose `[data-preset-name]` reads "Dashboard" and which
-//   carries `aria-pressed="true"` while Dashboard is on. Below 1280 px it is the first
-//   `radio` of the one control's menu, and the one control's `[data-preset-name]` reads
-//   "Dashboard" while Dashboard is on.
-// - Its parts are the `region`s "Phase", "Waiting on you", "Progress" and "Agents at work", as the
-//   today file's contract draws them: the count `dashboard-waiting-count`, each item
-//   `dashboard-item-<kind>-<id>`, the button "Show the next five", the ask body `[data-ask-body]`
-//   and the decision card `[data-decision-card]`. The ask body of a question asked at urgency
-//   `high` draws that urgency's word ("High") beside its kind word, on one line.
-// - Dashboard draws no outline (no `tree` "Issue tree" and no Contents pane), none of the labels
-//   of the issue's three sentences, and no children's section (`issue-children`).
-// - The header's count of what waits is `issue-whose-turn` (`waitingCount` of
-//   `e2e/issue-page-p.ts`), which reads "Waiting on you (N)".
-// - An ask item takes the page's focus when the focus goes inside it. Details then holds
-//   `[data-testid="focused-node-facts"]`, whose `data-focused-node` is the ask's id, and inside it
-//   `section[data-node-references]` with the `button` that opens what references the ask. These
-//   are the names part M's `FocusedNodeFacts.tsx` and `node-references/NodeReferences.tsx` give
-//   them, so the Details row runs only where the head holds part M's file
-//   (c-dashboard-new (4)); `features/dashboard/`'s unit tests read that the item sets the focus.
-// - Dashboard at rest draws neither part L's writing box `[data-testid="issue-composer"]`
-//   (`IssueComposer.tsx`, which the foot keeps mounted and `hidden` while it is not drawn) nor the
-//   issue's read mark `[data-outline-end]` (`IssueReadMark.tsx`), and Conversation at rest draws
-//   both: `slots/foot.tsx` draws them at rest in Conversation alone. These are the names part L
-//   gives them, so the row that reads them runs only where the head holds
-//   part L's `IssueComposer.tsx` (c-dashboard-new (2)).
-// - Dashboard's own region on the new page is `[data-dashboard]` (`slots/view-dashboard.tsx`), and
-//   every text it draws carries one of the page's two marks (`page-structure.ts`): the page's
-//   (`data-page-chrome`) on Dashboard's own words and on the ask body's and the decision card's,
-//   and an author's (`data-author-text`) on every value, every author's words, and what a shared
-//   control draws in words of its own (a writing box, the approval control).
-
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { URGENCY_LABELS } from "../web/src/components/list/urgency-words";
@@ -138,52 +102,37 @@ import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
-/** Whether the head holds part M's Details facts of a focused node, which
- *  the Details row reads; c-dashboard-new (4) gates that row on the file, not on part M's merge. */
 const PART_M_DETAILS = existsSync(
   fileURLToPath(new URL("../web/src/features/issue-page/FocusedNodeFacts.tsx", import.meta.url))
 );
 
-/** Whether the head holds part L's writing box, which the foot's
- *  row reads with the issue's read mark; c-dashboard-new (2) gates that row on the file, not on
- *  part L's merge. */
 const PART_L_FOOT = existsSync(
   fileURLToPath(new URL("../web/src/features/issue-page/IssueComposer.tsx", import.meta.url))
 );
 
-/** The widths the rows read, and the width from which the view row is a toolbar of toggles
- *  rather than one control with a menu (`IssuePresets.tsx`). */
 const DESKTOP_WIDTH = 1440;
 const PHONE_WIDTH = 390;
 const TOOLBAR_FROM = 1280;
 
-/** The most requests under `/api/` a cold load of Dashboard sends (c-dashboard-new (6)). */
 const COLD_LOAD_AT_MOST = 40;
 
-/** Which main this run's server is, read once per worker (R27). */
 const thisMain = mainOfThisRun();
 
-/** The Dashboard seed on the main this run's server is. */
 function seeded(): Promise<DashboardSeed> {
   return seedDashboard(thisMain());
 }
 
-/** An issue Legion runs, planning (`SEEDED_LEGION`), with the seed's rounds (`writeRounds`): its
- *  key, and the ids of each phase's handoffs, oldest first. */
 async function seededRounds(): Promise<{ readonly key: string; readonly rounds: RoundIds }> {
   const key = await seedPhaseIssue(SEEDED_LEGION);
   return { key, rounds: await writeRounds(key) };
 }
 
-/** The name of the view the row has on: its pressed toggle's from 1280 px up, and the one
- *  control's below. */
 function viewOn(page: Page): Locator {
   return presetRow(page).locator(
     `button[aria-pressed="true"] [data-preset-name], ${PRESET_CHOOSER} [data-preset-name]`
   );
 }
 
-/** Fails unless the page has Dashboard on and draws it, and draws no outline beside it. */
 async function expectDashboard(page: Page, where: string): Promise<void> {
   await expect(viewOn(page), `${where} does not have Dashboard on`).toHaveText(
     PRESET_NAMES.dashboard
@@ -192,7 +141,6 @@ async function expectDashboard(page: Page, where: string): Promise<void> {
   await expect(tree(page), `${where} draws the outline with Dashboard`).toHaveCount(0);
 }
 
-/** Fails unless the page has Conversation on and draws the outline, and no Dashboard. */
 async function expectConversation(page: Page, where: string): Promise<void> {
   await expect(viewOn(page), `${where} does not have Conversation on`).toHaveText(
     PRESET_NAMES.conversation
@@ -201,8 +149,6 @@ async function expectConversation(page: Page, where: string): Promise<void> {
   await expect(waitingOf(issuePage(page)), `${where} draws Dashboard`).toHaveCount(0);
 }
 
-/** Fails unless Dashboard is the first control of the view row, in the row's shape at `width`:
- *  the first toggle from 1280 px up, and the first item of the one control's menu below. */
 async function expectDashboardFirst(page: Page, width: number): Promise<void> {
   if (width >= TOOLBAR_FROM) {
     await expect(
@@ -223,8 +169,6 @@ async function expectDashboardFirst(page: Page, width: number): Promise<void> {
   await expect(openMenu(page)).toHaveCount(0);
 }
 
-/** Presses the control of `preset`, in the row's shape at `width`: its toggle from 1280 px up,
- *  and its item of the one control's menu below. */
 async function pressView(page: Page, preset: Preset, width: number): Promise<void> {
   const name = PRESET_NAMES[preset];
   if (width >= TOOLBAR_FROM) {
@@ -242,23 +186,18 @@ async function pressView(page: Page, preset: Preset, width: number): Promise<voi
   await item.click();
 }
 
-/** Presses the chord `t` and then `second`, with the focus on the page itself. */
 async function chord(page: Page, second: "c" | "w"): Promise<void> {
   await focusThePage(page);
   await page.keyboard.press("t");
   await page.keyboard.press(second);
 }
 
-/** The slug of each document of `key`, by the document's id. */
 async function slugsOf(key: string): Promise<ReadonlyMap<string, string>> {
   return new Map(
     ((await getIssue(key)).artifacts ?? []).map((artifact) => [artifact.id, artifact.slug])
   );
 }
 
-/** Where the first whole-word use of `first` and of `second` stand in the visible text of
- *  `scope`: whether each is drawn, whether the two share a line, and whether they stand side by
- *  side, no more than a small gap apart. */
 function wordsBeside(
   scope: Locator,
   first: string,
@@ -292,16 +231,12 @@ function wordsBeside(
 }
 
 // SLOW(>=2s): the whole Dashboard seed - an issue with seven children, six handoffs, five checks
-// and four results read through to the fake GitHub, six questions, five decisions, two approvals
-// and three threads, each written through its route - before one load of the bare address.
 test("Dashboard is the first tab and each of its numbers is the seed's", async ({ browser }) => {
   await phase(browser, seeded, async (page, seed) => {
     await gotoIssue(page, `/issues/${seed.key}`);
     await expectDashboardFirst(page, DESKTOP_WIDTH);
     await expectDashboard(page, "the bare address");
 
-    // What waits: the count, the newest five, a control that says how many are left, then each
-    // item once, newest first.
     const waiting = waitingOf(issuePage(page));
     await expect(countOf(waiting)).toHaveText(String(seed.items.length));
     await expect
@@ -314,8 +249,6 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
       .toEqual(seed.items.map(testIdOf));
     await expect(nextFive(waiting)).toHaveCount(0);
 
-    // The Legion daemon's thread is no item; the open ask stands once, in the questions part; the
-    // spec's stale approval folds into its request's item, which names the version it asks for.
     await expect(itemOf(waiting, { id: seed.threads.daemon, kind: "thread" })).toHaveCount(0);
     await expect(itemOf(waiting, { id: seed.asks.replied, kind: "thread" })).toHaveCount(0);
     await expect(itemOf(waiting, { id: seed.specArtifactId, kind: "stale" })).toHaveCount(0);
@@ -334,7 +267,6 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
       await expect(card).toContainText(seed.decisions.author);
     }
 
-    // The question asked at urgency high draws that urgency's word beside its kind.
     const urgent = itemOf(waiting, { id: seed.asks.urgent, kind: "question" }).locator(
       "[data-ask-body]"
     );
@@ -344,12 +276,10 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
       `the urgent question does not draw "${URGENCY_LABELS.high}" beside its kind`
     ).toEqual({ beside: true, drawn: [true, true], sameLine: true });
 
-    // The track marks Planning, and the counted steps carry the seed's rounds.
     const track = await roundsTrack(issuePage(page));
     await expect(track.locator('[aria-current="step"]')).toHaveText(/^Planning\b/);
     await expect(track.getByRole("button")).toHaveCount(0);
 
-    // Each tile counts what the seed made it count, of the whole the seed made.
     const progress = issuePage(page).getByRole("region", { exact: true, name: "Progress" });
     await expect(progress, "Dashboard draws no tiles").toBeVisible();
     for (const [tile, name] of Object.entries(TILES) as [keyof typeof TILES, string][]) {
@@ -366,8 +296,6 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
       );
     }
 
-    // The agents at work are the seeded claims, in the order the Legion state gives, each in its
-    // role words.
     const agents = issuePage(page).getByRole("region", { exact: true, name: "Agents at work" });
     await expect(agents, "Dashboard draws no agents at work").toBeVisible();
     await expect(agents.getByRole("listitem")).toHaveText(
@@ -382,7 +310,6 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
         )
     );
 
-    // Dashboard draws no outline, none of the issue's three sentences and no children's section.
     await expect(tree(page), "Dashboard draws the outline").toHaveCount(0);
     await expect(contentsPane(page), "Dashboard draws the Contents pane").toHaveCount(0);
     for (const label of [
@@ -404,12 +331,7 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
   });
 });
 
-// The view row is one control with a menu below 1280 px, and that menu is what a phone presses,
-// so the row reads both shapes: the toolbar at 1440 px and the menu at 390 px, which the `iphone`
-// project reads with its touch screen and its own viewport.
 // SLOW(>=2s): the whole Dashboard seed, then at each width four loads of Dashboard's and
-// Conversation's addresses, six presses of the view row and two chords, and at the first width
-// five loads of addresses that name a node, each waited on until the named row holds the focus.
 test("the bare address opens Dashboard, and a bare address naming a node opens Conversation at it @phone", async ({
   browser,
 }) => {
@@ -422,32 +344,23 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
       await page.setViewportSize(viewportAt(width));
       const at = `at ${width} px`;
 
-      // The bare address and `/dashboard` draw Dashboard, the view row's first control.
       await gotoIssue(page, `/issues/${key}`);
       await expectDashboard(page, `the bare address ${at}`);
       await expectDashboardFirst(page, width);
       await gotoIssue(page, presetPath(key, "dashboard"));
       await expectDashboard(page, `/dashboard ${at}`);
 
-      // `/conversation` draws Conversation, and the Dashboard control draws Dashboard.
       await gotoIssue(page, presetPath(key, "conversation"));
       await expectConversation(page, `/conversation ${at}`);
       await pressView(page, "dashboard", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "dashboard")}$`));
       await expectDashboard(page, `the Dashboard control ${at}`);
 
-      // From 1280 px up, pressing Dashboard while it is on draws Conversation, as pressing each
-      // view that is on turns it off. The one control's menu keeps the view that is on when its
-      // item is chosen (`IssuePresets.tsx`, read by `e2e/issue-page-d.e2e.ts`), so below 1280 px
-      // the Conversation item is the press that leaves Dashboard.
       if (width >= TOOLBAR_FROM) await pressView(page, "dashboard", width);
       else await pressView(page, "conversation", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "conversation")}$`));
       await expectConversation(page, `the press that leaves Dashboard ${at}`);
 
-      // `t w` draws Dashboard, and `t c` Conversation. A choice from the one control's menu (below
-      // 1280 px) hands the focus back to the control by design, so the outline's opening, which
-      // takes only a focus nobody holds, is waited for only where the press left it loose.
       if (width >= TOOLBAR_FROM) await expectOpeningLanded(page);
       await chord(page, "w");
       await expect(page, `t w did not open Dashboard ${at}`).toHaveURL(
@@ -460,19 +373,15 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
       );
       await expectConversation(page, `t c ${at}`);
 
-      // The Conversation control draws Conversation from Dashboard.
       await pressView(page, "dashboard", width);
       await expectDashboard(page, `the Dashboard control ${at}`);
       await pressView(page, "conversation", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "conversation")}$`));
       await expectConversation(page, `the Conversation control ${at}`);
 
-      // Where an address names a node, what it opens is the same at every width: the first width
-      // this project reads reads it.
       if (width !== widths[0]) continue;
       const slugs = await slugsOf(key);
 
-      // A bare address naming a node opens Conversation with that node's row focused.
       for (const named of [
         {
           address: `/issues/${key}#b-r1`,
@@ -500,8 +409,6 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
           .toBe(named.node);
       }
 
-      // A bare address with a words filter opens Conversation narrowed to the nodes whose words
-      // hold it: the comment the words are from, and not the message thread.
       const words = (await getComment(seed.threads.comment)).comment.body;
       await gotoIssue(page, `/issues/${key}?q=${encodeURIComponent(words)}`);
       await expectConversation(page, "the bare address with ?q=");
@@ -514,8 +421,6 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
         "?q= draws a row whose words do not hold it"
       ).toHaveCount(0);
 
-      // The Decisions view's link from a decision to its node in the conversation lands on
-      // `/conversation`, at that node.
       const decision = blockNode(
         slugs.get(seed.decisionsDocumentId) ?? "",
         seed.decisions.first.id
@@ -543,7 +448,6 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
 });
 
 // SLOW(>=2s): the whole Dashboard seed, then seven loads - each view of the row and a document -
-// and seven acts in place, each waited on until the header reads one less.
 test("the header counts Dashboard's items on every view and drops one per act", async ({
   browser,
 }) => {
@@ -553,7 +457,6 @@ test("the header counts Dashboard's items on every view and drops one per act", 
     const waiting = waitingOf(issuePage(page));
     const counted = (items: number) => `Waiting on you (${items})`;
 
-    // On Dashboard the header reads Dashboard's own count.
     await gotoIssue(page, presetPath(key, "dashboard"));
     await expectDashboard(page, "/dashboard");
     await expect(countOf(waiting)).toHaveText(String(seed.items.length));
@@ -563,7 +466,6 @@ test("the header counts Dashboard's items on every view and drops one per act", 
       "the header's count on Dashboard is not its list's"
     ).toHaveText(counted(seed.items.length));
 
-    // Every other view of the row, and a document, reads the same number.
     for (const view of ["conversation", "spec", "verification", "plan", "decisions"] as const) {
       await gotoIssue(page, presetPath(key, view));
       await expectHeaderDrawn(page);
@@ -580,7 +482,6 @@ test("the header counts Dashboard's items on every view and drops one per act", 
       "the header's count on a document is not the number of Dashboard's items"
     ).toHaveText(counted(seed.items.length));
 
-    // Each act in place takes its item out of the list, and one from the header's count.
     await gotoIssue(page, presetPath(key, "dashboard"));
     await expectDashboard(page, "/dashboard");
     let left = seed.items.length;
@@ -594,24 +495,19 @@ test("the header counts Dashboard's items on every view and drops one per act", 
       ).toHaveText(counted(left));
     };
 
-    // The approval request, answered with Approve.
     const request: WaitingItem = { id: seed.asks.approval.id, kind: "approval" };
-    // The ask body answers an approval request as every surface does: its Approve option, then
-    // Answer.
     await itemOf(waiting, request)
       .getByRole("radio", { name: /^Approve/ })
       .check();
     await itemOf(waiting, request).getByRole("button", { exact: true, name: "Answer" }).click();
     await gone(request);
 
-    // The stale Verification approval, approved again at the newest version.
     const stale: WaitingItem = { id: seed.verificationArtifactId, kind: "stale" };
     await itemOf(waiting, stale)
       .getByRole("button", { name: /^Approve v\d+$/ })
       .click();
     await gone(stale);
 
-    // A Change on the second decision.
     const changed: WaitingItem = { id: seed.decisions.second.id, kind: "decision" };
     const changedCard = itemOf(waiting, changed).locator("[data-decision-card]");
     await changedCard.getByRole("button", { exact: true, name: "Change" }).click();
@@ -621,7 +517,6 @@ test("the header counts Dashboard's items on every view and drops one per act", 
     await changedCard.getByRole("button", { exact: true, name: "Send change" }).click();
     await gone(changed);
 
-    // Keep on the first decision.
     const kept: WaitingItem = { id: seed.decisions.first.id, kind: "decision" };
     await itemOf(waiting, kept)
       .locator("[data-decision-card]")
@@ -629,19 +524,16 @@ test("the header counts Dashboard's items on every view and drops one per act", 
       .click();
     await gone(kept);
 
-    // A question answered by one of its options.
     const byOption: WaitingItem = { id: seed.asks.byOption.id, kind: "question" };
     await itemOf(waiting, byOption).getByRole("radio", { name: seed.asks.byOption.option }).check();
     await itemOf(waiting, byOption).getByRole("button", { exact: true, name: "Answer" }).click();
     await gone(byOption);
 
-    // A question answered in words.
     const inWords: WaitingItem = { id: seed.asks.inWords, kind: "question" };
     await itemOf(waiting, inWords).locator("[data-ask-answer]").fill("Nothing waits on you.");
     await itemOf(waiting, inWords).getByRole("button", { exact: true, name: "Answer" }).click();
     await gone(inWords);
 
-    // A reply to the comment thread, which moves the reader's read mark past the planner's reply.
     const thread: WaitingItem = { id: seed.threads.comment, kind: "thread" };
     await itemOf(waiting, thread).getByRole("textbox", { name: "Reply" }).fill("Thank you.");
     await itemOf(waiting, thread).getByRole("button", { exact: true, name: "Send" }).click();
@@ -650,10 +542,8 @@ test("the header counts Dashboard's items on every view and drops one per act", 
 });
 
 // SLOW(>=2s): the whole Dashboard seed, then two loads of Dashboard, each followed by a thread's
-// link and waited on until Threads opens the thread's record.
 test("a thread item's link opens the thread", async ({ browser }) => {
   await phase(browser, seeded, async (page, seed) => {
-    // On the new page the link opens the thread's record in Threads, `/threads/<id>`.
     for (const id of [seed.threads.message, seed.threads.comment]) {
       const thread = {
         address: buildIssuePath({ key: seed.key, kind: "threads", record: id }),
@@ -677,7 +567,6 @@ test("a thread item's link opens the thread", async ({ browser }) => {
 });
 
 // SLOW(>=2s): the whole Dashboard seed before one load of Dashboard, every item drawn, and Details
-// and the focused ask's references opened, each read until its request is sent.
 test("Details on a focused ask reads that ask and its references", async ({ browser }) => {
   test.skip(
     !PART_M_DETAILS,
@@ -706,15 +595,12 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     const waiting = waitingOf(issuePage(page));
     await drawEveryItem(waiting, seed);
 
-    // The focus goes inside the question's item, to its answer box.
     const answer = itemOf(waiting, { id: ask, kind: "question" }).locator("[data-ask-answer]");
     await expect(answer, "the question's item draws no answer box").toHaveCount(1);
     await answer.focus();
     await expectNothingLater(page, reads, () => expect(answer).toBeFocused());
     expect(askReads(), "Dashboard read the focused question before Details opened").toBe(0);
 
-    // Details, opened by its control, which leaves the focus where it is, reads the ask and draws
-    // its facts.
     const control = page.getByTestId("issue-details-control");
     await expect(control, "the page draws no Details control").toHaveCount(1);
     await control.click();
@@ -732,7 +618,6 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     );
     await expect(facts).toContainText(new RegExp(`\\b${NODE_TYPE_NAMES.ask}\\b`, "i"));
 
-    // What references the ask is read when the reader opens it, and not before.
     const references = facts.locator("section[data-node-references] > button[aria-expanded]");
     await expect(references, "the question's facts draw no control for its references").toHaveCount(
       1
@@ -748,13 +633,7 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
   });
 });
 
-// R2: part L's foot draws its writing box and the issue's read mark at rest in Conversation
-// alone, and `isFilter` reads Dashboard as no view, so the foot's test is the address naming
-// Conversation with no document open. The view row is one control with a menu below 1280 px, so
-// the row reads the toolbar at 1440 px and the menu at 390 px, which the `iphone` project reads
-// with its own viewport.
 // SLOW(>=2s): the whole Dashboard seed, then at each width one load of the bare address and one
-// press of Conversation, each read until the page draws the view the press or the load names.
 test("Dashboard at rest draws neither the writing box nor the read mark, and Conversation draws both @phone", async ({
   browser,
 }) => {
@@ -766,8 +645,6 @@ test("Dashboard at rest draws neither the writing box nor the read mark, and Con
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;
-    // Part L's writing box, which the foot keeps mounted and `hidden` while it does not draw it,
-    // and the issue's read mark at the end of the outline.
     const box = page.getByTestId("issue-composer");
     const mark = page.locator("[data-outline-end]");
     const widths =
@@ -776,14 +653,11 @@ test("Dashboard at rest draws neither the writing box nor the read mark, and Con
       await page.setViewportSize(viewportAt(width));
       const at = `at ${width} px`;
 
-      // The bare address draws Dashboard. The foot is drawn in the commit that draws the issue,
-      // before Dashboard's own reads answer, so once Dashboard is drawn the foot's absence holds.
       await gotoIssue(page, `/issues/${key}`);
       await expectDashboard(page, `the bare address ${at}`);
       await expect(box, `Dashboard at rest draws the writing box ${at}`).toBeHidden();
       await expect(mark, `Dashboard at rest draws the read mark ${at}`).toHaveCount(0);
 
-      // The Conversation control draws Conversation at rest, with the box and the mark.
       await pressView(page, "conversation", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "conversation")}$`));
       await expectConversation(page, `the Conversation control ${at}`);
@@ -794,7 +668,6 @@ test("Dashboard at rest draws neither the writing box nor the read mark, and Con
 });
 
 // SLOW(>=2s): the whole Dashboard seed, two loads of Spec and one cold load of Dashboard, each read
-// until nothing has been in flight for 1.5 s, and a press of Dashboard read the same way.
 test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays under 40", async ({
   browser,
 }) => {
@@ -802,15 +675,12 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
   await phase(browser, seeded, async (page, seed) => {
     const reads = await watchLoad(page);
     await expectNothingLater(page, reads, () => gotoIssue(page, presetPath(seed.key, "spec")));
-    // The same view in another tab, with no Dashboard, over the same time: what it sends is the
-    // shell's own.
     const control = await page.context().newPage();
     await control.setViewportSize(viewportAt(DESKTOP_WIDTH));
     const shell = await watchLoad(control);
     await expectNothingLater(control, shell, () =>
       gotoIssue(control, presetPath(seed.key, "spec"))
     );
-    // The shell's own polls repeat on their own clock in either tab (`shellPollsOf`).
     const shellPolls = shellPollsOf(shell);
 
     const dashboard = presetToggle(page, "dashboard");
@@ -843,7 +713,6 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     ).toEqual([]);
     await control.close();
 
-    // A cold load of Dashboard's own address, in a tab of its own.
     const cold = await page.context().newPage();
     await cold.setViewportSize(viewportAt(DESKTOP_WIDTH));
     const coldReads = await watchLoad(cold);
@@ -860,22 +729,15 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
   });
 });
 
-/** How the page divides one text Dashboard draws (`page-structure.ts`): by the mark of the
- *  nearest element inside Dashboard that carries one - the page's own words (`chrome`), an
- *  author's words or a value (`author`), or both on one element (`both`) - or by none. */
 type TextMark = "author" | "both" | "chrome" | "none";
 
-/** One text node Dashboard draws, its whitespace run together, and its mark. */
 interface MarkedText {
   readonly mark: TextMark;
   readonly text: string;
 }
 
-/** The marks in the order `marksOf` lists them. */
 const TEXT_MARKS: readonly TextMark[] = ["author", "both", "chrome", "none"];
 
-/** The element each kind of item is drawn whole by once its reads have answered: a thread's
- *  first write, the ask body, the decision card, and the one approval control. */
 const ITEM_PARTS: Readonly<Record<ItemKind, string>> = {
   approval: "[data-ask-body]",
   decision: "[data-decision-card]",
@@ -884,9 +746,6 @@ const ITEM_PARTS: Readonly<Record<ItemKind, string>> = {
   thread: "[data-thread-entry]",
 };
 
-/** Each text node Dashboard draws that has a box, with its mark. The search for a mark climbs no
- *  higher than Dashboard's own region (`[data-dashboard]`), so a mark on the region itself or on
- *  the page around it marks none of Dashboard's text. */
 function dashboardTexts(page: Page): Promise<MarkedText[]> {
   const region = issuePage(page).locator("[data-dashboard]");
   return region.evaluate(
@@ -915,11 +774,6 @@ function dashboardTexts(page: Page): Promise<MarkedText[]> {
   );
 }
 
-/** The text of each element Dashboard marks as the page's own words (`[data-page-chrome]`), with
- *  each text an author wrote inside it (`[data-author-text]`) taken out and its whitespace run
- *  together: how a reader of the page's words reads it (`page-words.ts`), whole, so two labels
- *  or two controls in one marked element read as one run. It reads every such element inside
- *  Dashboard's own region, drawn or hidden, as that reader does. */
 function chromeTexts(page: Page): Promise<string[]> {
   const region = issuePage(page).locator("[data-dashboard]");
   return region.evaluate(
@@ -933,7 +787,6 @@ function chromeTexts(page: Page): Promise<string[]> {
   );
 }
 
-/** The marks each of `texts` is drawn in, over every text node that reads it whole. */
 function marksOf(
   drawn: readonly MarkedText[],
   texts: readonly string[]
@@ -946,12 +799,10 @@ function marksOf(
   );
 }
 
-/** A text as a failure names it: its mark, then its words. */
 function described(one: MarkedText): string {
   return `${one.mark}: ${one.text}`;
 }
 
-/** Fails unless `items` are the items drawn, in order, each drawn whole (`ITEM_PARTS`). */
 async function expectItemsDrawn(
   waiting: Locator,
   items: readonly WaitingItem[],
@@ -968,12 +819,6 @@ async function expectItemsDrawn(
   }
 }
 
-/** Fails unless Dashboard draws each of `texts.chrome` in the page's mark alone and each of
- *  `texts.author` in an author's alone, read until each is drawn; then unless every text it draws
- *  carries one mark, every number an author's, and every name the seed wrote
- *  (`DashboardSeed.names`) an author's; then unless each element it marks as the page's own
- *  words, read whole with an author's text taken out (`chromeTexts`), says only words the page's
- *  list declares (`DECLARED_WORDS`). */
 async function expectMarked(
   page: Page,
   seed: DashboardSeed,
@@ -1004,8 +849,6 @@ async function expectMarked(
     drawn.filter((one) => names.has(one.text) && one.mark !== "author").map(described),
     `${where} draws a name the seed wrote outside an author's mark`
   ).toEqual([]);
-  // Labels or controls that share one marked element run together into a word no list declares:
-  // Answer and Ask back read "answerask".
   expect(
     (await chromeTexts(page)).flatMap((text) => {
       const undeclared = wordsIn(text).filter((word) => !DECLARED_WORDS.includes(word));
@@ -1015,20 +858,7 @@ async function expectMarked(
   ).toEqual([]);
 }
 
-// R21's two marks on Dashboard (`page-structure.ts`), read on the seeded issue as the new page
-// draws it with every part's reads answered - the phase track, the first five items and then all
-// nine, with the approval request, the questions, the decisions, the stale approval and the two
-// threads, the tiles and the agents - at the desktop width and the phone's. Every text carries
-// exactly one mark, found no higher than Dashboard's own region; Dashboard's labels and the words
-// of the ask body and the decision card carry the page's, and the count, each number, each name
-// and an author's words carry an author's. Drawn with no mark, as Dashboard was before it marked
-// its text, the labels and the values read `none` and the row fails at its first read. Each
-// element that carries the page's mark, read whole with an author's text taken out, says only
-// words the page's list declares: with the mark on a box that holds several labels or controls,
-// as the ask body's and the decision card's roots once held it, their words run together
-// ("answerask", "reviewkeepchange") and the row fails.
 // SLOW(>=2s): the whole Dashboard seed, then at each width one load of the bare address and one
-// press of the control under the first five, each read until the texts it names are drawn.
 test("every text Dashboard draws carries one mark, the page's on its labels and an author's on its values", async ({
   browser,
 }) => {
@@ -1036,11 +866,6 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
   await phase(browser, seeded, async (page, seed) => {
     const waiting = waitingOf(issuePage(page));
     const roles = SEEDED_LEGION.roles.filter((role) => role.state !== "retired");
-    // Dashboard's own words, and the words of the ask body, the decision card and a thread item
-    // that the first five items draw between them. The ask body draws no "Asked of" label: its
-    // hand-on is an item of its split button's menu. Its action reads Ask back on the first five's
-    // asks, which offer options and have none picked, and Answer on the question asked in words,
-    // which is below them.
     const labels = [
       DASHBOARD_WORDS.parts.phase,
       DASHBOARD_WORDS.parts.waiting,
@@ -1057,9 +882,6 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
       DECISION_STATE_WORDS.waiting_review,
       DECISION_ACT_WORDS.keep,
     ];
-    // The values: the count, the reader every open ask is asked of, and each agent's role. The
-    // decision card's author line is a name where the read names one, and the card's own word
-    // where it names none.
     const values = [String(seed.items.length), READER, ...roles.map((role) => role.role)];
     const author = seed.decisions.author;
     const authorWord = author === DECISION_LINE_WORDS.author_unknown;
@@ -1069,8 +891,6 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seed.key}`);
       await expectDashboard(page, `the bare address ${at}`);
-      // Dashboard with its reads answered, not a part still waiting: the count, the first five
-      // each drawn whole, and the control under them with the number left.
       await expect(countOf(waiting)).toHaveText(String(seed.items.length));
       await expectItemsDrawn(waiting, seed.items.slice(0, 5), `the first five ${at}`);
       await expect(nextFive(waiting)).toBeVisible();
@@ -1079,7 +899,6 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
         chrome: [...labels, DASHBOARD_WORDS.next_five, ...authorLine.chrome],
       });
 
-      // Every item: the questions below the first five add the urgency word and an option.
       await nextFive(waiting).click();
       await expectItemsDrawn(waiting, seed.items, `every item ${at}`);
       await expectMarked(page, seed, `every item ${at}`, {
@@ -1095,12 +914,6 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
   });
 });
 
-/**
- * Reads the text, background and border colours of each element Dashboard draws, against the
- * values `PAGE_COLORS` resolves to on this page in the active scheme. Fully transparent
- * colours and elements with no box, such as options of a closed select, draw nothing.
- * Name any off-palette colour with its nearest item, element and first words.
- */
 function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
   const region = issuePage(page).locator("[data-dashboard]");
   return region.evaluate((root, tokens) => {
@@ -1139,13 +952,7 @@ function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
   }, Object.keys(PAGE_COLORS));
 }
 
-// On the new page at 1440 px, with every item drawn,
-// Dashboard uses only page colours. First check that the controls are present:
-// the decision's heading, author, dot, time, state, statement link and actions; the ask's
-// options, descriptions and its split button - Answer, and the chevron whose menu holds Decline
-// to answer. On the old runtime these draw off the palette.
 // SLOW(>=2s): the whole Dashboard seed, then one load of the bare address, one press of the
-// control under the first five, and in each scheme a read polled until its colours settle.
 test("Dashboard draws only the page's colours, in light and in dark", async ({ browser }) => {
   await phase(browser, seeded, async (page, seed) => {
     await page.emulateMedia({ colorScheme: "light" });
@@ -1192,15 +999,7 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
   });
 });
 
-// A press on the track, on the new page with the setting on, at 1440 px and, in the `iphone`
-// project, at 390 px, where Details is a drawer over the page. Before any press, Dashboard sends
-// each read of the issue once and shows the handoffs only as the track's counts and links; then
-// Planning, Implementing and Testing are each a link to its phase's newest handoff, and Reviewing,
-// which has no round, and the four steps that take no handoff are neither a link nor a button. A
-// press on Implementing opens that handoff's address with Details at the entry that holds it,
-// marked, open and in view, and no older handoff of the phase marked.
 // SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight
-// for 1.5 s, and one press followed into Details.
 test("pressing a counted phase opens its newest handoff in Details @phone", async ({ browser }) => {
   await phase(browser, seededRounds, async (page, { key, rounds }) => {
     const width = test.info().project.name === "iphone" ? PHONE_WIDTH : DESKTOP_WIDTH;
@@ -1235,12 +1034,7 @@ test("pressing a counted phase opens its newest handoff in Details @phone", asyn
   });
 });
 
-// With the setting off, `?issue_page=new` opens the new page, and each link of the track keeps
-// it, so a press on Implementing opens its newest handoff's address with `?issue_page=new` kept,
-// the new page's Details at the handoff's entry, and not today's page, which the setting gives an
-// address without it. Before the press the row reads what the press row with the setting on reads.
 // SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight
-// for 1.5 s, and one press followed into Details.
 test("with the setting off, a press from ?issue_page=new keeps the new page", async ({
   browser,
 }) => {
@@ -1279,11 +1073,6 @@ test("with the setting off, a press from ?issue_page=new keeps the new page", as
   }
 });
 
-// A phase link takes the floor `styles.css` gives a control where a pointer is coarse, and no
-// floor of its own. With touch, in the `iphone` project at 390 px, each link is at least 44 by
-// 44 px, and its `min-height` and `min-width` are those of a bare link added beside it in
-// Planning's item. With a mouse, at 1024 by 800 px, no link takes a 44 px floor, and each is
-// under 44 px tall. At both, the link's words stand at the vertical centre of its box.
 // SLOW(>=2s): six handoffs written, a sign-in, and one load of Dashboard.
 test("a phase link takes the application's control floor and no floor of its own @phone", async ({
   browser,
@@ -1301,7 +1090,6 @@ test("a phase link takes the application's control floor and no floor of its own
     const track = await roundsTrack(issuePage(page).locator("[data-dashboard]"));
     await expectLinkedSteps(track);
 
-    // The floor a bare link takes in Planning's item, read and taken out again.
     const bare = await phaseLink(track, "Planning").evaluate((link) => {
       const item = link.closest("li");
       if (item === null) throw new Error("Planning's link stands in no list item");
@@ -1314,7 +1102,6 @@ test("a phase link takes the application's control floor and no floor of its own
       return floor;
     });
     for (const step of LINKED_STEPS) {
-      // The link's box, its floor, and the box of its words, read in one layout.
       const read = await phaseLink(track, step).evaluate((link) => {
         const box = link.getBoundingClientRect();
         const range = document.createRange();

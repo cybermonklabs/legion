@@ -1,53 +1,3 @@
-/** `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir> [--builder <script>]`:
- *  the verdict on the pair the two-builds rows were given, and, where that pair lacks a witness in
- *  either direction, the retention pair: the newest earlier release whose web dist, paired with
- *  A's, holds witnesses both ways (`e2e/two-builds-pair.ts` says what a witness is).
- *
- *  A is this tree's dist. B is the other build's; where `build-dispatch-build.sh` wrote it, the
- *  `COMMIT` beside its `web/` names its commit (`distCommit`), and otherwise its provenance is
- *  unknown, and the tool says so.
- *
- *  Where the given pair holds witnesses both ways, the tool prints both lists, builds nothing,
- *  writes nothing, and exits 0. Otherwise it walks the candidates: the `legion-envoy-v*` tags in
- *  the history of `git merge-base HEAD origin/main`, newest version first by semantic version
- *  (v35.10.0 above v35.9.0), down to `legion-envoy-v30.11.0`, the oldest release the builder
- *  builds. Where B names its commit, the walk starts below B's own release: it takes only the
- *  tags in the history of B's commit, at another commit. Where B names none and equals A, B is
- *  this tree, and the walk starts at the newest tag whose commit is not HEAD. Where B names none
- *  and differs from A, the walk cannot tell where B's release is, and the tool fails rather than
- *  guess. It builds each candidate with `<builder> --commit <tag> --out <out>/<commit>` and takes
- *  the first whose web dist holds witnesses both ways with A's. It walks every candidate down to
- *  the floor and counts none: the bound on it is the wall-clock budget of whoever runs it.
- *
- *  A candidate whose build fails ends the walk, printing UNKNOWN with that candidate and the
- *  build's last lines, even where an older candidate would qualify: a failed build says nothing of
- *  that release's lazy files, and a release taken past it may not be the newest that qualifies.
- *
- *  The taken build's directory is written to `<out>/retention` as a symlink to `<commit>`, its
- *  sibling, rather than a copy: the build is complete where the builder left it, a copy would
- *  double a build that holds a server binary, and the link keeps `COMMIT` beside `web/`, so
- *  `distCommit` reads the release through it. The link is relative, so `<out>` can be moved or
- *  cached whole.
- *
- *  Stdout is the report, and its last line is the contract a CI step reads with `tail -n 1`:
- *
- *  - exit 0, a retention pair taken: the last line is the absolute path of `<out>/retention`,
- *    and nothing else;
- *  - exit 0, no retention pair needed: the last line is empty;
- *  - exit 1: the walk could not finish (UNKNOWN), or no candidate down to the floor qualifies;
- *    each candidate tried is named on stderr, and `<out>/retention` is not written;
- *  - exit 2: the arguments were not understood.
- *
- *  The lines above the last name A's and B's dists, the given pair's verdict and both witness
- *  lists, each candidate built and each passed over with its reason (one build, no witness from
- *  A, no witness to A), and the release taken with its commit and both witness lists. The
- *  builder's own output goes to stderr as it runs, so it never reaches the last line.
- *
- *  The builder is `packages/envoy/scripts/build-dispatch-build.sh` unless `--builder` names
- *  another, which takes the same two arguments and lays out `<out>/<commit>` the same way. Git
- *  runs in the working directory's repository.
- */
-
 import { mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,13 +15,10 @@ const defaultBuilder = fileURLToPath(
   new URL("../../../envoy/scripts/build-dispatch-build.sh", import.meta.url)
 );
 
-/** The oldest release the builder builds (`build-dispatch-build.sh`, `release_floor`). */
 const floorTag = "legion-envoy-v30.11.0";
 
-/** How many of the build's last lines an UNKNOWN repeats. */
 const lastLineCount = 40;
 
-/** A failure that ends the tool with exit 1 and its message on stderr. */
 class Stop extends Error {}
 
 interface Release {
@@ -85,19 +32,15 @@ function versionOf(tag: string): [number, number, number] | undefined {
   return parts === null ? undefined : [Number(parts[1]), Number(parts[2]), Number(parts[3])];
 }
 
-/** Orders two versions newest first. */
 function newerFirst(one: Release["version"], other: Release["version"]): number {
   return other[0] - one[0] || other[1] - one[1] || other[2] - one[2];
 }
 
-/** A git command's stdout, trimmed, or undefined where it failed. */
 function git(...args: string[]): string | undefined {
   const ran = Bun.spawnSync(["git", ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   return ran.success ? ran.stdout.toString().trim() : undefined;
 }
 
-/** Every `legion-envoy-vX.Y.Z` tag in the history of `revision`, with its commit (an annotated
- *  tag's own object is not one). */
 function releasesIn(revision: string): Release[] {
   const listed = git(
     "tag",
@@ -121,7 +64,6 @@ function witnessLine(direction: string, witnesses: readonly string[]): string {
   return `  ${direction} witnesses (${witnesses.length}): ${witnesses.join(", ") || "none"}`;
 }
 
-/** Why a candidate whose pair with A needs a retention pair of its own is passed over. */
 function passedOverBecause(verdict: PairVerdict): string {
   if (verdict.verdict === "one build") return "one build: its web dist equals A's";
   if (verdict.lacking.length === 2) {
@@ -133,13 +75,10 @@ function passedOverBecause(verdict: PairVerdict): string {
 }
 
 interface Build {
-  /** Why the build failed, or undefined where it exited 0. */
   readonly failure?: string;
   readonly lastLines: readonly string[];
 }
 
-/** Runs the builder for `tag` into `dir`, relaying what it prints to stderr as it runs and
- *  keeping its last lines, both pipes in the order they came. */
 async function build(builder: string, tag: string, dir: string): Promise<Build> {
   const lastLines: string[] = [];
   let child: Bun.Subprocess<"ignore", "pipe", "pipe">;
@@ -176,7 +115,6 @@ async function build(builder: string, tag: string, dir: string): Promise<Build> 
   return { failure, lastLines };
 }
 
-/** The candidates of the walk, newest first, once it has said where it starts. */
 function candidatesFor(given: PairVerdict, bCommit: string | undefined): Release[] {
   if (git("rev-parse", "--verify", "--quiet", "origin/main") === undefined) {
     throw new Stop(
@@ -220,8 +158,6 @@ function candidatesFor(given: PairVerdict, bCommit: string | undefined): Release
     .sort((one, other) => newerFirst(one.version, other.version));
 }
 
-/** The walk: builds each candidate in turn, links the first that qualifies and prints it, or
- *  stops naming every candidate it tried. */
 async function walk(
   a: Dist,
   candidates: readonly Release[],

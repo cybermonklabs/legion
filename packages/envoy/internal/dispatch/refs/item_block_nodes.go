@@ -20,15 +20,6 @@ func loadCommentBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, scopes, ids, nodes)
 }
 
-// loadItemBlockNodes resolves the block nodes of items of kind item, stored under that kind's
-// storage kind (ItemKind.BlockKind) and addressed '<item kind>/<item uuid>#<block id>', from the
-// current blocks of their items. A block no current revision holds resolves to nothing, so every
-// edge at it is omitted until a revision holds its id again. The node's kind is block, as a
-// document block's is; its parent is its item. It carries no Text: only the node a reference read
-// names does (CurrentItemBlockText), as a document block's. Beside its node, a part of an ask
-// carries its type, and a block of an item a project document owns that document's name
-// (itemBlockNode). The document its text resolves against, its holder's, is named as scopes says
-// (itemBlockNodes).
 func loadItemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, item ItemKind, kind string, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	blocks, err := itemBlockNodes(ctx, q, who, item, ids, false, scopes)
 	if err != nil {
@@ -50,27 +41,6 @@ type itemBlockNode struct {
 	documentName string
 }
 
-// itemBlockNodes reads the blocks of the item kind whose node ids are ids: current ones, and
-// removed ones too when includeRemoved. Only a comment's author edits it, so each of its blocks
-// is made and last changed by that author; a block that records its own maker (ask_blocks.made_by,
-// which an answer part carries, since whoever answered is not the ask's author) is made and last
-// changed by that one, and every other part of an ask by the ask's author. A block is made at the
-// time of the revision that first held it (null for one found at the first indexing of an item
-// edited before blocks were recorded) and changed at its changed revision's time. It belongs to
-// its item at that revision. A block of a comment carries its comment's EditedAt and delete mark
-// (ItemKind.postMarkColumns), as the comment's own node does; a part of an ask carries neither.
-// A part of an ask carries its type (ask_blocks.type), and a block of an item a project document
-// owns that document's name, both read by the same statement (itemBlockNode). Its parent, the
-// item, names the document the item's text resolves against for who, which is the block's own
-// (a block's text is its holder's), where scopes names the documents of the nodes' texts.
-//
-// Its predicate and its stored state and visibility are read in one probe of its `graph_nodes`
-// row rather than two (visibleStoredKind), as the block loader reads a document's blocks: the
-// graph read hands it every block of the kind at the ends of the edges it answers at once.
-//
-// Only a kind that records its revisions is read here: a message records none, since it keeps no
-// per-revision block text and has no document of its own, and its blocks are resolved by
-// loadMessageBlockNodes.
 func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, ids []string, includeRemoved bool, scopes nodeScopes) ([]itemBlockNode, error) {
 	tables, err := kind.tables()
 	if err != nil {
@@ -152,26 +122,6 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 
 var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes))
 
-// loadMessageBlockNodes resolves the block nodes of messages, stored under kind message_block and
-// addressed 'message/<message uuid>#<block id>', from the current blocks of their messages, as
-// loadItemBlockNodes resolves a comment's. Only a message's author edits it
-// (PATCH /api/v1/messages/{id}), so each of its blocks is made and last changed by that author,
-// at the times message_blocks records: made_at, the edit that added the block or the moment the
-// message was sent, and changed_at, the edit that last rewrote it or that same moment (as
-// loadMessageNodes reads the message's own edited_at). A message stored before blocks existed and
-// edited before its first index was never indexed at the moment it was sent, and the edit is what
-// indexes it (api's `planItemWrite`, run by `editMessage` at `edited_at`), so every block of
-// that first index is made at the edit, where a comment's are made at no time at all. A message
-// records no revisions, so a block has no changed revision; it belongs to its message, which has
-// no versions, and carries no Text (CurrentItemBlockText). Its parent names the message's
-// document where scopes names the documents of the nodes' texts, as itemBlockNodes' does. It
-// carries its message's EditedAt and delete mark, as the message's own node does. A direct
-// message has no address, so its blocks resolve to no node: no reference names one, and an edge
-// at one is omitted as at any node that does not exist;
-// GET /api/v1/messages/{id}/blocks reads them under the conversation's read rule.
-//
-// Its predicate and its stored state and visibility are read in one probe of its `graph_nodes`
-// row rather than two (visibleStoredKind), as itemBlockNodes reads a comment's blocks.
 func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns, seen := visibleStoredKind("message_block", "b.node_id", "$2")
 	rows, err := q.Query(ctx, `
@@ -228,13 +178,6 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 	return rows.Err()
 }
 
-// itemBlockNodeScopes is the scope column itemBlockNodes selects last for the item aliased t, of
-// each kind it reads blocks of, and messageBlockNodeScope loadMessageBlockNodes' for the message
-// aliased m, each for the reader bound at the statement's credential and built once
-// (ScopeColumn): the scope the block's parent names (itemParentNamed), which is the block's own.
-// A read that names no node's document selects null::text in its place (nodeScopes.column).
-// Each is rendered at its first use, as linksOutQuery is: the predicates a scope column binds
-// read the registry, which init fills after every variable of the package (nodeRegistry).
 var (
 	itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
 		return map[ItemKind]string{
@@ -245,14 +188,6 @@ var (
 	messageBlockNodeScope = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })
 )
 
-// CurrentItemBlockText is the whole current text of block nodeID of an item of kind, the text a
-// reference read's node carries. A comment block's and an ask part's is the latest text the
-// kind's texts table records for it, "" once removed. A message block's is re-read from the
-// message body: an edit re-indexes a message's blocks in the transaction that writes the new body
-// (PATCH /api/v1/messages/{id}), so the body split as the index split it (itemblocks.Split) holds
-// the block at its position, which its identity hash confirms; were the parser to read the body
-// otherwise since, the block is the first of equal hash, else its stored excerpt stands in. A
-// block the item does not hold has "".
 func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, nodeID string) (string, error) {
 	tables, err := kind.tables()
 	if err != nil {
@@ -295,34 +230,17 @@ func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt stri
 	return excerpt
 }
 
-// itemBlockParent is the block node nodeID, a reply's replies_to_block ('<item kind>/<item
-// id>#<block id>', read by ParseItemBlockNode), as the reply's parent: a block of an item in the
-// reply's own thread, so addressed under the reply's owner. A block's text is its holder's, so the
-// parent names named, the document the holder's text resolves against for the read's reader,
-// which the loader read beside the reply (ReplyBlockScopeColumn, nodeScopes.named).
 func itemBlockParent(issueKey *string, project, slug, nodeID string, named model.NamedDocument) *model.NodeParent {
 	kind, itemID, blockID, _ := ParseItemBlockNode(nodeID)
 	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID), NamedDocument: named}
 }
 
 type ItemBlockRevision struct {
-	// Current is the item's current revision, 0 while no block-aware build indexed it.
-	Current int
-	// Text is the block's whole text at the revision: the latest text recorded at or before it.
-	// It is nil when the revision does not hold the block.
-	Text *string
-	// RemovedRevision is the latest revision that recorded the block removed, or 0.
+	Current         int
+	Text            *string
 	RemovedRevision int
 }
 
-// ItemBlockAt reads block blockID of the item of kind whose uuid is itemID as revision records
-// it: a block of a comment as that revision of the comment records it, a part of an ask as that
-// revision of the ask's parts does, over the kind's state and texts tables, where the text at
-// revision N is the latest row with revision <= N. A revision past Current is one the item has
-// not reached; its Text is still the block's latest, which the caller does not read. A deleted
-// comment records no text at any revision, since the delete clears every text its rows hold
-// (api/comment_delete.go), so each revision reads as one that does not hold the block and no
-// pinned read serves the withdrawn body.
 func ItemBlockAt(ctx context.Context, q store.Queryer, kind ItemKind, itemID, blockID string, revision int) (ItemBlockRevision, error) {
 	tables, err := kind.tables()
 	if err != nil {
@@ -344,21 +262,11 @@ func ItemBlockAt(ctx context.Context, q store.Queryer, kind ItemKind, itemID, bl
 	return read, nil
 }
 
-// itemRemovedAtSQL is the latest revision of the item whose uuid is the SQL item that recorded its
-// block block removed, over the kind's tables, as a scalar expression over the SQL item and block,
-// null where none did: ItemBlockRevision's RemovedRevision, and the revision above the one a lens on
-// a block no current revision holds names it at (pinnedParentSQL), as removedAtSQL is a document's.
 func itemRemovedAtSQL(tables itemTables, item, block string) string {
 	return `(select max(removal.revision) from ` + tables.texts + ` removal
 		where removal.` + tables.item + ` = ` + item + ` and removal.block_id = ` + block + ` and removal.text is null)`
 }
 
-// RemovedItemBlockNode is the node of block nodeID of an item of kind — a block of a comment, a
-// part of an ask — which no current revision holds since revision removedRevision removed it,
-// built as a current block's but with no changed revision: made as it was made, last changed by
-// that removal (by the block's maker, at the block's removed_at), and part of the item at the
-// revision before it, the last one to hold it. found is false when the item has no such block.
-// The caller adds its pin.
 func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
 	blocks, err := itemBlockNodes(ctx, q, who, kind, []string{nodeID}, true, allScopes)
 	if err != nil || len(blocks) == 0 {

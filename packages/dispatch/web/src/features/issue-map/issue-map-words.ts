@@ -14,13 +14,8 @@ import type {
   IssueMapResponse,
 } from "@legion/contracts";
 
-/** What one card says about its links, and what it marks with itself. */
 export interface CardWords {
-  /** Every other card an arrow of this card joins, in either direction: pointing at the card
-   *  marks these with it, and the arrows between them. */
   readonly joins: ReadonlySet<string>;
-  /** The lines the card draws under its facts, in order: what it waits on, what waits on it and
-   *  its loop. */
   readonly lines: readonly string[];
   /** Each issue outside the tree the card waits on, which it names after its lines
    *  (`waitsOnLead`, then the issue's status through the status mark). */
@@ -31,7 +26,6 @@ function laneCards(lane: IssueMapLane): readonly (IssueMapHead | IssueMapCard)[]
   return lane.head === null ? (lane.cards ?? []) : [lane.head, ...(lane.cards ?? [])];
 }
 
-/** Every card the answer draws, lane by lane, each lane's head first. */
 export function drawnCards(
   answer: IssueMapResponse | undefined
 ): readonly (IssueMapHead | IssueMapCard)[] {
@@ -44,12 +38,6 @@ function add<T>(into: Map<string, T[]>, key: string, value: T): void {
   else held.push(value);
 }
 
-/**
- * The words of every card the answer draws, by key. An arrow runs from a card to the card that
- * waits on it, so the arrows into a card are what it waits on ("After") and the arrows
- * out of it are what waits on it ("Unblocks"). A card of a loop names the rest of its group,
- * which the server sorted; the keys of its arrows keep the order the server sent them in.
- */
 export function issueMapWords(
   answer: IssueMapResponse | undefined
 ): ReadonlyMap<string, CardWords> {
@@ -85,12 +73,10 @@ export function waitsOnLead(issue: IssueMapOutside): string {
   return `Waits on ${issue.key} ${issue.title} · `;
 }
 
-/** The line the map draws in place of a tree holding more cards than it draws. */
 export function tooManyToDrawLine(cards: number): string {
   return `${cards} issues in two levels: too many to draw.`;
 }
 
-/** The line the map draws where the walk of the tree passed its bound. */
 export function tooLargeToReadLine(limit: number): string {
   return `The tree holds more than ${limit} issues: too many to read.`;
 }

@@ -1,6 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FocusEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -10,11 +19,17 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import type { FilterChip } from "../../components/filter-chips";
-import { ARM_ON_PRESS, armHandOff, useFocusPlace } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  armHandOff,
+  focusedOutOfSight,
+  useFocusPlace,
+} from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { OpenedLabelsContext } from "../../components/list/labels";
+import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import type { PagerOptions } from "../../components/Pager";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
@@ -87,6 +102,7 @@ import {
 import { GroupRow } from "./issues-table-rows";
 import { useTableView } from "./issues-table-view";
 import { issueIsUnread } from "./UnreadDot";
+import { usePriorityPick } from "./usePriorityPick";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
 /** Status offers Done before the closed issues it would count are read. */
@@ -483,6 +499,36 @@ export function IssuesTable({
     },
     () => null
   );
+  // A pick in a row's Priority that sorts the row out of the window the table draws takes the
+  // row's trigger off the page with it, and the table's own hand-off then walks the focus back
+  // from the row's old place (`DataTable`). The focus follows the row instead, as it does a row
+  // that moves inside the window: the table draws the row where it sorts now and its own trigger
+  // takes the focus (`focusRow`). It follows by the rule the Board shares (`usePriorityPick`), and
+  // never a trigger the reader had scrolled out of their sight or moved the focus off. The trigger
+  // is kept once it has left the page until this commit reads it, past the focus the table's
+  // hand-off gave another control before.
+  const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
+  const followsPriorityPick = usePriorityPick();
+  const notePriorityFocus = (event: FocusEvent) => {
+    if (focusedPriority.current?.element.isConnected === false) return;
+    const { target } = event;
+    const key = target.matches(PRIORITY_TRIGGER_SELECTOR)
+      ? target.closest(`[${ISSUE_ROW_ATTRIBUTE}]`)?.getAttribute(ISSUE_ROW_ATTRIBUTE)
+      : undefined;
+    focusedPriority.current = key == null ? null : { element: target, key };
+  };
+  const notePriorityLeft = (event: FocusEvent) => {
+    if (event.relatedTarget !== null && event.target === focusedPriority.current?.element) {
+      focusedPriority.current = null;
+    }
+  };
+  useLayoutEffect(() => {
+    const lost = focusedPriority.current;
+    if (lost === null || lost.element.isConnected) return;
+    focusedPriority.current = null;
+    if (focusedOutOfSight() || !followsPriorityPick(lost)) return;
+    model.focusRow(lost.key, PRIORITY_TRIGGER_SELECTOR);
+  });
 
   // The keys the table lists under the filters and the search it is showing, in row order. A key
   // it no longer lists drops out of the selection - another filter, another project - so a row
@@ -657,7 +703,9 @@ export function IssuesTable({
       className="space-y-3 sm:pb-[max(6rem,var(--selection-bar-top,0px))]"
       {...TABLE_FRAME_MARK}
       {...ARM_ON_PRESS}
+      onBlurCapture={notePriorityLeft}
       onFocus={noteFocus}
+      onFocusCapture={notePriorityFocus}
       ref={sectionRef}
     >
       <div className="space-y-3" ref={attachAbove}>
