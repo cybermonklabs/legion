@@ -39,11 +39,11 @@ import (
 // o × 1.25^k, and the ladder ends with ceiling. With fanoutproto's proxies adding 2 seconds from
 // rung 2 on, partition 0 stores under 90% of its offered copies there, the ladder ends after rung
 // 2 with behind, and a drain its bound ends owes the backlog, none lost, which fails the whole
-// ladder. With the proxies adding 3 seconds from just before rung 1's end to just after it, rung
-// 1 keeps up, and the backlog it leaves is stored in rung 2's window, which stores more copies of
-// partition 0 than it offered. With the ladder's publishes capped below its added rate, rung 1
-// reads driver-limited, stored against what it offered, and the ladder ends with driver_limited,
-// not behind.
+// ladder. With the proxies adding 8 seconds from just before rung 1's end to just after it, which
+// holds partition 0's owner past rung 2's 2-second first part, rung 1 keeps up, and the backlog it
+// leaves is stored in rung 2's window, which stores more copies of partition 0 than it offered.
+// With the ladder's publishes capped below its added rate, rung 1 reads driver-limited, stored
+// against what it offered, and the ladder ends with driver_limited, not behind.
 func TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind(t *testing.T) {
 	for _, layout := range []string{NativeLayoutScan, NativeLayoutRouter} {
 		t.Run(layout, func(t *testing.T) { marginLadderRows(t, NativeSetup{Layout: layout, Partitions: 2}) })
@@ -59,7 +59,7 @@ const (
 	marginTestBatch      = 32
 	marginTestBaseEach   = 100 * time.Millisecond
 	marginTestDelay      = 2 * time.Second
-	marginTestBacklogRTT = 3 * time.Second
+	marginTestBacklogRTT = 8 * time.Second
 )
 
 // marginTestCopies is the copies a source of each of the test's two topics gives each partition, as
@@ -408,8 +408,10 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		if len(carried.record.Rungs) != 3 || carried.record.Rungs[1].Behind {
 			t.Fatalf("the ladder climbed %s, want rung 1 kept up and rung 2 measured", workloadRaw(carried.record.Rungs))
 		}
-		if r := carried.record.Rungs[2]; r.StoredCopiesPerS <= r.OfferedCopiesPerS {
-			t.Errorf("rung 2 stored %g copies a second of partition 0 and was offered %g, want more stored than offered: rung 1's backlog in its window", r.StoredCopiesPerS, r.OfferedCopiesPerS)
+		r1, r2 := carried.record.Rungs[1], carried.record.Rungs[2]
+		t.Logf("partition 0 stored %g of %g offered copies a second in rung 1's window and %g of %g in rung 2's", r1.StoredCopiesPerS, r1.OfferedCopiesPerS, r2.StoredCopiesPerS, r2.OfferedCopiesPerS)
+		if r2.StoredCopiesPerS <= r2.OfferedCopiesPerS {
+			t.Errorf("rung 2 stored %g copies a second of partition 0 and was offered %g, want more stored than offered: rung 1's backlog in its window", r2.StoredCopiesPerS, r2.OfferedCopiesPerS)
 		}
 	})
 	t.Run("a capped driver reads its rung driver-limited and not behind", func(t *testing.T) {
