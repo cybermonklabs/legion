@@ -99,7 +99,7 @@ func fitTree(t *testing.T, root string, m manifest.Model) {
 	file(t, root, manifest.ToolRows, "")
 }
 
-// fitModels reads the checked-in bounds for the models the fake clock runs.
+// fitModels pairs the repository's AgentSession model with a small test-only Quint schedule.
 func fitModels(t *testing.T) []manifest.Model {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", manifest.Path))
@@ -110,23 +110,48 @@ func fitModels(t *testing.T) []manifest.Model {
 	if err := json.Unmarshal(data, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	ids := []string{"agentsession", "fixture"}
-	models := make([]manifest.Model, len(ids))
+	var agentsession manifest.Model
 	for _, raw := range catalog.Models {
 		m, err := manifest.ModelOf(raw)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i := slices.Index(ids, m.ID); i >= 0 {
-			models[i] = m
+		if m.ID == "agentsession" {
+			agentsession = m
+			break
 		}
 	}
-	for i, m := range models {
-		if m.ID == "" {
-			t.Fatalf("the manifest has no %s entry", ids[i])
-		}
+	if agentsession.ID == "" {
+		t.Fatal("the manifest has no agentsession entry")
 	}
-	return models
+	// Keep the ordinary and isolated TLC checks independent of retired catalog entries.
+	fixture, err := manifest.ModelOf([]byte(`{
+		"id":"fit-fixture", "kind":"quint", "dir":"fit-fixture",
+		"quint":{"main":"fixture.qnt","module":"fixture","tests":["fixture.qnt"]},
+		"properties":[
+			{"name":"mutex","kind":"hold"},
+			{"name":"mutexProved","kind":"hold","stage":"inductive"},
+			{"name":"bothEntered","kind":"witness"},
+			{"name":"lockAgrees","kind":"hold","go_test":"replay"}
+		],
+		"go_tests":[{"name":"replay","module":"example","package":"./lock","run":"^TestLock$"}],
+		"faults":[
+			{"name":"without-guard","patch":"fit-fixture/without-guard.patch","violates":"mutex"},
+			{"name":"without-guard-proved","patch":"fit-fixture/without-guard.patch","violates":"mutexProved"}
+		],
+		"depths":{"deep":{
+			"simulate":{"samples":200000,"steps":30,"timeout":"5m"},
+			"exhaustive":{"workers":2,"heap":"4G","view":"SymView"},
+			"inductive":{"invariant":"mutexInductive","timeout":"5m"}
+		}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := manifest.Fit(fixture, "deep", "", manifest.HostedRunner), (manifest.FitResult{Jobs: 4, WorstMinutes: 152, HeapGiB: 10.5, Fits: true}); got != want {
+		t.Fatalf("fit fixture schedule = %+v, want %+v", got, want)
+	}
+	return []manifest.Model{agentsession, fixture}
 }
 
 // fitRun runs m's deep depth at --jobs jobs on the fake clock, every checker taking its full bound

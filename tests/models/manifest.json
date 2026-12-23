@@ -2,55 +2,6 @@
   "schema": 1,
   "models": [
     {
-      "id": "fixture",
-      "kind": "quint",
-      "protocol": "This fixture models two clients acquiring and releasing a shared lock.",
-      "owner": "INFRA-6551",
-      "dir": "tests/models/fixture",
-      "code": ["packages/envoy/modelreplay/fixturelock/lock.go"],
-      "quint": { "main": "fixture.qnt", "module": "fixture", "tests": ["fixture.qnt"] },
-      "properties": [
-        { "name": "mutex", "kind": "hold" },
-        { "name": "mutexProved", "kind": "hold", "stage": "inductive" },
-        { "name": "bothEntered", "kind": "witness" },
-        { "name": "lockAgrees", "kind": "hold", "go_test": "replay" }
-      ],
-      "go_tests": [
-        {
-          "name": "replay",
-          "module": "packages/envoy",
-          "package": "./modelreplay/fixturelock",
-          "run": "^TestTheLockAgreesWithTheFixtureModel$"
-        }
-      ],
-      "faults": [
-        {
-          "name": "acquire-without-guard",
-          "patch": "tests/models/fixture/faults/acquire-without-guard.patch",
-          "violates": "mutex"
-        },
-        {
-          "name": "acquire-without-guard-proved",
-          "patch": "tests/models/fixture/faults/acquire-without-guard.patch",
-          "violates": "mutexProved"
-        }
-      ],
-      "depths": {
-        "ci": {
-          "limit": "1m",
-          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 12 },
-          "exhaustive": { "workers": 1, "heap": "2G", "view": "SymView" },
-          "inductive": { "invariant": "mutexInductive", "timeout": "1m", "faults": false }
-        },
-        "deep": {
-          "simulate": { "samples": 200000, "steps": 30, "timeout": "5m" },
-          "exhaustive": { "workers": 2, "heap": "4G", "view": "SymView" },
-          "inductive": { "invariant": "mutexInductive", "timeout": "5m" }
-        }
-      },
-      "inputs": []
-    },
-    {
       "id": "role-epoch",
       "kind": "quint",
       "protocol": "This model covers the holder epoch of Envoy's role claims and how Envoy's routes, Dispatch and the daemon fence a former holder's effects with it.",

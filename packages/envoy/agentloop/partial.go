@@ -7,54 +7,17 @@ import (
 	aisdk "github.com/grafana/ai-sdk"
 )
 
-// partialEveryDelta is how long a Final reply's text may grow while each of its deltas is
-// parsed for a snapshot: 16 KiB, about 4,096 output tokens, so every reply a model writes within
-// that size reaches OnPartial at each delta, as it streams. Past it a snapshot is parsed only once
-// the text has grown by half since the last one, so the parses past it add up to at most three
-// times the reply's length.
 const partialEveryDelta = 16 << 10
 
-// finalPartials is a Final object's output with its partial parse kept linear in the reply, and
-// each snapshot tagged with the model call whose reply it is.
-//
-// The SDK parses the whole reply so far on every text delta of a structured call: it copies the
-// text and scans each byte of it, and hands each snapshot on, which its own check and the run's
-// OnPartial read whole again: over one reply, work in the square of its length. So
-// nothing is parsed of a reply whose first byte that is not white space can start no JSON value:
-// such a reply is no JSON, which ParseComplete refuses whatever its snapshots said. And past
-// partialEveryDelta a snapshot is parsed only once the text has grown by half since the last, so
-// the parses of a reply add up to at most three times its length. The reply's last value is read
-// whole by ParseComplete either way.
-//
-// The SDK calls ParsePartial from the one goroutine that reads the stream, with the text of the
-// model call in flight, which only grows within a call; before each call it calls the run's
-// prepareStep on that goroutine too, which starts the count again (begin).
-//
-// The SDK hands the snapshots on through a stream of their own (PartialOutputStream), which says
-// nothing of the call each is of, to the goroutine drain reads them on, while it gives OnStep
-// each call that ended on the goroutine that reads the stream: nothing orders the two, so a
-// call's last snapshot can reach OnPartial after OnStep was given that call, or the call after
-// it. So each snapshot rides that stream tagged with its call (tag), which the SDK hands on as
-// ParsePartial answers it, and drain reads the call back off it (untag): the order of the
-// snapshots of two calls is the order OnPartial is given them in.
 type finalPartials struct {
 	aisdk.Output
-	// limit is the request's ReplyLimit, zero for none, and over ends the stream once a reply's
-	// text passes it: the SDK hands drain a structured reply's text only as its snapshot changes,
-	// and none of a reply that is no JSON until its end, so the text is measured here, on every
-	// delta, whether or not it is parsed.
-	limit int
-	over  func()
-	// call is the model call whose reply is read, counted from the run's first call as
-	// Result.Steps counts them.
-	call int
-	// blank is how many bytes of the text's start are white space, read up to the first other
-	// byte; decided says that byte has been read, and json whether it can start a JSON value.
+	limit   int
+	over    func()
+	call    int
 	blank   int
 	decided bool
 	json    bool
-	// parsed is the text's length at the last parse.
-	parsed int
+	parsed  int
 }
 
 func (p *finalPartials) begin(call int) {
@@ -87,8 +50,6 @@ func (p *finalPartials) ParsePartial(text string) (any, bool) {
 	return tag(p.call, raw), true
 }
 
-// The SDK checks a snapshot as JSON and hands it on byte for byte, so the call rides with it in
-// the JSON array [call,snapshot].
 func tag(call int, snapshot json.RawMessage) json.RawMessage {
 	tagged := make(json.RawMessage, 0, len(snapshot)+24)
 	tagged = append(strconv.AppendInt(append(tagged, '['), int64(call), 10), ',')

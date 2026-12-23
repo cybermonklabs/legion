@@ -26,17 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The prices the fixture's models charge, in USD per million tokens.
 var (
 	anthropicPrice = Price{Input: 5, Output: 25, CacheWrite: 6.25, CacheRead: 0.5}
 	openaiPrice    = Price{Input: 2, Output: 10, CacheWrite: 2.5, CacheRead: 0.1}
 )
 
-// toolName is the name of the one tool every fixture registers.
 const toolName = "read"
 
-// recordingTool is the fixture's tool: it records every call it is given and answers with the
-// output naming it. onCall, where a test sets one, runs inside the call before it answers.
 type recordingTool struct {
 	mu     sync.Mutex
 	calls  []ToolCall
@@ -61,24 +57,18 @@ func (r *recordingTool) register() Tool {
 	}
 }
 
-// made are the calls the tool was given, in order.
 func (r *recordingTool) made() []ToolCall {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]ToolCall(nil), r.calls...)
 }
 
-// fixture is one run against a stand-in: the request, the tool it registers and the path of the
-// file its endpoint reads its token from, which a test may rewrite between calls.
 type fixture struct {
 	req   Request
 	tool  *recordingTool
 	token string
 }
 
-// newFixture is a request against s on the protocol kind speaks, allowed calls model calls, with
-// the one recording tool registered, a token read from a file on every attempt, the time bound
-// the test binary's deadline leaves (runnerTime), and the fixtures' base transport (fixtureBase).
 func newFixture(t *testing.T, s *standIn, kind Kind, calls int) *fixture {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -109,12 +99,6 @@ func newFixture(t *testing.T, s *standIn, kind Kind, calls int) *fixture {
 	}
 }
 
-// fixtureBase is the base transport of a fixture's run or decision: a clone of
-// http.DefaultTransport with no proxy, whose dial of a host under .invalid (RFC 6761) fails at
-// once with the error a lookup that found no such host gives, and which dials every other address
-// as the default transport does. A call to such a host then ends in the transport error the
-// resolver's answer would have given, whatever the machine's resolver or proxy does, and its text
-// names the host as net/http prints that error; a call to a stand-in is made as it was.
 func fixtureBase(t *testing.T) http.RoundTripper {
 	t.Helper()
 	base := http.DefaultTransport.(*http.Transport).Clone()
@@ -130,15 +114,6 @@ func fixtureBase(t *testing.T) http.RoundTripper {
 	return base
 }
 
-// runnerTime is the time bound of a fixture's run or decision, whose subject is not the time
-// bound: what is left until the moment the test's waits give up (testwait.GiveUpAt, the test
-// binary's deadline less the margin the waits leave), and never more than runnerTimeCap. A call
-// that is merely slow on a loaded machine is then no time fault, and one that never answers still
-// ends, as a fault the test reports by name, before go test's alarm panics the binary. Under
-// -timeout 0 the binary has no deadline and the bound is runnerTimeCap. A row whose subject is
-// the time bound runs on a clocktest.Fake and moves it past the bound itself
-// (TestARunPastItsTimeBoundIsAFault). Where that moment has passed already, as when what ran
-// before this row used the deadline up, runnerTime fails the test at once, saying so.
 func runnerTime(t *testing.T) time.Duration {
 	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
@@ -153,22 +128,15 @@ func runnerTime(t *testing.T) time.Duration {
 	return min(runnerTimeCap, left)
 }
 
-// runnerTimeCap is the most runnerTime gives: the bound under -timeout 0, where the binary has no
-// deadline to derive one from, a day, far past any run against a stand-in.
 const runnerTimeCap = 24 * time.Hour
 
-// fakeStart is the moment a row's clocktest.Fake begins at: a whole second, so a wait an endpoint
-// names in epoch seconds reads exactly against it.
 var fakeStart = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 
-// ran is what one Run returned.
 type ran struct {
 	result Result
 	err    error
 }
 
-// runApart starts Run of req under ctx on a goroutine of its own and returns the channel its
-// outcome comes on, for a row that moves the run's clocktest.Fake while the run waits on it.
 func runApart(ctx context.Context, req Request) <-chan ran {
 	done := make(chan ran, 1)
 	go func() {
@@ -178,9 +146,6 @@ func runApart(ctx context.Context, req Request) <-chan ran {
 	return done
 }
 
-// returnedOrArmed waits for the first of two events: the run's return on done, or a timer armed
-// on fake for at. It answers the run's outcome and true where the run returned first, and false
-// where the timer was armed first.
 func returnedOrArmed(t *testing.T, what string, done <-chan ran, fake *clocktest.Fake, at time.Time) (ran, bool) {
 	t.Helper()
 	var outcome ran
@@ -198,7 +163,6 @@ func returnedOrArmed(t *testing.T, what string, done <-chan ran, fake *clocktest
 	return outcome, returned
 }
 
-// writeToken writes the endpoint's token to its file.
 func writeToken(t *testing.T, path, token string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
@@ -206,7 +170,6 @@ func writeToken(t *testing.T, path, token string) {
 	}
 }
 
-// fileToken reads the endpoint's token from its file, as a caller holding a rotated key would.
 func fileToken(path string) func(context.Context) (string, error) {
 	return func(context.Context) (string, error) {
 		raw, err := os.ReadFile(path)
@@ -217,7 +180,6 @@ func fileToken(path string) func(context.Context) (string, error) {
 	}
 }
 
-// messages are an Anthropic request's messages.
 func messages(t *testing.T, r recorded) []map[string]any {
 	t.Helper()
 	var body struct {
@@ -229,7 +191,6 @@ func messages(t *testing.T, r recorded) []map[string]any {
 	return body.Messages
 }
 
-// blocks are a message's content blocks.
 func blocks(m map[string]any) []map[string]any {
 	var out []map[string]any
 	content, _ := m["content"].([]any)
@@ -239,7 +200,6 @@ func blocks(m map[string]any) []map[string]any {
 	return out
 }
 
-// seen is one call the recording tool was given, as a test compares it.
 type seen struct {
 	index int
 	id    string
@@ -254,12 +214,8 @@ func madeSeen(calls []ToolCall) []seen {
 	return out
 }
 
-// historySignature is the signature over the replayed history's thinking, with the characters a
-// signature carries that JSON could escape.
 const historySignature = "EqQBCkgIARABGAIiQL+/hist0ry==/sig"
 
-// anthropicHistory is a conversation on Anthropic: a request, and a model turn of signed thinking
-// and text.
 func anthropicHistory() []Message {
 	return []Message{
 		{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "Write the plan."}}},
@@ -270,8 +226,6 @@ func anthropicHistory() []Message {
 	}
 }
 
-// threeCallAnthropic are the replies of a three-call run: thinking and a tool call, a second tool
-// call, then the answer.
 func threeCallAnthropic() []reply {
 	return []reply{
 		anthropicStream("tool_use", anthropicUsage{Input: 10, Output: 20, CacheWrite: 1000},
@@ -283,14 +237,11 @@ func threeCallAnthropic() []reply {
 	}
 }
 
-// The encrypted reasoning of the OpenAI Responses history, as the caller kept it.
 const (
 	openaiHistoryOne = "gAAAAhist+/one=="
 	openaiHistoryTwo = "gAAAAhist+/two=="
 )
 
-// openaiHistory is a conversation on OpenAI Responses: a request, a turn of reasoning and a tool
-// call, that call's result, and a turn of reasoning and an answer.
 func openaiHistory() []Message {
 	return []Message{
 		{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "Read note.txt."}}},
@@ -308,7 +259,6 @@ func openaiHistory() []Message {
 	}
 }
 
-// inputItems are an OpenAI Responses request's input items.
 func inputItems(t *testing.T, r recorded) []map[string]any {
 	t.Helper()
 	var body struct {
@@ -408,7 +358,6 @@ func TestOpenAIResponsesReplaysReasoningItemsByteForByteAndSendsTheStepsReasonin
 	}
 }
 
-// finalSchema is the form a Final reply must take, and finalAnswer one reply of that form.
 const (
 	finalSchema = `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`
 	finalAnswer = `{"answer":"plum"}`
@@ -469,8 +418,6 @@ func TestALengthFaultsDetailNamesTheProvidersOwnReason(t *testing.T) {
 // it held is the run's answer.
 func TestAStreamThatEndsBeforeItsStopEventIsAFault(t *testing.T) {
 	t.Parallel()
-	// upTo is the body as the provider sent it, cut cleanly where the event that holds mark
-	// starts: every delta before it is there, the stop and every event after it are not.
 	upTo := func(r reply, mark string) reply {
 		at := bytes.Index(r.body, []byte(mark))
 		start := bytes.LastIndex(r.body[:at], []byte("event: "))
@@ -596,10 +543,6 @@ func TestAToolCallCutBeforeItsStopEventRunsNoTool(t *testing.T) {
 	}
 }
 
-// cutSays is what the cut reply says, and cutAnswer that reply as the provider cut it at the
-// output token bound: a whole answer inside finalSchema's string, then the newline escapes a
-// model running on inside its structured reply writes until the bound stops it. No other reply
-// says cutSays, so a request that carries it carries the cut reply.
 const cutSays = "The note says plum."
 
 var cutAnswer = `{"answer":"` + cutSays + strings.Repeat(`\n`, 64)
@@ -634,8 +577,7 @@ func TestACutReplyIsMadeAgainWithoutIt(t *testing.T) {
 		kind    Kind
 		history func() []Message
 		replies func() []reply
-		// cut is the index of the cut call among the replies; the reply after it answers.
-		cut int
+		cut     int
 	}{
 		{name: "anthropic-messages cut on its first call", kind: AnthropicMessages, history: anthropicAnswered,
 			replies: func() []reply { return []reply{anthropicCut(), anthropicAnswer()} }},
@@ -664,8 +606,6 @@ func TestACutReplyIsMadeAgainWithoutIt(t *testing.T) {
 				t.Helper()
 				replies := c.replies()
 				s := newStandIn(t, replies...)
-				// A call more than the replies, so the call made again is not the run's last
-				// allowed one and offers the tool the cut call did.
 				f := newFixture(t, s, c.kind, len(replies)+1)
 				f.req.History = c.history()
 				f.req.Final, f.req.CallAgainWhenCut = json.RawMessage(finalSchema), callAgain
@@ -752,7 +692,6 @@ func TestACutPastCallAgainIsALengthFault(t *testing.T) {
 		name    string
 		calls   int
 		replies []reply
-		// dropped is, for each call the run makes, whether its step is dropped.
 		dropped []bool
 	}{
 		{name: "cut twice", calls: 3, replies: []reply{cut(), cut(), answer()}, dropped: []bool{true, false}},
@@ -827,10 +766,6 @@ func TestACutCallAnsweringACallOneOfIsMadeAgainRequiringItsTool(t *testing.T) {
 	}
 }
 
-// outOfFormSays is the sentence of prose a reply out of form writes before the Final object, as
-// the one reply of 121 measured without the schema did (doc.go, "The structured reply"), and
-// outOfFormAnswer that reply. No other reply or request says outOfFormSays, so a request that
-// carries it carries that reply.
 const outOfFormSays = "Here is my reply to the question:"
 
 var outOfFormAnswer = outOfFormSays + " " + finalAnswer
@@ -916,7 +851,6 @@ func TestAReplyOutOfFormOnACallThatCarriedTheSchemaIsMalformed(t *testing.T) {
 		calls   int
 		noTools bool
 		replies []reply
-		// dropped is, for each call the run makes, whether its step is dropped.
 		dropped []bool
 	}{
 		{name: "out of form on the last allowed call", kind: AnthropicMessages, calls: 2, dropped: []bool{false, false}, replies: []reply{
@@ -983,14 +917,12 @@ func TestADroppedReplyOutOfFormLeavesACutAndARefusalAsTheyWere(t *testing.T) {
 		return anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicText(text))
 	}
 	for _, c := range []struct {
-		name    string
-		calls   int
-		check   func(json.RawMessage) error
-		replies []reply
-		fault   Fault
-		value   string
-		// dropped and asked are, for each call the run makes, whether its step is dropped
-		// and whether it was asked again.
+		name           string
+		calls          int
+		check          func(json.RawMessage) error
+		replies        []reply
+		fault          Fault
+		value          string
 		dropped, asked []bool
 	}{
 		{name: "a cut and a refusal before the reply out of form", calls: 6, check: refuseEmptyAnswer,
@@ -1130,15 +1062,10 @@ func TestALastReplyThatIsNotTheFinalObjectIsMalformed(t *testing.T) {
 	}
 }
 
-// askAgainSentence is the sentence the tests' checks refuse a reply with, which the run sends the
-// model as it asks for the reply again.
 const askAgainSentence = "The answer names no fruit: name the fruit the note names."
 
-// refusedAnswer is a reply of finalSchema's form that refuseEmptyAnswer refuses.
 const refusedAnswer = `{"answer":""}`
 
-// refuseEmptyAnswer is a Check of finalSchema's object: an answer that names nothing is refused,
-// which is a rule the strict subset cannot state.
 func refuseEmptyAnswer(value json.RawMessage) error {
 	var reply struct {
 		Answer string `json:"answer"`
@@ -1152,7 +1079,6 @@ func refuseEmptyAnswer(value json.RawMessage) error {
 	return nil
 }
 
-// refuseEveryAnswer is a Check that refuses whatever it is given.
 func refuseEveryAnswer(json.RawMessage) error { return errors.New(askAgainSentence) }
 
 // An Anthropic reply the request's Check refuses is answered with the check's sentence as a user
@@ -1188,8 +1114,6 @@ func TestAnAnthropicReplyTheCheckRefusesIsAskedForAgain(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("%d model calls, want 2", len(got))
 	}
-	// The second call's messages: the history's two exchanges (0 to 3), the question (4),
-	// the refused reply (5) and the check's sentence (6).
 	sent := messages(t, got[1])
 	if len(sent) != 7 {
 		t.Fatalf("the second call carries %d messages, want 7", len(sent))
@@ -1307,9 +1231,6 @@ func TestAnAskAgainNumbersToolCallsOnAndOffersNoToolBeforeTheRunsLastCall(t *tes
 	if len(got) != 4 {
 		t.Fatalf("%d model calls, want 4", len(got))
 	}
-	// The last call's messages: the question (0), the first tool call and its result (1, 2),
-	// the refused reply and the sentence (3, 4), the second tool call and its result (5, 6),
-	// the newest of which alone is marked.
 	var roles []string
 	for _, m := range messages(t, got[3]) {
 		roles = append(roles, m["role"].(string))
@@ -1396,8 +1317,6 @@ func TestACheckWithNoModelCallLeftReturnsTheLastReply(t *testing.T) {
 func TestACheckRefusalNamingToolsRequiresOneOfThemOnTheCallAnsweringIt(t *testing.T) {
 	t.Parallel()
 	const other = "write"
-	// readCall is a Chat Completions reply that calls the read tool, so the ask goes on to a call
-	// after it.
 	readCall := func() reply {
 		var w sseWriter
 		w.event("chunk", chatChunk(chatDelta(map[string]any{"role": "assistant", "content": ""}, nil), nil))
@@ -1412,10 +1331,9 @@ func TestACheckRefusalNamingToolsRequiresOneOfThemOnTheCallAnsweringIt(t *testin
 	}
 	every := []string{"list", toolName, other}
 	for _, c := range []struct {
-		name  string
-		tools []string
-		calls int
-		// choice is the answering call's tool_choice, and offered its tools.
+		name    string
+		tools   []string
+		calls   int
 		choice  any
 		offered []string
 	}{
@@ -1469,7 +1387,6 @@ func TestACheckRefusalNamingToolsRequiresOneOfThemOnTheCallAnsweringIt(t *testin
 					name, _ := function["name"].(string)
 					out = append(out, name)
 				}
-				// The SDK writes a call's tools sorted by name.
 				slices.Sort(out)
 				return out
 			}
@@ -1581,14 +1498,8 @@ func TestTheLastAllowedCallStillCallingAToolIsPastTheCallBound(t *testing.T) {
 	}
 }
 
-// lastCallSentence is the sentence the tests' requests tell the run's last call with
-// (Request.LastCall).
 const lastCallSentence = "This is your last call, and it offers no tool: answer now from what you know."
 
-// newestPart is what a request body ends with: on anthropic-messages the last block of its last
-// message, where the provider puts a user message after the tool results of the same turn, and
-// on openai-responses its last input item. A tool result reads "tool_result", a user text its
-// text, and on anthropic-messages a user text carrying a cache mark reads "marked: " and its text.
 func newestPart(t *testing.T, kind Kind, body map[string]any) string {
 	t.Helper()
 	if kind == OpenAIResponses {
@@ -1620,9 +1531,6 @@ func newestPart(t *testing.T, kind Kind, body map[string]any) string {
 	return ""
 }
 
-// withoutLastCall is a request body that ends with the last-call sentence as it would read
-// without it: the sentence's block taken off its message on anthropic-messages, the message with
-// it where the sentence was all it held, and its input item off openai-responses.
 func withoutLastCall(t *testing.T, kind Kind, body map[string]any) map[string]any {
 	t.Helper()
 	if newest := newestPart(t, kind, body); newest != lastCallSentence {
@@ -1671,8 +1579,7 @@ func TestOnlyTheLastCallCarriesTheLastCallSentence(t *testing.T) {
 		history func() []Message
 		replies func() []reply
 		check   bool
-		// after is what the last call's request ends with before the sentence (newestPart).
-		after string
+		after   string
 	}{
 		{name: "anthropic-messages calling the tool to the bound", kind: AnthropicMessages, calls: 3, history: anthropicHistory, replies: threeCallAnthropic, after: "tool_result"},
 		{name: "anthropic-messages with one call", kind: AnthropicMessages, calls: 1, history: anthropicHistory,
@@ -1788,8 +1695,7 @@ func TestEveryCallBeforeTheLastLeavesTheToolChoiceToTheModelAndCarriesNoSchemaOn
 	for _, c := range []struct {
 		kind    Kind
 		replies []reply
-		// auto is the tool choice as the protocol writes its own auto.
-		auto any
+		auto    any
 	}{
 		{kind: AnthropicMessages, auto: map[string]any{"type": "auto"}, replies: anthropicReplies()},
 		{kind: AzureAnthropic, auto: map[string]any{"type": "auto"}, replies: anthropicReplies()},
@@ -1914,8 +1820,6 @@ func TestTheCostSumsEveryCallWithItsCacheWrites(t *testing.T) {
 	if err != nil || result.Fault != "" {
 		t.Fatalf("result %+v, %v", result, err)
 	}
-	// By hand, from the stand-in's usage objects: input 10+3+2, output 20+15+30, cache writes
-	// 1000+50+40 and cache reads 0+1000+1050, at $5, $25, $6.25 and $0.50 per million tokens.
 	want := (15*5 + 65*25 + 1090*6.25 + 2050*0.5) / 1e6
 	if u := result.Usage; u.Input != 15 || u.Output != 65 || u.CacheWrite != 1090 || u.CacheRead != 2050 || !u.Metered {
 		t.Errorf("usage %+v, want every call's summed", u)
@@ -1938,8 +1842,6 @@ func TestTheCostSumsEveryCallWithItsCacheWrites(t *testing.T) {
 	}
 }
 
-// environmentHeader is the name of a header the environment asks a vendor client to put on every
-// request it makes, whatever endpoint the caller configured.
 const environmentHeader = "X-From-The-Environment"
 
 // The endpoint the run calls is the request's, whatever the environment's own base URLs and key
@@ -2124,15 +2026,11 @@ func TestProviderRefusalKeepsItsHTTPStatus(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write(answer)
 	}
-	// hangUp closes the attempt's connection with whatever was written on it so far, which is
-	// nothing at all where the attempt gets no answer.
 	hangUp := func(w http.ResponseWriter) {
 		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
 			_ = conn.Close()
 		}
 	}
-	// broken answers 200 and the stream's events up to its message_delta, then hangs up, so the
-	// stream breaks after the provider answered with a success.
 	broken := func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -2201,7 +2099,6 @@ func TestACallThatLosesItsConnectionIsRetriedOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name string
-		// held is whether the dropping handler waits, after the close, until the row ends.
 		held bool
 	}{
 		{name: "the dropping handler returns"},
@@ -2214,8 +2111,6 @@ func TestACallThatLosesItsConnectionIsRetriedOnce(t *testing.T) {
 			if c.held {
 				held := make(chan struct{})
 				s.holding(held)
-				// After the stand-in's own cleanup is registered, so it runs first and the
-				// server's close does not wait on the held handler.
 				t.Cleanup(func() { close(held) })
 			}
 			f := newFixture(t, s, AnthropicMessages, 1)
@@ -2249,7 +2144,6 @@ func TestAProviderErrorCarriesTheStatusItWasRefusedWith(t *testing.T) {
 		status: http.StatusInternalServerError, headers: map[string]string{"Retry-After": "0"},
 		body: []byte(`{"error":{"message":"overloaded","type":"server_error"}}`),
 	}
-	// shed is a 429 naming two minutes, past the minute its rows' runs have.
 	shed := reply{status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "120"},
 		body: []byte(`{"error":{"message":"rate limited; retry after 120 s","type":"rate_limit_error"}}`)}
 	shedMessages := reply{status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "120"},
@@ -2262,11 +2156,10 @@ func TestAProviderErrorCarriesTheStatusItWasRefusedWith(t *testing.T) {
 		kind    Kind
 		replies []reply
 		token   bool
-		// bound, where set, is the run's Bounds.Time.
-		bound  time.Duration
-		fault  Fault
-		status int
-		wait   time.Duration
+		bound   time.Duration
+		fault   Fault
+		status  int
+		wait    time.Duration
 	}{
 		{name: "a Chat Completions 400", kind: OpenAIChat, replies: []reply{refused}, fault: FaultProviderError, status: http.StatusBadRequest},
 		{name: "a Messages 400", kind: AnthropicMessages, replies: []reply{{status: http.StatusBadRequest, body: []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`)}}, fault: FaultProviderError, status: http.StatusBadRequest},
@@ -2401,15 +2294,10 @@ func TestAContentFilterRefusalNamesTheProvidersWords(t *testing.T) {
 func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name string
-		// answer is what the redirect's target would reply with, were it ever called,
-		// and call makes the request through the stand-in that redirects, returning the
-		// fault it ended on and what that fault says.
+		name   string
 		answer reply
 		call   func(*testing.T, *standIn) (Fault, string)
-		// drops is how many of the first calls lose their connection before the
-		// redirect answers them, each retried once by the transport.
-		drops int
+		drops  int
 	}{
 		{
 			name:   "a run",
@@ -2426,8 +2314,6 @@ func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 			},
 		},
 		{
-			// The transport's one retry meets the redirect, and follows it no more than
-			// the first call would have.
 			name:   "a run whose first call loses its connection",
 			answer: anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText("The target answered.")),
 			drops:  1,
@@ -2436,10 +2322,6 @@ func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 				fake := clocktest.New(fakeStart)
 				f.req.Clock = fake
 				done := runApart(context.Background(), f.req)
-				// Where the drop falls on the run's call, the transport waits defaultRetryWait on
-				// the run's clock before its one retry, and the row moves that clock once the
-				// wait is armed; where a request from another client took the drop, the run
-				// returns with no wait, and the row moves nothing.
 				outcome, returned := returnedOrArmed(t, "the wait before its retry", done, fake, fakeStart.Add(defaultRetryWait))
 				if !returned {
 					fake.Advance(defaultRetryWait)
@@ -2452,9 +2334,6 @@ func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 				if result.Text != "" {
 					t.Errorf("the run answered %q, want no answer from the redirect's target", result.Text)
 				}
-				// The drop falls on the endpoint's first request. Where that is the run's
-				// call, the endpoint gets the call and its one retry; where a request from
-				// another client came first and took the drop, the run's call is not dropped.
 				got := s.attempts()
 				want := 2
 				if len(got) > 0 && credentialed(got[:1]) == 0 {
@@ -2489,16 +2368,12 @@ func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 				headers: map[string]string{"Location": target.server.URL + "/elsewhere"},
 			}).dropping(c.drops)
 			fault, detail := c.call(t, redirecting)
-			// One model call answered with the redirect: a retry of the redirect would be a
-			// second, while a dropped call and its retry are one (standIn.requests).
 			if n := credentialed(redirecting.requests()); n != 1 {
 				t.Errorf("the redirecting endpoint answered %d model calls carrying the run's credential, want 1: a redirect is not retried", n)
 			}
 			if fault != FaultProviderError {
 				t.Errorf("fault %q, want %q: a redirect is the provider failing the call: %s", fault, FaultProviderError, detail)
 			}
-			// The host the redirect names, so a caller reading the detail can see
-			// where the call was sent and why it went no further.
 			if host := target.server.Listener.Addr().String(); !strings.Contains(detail, host) {
 				t.Errorf("the detail is %q, want the redirect's target host, %s, named in it", detail, host)
 			}
@@ -2517,8 +2392,6 @@ func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 	}
 }
 
-// credentialed is how many of rs carry an endpoint credential, as every request a run or a
-// decision makes does: a request from a client that is not the run's carries none.
 func credentialed(rs []recorded) int {
 	n := 0
 	for _, r := range rs {
@@ -2542,21 +2415,18 @@ func TestAFailedCallsDetailHoldsNoPartOfTheBasesPassword(t *testing.T) {
 	t.Parallel()
 	passwordAt := "legion:p" + "@"
 	bases := map[string]struct {
-		url string
-		// dialed is whether the call dials the host the base names, and so retries once.
+		url    string
 		dialed bool
 	}{
 		"an ASCII tail":            {url: "http://" + passwordAt + "madeuptail0123.invalid", dialed: true},
 		"a tail that is not ASCII": {url: "http://" + passwordAt + "madeuptail0123\u00f6rd.invalid", dialed: true},
 		"a head read as the port":  {url: "http://legion:madeuptail0123/x" + "@endpoint.invalid"},
 	}
-	// called is what a call ended with: its fault, what the fault says, and its error.
 	type called struct {
 		fault  Fault
 		detail string
 		err    error
 	}
-	// Each call starts on a goroutine of its own, on c, and its outcome comes on the channel.
 	run := func(kind Kind) func(*testing.T, string, *clocktest.Fake) <-chan called {
 		return func(t *testing.T, base string, c *clocktest.Fake) <-chan called {
 			f := newFixture(t, newStandIn(t), kind, 1)
@@ -2781,8 +2651,6 @@ func TestAStreamPastItsLimitFails(t *testing.T) {
 			if result.Fault != c.fault || !strings.Contains(result.Detail, c.detail) {
 				t.Fatalf("result fault %q with %q, want %q naming %q", result.Fault, result.Detail, c.fault, c.detail)
 			}
-			// A reply past its limit is known whole only once its step finished, which is then
-			// given to no OnStep; a stream cut at its limit may end after its step finished.
 			if n := given.Load(); c.replyLimit < len(text) && n != 0 {
 				t.Errorf("OnStep was given %d steps of the reply past its limit, want none", n)
 			}
@@ -2833,7 +2701,6 @@ func TestAFinalReplyPastItsReplyLimitIsCutAsItStreams(t *testing.T) {
 	}
 }
 
-// chunks is text in pieces of size bytes, the last one shorter.
 func chunks(text string, size int) []string {
 	var pieces []string
 	for len(text) > size {

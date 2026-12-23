@@ -265,7 +265,7 @@ type specNode struct {
 	} `yaml:"test"`
 }
 
-// The spec lists the deep checks of its three models. Each check names a real selector and
+// The spec lists the deep checks of Airlock and AgentSession. Each check names a real selector and
 // each planted fault of that property.
 func TestDeepSpecChecksMatchManifest(t *testing.T) {
 	const requirement = "formal-models-deep-checks-pass"
@@ -278,7 +278,7 @@ func TestDeepSpecChecksMatchManifest(t *testing.T) {
 	type wanted struct{ selector, model, property string }
 	want := map[string]wanted{}
 	planted := map[string][]string{}
-	covered := map[string]bool{"fixture": false, "airlock": false, "agentsession": false}
+	covered := map[string]bool{"airlock": false, "agentsession": false}
 	for _, entry := range raw.Models {
 		m, err := manifest.ModelOf(entry)
 		if err != nil {

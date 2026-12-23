@@ -13,7 +13,6 @@ import {
 import * as classes from "./classes";
 import * as shellClasses from "./shell-classes";
 
-// Both strings are visible to Tailwind, but walking the exports cannot call the function.
 export const SHELL_CLASS_FUNCTION_BRANCHES: FunctionBranches = {
   inputClasses: [
     ["true", shellClasses.inputClasses(true)],

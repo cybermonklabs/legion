@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/cli"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -50,6 +51,12 @@ type operatorCall struct {
 	wait   *time.Duration
 	waited time.Duration
 	until  time.Time
+	clock  callClock
+}
+
+type callClock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
 }
 
 // defaultWait is --wait's default, the bound of a call that names none: a minute. The call reads
@@ -91,6 +98,7 @@ func newOperatorCall(cmd *cobra.Command, tokenUsage string, stdout, stderr io.Wr
 		port:       flags.Int("port", 0, "port to reach, overriding the configured one"),
 		stdout:     stdout,
 		stderr:     stderr,
+		clock:      clock.Real(),
 	}
 }
 
@@ -112,7 +120,7 @@ func (c *operatorCall) check(required ...string) (code int, ok bool) {
 		if !c.flags.Changed("wait") {
 			c.waited = programbound.Of(&defaultWait)
 		}
-		c.until = time.Now().Add(c.waited)
+		c.until = c.clock.Now().Add(c.waited)
 	}
 	return 0, true
 }

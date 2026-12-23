@@ -107,16 +107,10 @@ func TestFitMemoryFromTheSchedule(t *testing.T) {
 	}
 }
 
-// The checked-in fixture and airlock bounds fit the hosted runner with these exact schedules.
-func TestFitExistingModels(t *testing.T) {
-	want := map[string]FitResult{
-		"fixture": {Jobs: 4, WorstMinutes: 152, HeapGiB: 10.5, Fits: true},
-		"airlock": {Jobs: 4, WorstMinutes: 52, HeapGiB: 0, Fits: true},
-	}
-	for id, w := range want {
-		if got := Fit(fitCatalogModel(t, id), "deep", "", HostedRunner); got != w {
-			t.Errorf("%s: Fit = %+v, want %+v", id, got, w)
-		}
+func TestFitAirlock(t *testing.T) {
+	want := FitResult{Jobs: 4, WorstMinutes: 52, HeapGiB: 0, Fits: true}
+	if got := Fit(fitCatalogModel(t, "airlock"), "deep", "", HostedRunner); got != want {
+		t.Fatalf("airlock: Fit = %+v, want %+v", got, want)
 	}
 }
 

@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// placeholderKey is the key the openai-chat client is built with, as the SDKs of the other
-// protocols build theirs (agentloop/anthropicsdk, agentloop/responsessdk); the run's transport
-// puts the token it reads for the attempt in its place on every request.
 const placeholderKey = "read-per-call"
 
 // Run makes one run of the loop. Every outcome of the request is a Result: the model's reply,
@@ -75,8 +72,6 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	for {
 		stream := r.ask(runCtx, opts, messages)
 		result := r.result()
-		// Every return below hands back the steps the run finished, a fault's among them, so
-		// each is given its call's own output items before the run decides whether to return.
 		r.native(result.Steps)
 		end, err := c.ended(ctx, runCtx, stream, len(result.Steps) > r.before, "run", req.Bounds.Time)
 		result.Fault, result.Detail, result.Status, result.RetryAfter = end.fault, end.detail, end.status, end.retryAfter
@@ -88,16 +83,10 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		}
 		cutAgain, outOfForm := r.callAgain(runCtx, result), r.outOfForm(runCtx, result)
 		if cutAgain || outOfForm {
-			// The run goes on from the messages the dropped call was sent: the ones this ask
-			// was given and every message its calls before the dropped one produced. The
-			// SDK's response messages end with the dropped call's own, which the stream's
-			// last response holds, so none of its reply goes back to the model.
 			produced := stream.ResponseMessages()
 			messages = slices.Concat(messages, produced[:len(produced)-len(stream.Response().Messages)])
 			r.dropped()
 			if outOfForm {
-				// The next call is the run's last, so it offers no tool and carries the
-				// schema and Request.LastCall.
 				r.bound = r.before + 1
 			} else {
 				r.cut++
@@ -108,17 +97,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		if !again {
 			return result, nil
 		}
-		// The run goes on from its own messages: the ones this ask was given, every
-		// message its calls produced as the SDK carries a step's turn to the next call,
-		// the refused reply among them, and the check's sentence answering that reply.
 		messages = slices.Concat(messages, stream.ResponseMessages(), []provider.Message{provider.UserText(refusal)})
 		r.askedAgain(refusal)
 	}
 }
 
-// ask makes the model calls of one ask, the run's first, one after Request.Check refused a
-// reply, or one after a dropped call: a stream of the messages the run holds so far, stopped at
-// the model calls the run has left, read to its end.
 func (r *run) ask(ctx context.Context, opts []aisdk.StreamOption, messages []provider.Message) *aisdk.StreamTextResult {
 	stream := aisdk.StreamText(ctx, r.model, slices.Concat([]aisdk.StreamOption{
 		aisdk.WithModelMessages(messages...),
@@ -128,30 +111,16 @@ func (r *run) ask(ctx context.Context, opts []aisdk.StreamOption, messages []pro
 	return stream
 }
 
-// callAgain is whether the run makes its last model call again: it does where the provider cut
-// that call's reply for length, the request makes a cut call again and has a call again left,
-// and the run has a model call and time left. A run that does not call again ends on the cut
-// reply's FaultLength.
 func (r *run) callAgain(ctx context.Context, result Result) bool {
 	return result.Fault == FaultLength && r.cut < r.req.CallAgainWhenCut &&
 		len(result.Steps) < r.bound && ctx.Err() == nil
 }
 
-// outOfForm is whether the run drops its last step, a reply that is no Final object on a call
-// that carried no schema, and makes its next call its last (doc.go, "The structured reply"): the
-// reply ended the run on FaultMalformed, on the Messages API, the run offers tools, and the call
-// was not its last, so it offered them and the transport sent it with no schema (withoutFormat);
-// and the run has time left. A call that is not the run's last leaves the run a model call; the
-// last, whose tool choice prepareStep sets to none, carries the schema, so a run drops such a
-// reply once at most, and a reply out of form on a call that carried the schema ends the run on
-// its FaultMalformed.
 func (r *run) outOfForm(ctx context.Context, result Result) bool {
 	return result.Fault == FaultMalformed && anthropicKind(r.kind) && len(r.req.Tools) > 0 &&
 		len(result.Steps) < r.bound && ctx.Err() == nil
 }
 
-// askedAgain records the sentence the run sends after its last step's reply on that step, and
-// starts the next ask's count of calls after every call the run has made.
 func (r *run) askedAgain(refusal string) {
 	r.mu.Lock()
 	r.steps[len(r.steps)-1].AskedAgain = refusal
@@ -160,11 +129,6 @@ func (r *run) askedAgain(refusal string) {
 	r.asked++
 }
 
-// dropped marks the run's last step as a call none of whose reply goes back to the model, a cut
-// call the run makes again or a reply out of form, and starts the next ask's count of calls
-// after every call the run has made, the dropped one included. Where the dropped call was the
-// first of an ask that answers a CallOneOf refusal, the call made again answers that refusal
-// still, so it keeps the tools the refusal named.
 func (r *run) dropped() {
 	r.mu.Lock()
 	r.steps[len(r.steps)-1].Dropped = true
@@ -175,10 +139,6 @@ func (r *run) dropped() {
 	r.mu.Unlock()
 }
 
-// validate is whether the request is one the loop can run at all: it has its bounds, an
-// endpoint that reads a token, a model, the SDK its protocol runs on registered in this binary
-// (sdkLinked), a Final object for any Check to read, and tools that are each named, run
-// something and are named once.
 func (req Request) validate() error {
 	if req.Bounds.Time <= 0 || req.Bounds.Calls <= 0 || req.Bounds.OutputTokens <= 0 {
 		return errors.New("agentloop: the request has no time, call or output token bound")
@@ -244,7 +204,6 @@ func languageModel(m Model, client *http.Client) (provider.LanguageModel, provid
 			openaicompatible.WithStructuredOutputs(true))
 		return model, chatOptions(m.Effort), nil
 	case AzureAnthropic:
-		// The deployment name is given only where it differs from the model id.
 		deployment := endpoint.Deployment
 		if deployment == "" {
 			deployment = m.ID
@@ -355,9 +314,7 @@ type caller struct {
 	// the SDK parses the reply on.
 	final *finalPartials
 
-	mu sync.Mutex
-	// steps are the model calls that finished, in order; text and reason are the last of
-	// them's reply and finish reason; failed is the first error a callback returned.
+	mu     sync.Mutex
 	steps  []Step
 	text   string
 	reason provider.FinishReason
@@ -446,8 +403,6 @@ func newCaller(spec callSpec) (*caller, error) {
 		price: spec.model.Price, replyLimit: spec.replyLimit,
 		onText: spec.onText, onPartial: spec.onPartial, onStep: spec.onStep,
 	}
-	// The transport tells OnWait of a wait on a 429 on a goroutine of the SDK's own, under the
-	// recover every callback is called under.
 	if spec.onWait != nil {
 		transport.onWait = func(until time.Time) {
 			c.callback("OnWait", func() error {
@@ -489,28 +444,13 @@ type run struct {
 	*caller
 	req Request
 
-	// before is how many model calls the run made before its current ask, which prepareStep
-	// adds to a step's own number, counted from the ask's first, to find the run's last
-	// call; asked is how many times the run has asked again, and cut how many times it has
-	// made a cut call again. bound is how many model calls the run may make: Bounds.Calls,
-	// until a dropped reply out of form makes the next call the last (outOfForm). All four
-	// change only between two asks, before the stream that reads them starts.
 	before, asked, cut, bound int
-	// required is the tools the first call of the ask that answers a CallOneOf refusal must
-	// call one of, of those the request offers, and oneOf that refusal's sentence: set by
-	// refusal between two asks, like the counts above, cleared by dropped unless the dropped
-	// call was the one answering the refusal, and read by prepareStep. unforced is whether the
-	// model answers a forced tool choice with a 400 (refusesForcedToolUse), so that call offers
-	// those tools with an auto choice and the run asks again where its reply calls none of them.
-	required []string
-	oneOf    string
-	unforced bool
+	required                  []string
+	oneOf                     string
+	unforced                  bool
 
-	// order runs a step's tool calls one at a time, in the order the model asked for them.
 	order callOrder
 
-	// numbering guards the tool call indexes: indexes is the index each call's id took
-	// when the model asked for it, and next is the index the next call takes.
 	numbering sync.Mutex
 	indexes   map[string]int
 	next      int
@@ -683,40 +623,6 @@ func (c *caller) failure() error {
 	return c.failed
 }
 
-// prepareStep forgets the tool calls the step before announced and never ran (callOrder), offers
-// no tool on the last call of the whole run, the last Bounds.Calls allows or the one after a
-// dropped reply out of form, so that call must answer, and on the kinds Anthropic serves, where
-// the run places cache marks, moves the newest message's mark: the history keeps
-// the marks Run put in it, because the step takes a mark off no message of the history, the
-// newest message gets one, and the one an earlier step put on its newest message is taken off
-// (the SDK carries a step's message overrides into later steps; Anthropic allows four marks,
-// which is this one and the three markAnthropicHistory places). Where the request's Input is
-// empty, the first call's newest message is the history's own last message, which keeps the
-// history's mark for the whole run. An ask after Request.Check refused a reply starts from the
-// run's own messages, which carry the history's marks and no other, so its newest message, the
-// check's sentence, takes the fourth. A call after a dropped one, a cut call made again or the
-// call after a reply out of form, starts from the messages the dropped call was sent, so its
-// newest message is the dropped call's and takes the mark the dropped call put there. The SDK
-// calls it in the stream's goroutine before each model call, once every tool of the step before
-// has returned; an ask's first call comes once the stream of the ask before has ended.
-//
-// The last call also carries Request.LastCall, after every other message and after the mark:
-// that call is the run's last, so nothing re-sends the sentence, a mark on it would pay for a
-// cache write nothing reads, and without one the call's marks and its cached prefix are the ones
-// it would have without the sentence. No later step takes the override on, and no Step holds it:
-// the SDK builds a step's response messages from the step's own output.
-//
-// The first call of the ask that answers a CallOneOf refusal (refusal), where it is not the run's
-// last, requires one of the tools that refusal named: one tool by its name, with every tool still
-// offered, so the call's prompt begins as the call before it did and the provider's cache serves
-// it; several by offering those tools alone and requiring a call of any. A model that answers a
-// forced choice with a 400 (run.unforced) is offered those tools alone with an auto choice, and
-// refusal holds it to the rule: a reply of that call that calls none of them is asked again with
-// the same sentence. No other call is changed by it, a later call of the same ask included.
-//
-// It also starts the Final object's read of the call's reply (finalPartials.begin), so each
-// snapshot of that reply carries the call's number, counted from the run's first call as
-// Result.Steps counts them.
 func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResult, error) {
 	r.order.forget()
 	if r.final != nil {
@@ -761,10 +667,6 @@ func (c *caller) marksNewest(noCache bool, messages []provider.Message) bool {
 	return anthropicKind(c.kind) && !noCache && len(messages) > 0
 }
 
-// afterHistory is the index, in a step's messages, of the first message after the run's own
-// history, which is how far into them a step's marks reach. A step is given the system prompt
-// the SDK puts before the run's messages, and the history the request handed over sits after
-// it; no message of the request's own is a system message.
 func afterHistory(messages []provider.Message, history int) int {
 	after := history
 	for _, m := range messages {
@@ -801,8 +703,6 @@ func (c *caller) stepFinished(state aisdk.OnStepFinishState) {
 	c.callback("OnStep", func() error { return c.onStep(step) })
 }
 
-// replyBytes is the bytes of the reply blocks hold: its prose, its reasoning and its tool calls'
-// arguments.
 func replyBytes(blocks []Block) int {
 	bytes := 0
 	for _, block := range blocks {
@@ -869,9 +769,6 @@ func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextRes
 	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
 		end.fault, end.detail = FaultTime, fmt.Sprintf("the %s went past %s", what, bound)
 	case c.transport.contentFiltered() && (stream.Err() != nil || !replied):
-		// The provider's own words name the filter's verdict, such as the label it blocked
-		// the call for; the SDK's error says no more than the status, so it is the detail
-		// only where the body said nothing this package reads.
 		end.fault, end.status = FaultContentFilter, c.transport.failedStatus()
 		end.detail = fmt.Sprintf("the provider's content filter refused the call with %d", end.status)
 		if words := c.transport.contentFilterWords(); words != "" {
@@ -880,9 +777,6 @@ func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextRes
 			end.detail += ": " + c.transport.failure(err).Error()
 		}
 	case stream.Err() != nil:
-		// The status is the transport's record of the call's final attempt, not the SDK's
-		// error: the Anthropic provider gives an error event in a stream the endpoint
-		// answered 200 a status of its own (a rate_limit_error reads 429).
 		end.fault, end.detail = FaultProviderError, c.transport.failure(stream.Err()).Error()
 		end.status, end.retryAfter = c.transport.failedStatus(), c.transport.namedWait()
 	case !replied:
@@ -916,9 +810,6 @@ func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, st
 			return FaultRefusal, "the last reply is a refusal"
 		}
 	case OpenAIChat:
-		// Chat Completions says a refusal in the reply's chunks alone: it stops for
-		// "stop" with no content, which is otherwise an empty answer or, where the
-		// request asked for a Final object, a malformed one.
 		if refusal := c.calls[steps-1].refusal; len(refusal) > 0 {
 			return FaultRefusal, fmt.Sprintf("the last reply is a refusal: %.500q", refusal)
 		}
@@ -932,8 +823,6 @@ func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, st
 		return FaultLength, fmt.Sprintf("the provider cut the last reply off for %s, with the %s's output token bound at %d",
 			reason.Raw, what, outputTokens)
 	case provider.FinishReasonContentFilter:
-		// The SDK reads Anthropic's refusal stop reason as content-filter too, and that is the
-		// model refusing; every other provider word for it is the provider's content filter.
 		if reason.Raw == "refusal" {
 			return FaultRefusal, fmt.Sprintf("the provider stopped the last reply: %s", reason.Raw)
 		}
@@ -990,7 +879,6 @@ func (c *caller) native(steps []Step) {
 	}
 }
 
-// refused is whether a call's output items hold a refusal.
 func refused(items []json.RawMessage) bool {
 	for _, raw := range items {
 		var item struct {
@@ -1011,9 +899,6 @@ func refused(items []json.RawMessage) bool {
 	return false
 }
 
-// blocksOf is one model call's content as this package's blocks, in the order the model
-// produced it: its thinking or its reasoning, its text with the phase it was produced in, its
-// tool calls and their results.
 func blocksOf(content []aisdk.ContentPart, kind Kind) []Block {
 	var blocks []Block
 	for _, part := range content {
@@ -1041,9 +926,6 @@ func blocksOf(content []aisdk.ContentPart, kind Kind) []Block {
 	return blocks
 }
 
-// toolText is a tool result's output as the model is told it: a tool answers with a JSON string
-// of its output, which is what the SDK sends on as the result's text, and anything else is read
-// as the JSON it is.
 func toolText(output json.RawMessage) string {
 	var text string
 	if json.Unmarshal(output, &text) == nil {
@@ -1052,9 +934,6 @@ func toolText(output json.RawMessage) string {
 	return string(output)
 }
 
-// textPhase is the phase an openai-responses text part was produced in, which the provider puts
-// in its own metadata and Block.Phase keeps so the part goes back as it came. No other protocol
-// gives its text one.
 func textPhase(part aisdk.TextContent, kind Kind) string {
 	if kind != OpenAIResponses {
 		return ""
@@ -1063,9 +942,6 @@ func textPhase(part aisdk.TextContent, kind Kind) string {
 	return phase
 }
 
-// reasoningBlock is one reasoning part as the protocol's own block: an OpenAI reasoning item
-// with the id and the encrypted content its provider metadata carries, or Anthropic thinking
-// with its signature, or redacted thinking's payload. Step.Native stays the authoritative copy.
 func reasoningBlock(part aisdk.ReasoningContent, kind Kind) Block {
 	if kind == OpenAIResponses {
 		_, itemID, encrypted := responsesSDK().Meta(part.ProviderMetadata)
@@ -1088,12 +964,6 @@ func reasoningBlock(part aisdk.ReasoningContent, kind Kind) Block {
 	return Block{Kind: ThinkingBlock, Text: part.Text, Signature: meta.Signature}
 }
 
-// priced is one model call's usage and its cost at price, USD per million tokens: input not
-// read from the cache, output with its reasoning counted in it, cache writes and cache reads.
-// The SDK reads a Chat Completions reply's output as its completion_tokens, which holds the
-// reasoning on OpenAI's own usage; where the provider counts the reasoning apart from them
-// (reasoningApart), the output adds it. A call the provider reported no count at all for is not
-// metered.
 func priced(usage provider.Usage, price Price) Usage {
 	value := func(n *int) int {
 		if n == nil {
@@ -1124,12 +994,6 @@ func priced(usage provider.Usage, price Price) Usage {
 	return counts
 }
 
-// reasoningApart is the reasoning tokens a Chat Completions usage, raw as the provider sent it,
-// counts apart from its completion tokens, and 0 where it counts them among those. A usage whose
-// total_tokens is prompt_tokens + completion_tokens + completion_tokens_details.reasoning_tokens,
-// with reasoning above 0, counts them apart, as grok-4.7 does; one whose total is
-// prompt_tokens + completion_tokens counts them among the completion tokens, OpenAI's convention.
-// A usage with no total, or of another protocol's shape, is read as OpenAI's.
 func reasoningApart(raw json.RawMessage) int {
 	var usage struct {
 		Prompt     *int `json:"prompt_tokens"`
@@ -1148,11 +1012,6 @@ func reasoningApart(raw json.RawMessage) int {
 	return 0
 }
 
-// reasoningReported says the provider reported a call's reasoning, 0 included. The Chat
-// Completions SDK gives a reasoning count of 0 for a usage that holds no
-// completion_tokens_details.reasoning_tokens, so a usage of that protocol's shape, raw as the
-// provider sent it, reports it only where it holds that field; another protocol's SDK gives a
-// count only where its provider sent one.
 func reasoningReported(usage provider.Usage) bool {
 	if usage.OutputTokens.Reasoning == nil {
 		return false
@@ -1181,9 +1040,6 @@ func SumUsage(a, b Usage) Usage {
 	}
 }
 
-// openaiEffort is the loop's own effort words in OpenAI's: a model asked for no reasoning at all
-// is configured "off" or EffortThinkingOff, which both of OpenAI's protocols name "none". Every
-// other word is the provider's own and rides as it is.
 func openaiEffort(effort string) string {
 	if effort == "off" || effort == EffortThinkingOff {
 		return "none"
@@ -1191,14 +1047,6 @@ func openaiEffort(effort string) string {
 	return effort
 }
 
-// chatOptions is a Chat Completions call at the model's reasoning effort, with a Final reply's
-// schema sent as response_format.json_schema in OpenAI's strict mode, so the reply is
-// constrained as it is generated rather than only checked afterwards. Strict mode refuses a
-// schema outside the subset it compiles — a property left out of required and a union at the
-// root among them — and every Final schema is held to that subset before the first call
-// (strict.go), so the schemas this package serves are the schemas strict mode takes. The reply
-// is still read back against the schema itself, raising FaultMalformed where it does not fit:
-// an endpoint that speaks the Chat Completions protocol is not always OpenAI.
 func chatOptions(effort string) openaicompatible.OpenAIOptions {
 	strict := true
 	return openaicompatible.OpenAIOptions{

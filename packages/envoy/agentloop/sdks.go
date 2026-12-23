@@ -17,7 +17,6 @@ const FinishToolCalls = string(provider.FinishReasonToolCalls)
 type AnthropicSDK interface {
 	Model(baseURL, modelID string, client *http.Client) provider.LanguageModel
 	AzureModel(baseURL, modelID, deployment string, token func(context.Context) (string, error), client *http.Client) (provider.LanguageModel, error)
-	// Options takes the effort in the loop's own words (Model.Effort), not the vendor's.
 	Options(effort string) provider.ProviderOption
 	CacheMark() provider.ProviderOption
 	IsCacheMark(option provider.ProviderOption) bool
@@ -47,7 +46,6 @@ type AnthropicContent = interface {
 // agentloop/responsessdk's SDK is one, which agentloop/protocols registers.
 type ResponsesSDK interface {
 	Model(baseURL, modelID string, client *http.Client) provider.LanguageModel
-	// Options takes the reasoning effort in OpenAI's own words (openaiEffort).
 	Options(reasoningEffort string) provider.ProviderOption
 	ReasoningOptions(itemID, encrypted string) provider.ProviderOptions
 	PhaseOptions(phase string) provider.ProviderOptions
@@ -55,7 +53,6 @@ type ResponsesSDK interface {
 	Meta(metadata provider.ProviderMetadata) (phase, itemID string, encrypted *string)
 }
 
-// Runs read the registered SDKs from goroutines of their own.
 var (
 	anthropicUsed atomic.Pointer[AnthropicSDK]
 	responsesUsed atomic.Pointer[ResponsesSDK]

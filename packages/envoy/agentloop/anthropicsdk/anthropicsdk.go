@@ -17,8 +17,6 @@ import (
 	"github.com/grafana/ai-sdk/providers/azure/foundry"
 )
 
-// placeholderKey is the key the anthropic-messages client is built with; agentloop's transport
-// puts the token it reads for the attempt in its place on every request.
 const placeholderKey = "read-per-call"
 
 type SDK struct{}
