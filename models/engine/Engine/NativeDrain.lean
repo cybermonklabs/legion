@@ -186,6 +186,16 @@ def State.afterFleet (s : State) (f : TimedFleet.State) (e : TimedFleet.Event)
       receipts := fun a =>
         if captureCommit f t e i a then (r.effects a).map Effect.epoch else r.receipts a } }
 
+/-- The unchecked-epoch control uses one actual send of an older stamped
+start. The same stored stamp supplies the execution grant's typed address. -/
+def StaleStartSend (s : State) (f t : TimedFleet.State) (e : TimedFleet.Event)
+    (i : IssueId) (intent : Effect) : Prop :=
+  e = .send intent.id ∧
+  (s.rows i).effects (.start, intent.id) = some intent ∧
+  intent.kind = .start ∧
+  captureCommit f t e i (.start, intent.id) = true ∧
+  (s.ledger f i).process ≠ .crashed ∧ intent.epoch < (s.ledger f i).epoch
+
 /-- On a composed edge, the concrete fleet record determines the addressed
 effect. An old fixture may start midway through a fleet trace, without its
 authoring edge; the configured boot has no such seeded fleet records. -/
@@ -195,11 +205,16 @@ def State.permitsFleet (s : State) (f : TimedFleet.State) (e : TimedFleet.Event)
     ∃ y, (world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) ∧
   (∀ i a effect, captureQueue s f t e i a = some effect →
     address effect = a ∧ (s.rows i).effects a = none ∧
-      ∃ x, (world f).dispatch.issues i = some x ∧ (s.ledger f i).activeAt x effect) ∧
+      ∃ x, (world f).dispatch.issues i = some x ∧
+        (if variant = .uncheckedEpoch then (s.ledger f i).activeAt x effect ∨
+          ∃ intent, a = (.executionGrant, intent.id) ∧ effect = { intent with kind := .executionGrant } ∧
+            StaleStartSend s f t e i intent
+        else (s.ledger f i).activeAt x effect)) ∧
   (∀ i a, captureCommit f t e i a = true →
     (∀ effect, (s.rows i).effects a = some effect →
       ∃ x, (world f).dispatch.issues i = some x ∧
-        ((s.ledger f i).activeAt x effect ∨ variant = .uncheckedEpoch) ∧
+        ((s.ledger f i).activeAt x effect ∨
+          variant = .uncheckedEpoch ∧ a = (.start, effect.id) ∧ StaleStartSend s f t e i effect) ∧
         (s.rows i).receipts a = none ∧ (s.rows i).dispositions a = none ∧
         match e with | .send _ | .connected _ => x.stepless = true | _ => True) ∧
     ((s.rows i).effects a = none → s.control i = none))
@@ -243,7 +258,12 @@ theorem permitsBlankIntent {f t : TimedFleet.State} {k : EscalationKey} {id : Se
         rw [found] at captured
         have same := Option.some.inj captured
         subst effect
-        exact ⟨rfl, rfl, x, by first | exact found | rfl, by simp [Ledger.activeAt, State.ledger, found]⟩
+        refine ⟨rfl, rfl, x, by first | exact found | rfl, ?_⟩
+        have active : (({} : State).ledger f i).activeAt x
+            ⟨addr, .start, issueMode x, x.modeEpoch⟩ := by simp [Ledger.activeAt, State.ledger, found]
+        split
+        · exact Or.inl active
+        · exact active
     · rw [ite_eq_right wrote] at captured
       cases captured
   · rintro i ⟨kind, addr⟩ committed
