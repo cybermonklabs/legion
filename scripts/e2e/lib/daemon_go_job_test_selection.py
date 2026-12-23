@@ -10,16 +10,32 @@ from targets import JOB_HOST_NEEDS
 
 CI_ONLY = set(JOB_HOST_NEEDS)
 
+# The Job starts the two PostgreSQL sidecars and can supply NATS on its loopback.
+POSTGRES_SERVICES = {"//bazel/postgres:server", "//bazel/postgres:server_pg_stat"}
+NATS_SERVICES = {"//bazel/nats:server", "//bazel/nats:server_jetstream", "//bazel/nats:server_jetstream_pool"}
+
 
 @cache
 def tests_in_source(path):
     return {name for _, name in tests_of(go_code_only(Path(path).read_text(errors="replace")))}
 
 
-def selectors(graph):
+def missing_requirements(graph, label, provided):
+    missing = CI_ONLY.intersection(graph.values(label, "tags"))
+    service = label
+    if graph.rules[label].kind == "timed_service_test":
+        service, = graph.values(label, "service")
+    if graph.rules[service].kind == "service_test":
+        missing.update(set(graph.values(service, "services")) - provided)
+    return missing
+
+
+def selectors(graph, *, nats):
+    provided = POSTGRES_SERVICES | (NATS_SERVICES if nats else set())
     by_package = defaultdict(list)
     tests = go_tests(graph=graph)
-    affected = {test.package for label, test in tests.items() if CI_ONLY.intersection(graph.values(label, "tags"))}
+    missing = {label: missing_requirements(graph, label, provided) for label in tests}
+    affected = {test.package for label, test in tests.items() if missing[label]}
     for label, test in tests.items():
         if test.package not in affected:
             continue
@@ -30,7 +46,7 @@ def selectors(graph):
         try:
             declared = sorted(set().union(*(tests_in_source(path) for path in sources if path is not None)))
         except OSError:
-            if tags & CI_ONLY:
+            if missing[label]:
                 continue
             declared = None
         by_package[f"//{test.package}"].append({
@@ -38,7 +54,7 @@ def selectors(graph):
             "run": flag_value(test.args, "-test.run"),
             "skip": flag_value(test.args, "-test.skip"),
             "tests": declared,
-            "requires": sorted(tags & CI_ONLY),
+            "requires": sorted(missing[label]),
         })
     if problems:
         raise ValueError("; ".join(problems))

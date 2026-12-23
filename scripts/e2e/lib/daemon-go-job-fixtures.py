@@ -182,7 +182,7 @@ def prepare(directory, config):
                                startup_flags=startup) if patterns else RuleGraph(())
         catalogs, relevant = fixture_labels(graph, packages, notices)
         try:
-            by_package = selectors(graph)
+            by_package = selectors(graph, nats=config.get("nats", False))
         except ValueError as error:
             relevant = packages
             notices.append(f"The Job could not read the CI-only test selectors. It still runs the tests: {error}")

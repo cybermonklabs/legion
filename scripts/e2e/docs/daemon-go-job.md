@@ -80,8 +80,12 @@ It sets the fixture variables for the steps that use them, unless the caller set
 If the Job cannot supply a fixture, it still runs the tests. It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
 For a tested branch, the Job supplies the merge base with its fetched `origin/main` to the migration fixture, as `.github/scripts/edited-migrations-base.sh` does for a branch dispatch.
 A commit already on main has no change base unless the caller sets `LEGION_BASE_SHA`.
-Go tests that Bazel routes only to targets tagged `requires-docker` or `requires-userns` do not run in this Job.
-The client prints `CI only, not run here` with those test names and the required capability.
+The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
+It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
+The Job provides the `postgres` and `postgres_pg_stat` services.
+It also provides the ordinary NATS services unless you pass `--no-nats`.
+It does not provide event-store NATS or ClickHouse.
+The client prints `CI only, not run here` with the test name and what the Job lacks.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.

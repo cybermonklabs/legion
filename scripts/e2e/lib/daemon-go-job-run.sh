@@ -273,7 +273,7 @@ daemon_go_main() {
     if jq -e 'any(.steps[]; .dir == "packages/daemon")' "$config" >/dev/null; then
       install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$scratch/bin/natsimage" || return 3
       export JOB_NATS_SERVER="$scratch/bin/nats-server"
-      daemon_helper=natsimage
+      daemon_helper="$scratch/bin/natsimage"
     fi
     : >"$out/nats.log"
     "$scratch/bin/nats-server" -js -a 127.0.0.1 -p -1 -m -1 -sd "$scratch/nats" >>"$out/nats.log" 2>&1 &

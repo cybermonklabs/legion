@@ -586,8 +586,10 @@ jq -r '.fixture_notice // empty' "$out/run.json"
 jq -r '
   (.ci_only // [])[] |
   ([.targets[].requires[]] | unique |
-    map(if . == "requires-docker" then "Docker" else "an unprivileged user namespace" end) | join(" and ")) as $need |
-  "CI only, not run here: \(.test) in \(.package) needs \($need)."
+    map(if . == "requires-docker" then "Docker"
+        elif . == "requires-userns" then "an unprivileged user namespace"
+        else "the Bazel service \(.)" end) | join(" and ")) as $need |
+  "CI only, not run here: \(.test) in \(.package). This Job lacks \($need)."
 ' "$out/run.json"
 ci_only_count=$(jq '(.ci_only // []) | length' "$out/run.json")
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
