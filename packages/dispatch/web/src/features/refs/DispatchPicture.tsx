@@ -12,29 +12,16 @@ import {
   shortForm,
 } from "./routes";
 
-/** A picture's placeholder in a rendered body, holding the `DispatchPicture` a portal renders
- *  into it: the link the engine's serializer wrote, or the element a surface put in its place
- *  (`MarkdownPreview` keeps no link inside the link it sits in). */
 export interface PictureAnchor {
   readonly anchor: HTMLElement;
   readonly caption: string;
   readonly key: string;
-  /** Whether a link of its author's holds the picture: the serializer put the placeholder inside
-   *  the anchor of a linked picture (`pictureSerializer`), whose click is the link's. */
   readonly linked: boolean;
   readonly route: DispatchReferenceRoute;
 }
 
-/** A picture at its own size, scaled down to the column it sits in and never capped in height,
- *  so a wide figure fills the column; a click opens it at full size (`openPictureLightbox`).
- *  `not-prose` keeps Markdown's figure margins off it, so it sits in its line as a pasted picture
- *  is written. The document editor's picture node view (`features/doc/picture-view.ts`) draws
- *  with the same string, so a picture in a spec and one in a comment are one shape. */
 export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full cursor-zoom-in rounded border object-contain align-bottom ${borderDefault}`;
 
-/** Every picture placeholder the engine's serializer wrote into root (`markdown-engine.ts`), with
- *  the caption and the reference its `DispatchPicture` renders. The placeholder's reference is the
- *  one `pictureReference` read as a node's, so it is read as one here too, whatever its length. */
 export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
   const pictures: PictureAnchor[] = [];
   let index = 0;
@@ -56,12 +43,6 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
   return pictures;
 }
 
-/** The block variant's `<img>`. A plain click opens it at full size, unless a link holds it
- *  (`linked`), whose click is the link's; the listener is the element's own, so it runs before
- *  anything listening above the placeholder link (the browser's navigation, the body's link
- *  handling) and keeps the click from them. A modified click is the link's, which opens the
- *  artifact's page. The layer it opened closes when the picture leaves the page (a body
- *  re-rendered or gone, another page). */
 function BlockPicture({
   caption,
   linked,
@@ -102,22 +83,6 @@ function BlockPicture({
   );
 }
 
-/**
- * A picture a body embeds, loaded from its version's same-origin bytes route as the reader's
- * browser loads any page resource: the version the source pins, else the artifact's latest, read
- * from the summary its link would read (`useReferenceTarget`'s `picture`), so a source written
- * without `@vN` shows its newest picture and follows a new version when one is uploaded. `block`
- * shows it at its own size, scaled down to the column's width, and opens it at full size on a
- * click; `inline` (a one-line place: an option label, a clamped preview) shows the 40 px thumbnail
- * beside its caption. Until a version-less source's summary is read, and for a target that is no
- * picture the browser can draw - a document or another file referenced with the picture syntax,
- * a version whose bytes fail - it reads as a plain reference to it, its `RefLink`. A failed load
- * is that version's: a newer latest version draws again.
- *
- * A picture a link of its author's holds (`linked`; none by default) is that link's: a click on it
- * opens no full-size layer, and where no picture can be drawn it reads as its reference's short
- * form in a `<span>`, as the document editor's picture does (`features/doc/picture-view.ts`).
- */
 export function DispatchPicture({
   caption,
   linked = false,
@@ -146,10 +111,6 @@ export function DispatchPicture({
     if (linked) {
       return <span>{shortForm(route)}</span>;
     }
-    // A picture names its artifact and nothing else - its caption is the alt text, not words
-    // standing in for the artifact - so what is left when no picture can be drawn reads as the
-    // artifact's own name, with the caption standing until that name resolves. A picture names
-    // its artifact by its address.
     return <RefLink address reads="name" route={route} text={caption} />;
   }
   return variant === "inline" ? (

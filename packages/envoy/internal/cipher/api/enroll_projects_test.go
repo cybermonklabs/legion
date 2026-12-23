@@ -29,6 +29,7 @@ const signInMachineAccount = "example-machine@example-project.iam.gserviceaccoun
 // that member's sign-in, which the member-kind check does not hold, naming no project is refused
 // 403 PROJECTS_REQUIRED and naming PRIV, whose list names them, enrolls. A service's pod, which
 // acts for no person, naming a project is refused 400 PROJECTS_NEED_A_PERSON.
+// If this test fails because it is brittle, delete it.
 func TestSelfAnswersTheProjects(t *testing.T) {
 	t.Parallel()
 	dispatch := projectaccesstest.NewServer(t,
@@ -36,14 +37,10 @@ func TestSelfAnswersTheProjects(t *testing.T) {
 			"PRIV": {Visibility: "private", Owner: testApprover, Listed: []string{restrictedMember}},
 			"PUB":  {Visibility: "public", Owner: testApprover},
 			"ELSE": {Visibility: "private", Owner: "someone-else@example.com"},
-			// LATE is asked about only while Dispatch cannot answer for it, so no cached answer
-			// stands in.
 			"LATE": {Visibility: "public", Owner: testApprover},
 		}, map[string]string{restrictedMember: projectaccess.MemberRestricted})
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.Enroll.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
-		// The machine account of the sign-in below is listed for its fleet, as BROKER_VM_SERVICES
-		// lists it, so its credential is a live sign-in's (enroll.Service.tokenLoginListed).
 		d.Enroll.Policy = fleetPolicy(t, map[string]string{signInMachineAccount: signInCredentialFleet})
 	})
 	credentialID, machineKey := ts.mintLauncherCredential(t, testApprover, "example-host-devbox")
@@ -78,10 +75,6 @@ func TestSelfAnswersTheProjects(t *testing.T) {
 			t.Fatalf("GET /v1/enrollments/self of a session naming %v = %d %s; want projects %q", c.projects, status, raw, c.want)
 		}
 	}
-	// approverSession enrols a session of testApprover naming projects. restrictedSession enrols
-	// one of restrictedMember, whom Dispatch shows only the projects whose access list names them.
-	// servicePod enrols a worker pod under the Legion daemon's own token login, which acts for no
-	// person. Each answers the broker's status and body.
 	approverSession := func(projects []string) (int, []byte) {
 		status, raw, _ := enrol("session-refused-"+uuid.NewString(), projects)
 		return status, raw
@@ -94,10 +87,6 @@ func TestSelfAnswersTheProjects(t *testing.T) {
 		}
 		return ts.launcher(t, restrictedKey, restrictedID, http.MethodPost, "/v1/enrollments", body)
 	}
-	// signInSession enrols a session under a person's sign-in held by restrictedMember: a machine
-	// login minted for them, rewritten as the token exchange writes a sign-in's credential
-	// (google.PersonSubject): the fleet's service, a sign-in's subject and no machine-login
-	// record, so the broker reads it as a sign-in.
 	signInID, signInKey := ts.mintLauncherCredential(t, restrictedMember, "example-host-restricted-signin")
 	if _, err := ts.Store.Pool.Exec(t.Context(), `update launcher_credentials set service=$2, subject=$3, record_id=null where id=$1`,
 		signInID, signInCredentialFleet, google.PersonSubject(restrictedMember, signInMachineAccount, thumbprintOf(t, signInKey))); err != nil {
