@@ -216,9 +216,8 @@ Run each negative case separately with `--control NAME` and a fresh evidence dir
 | `v87-repeat-launch` | Once the paused boot stops, its own runtime, the one its daemon launched through, takes each Spawn and Resume of the first boot again. The two-boot launch check, which every run makes on the paused boot's runtime record, then finds a claim that launches two times. |
 | `v87-reject-stored-plan` | The missing-attester refusal, restored at boot, stops the first issue with an unattested task before its stored entry continues. |
 | `v87-accept-later-plan` | The missing-attester refusal, restored for a later plan version only, refuses the second issue's text-only version at registration. |
-| `v87-drop-owner-hint` | The earlier planner blocks survive, but the continued owner's launch omits the repair instruction. |
 
 Each control requires an observed failure at the listed assertion and writes no `obsolete-holds-complete.json`.
-For the last three controls, supply `--control-patch FILE` with the single production fault against the exact candidate revision.
+For the last two controls, supply `--control-patch FILE` with the single production fault against the exact candidate revision.
 The script applies the patch to a disposable candidate archive and records its digest.
 A capture-only receipt does not substitute for a candidate run. A positive candidate run does not count as a negative-control result.

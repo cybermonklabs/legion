@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -38,23 +37,7 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 	switch f.Form {
 	case "planner-blocks":
 		architect := r.workerForObsoleteHoldsClaim(f.Architect)
-		launch := lastLaunch(t, r.rt, architect.token)
-		prompt, err := runtime.ComposePrompt(launch.Prompt)
-		if err != nil {
-			t.Fatalf("obsolete-holds could not read the architect's assembled launch prompt: %v", err)
-		}
 		parent := `parent="dispatch://` + f.Issue + `/artifact/plan-md#b-default"`
-		var hints int
-		for _, paragraph := range strings.Split(prompt, "\n\n") {
-			words := strings.ToLower(paragraph)
-			if strings.Contains(paragraph, parent) && strings.Contains(words, "planner") && strings.Contains(words, "each") &&
-				strings.Contains(words, "next") && (strings.Contains(words, "edit") || strings.Contains(words, "version")) {
-				hints++
-			}
-		}
-		if hints != 1 {
-			t.Fatal("obsolete-holds architect launch lacked the planner-block parent instruction")
-		}
 		previous := owner.live(f.Document)
 		ids, original := taskRenderings(t, previous)
 		if *previous.Version != 1 || !slices.Equal(ids, []string{"t1", "t2", "t3"}) {
@@ -85,24 +68,6 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 			}
 		}
 		architect.exit(false)
-		parented := testwait.Until(t, "the owner's launch after its version 2", func() (runtime.SpawnSpec, bool) {
-			for _, call := range launchesSince(r.rt, architect.token, 0) {
-				if call.Spec.Generation > launch.Generation {
-					return call.Spec, true
-				}
-			}
-			return runtime.SpawnSpec{}, false
-		})
-		if parented.Issue != f.Issue {
-			t.Fatal("obsolete-holds normal planner control did not observe a distinct owner launch")
-		}
-		text, err := runtime.ComposePrompt(parented.Prompt)
-		if err != nil || !strings.Contains(text, "Legion addressing:") {
-			t.Fatalf("obsolete-holds could not read the already-parented owner's launch prompt: %v", err)
-		}
-		if strings.Contains(text, parent) {
-			t.Fatal("obsolete-holds instructed the owner to repair blocks already under default")
-		}
 		worker := r.workerForObsoleteHoldsClaim(f.Entry)
 		worker.take()
 		// Task default keeps the steps the planner's release stored (planner, implementer, tester,

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -159,8 +158,7 @@ type specs struct {
 	// (workflowRuntime.owningArchitect): what the claim's addressing names (ownerOf). It is nil
 	// for a daemon with no workflow, which records no issue to walk, and in a test whose specs
 	// literal leaves it out; every claim of such a specs is addressed to its tree's architect.
-	owner            func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
-	oldPlannerBlocks func(ctx context.Context, issue string) (bool, error)
+	owner func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	// runtimeName is cfg.Runtime.Name: a stale-plugin install (stalePluginInstall) is Kubernetes'
 	// alone, since a tmux pane always resumes on the plugin installed on the daemon's host.
 	runtimeName string
@@ -438,18 +436,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if c.Role == claim.RoleArchitect {
 		addressing += " " + ProductionCheckFragment(s.productionCheck)
 	}
-	if OwnsPlan(c) && c.Issue != "" && s.oldPlannerBlocks != nil {
-		old, err := s.oldPlannerBlocks(ctx, c.Issue)
-		if err != nil {
-			if ctx.Err() == nil {
-				s.logger().Warn("legion launch could not read the plan for the old planner-block hint", "issue", c.Issue, "error", err)
-			}
-		} else if old {
-			parent := dispatch.DocumentRef(c.Issue, false, "plan-md") + "#b-" + stepplan.DefaultTask
-			addressing += fmt.Sprintf("\n\nWhen you next edit `plan.md`, add a `plan_task` block named `default` with no `steps` "+
-				"and give each of the planner's blocks `parent=%q`. Leave their other content unchanged. The current work can continue without this edit.", parent)
-		}
-	}
 	spec.Prompt = runtime.PromptParts{
 		RolePromptPaths:            promptPaths,
 		RepositoryRole:             repositoryRole.Text,
@@ -503,69 +489,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// are merged after the fork, onto every launch (SpawnSpec).
 	maps.Copy(spec.Env, reviewerEnv)
 	return spec, nil
-}
-
-// The default plan in force does not name a document until the owner gives a version. Only
-// that case needs a Dispatch read: the old planner blocks live in plan.md, not in the task rows.
-// An issue of another project, which an operator's spawn can launch an owner on, is that
-// project's daemon's: its plan rows are not read, and no hint is given (projectRecords.Issue).
-func (w *workflowRuntime) oldPlannerBlocks(ctx context.Context, issue string) (bool, error) {
-	read, cancel := context.WithTimeout(ctx, w.reads().attempt)
-	defer cancel()
-	var stored *record.StoredPlan
-	if err := store.TransactWith(read, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		owned, err := w.records.Issue(ctx, tx, issue)
-		if err != nil || owned == nil {
-			return err
-		}
-		plans, err := w.records.PlansOf(ctx, tx, []string{issue})
-		stored = plans[issue]
-		return err
-	}); err != nil {
-		return false, err
-	}
-	if stored == nil || stored.Version.Source != record.PlanSourceDefault || stored.Version.Version != 0 || len(stored.Tasks) != 1 {
-		return false, nil
-	}
-	task := stored.Tasks[0]
-	if task.Task != stepplan.DefaultTask || !task.Place.Started() || task.State == record.TaskDone || task.State == record.TaskLeft {
-		return false, nil
-	}
-	if !slices.ContainsFunc(stored.Steps[stepplan.DefaultTask], func(step record.PlanStep) bool {
-		return step.Role == string(claim.RolePlanner)
-	}) {
-		return false, nil
-	}
-	artifacts, err := w.dispatch.Artifacts(read, issue)
-	if err != nil {
-		return false, err
-	}
-	for _, artifact := range artifacts {
-		if artifact.Slug != "plan-md" || !artifact.Document() || artifact.LatestVersion <= 0 {
-			continue
-		}
-		document, err := w.dispatch.PlanDocument(read, artifact.ID, artifact.LatestVersion)
-		if err != nil {
-			return false, err
-		}
-		if document.IssueKey != issue {
-			return false, nil
-		}
-		var found bool
-		for _, block := range document.Blocks {
-			if block.Type != stepplan.TaskBlockType {
-				continue
-			}
-			a := block.Attributes
-			_, merges := a["merges"]
-			if block.ID == stepplan.DefaultTask || a["parent"] != "" || a["steps"] != "" || a["owner"] != "" || a["issue"] != "" || merges {
-				return false, nil
-			}
-			found = true
-		}
-		return found, nil
-	}
-	return false, nil
 }
 
 // reviewerEnvironment prepares the recorded objects and supplies the optional verified reader's
