@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -40,6 +41,113 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestLiveToolStartDoesNotCopyTheCallWindow(t *testing.T) {
+	calls := make([]core.Call, 1000)
+	for i := range calls {
+		calls[i] = core.Call{ID: core.CallID(fmt.Sprintf("earlier-%d", i)), Status: core.Done}
+	}
+	last := len(calls) - 1
+	calls[last] = core.Call{ID: "current", Status: core.Planned}
+	s := &session{d: &Driver{}, state: core.State{Calls: calls}}
+	var start core.Event = core.ToolStarted{Seq: 10, Call: "current"}
+	if allocs := testing.AllocsPerRun(20, func() {
+		s.state.Calls[last].Status = core.Planned
+		s.apply(start)
+	}); allocs != 0 {
+		t.Errorf("applying a start to the live core allocated %g times per call; want none", allocs)
+	}
+	if got := s.state.Calls[last].Status; got != core.Started {
+		t.Fatalf("the current call is %v after its start; want Started", got)
+	}
+	if got := s.state.Calls[last-1].Status; got != core.Done {
+		t.Fatalf("an earlier call became %v; want Done", got)
+	}
+}
+
+func TestLiveCoreMatchesReplayAndKeepsObservedStates(t *testing.T) {
+	var observed []core.State
+	var encoded [][]byte
+	hooked := &session{d: &Driver{cfg: Config{Stepped: func(_ uuid.UUID, s core.State, _ core.Event) {
+		observed = append(observed, s)
+		encoded = append(encoded, core.EncodeState(s))
+	}}}}
+	live := &session{d: &Driver{}}
+	var replay core.State
+	events := []core.Event{
+		core.Input{Seq: 1, Wake: true},
+		core.TurnStarted{Seq: 2, Turn: 1},
+		core.Reply{Seq: 3, Turn: 1, Step: 1, Calls: []core.ToolCall{{ID: "a"}, {ID: "b"}}},
+		core.ToolPlanned{Seq: 4, Call: "a"},
+		core.ToolPlanned{Seq: 5, Call: "b"},
+		core.ToolStarted{Seq: 6, Call: "a"},
+		core.Recovered{Live: []core.CallID{"a"}},
+		core.ToolResult{Seq: 7, Call: "a"},
+		core.ToolStarted{Seq: 8, Call: "b"},
+		core.ToolResult{Seq: 9, Call: "b"},
+		core.ToolStarted{Seq: 6, Call: "a"}, // a repeated start must not reopen the call
+		core.Checkpoint{Seq: 10, CoversTo: 9},
+		core.Reply{Seq: 11, Turn: 1, Step: 2, Calls: []core.ToolCall{{ID: "c"}}},
+		core.ToolPlanned{Seq: 12, Call: "c"},
+		core.CancelRequested{Seq: 13},
+		core.CancelApplied{Seq: 14, Turn: 1},
+	}
+	for _, event := range events {
+		var want []core.Effect
+		replay, want = core.Step(replay, event)
+		for _, s := range []*session{live, hooked} {
+			got := s.apply(event)
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(s.state, replay) {
+				t.Fatalf("after %T: effects %+v, state %+v; want effects %+v, state %+v", event, got, s.state, want, replay)
+			}
+		}
+	}
+	if len(observed) != len(events) {
+		t.Fatalf("observer saw %d states; want %d", len(observed), len(events))
+	}
+	for i, s := range observed {
+		if !bytes.Equal(core.EncodeState(s), encoded[i]) {
+			t.Fatalf("the driver changed the state retained by its observer at event %d", i)
+		}
+	}
+}
+
+func BenchmarkToolTurnCore(b *testing.B) {
+	const calls = 999
+	events := make([]core.Event, 0, 2+4*calls)
+	events = append(events, core.Input{Seq: 1, Wake: true}, core.TurnStarted{Seq: 2, Turn: 1})
+	for i := range calls {
+		id := core.CallID(fmt.Sprintf("call-%d", i))
+		seq := int64(3 + 4*i)
+		events = append(events,
+			core.Reply{Seq: seq, Turn: 1, Step: int64(i + 1), Calls: []core.ToolCall{{ID: id}}},
+			core.ToolPlanned{Seq: seq + 1, Call: id},
+			core.ToolStarted{Seq: seq + 2, Call: id},
+			core.ToolResult{Seq: seq + 3, Call: id},
+		)
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+	}{
+		{"shared", Config{Stepped: func(uuid.UUID, core.State, core.Event) {}}},
+		{"owned", Config{}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			s := &session{d: &Driver{cfg: tc.cfg}}
+			for b.Loop() {
+				s.state = core.State{}
+				for _, e := range events {
+					s.apply(e)
+				}
+			}
+			if s.state.Step != calls+1 || len(s.state.Calls) != calls {
+				b.Fatalf("the core reached step %d with %d calls; want %d steps and %d calls", s.state.Step, len(s.state.Calls), calls+1, calls)
+			}
+		})
+	}
+}
 
 type wakeTestLog struct {
 	sessionlog.Log
