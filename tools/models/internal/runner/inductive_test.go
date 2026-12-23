@@ -460,3 +460,56 @@ func TestInductiveNeedsJava(t *testing.T) {
 		t.Fatalf("exit %d, want 3: %q", s.results.ExitCode(), rowsOf(s.results.Rows))
 	}
 }
+
+func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name, part string
+		rows       []string
+		exit       int
+	}{
+		{"scripted", "scripted", []string{"typecheck PASS", "test PASS"}, 0},
+		{"proof", "inductive", []string{"proved inductive PASS"}, 0},
+		{"hold", "hold", []string{"mutex simulate PASS"}, 0},
+		{"unconfirmed hold", "hold", []string{"simulate NORESULT"}, 1},
+		{"witness", "witness", []string{"reached simulate PASS", "simulate PASS"}, 0},
+		{"caught fault", "faults", []string{"proved planted simulate PASS"}, 0},
+		{"escaped fault", "faults", []string{"proved planted simulate NOTRUN"}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := inductiveFixture(t)
+			ci := m.Depths["ci"]
+			ci.Exhaustive, ci.Inductive.Faults = nil, false
+			ci.Legs = []manifest.Leg{
+				{Name: "scripted", Part: manifest.PartScripted, Stages: []string{"typecheck", "test"}},
+				{Name: "inductive", Part: manifest.PartInductive, Stages: []string{"inductive"}},
+				{Name: "hold", Part: manifest.PartHold, Stages: []string{"simulate"}, Shards: 1, Seed: "0x51a7", Samples: 100},
+				{Name: "witness", Part: manifest.PartWitness, Stages: []string{"simulate"}, Shards: 1, Seed: "0x51a7", Samples: 100, Members: []string{"reached"}},
+				{Name: "faults", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"planted"}},
+			}
+			m.Depths["ci"] = ci
+			capture := (answers{base: indOK, simCatches: tc.name == "caught fault"}).capture(t)
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				if c.Args[1] == "typecheck" {
+					if err := os.WriteFile(c.Args[len(c.Args)-1], []byte(`{"stage":"typechecking","modules":[{}],"types":{}}`), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					return checker.Output{}
+				}
+				if tc.name == "unconfirmed hold" {
+					return checker.Output{Text: "checker did not report a model verdict"}
+				}
+				return capture(ctx, c)
+			}
+			chosen, err := selection.Select(t.Context(), s.Root, []manifest.Model{*m}, selection.Options{
+				Models: []string{m.ID}, Depth: "ci", Leg: tc.part, Jobs: 1,
+			}, nil, io.Discard)
+			if err != nil || len(chosen) != 1 {
+				t.Fatalf("part %s did not select one model: %v (%v)", tc.part, chosen, err)
+			}
+			s.model(t.Context(), chosen[0], nil)
+			if rows, exit := rowsOf(s.results.Rows), s.results.ExitCode(); !slices.Equal(rows, tc.rows) || exit != tc.exit {
+				t.Fatalf("rows %q, exit %d; want %q, exit %d", rows, exit, tc.rows, tc.exit)
+			}
+		})
+	}
+}

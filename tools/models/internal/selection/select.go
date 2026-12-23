@@ -30,6 +30,7 @@ type Options struct {
 type Model struct {
 	manifest.Model
 	Stages        []string
+	Leg           manifest.Leg
 	usesPinnedBun bool
 }
 
@@ -128,6 +129,9 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 				return nil, &Error{fmt.Sprintf("%s: %s has no leg %s at %s; its legs there: %s", command, m.ID, o.Leg, o.Depth, cmp.Or(strings.Join(names, ", "), "none"))}
 			}
 			leg = l
+			if leg.Part != "" && len(o.Properties) != 0 {
+				return nil, &Error{command + ": a CI part runs its complete check; leave out --property"}
+			}
 		}
 		var stages []string
 		for _, stage := range stagesOf(m.Kind) {
@@ -141,15 +145,16 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		var props []manifest.Property
 		for _, p := range m.Properties {
 			propertyNames[p.Name] = true
-			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && (leg.Stages == nil || leg.ChecksProperty(p)) {
+			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) {
 				props = append(props, p)
 			}
 		}
+		m.Properties = props
+		m = leg.Select(m)
 		// A leg's typecheck and Quint tests check the model, whichever properties its stages decide.
 		checksModel := leg.Stages != nil && (leg.Properties == nil || len(o.Properties) == 0) && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
-		if len(stages) != 0 && (len(props) != 0 || checksModel) {
-			m.Properties = props
-			candidate := Model{Model: m, Stages: stages}
+		if len(stages) != 0 && (len(m.Properties) != 0 || checksModel) {
+			candidate := Model{Model: m, Stages: stages, Leg: leg}
 			if checkBun &&
 				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
 					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"

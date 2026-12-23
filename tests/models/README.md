@@ -48,6 +48,8 @@ The validator refuses unknown fields.
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
 | `depths.<depth>.legs` | Optional groups of stages that run side by side. A Quint depth names at least two legs, each with a unique lowercase `name` and nonempty `stages`. Each stage the depth runs appears in one leg; `typecheck` may repeat. All stages that decide a property, search its planted faults or run its scripted controls belong to the same leg. A depth's `limit` applies to each leg. At `ci`, each leg has its own Bazel target. |
+| `depths.ci.legs[].part` | Alternative to `stages` for a simulate-only Quint CI depth. Use `scripted` once for typecheck, scripted tests and their faults; `inductive` once if the depth proves any holds; `hold` and `witness` for sample shards; and `faults` for groups of search patches. This form does not combine with stage legs, Go tests, exhaustive checks, fault modules or inductive fault checks. |
+| `depths.ci.legs[].members` | For `witness`, the witnesses this shard must reach. All witness shards evaluate all witnesses, and each witness must be required in exactly one shard. For `faults`, a nonempty list of search patches of inductive holds, each assigned exactly once. Another required leg proves each corresponding unpatched property. |
 | `depths.deep.legs[].properties` | Optional partition of the deep properties. Either every leg lists its properties or none does. When they list properties, each deep property appears exactly once, and `simulate` and `exhaustive` may run in more than one leg. A leg checks only its own properties and their faults. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
 | `depths.<depth>.simulate.timeout` | Optional positive Go duration that bounds each `quint run` of the stage. The default is ten minutes. A run that reaches the bound gives `NORESULT`. The depth's `limit` still bounds the whole run with `--enforce-limit`. |
@@ -63,6 +65,11 @@ The validator refuses unknown fields.
 | `inputs` | Additional inputs with `path`, `depth` (`ci` or `deep`) and `use` (`quint-test`, `go-test-data` or `tlc-main`). `quint-test` needs a file and a Quint model. `tlc-main` needs a family. A Quint model that imports a Quint file outside its `dir`, directly or through such a file, names each of those files here; validation refuses one that no input names, and every scratch tree of the model holds them, at every depth. |
 | `inputs[].family` | A unique name for a Quint `tlc-main` input at `deep`. Set `shards` to a positive count and `path` to a file template with exactly one `{shard}`. Set `timeout` to a positive Go duration. The generator and TLC share that time limit. |
 | `inputs[].generate` | Optional generator command. The program must be a regular repository file or a pinned `bun`, `go` or `quint`. It must not contain `{shard}`. Exactly one argument after the program contains one `{shard}`, which the runner replaces with the shard number. The runner executes the command without a shell from the scratch tree root. |
+
+For a depth with `part` legs, the `hold` legs divide the original sample budget among themselves, and the `witness` legs divide it again for the witness batch.
+The parts of each batch start at the configured seed plus their zero-based index times `2^40`, without wrapping; an uneven budget gives the first parts one extra sample each.
+Each part keeps the step bound and must complete its full share. Each witness part also checks the inductive holds on the Rust evaluator.
+The fault parts retain the original seed and sample and step bounds. A run without `--leg` still uses the unsplit depth, including its original seed.
 
 A `hold` property must have no counterexample, a `violate` property must have one, and a `witness` must be reached.
 A Quint property without `go_test` names a definition in the main module.
@@ -308,7 +315,7 @@ These rows run in the `inductive` stage, one at a time, after its baseline and i
 A fault is caught when each of its rows is caught, and its search and `inductive` rows start only once the hold's unpatched `inductive` row is decided.
 Where the run searches such a fault in no stage, its `inductive` row is its one row; without that row either, it records `NOTRUN` with detail `fault requires simulate or exhaustive`.
 A fault module decides no fault of an `inductive` hold: such a fault keeps its patch, since the module's one call does not wait for the `inductive` row.
-At a depth in legs, the stages that search a fault of an `inductive` hold go in the leg that runs `inductive`, since their searches read its row; `validate` refuses legs that put them apart.
+At a depth in stage legs, the stages that search a fault of an `inductive` hold go in the leg that runs `inductive`, since their searches read its row; `validate` refuses stage legs that put them apart.
 
 `--jobs N` is one pool of slots for all of a model's checkers, and defaults to the machine's CPU count.
 A TLC run takes as many slots as its `workers`, and every other checker (a Quint test file, a simulation, a transpile, an inductive check, a Go test) takes one; a checker waits until its slots are free, in arrival order.
@@ -345,6 +352,8 @@ Passing Go checks print only their result line; their full logs remain in the re
 A property ends with `pass` only if its deciding stage passed and all its non-deferred rows passed.
 Any `FAIL` row ends the property with `fail`. An undecided property has no terminal event.
 A fault row counts toward the end event, but the summary does not count it as a deciding row.
+A CI part starts a test only for a property it decides: a `hold` or `inductive` part's holds and a `witness` part's members.
+Its other rows, including its fault rows, are model events. Its summary lists only the properties the part decides as not decided when they lack a verdict.
 A terminal event's `Elapsed` matches the printed time: two decimal places for a property and three for a model.
 The model's `FAIL` output is a frame. Its `ok` output is plain. Output events have no `Elapsed`.
 
@@ -453,6 +462,7 @@ Set `MODELS_TOOLS_DIR` to choose an install directory.
 A relative `MODELS_TOOLS_DIR` is relative to the repository root.
 If it is unset or empty, `tools` uses `legion-models-tools` in the system temporary directory (`$TMPDIR` when set).
 `tools` creates the directory with mode `0700` and refuses a symlink, a directory you do not own, or a directory group or others can write to.
+The model command locks that directory while the installer installs or verifies its pins, so concurrent parts sharing a directory do not replace one another's tools.
 The command prints four `NAME=value` lines: `QUINT`, `QUINT_VERSION`, `QUINT_HOME` and `QUINT_EVALUATOR_VERSION`.
 Export those settings and add the directory that contains `QUINT` to `PATH`:
 

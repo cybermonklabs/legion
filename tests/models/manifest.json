@@ -464,7 +464,54 @@
             "timeout": "4m",
             "heap": "3G",
             "faults": false
-          }
+          },
+          "legs": [
+            { "name": "scripted", "part": "scripted" },
+            { "name": "inductive", "part": "inductive" },
+            { "name": "hold-one", "part": "hold" },
+            { "name": "hold-two", "part": "hold" },
+            { "name": "hold-three", "part": "hold" },
+            { "name": "hold-four", "part": "hold" },
+            { "name": "hold-five", "part": "hold" },
+            { "name": "hold-six", "part": "hold" },
+            {
+              "name": "witness-one",
+              "part": "witness",
+              "members": ["attachedWhileStarting", "duplicateAcknowledged"]
+            },
+            {
+              "name": "witness-two",
+              "part": "witness",
+              "members": ["staleDriverActive", "attachedAfterReconcile"]
+            },
+            {
+              "name": "witness-three",
+              "part": "witness",
+              "members": ["mayHaveRunMarked", "checkpointCoversCall"]
+            },
+            { "name": "witness-four", "part": "witness", "members": ["cancelKilledRunning"] },
+            { "name": "witness-five", "part": "witness", "members": ["notStartedReported"] },
+            {
+              "name": "fault-fence",
+              "part": "faults",
+              "members": ["start-without-fenced-write", "reconcile-during-run", "reply-unfenced"]
+            },
+            {
+              "name": "fault-log",
+              "part": "faults",
+              "members": ["ack-before-commit", "checkpoint-splits-pair", "mark-may-have-run-after-result"]
+            },
+            {
+              "name": "fault-cancel",
+              "part": "faults",
+              "members": ["start-after-cancel", "kill-running-as-not-started", "mark-may-have-run-with-record"]
+            },
+            {
+              "name": "fault-starting",
+              "part": "faults",
+              "members": ["reconcile-starting-as-missing"]
+            }
+          ]
         },
         "deep": {
           "simulate": {

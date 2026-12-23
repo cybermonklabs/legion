@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -214,4 +215,133 @@ func repositoryRoot(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return root
+}
+
+func ciPartFixture(t *testing.T) (*fixture, []fields) {
+	f := inductiveFixture(t)
+	ci := f.depth("ci")
+	delete(ci, "exhaustive")
+	ci["inductive"].(fields)["faults"] = false
+	ci["simulate"].(fields)["samples"] = 10001
+	f.model["faults"] = f.model["faults"].([]fields)[1:]
+	legs := []fields{
+		{"name": "scripted", "part": "scripted"},
+		{"name": "hold-one", "part": "hold"},
+		{"name": "witness-one", "part": "witness", "members": []string{"bothEntered"}},
+		{"name": "hold-two", "part": "hold"},
+		{"name": "witness-two", "part": "witness"},
+		{"name": "controls", "part": "faults", "members": []string{"proved-fault"}},
+		{"name": "proof", "part": "inductive"},
+	}
+	ci["legs"] = legs
+	return f, legs
+}
+
+func TestCIPartsRequireEachWitnessAndFaultOnce(t *testing.T) {
+	f, legs := ciPartFixture(t)
+	ci := f.depth("ci")
+	f.valid(1)
+	delete(legs[2], "members")
+	f.refused("depths.ci.legs", "no witness part requires bothEntered")
+	legs[2]["members"] = []string{"bothEntered"}
+	legs[4]["members"] = []string{"bothEntered"}
+	f.refused("depths.ci.legs[4].members", "bothEntered is already assigned")
+	delete(legs[4], "members")
+	ci["legs"] = append(slices.Clone(legs[:5]), legs[6])
+	f.refused("depths.ci.legs", "no fault part checks proved-fault")
+	ci["legs"] = legs
+	ci["simulate"].(fields)["seed"] = "18446744073709551615"
+	f.refused("depths.ci.legs", "sample shard seed would overflow uint64")
+}
+
+func TestCIPartsDivideInterleavedSamples(t *testing.T) {
+	f, _ := ciPartFixture(t)
+	legs := f.load().Models()[0].Depths["ci"].Legs
+	for i, want := range []struct {
+		part           Part
+		shard, samples uint64
+		seed           string
+	}{
+		{PartHold, 0, 5001, "0x0"},
+		{PartWitness, 0, 5001, "0x0"},
+		{PartHold, 1, 5000, "0x10000000000"},
+		{PartWitness, 1, 5000, "0x10000000000"},
+	} {
+		got := legs[i+1]
+		if got.Part != want.part || got.Shard != want.shard || got.Shards != 2 || got.Samples != want.samples || got.Seed != want.seed {
+			t.Errorf("leg %s=%+v, want %+v with two shards", got.Name, got, want)
+		}
+	}
+	var total uint64
+	for i, expected := range []uint64{4, 3, 3} {
+		seed, samples, ok := SampleShard(5, 10, uint64(i), 3)
+		if !ok || seed != 5+(uint64(i)<<40) || samples != expected {
+			t.Errorf("shard %d: seed %x, samples %d, ok %t", i, seed, samples, ok)
+		}
+		total += samples
+	}
+	if total != 10 {
+		t.Fatalf("shards covered %d samples, want 10", total)
+	}
+}
+
+func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
+	field := "depths.ci.legs"
+	for _, tc := range []struct {
+		name, suffix, reason string
+		edit                 func(*fixture, []fields)
+	}{
+		{"inductive faults", "", "parts require simulation without exhaustive, a fault module, or inductive fault checks", func(f *fixture, _ []fields) {
+			f.depth("ci")["inductive"].(fields)["faults"] = true
+		}},
+		{"Go property", "", "parts do not support Go or temporal properties", func(f *fixture, _ []fields) {
+			f.addGo(f.model, "replay")
+			addComparison(f.model, "agrees", "replay")
+		}},
+		{"violate property", "", "parts do not support property mutex", func(f *fixture, _ []fields) {
+			f.prop(0)["kind"] = "violate"
+		}},
+		{"unknown part", "[0].part", "no CI checks for part absent", func(_ *fixture, legs []fields) {
+			legs[0]["part"] = "absent"
+		}},
+		{"duplicated scripted", "[1].part", "scripted must run exactly once", func(_ *fixture, legs []fields) {
+			legs[1]["part"] = "scripted"
+		}},
+		{"members on hold", "[1].members", "only witness and faults parts name members", func(_ *fixture, legs []fields) {
+			legs[1]["members"] = []string{"mutex"}
+		}},
+		{"missing scripted", "", "no part runs scripted", func(f *fixture, legs []fields) {
+			f.depth("ci")["legs"] = legs[1:]
+		}},
+		{"more shards than samples", "", "more sample shards than samples", func(f *fixture, _ []fields) {
+			f.depth("ci")["simulate"].(fields)["samples"] = 1
+		}},
+		{"simulated hold fault", "", "parts search only faults of inductive holds: proved-fault", func(f *fixture, _ []fields) {
+			f.fault()["violates"] = "mutex"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, legs := ciPartFixture(t)
+			tc.edit(f, legs)
+			f.refused(field+tc.suffix, tc.reason)
+		})
+	}
+}
+
+func TestCIPartsSelectFaultOwnershipWithoutStageList(t *testing.T) {
+	f, _ := ciPartFixture(t)
+	m := f.load().Models()[0]
+	leg, ok := m.Depths["ci"].Leg("controls")
+	if !ok {
+		t.Fatal("fixture lost its fault part")
+	}
+	stages, props, err := selected(m, "ci", leg.Name)
+	if err != nil || !slices.Equal(stages, []string{"simulate"}) || len(props) != 1 || props[0].Name != "proved" {
+		t.Fatalf("fit selection got stages %v and properties %v: %v", stages, props, err)
+	}
+	leg.Stages = nil
+	got := leg.Select(m)
+	if len(got.Properties) != 1 || got.Properties[0].Name != "proved" || len(got.Faults) != 1 || got.Faults[0].Name != "proved-fault" {
+		t.Fatalf("fault part chose properties %v and faults %v without stage metadata", got.Properties, got.Faults)
+	}
 }

@@ -60,6 +60,26 @@ step_test(
     tags = ["no-sandbox"],
 )
 
+_AGENTSESSION_PARTS = {
+    "scripted": ["cpu:16", "exclusive-if-local"],
+    "inductive": ["cpu:16", "exclusive-if-local"],
+    "hold-one": [],
+    "hold-two": [],
+    "hold-three": [],
+    "hold-four": [],
+    "hold-five": [],
+    "hold-six": [],
+    "witness-one": [],
+    "witness-two": [],
+    "witness-three": [],
+    "witness-four": [],
+    "witness-five": [],
+    "fault-fence": ["cpu:3"],
+    "fault-log": ["cpu:3"],
+    "fault-cancel": ["cpu:3"],
+    "fault-starting": [],
+}
+
 # Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
 # run), whose ids this list names. This target fails, naming each, unless `models select --depth
 # ci` gives exactly these ids, so a model added to the manifest without its target fails here.
@@ -71,8 +91,6 @@ step_test(
         "tests/models/matrix-leg.sh",
         "listed",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        # //tests/models:formal_model_agentsession
-        "agentsession",
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
@@ -121,34 +139,34 @@ step_test(
         "stall-notice-envoy/go-tests",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
         "stall-notice-envoy/quint",
-    ],
+    ] + ["agentsession/" + part for part in _AGENTSESSION_PARTS],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
     tags = ["no-sandbox"],
 )
 
-# Job test-arm64: matrix-leg.sh runs the CI leg that models select gives, under its five-minute limit.
-# The target runs alone so other Bazel tests do not compete with the checkers for that budget.
-# keep
-step_test(
-    name = "formal_model_agentsession",
-    size = "medium",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "agentsession",
-    ],
-    data = _MANIFEST_READS + ["matrix-leg.sh"],
-    deadline = 300,
-    env_inherit = ["MODELS_TOOLS_DIR"],
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
+# A sample or fault part reserves one CPU per checker it runs at once (one CPU by default).
+# The scripted checks and Apalache proof run alone to avoid contention.
+[
+    step_test(
+        name = "formal_model_agentsession_" + part.replace("-", "_"),
+        size = "small",
+        command = [
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "part",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            "agentsession/" + part,
+        ],
+        data = _MANIFEST_READS + ["matrix-leg.sh"],
+        deadline = 59,
+        env_inherit = ["MODELS_TOOLS_DIR"],
+        tags = [
+            "no-sandbox",
+            "requires-network",
+        ] + _AGENTSESSION_PARTS[part],
+    )
+    for part in _AGENTSESSION_PARTS
+]
 
 # The agent session model's proved step and its sampled step take the same branches: steps-agree.sh
 # fails, naming the branch, when one of protocol.qnt's four step lists names a branch the others do
