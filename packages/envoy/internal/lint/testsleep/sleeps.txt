@@ -12,18 +12,13 @@
 # a sleep that waits on something the test can wait for instead, whose conversion the issue that
 # begins its reason carries ("<carrier>: <what it waits on>: <what to wait for>"); and pending, a
 # sleep of seed.txt whose reason is not yet written.
-packages/daemon/cmd/legion/claude_bridge_test.go 1 pending
-packages/daemon/cmd/legion/controller_test.go 1 pending
-packages/daemon/cmd/legion/gh_relay_cache_boundary_test.go 2 pending
 packages/daemon/cmd/legion/gh_relay_fixture_test.go 1 pending
 packages/daemon/cmd/legion/gh_relay_keys_test.go 2 pending
-packages/daemon/cmd/legion/jj_push_test.go 1 pending
 packages/daemon/cmd/legion/merge_history_report_candidates_test.go 1 pending
 packages/daemon/cmd/legion/state_read_budget_test.go 1 pending
 packages/daemon/internal/admit/owed_pass_test.go 1 pending
 packages/daemon/internal/answer/peer_test.go 3 pending
 packages/daemon/internal/answer/restart_test.go 1 pending
-packages/daemon/internal/api/compact_test.go 2 convertible INFRA-7828: 2 waits: waitForCompacting (until): The loop has its own 5 s deadline and polls m.View().Claim and fake.Conn.CompactsHeld(), both in-process facts the test reads (runtime/fake/conn.go:210).; waitForCompactionAsked (until): The loop has its own 5 s deadline and polls fake.Conn.Compactions() (conn.go:217); waiting for >0 and then requiring exactly one keeps the once-only check that Until(==1) would weaken.
 packages/daemon/internal/appauth/tokencommand_test.go 1 pending
 packages/daemon/internal/capabilities/image_test.go 3 pending
 packages/daemon/internal/cipher/client_test.go 1 pending
@@ -31,8 +26,6 @@ packages/daemon/internal/cipher/contract_test.go 1 pending
 packages/daemon/internal/claudebridge/background_result_test.go 1 pending
 packages/daemon/internal/claudebridge/bridge_test.go 2 pending
 packages/daemon/internal/daemon/admission_liveness_test.go 1 pending
-packages/daemon/internal/daemon/admission_load_live_test.go 12 pending
-packages/daemon/internal/daemon/admission_load_rig_live_test.go 3 pending
 packages/daemon/internal/daemon/approved_version_news_live_test.go 1 pending
 packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go 4 pending
 packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go 1 pending
@@ -284,15 +277,11 @@ packages/envoy/cmd/listener/starting_health_test.go 2 pending
 packages/envoy/cmd/natstail/main_test.go 1 pending
 packages/envoy/consumernames/forced_order_test.go 1 pending
 packages/envoy/consumernames/kv_test.go 1 pending
-packages/envoy/infra/buckets/create_test.go 3 pending
-packages/envoy/infra/core/nats_callout_live_test.go 1 pending
-packages/envoy/infra/core/nats_ping_live_test.go 2 pending
+packages/envoy/infra/buckets/create_test.go 1 pending
 packages/envoy/infra/eventstore/backup_live_test.go 2 timing-as-subject TestABackupRestoresIntoANewStoreOfTwoReplicas names each backup object by the wall-clock second its run of the backup script, a separate process, begins in: each 1.1 s pause puts the next run in a later second, so its object gets a new name and the prefix's newest-two rule can be read.
-packages/envoy/infra/frontdoor-tailscale/servetest/serve_test.go 2 outside-process-or-server startTailscaled and TestServeProxyKeepsEachRepresentation wait on processes outside the test binary that send it no event: one polls the LocalAPI of tailscaled, which the test starts as its own process, every 200 ms until it answers, and the other polls the read through Tailscale Serve's proxy every 500 ms until the two nodes reach each other over DERP, each within a minute; servetest is a module of its own, which cannot import envoy's internal/testwait.
-packages/envoy/infra/gcp/clusteredhub_live_test.go 2 pending
+packages/envoy/infra/gcp/clusteredhub_live_test.go 1 pending
 packages/envoy/infra/gcp/clusteredhub_ping_live_test.go 2 pending
 packages/envoy/infra/gcp/clusteredhub_routecheck_fixture_live_test.go 2 pending
-packages/envoy/infra/gcp/clusteredhub_routecheck_live_test.go 1 pending
 packages/envoy/internal/bus/connect_background_test.go 2 pending
 packages/envoy/internal/bus/connected_cut_during_hooks_test.go 1 pending
 packages/envoy/internal/bus/connected_flag_test.go 1 pending
@@ -323,8 +312,6 @@ packages/envoy/internal/cipher/requests/revoke_lock_wait_test.go 1 pending
 packages/envoy/internal/cipher/secrets/githubapp_kms_fingerprint_test.go 1 pending
 packages/envoy/internal/cipher/secretstore/memory/write_unix_test.go 1 pending
 packages/envoy/internal/cipher/secretstore/onepassword/live_test.go 1 pending
-packages/envoy/internal/ciphertoken/brokertoken_address_test.go 2 pending
-packages/envoy/internal/ciphertoken/googleaccount_test.go 3 pending
 packages/envoy/internal/cistore/burst_test.go 1 pending
 packages/envoy/internal/dispatch/api/access_log_test.go 1 pending
 packages/envoy/internal/dispatch/api/approval_carry_record_test.go 1 pending
@@ -339,7 +326,6 @@ packages/envoy/internal/dispatch/api/reading_approval_test.go 1 pending
 packages/envoy/internal/dispatch/api/search_embed_beside_read_test.go 1 pending
 packages/envoy/internal/dispatch/api/search_meaning_bound_test.go 1 pending
 packages/envoy/internal/dispatch/api/store_writer_lock_steps_test.go 1 pending
-packages/envoy/internal/dispatch/delivery/intake_burst_test.go 1 pending
 packages/envoy/internal/dispatch/delivery/intake_consumer_test.go 1 pending
 packages/envoy/internal/dispatch/delivery/intake_hold_test.go 1 pending
 packages/envoy/internal/dispatch/delivery/retry_held_loss_test.go 1 pending
@@ -372,15 +358,10 @@ packages/envoy/internal/dispatch/store/storetest/storetest.go 1 pending
 packages/envoy/internal/dispatch/store/storetest/traced.go 2 pending
 packages/envoy/internal/dispatch/xidwindowtest/xidwindow_measure.go 1 outside-process-or-server XidTracer.Measure polls PostgreSQL on a separate connection at xidPollInterval; time.Sleep waits for the next sampling instant after the previous server read.
 packages/envoy/internal/dispatch/xidwindowtest/xidwindow_tracepages_linux_test.go 1 timing-as-subject xidStallTheCalibration inserts a real 50 ms stall after the calibration's first time.Now read; the tests require the trace's mapped moments and measured gaps to remain correct despite that stall.
-packages/envoy/internal/goroutinetest/goroutinetest_test.go 1 pending
-packages/envoy/internal/mcpbridge/http_server_test.go 2 pending
-packages/envoy/internal/oidc/keys_test.go 4 pending
-packages/envoy/internal/pgmigrate/lock_test.go 1 pending
 packages/envoy/internal/session/expiry_test.go 1 pending
 packages/envoy/internal/session/reaper_forms_test.go 1 pending
 packages/envoy/internal/session/reaper_test.go 4 pending
 packages/envoy/internal/session/registry_test.go 1 pending
-packages/envoy/internal/session/stopwatch_test.go 1 pending
 packages/envoy/loadtest/cmd/ci-webhook-replay/replay_test.go 1 timing-as-subject TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate: the stall is the subject: the replayer schedules its sends on the wall clock, and the test stalls the pick of send 3 for a span shorter and one longer than maxLateness, to see the late send recorded or the replay fail.
 tools/models/internal/checker/capture_test.go 1 convertible INFRA-6469: the slow Deadline's second: slowDeadline.Deadline runs only inside its test's synctest.Test bubble, so this sleep already advances the bubble's fake clock, but the rule reads the method outside one; take the second from a function the bubble's literal passes in, where the rule reads the sleep as bubbled.
 tools/models/internal/runner/apalache_test.go 2 pending

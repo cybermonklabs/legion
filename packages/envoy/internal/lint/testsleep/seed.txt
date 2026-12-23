@@ -2,18 +2,13 @@
 # Go test of the repository, "<path> <count>", sorted by path. sleeplist census wrote it. A pending or
 # convertible line of sleeps.txt is allowed only for a file named here, at most its count, and this
 # file only gets shorter.
-packages/daemon/cmd/legion/claude_bridge_test.go 1
-packages/daemon/cmd/legion/controller_test.go 1
-packages/daemon/cmd/legion/gh_relay_cache_boundary_test.go 2
 packages/daemon/cmd/legion/gh_relay_fixture_test.go 1
 packages/daemon/cmd/legion/gh_relay_keys_test.go 2
-packages/daemon/cmd/legion/jj_push_test.go 1
 packages/daemon/cmd/legion/merge_history_report_candidates_test.go 1
 packages/daemon/cmd/legion/state_read_budget_test.go 1
 packages/daemon/internal/admit/owed_pass_test.go 1
 packages/daemon/internal/answer/peer_test.go 3
 packages/daemon/internal/answer/restart_test.go 1
-packages/daemon/internal/api/compact_test.go 2
 packages/daemon/internal/appauth/tokencommand_test.go 1
 packages/daemon/internal/capabilities/image_test.go 3
 packages/daemon/internal/cipher/client_test.go 1
@@ -21,8 +16,6 @@ packages/daemon/internal/cipher/contract_test.go 1
 packages/daemon/internal/claudebridge/background_result_test.go 1
 packages/daemon/internal/claudebridge/bridge_test.go 2
 packages/daemon/internal/daemon/admission_liveness_test.go 1
-packages/daemon/internal/daemon/admission_load_live_test.go 12
-packages/daemon/internal/daemon/admission_load_rig_live_test.go 3
 packages/daemon/internal/daemon/approved_version_news_live_test.go 1
 packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go 4
 packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go 1
@@ -263,15 +256,11 @@ packages/envoy/cmd/listener/starting_health_test.go 2
 packages/envoy/cmd/natstail/main_test.go 1
 packages/envoy/consumernames/forced_order_test.go 1
 packages/envoy/consumernames/kv_test.go 1
-packages/envoy/infra/buckets/create_test.go 3
-packages/envoy/infra/core/nats_callout_live_test.go 1
-packages/envoy/infra/core/nats_ping_live_test.go 2
+packages/envoy/infra/buckets/create_test.go 1
 packages/envoy/infra/eventstore/backup_live_test.go 2
-packages/envoy/infra/frontdoor-tailscale/servetest/serve_test.go 2
-packages/envoy/infra/gcp/clusteredhub_live_test.go 2
+packages/envoy/infra/gcp/clusteredhub_live_test.go 1
 packages/envoy/infra/gcp/clusteredhub_ping_live_test.go 2
 packages/envoy/infra/gcp/clusteredhub_routecheck_fixture_live_test.go 2
-packages/envoy/infra/gcp/clusteredhub_routecheck_live_test.go 1
 packages/envoy/internal/bus/connect_background_test.go 2
 packages/envoy/internal/bus/connected_cut_during_hooks_test.go 1
 packages/envoy/internal/bus/connected_flag_test.go 1
@@ -302,8 +291,6 @@ packages/envoy/internal/cipher/requests/revoke_lock_wait_test.go 1
 packages/envoy/internal/cipher/secrets/githubapp_kms_fingerprint_test.go 1
 packages/envoy/internal/cipher/secretstore/memory/write_unix_test.go 1
 packages/envoy/internal/cipher/secretstore/onepassword/live_test.go 1
-packages/envoy/internal/ciphertoken/brokertoken_address_test.go 2
-packages/envoy/internal/ciphertoken/googleaccount_test.go 3
 packages/envoy/internal/cistore/burst_test.go 1
 packages/envoy/internal/dispatch/api/access_log_test.go 1
 packages/envoy/internal/dispatch/api/approval_carry_record_test.go 1
@@ -318,7 +305,6 @@ packages/envoy/internal/dispatch/api/reading_approval_test.go 1
 packages/envoy/internal/dispatch/api/search_embed_beside_read_test.go 1
 packages/envoy/internal/dispatch/api/search_meaning_bound_test.go 1
 packages/envoy/internal/dispatch/api/store_writer_lock_steps_test.go 1
-packages/envoy/internal/dispatch/delivery/intake_burst_test.go 1
 packages/envoy/internal/dispatch/delivery/intake_consumer_test.go 1
 packages/envoy/internal/dispatch/delivery/intake_hold_test.go 1
 packages/envoy/internal/dispatch/delivery/retry_held_loss_test.go 1
@@ -351,15 +337,10 @@ packages/envoy/internal/dispatch/store/storetest/storetest.go 1
 packages/envoy/internal/dispatch/store/storetest/traced.go 2
 packages/envoy/internal/dispatch/xidwindowtest/xidwindow_measure.go 1
 packages/envoy/internal/dispatch/xidwindowtest/xidwindow_tracepages_linux_test.go 1
-packages/envoy/internal/goroutinetest/goroutinetest_test.go 1
-packages/envoy/internal/mcpbridge/http_server_test.go 2
-packages/envoy/internal/oidc/keys_test.go 4
-packages/envoy/internal/pgmigrate/lock_test.go 1
 packages/envoy/internal/session/expiry_test.go 1
 packages/envoy/internal/session/reaper_forms_test.go 1
 packages/envoy/internal/session/reaper_test.go 4
 packages/envoy/internal/session/registry_test.go 1
-packages/envoy/internal/session/stopwatch_test.go 1
 packages/envoy/loadtest/cmd/ci-webhook-replay/replay_test.go 1
 tools/models/internal/checker/capture_test.go 1
 tools/models/internal/runner/apalache_test.go 2
