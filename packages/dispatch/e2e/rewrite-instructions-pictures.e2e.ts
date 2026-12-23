@@ -2,15 +2,14 @@
  *  stand-in model, and the same screen from the approved preview's single file, whose back end is
  *  a stub in the page. */
 
-import { mkdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type BrowserContext, type BrowserContextOptions, devices } from "@playwright/test";
 
 import { createAsk, createIssue, createProject } from "./api";
 import { instructed, rewriteRule, rewriteText, withKept } from "./ask-card";
-import { comparePictures, type PictureComparison } from "./ask-card-pictures-diff";
-import { askCardPicturesVariable } from "./configurations";
 import { setModelRules } from "./fake-model-helpers";
 import { inboxPane } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -19,11 +18,7 @@ import { asUser } from "./users";
 const previewVariable = "DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW";
 const PREVIEW = process.env[previewVariable] ?? "";
 
-test.skip(
-  process.env[askCardPicturesVariable] !== "1" || PREVIEW === "",
-  "the preview's pictures run only where the command names their project, " +
-    `\`--project=ask-card-pictures\`, and ${previewVariable} names the preview's single file`
-);
+test.skip(PREVIEW === "", `${previewVariable} must name the approved preview's single file`);
 test.skip(!!process.env.PLAYWRIGHT_BASE_URL, "it seeds the stack's own server");
 
 const PREVIEW_ASK_ID = "a5000000-0000-4000-8000-000000000005";
@@ -221,6 +216,53 @@ async function buildWalk(
   const card = inboxPane(page).locator(`[data-ask-card="${seeded.askId}"]`);
   await expect(card).toBeVisible();
   await walk(page, card, (name, target) => shot(target, join(dir, `${screen}-${name}.png`)));
+}
+
+interface PictureComparison {
+  readonly name: string;
+  readonly width: number;
+  readonly height: number;
+  readonly demoWidth: number;
+  readonly demoHeight: number;
+  readonly sizeMismatch: boolean;
+  readonly share: number;
+}
+
+function pictureSize(file: string): { width: number; height: number } {
+  const png = readFileSync(file);
+  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+}
+
+function comparePictures(
+  names: readonly string[],
+  builtDir: string,
+  demoDir: string,
+  outDir: string
+): PictureComparison[] {
+  mkdirSync(outDir, { recursive: true });
+  return names.map((name) => {
+    const filename = `${name}.png`;
+    const built = join(builtDir, filename);
+    const demo = join(demoDir, filename);
+    const { width, height } = pictureSize(built);
+    const { width: demoWidth, height: demoHeight } = pictureSize(demo);
+    const sizeMismatch = width !== demoWidth || height !== demoHeight;
+    let share = 1;
+    if (!sizeMismatch) {
+      const run = spawnSync(
+        "bunx",
+        ["pixelmatch@5.3.0", built, demo, join(outDir, filename), "0.1"],
+        { encoding: "utf8" }
+      );
+      if (run.status !== 0 && run.status !== 66) {
+        throw new Error(`pixelmatch failed for ${name}: ${run.stderr || run.error || run.status}`);
+      }
+      const changed = /different pixels: (\d+)/.exec(run.stdout)?.[1];
+      if (changed === undefined) throw new Error(`pixelmatch returned no pixel count for ${name}`);
+      share = Number(changed) / (width * height);
+    }
+    return { name, width, height, demoWidth, demoHeight, sizeMismatch, share };
+  });
 }
 
 function shares(comparisons: readonly PictureComparison[]): string {

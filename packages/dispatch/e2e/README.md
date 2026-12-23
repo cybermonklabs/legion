@@ -352,7 +352,7 @@ bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone 
 
 Rewrite with instructions laid beside its approved preview (check c-card of
 dispatch://INFRA-8756) is `e2e/rewrite-instructions-pictures.e2e.ts`, which runs
-in the same project and only where `DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW`
+in the `visual` Playwright project and only where `DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW`
 names the agreed preview's single file, the file `rewrite-instructions-demo.html`
 of INFRA-8756; a file built again from the prototype branch holds other bytes.
 It walks the same screens in the preview and in the build at 1280 px and
