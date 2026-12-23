@@ -118,11 +118,11 @@ func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
 	if record["holder"] != holder.instance || record["released"] == true || publisher.ackPending() <= 0 {
 		t.Fatalf("%s does not hold the lease with messages outstanding before SIGTERM: %v", holder.instance, record)
 	}
-	if line := lineWith(holder.Output.String(), "settle hold ended"); line != "" {
-		t.Fatalf("%s settled before the stop, so this does not exercise a stop during a hold: %s", holder.instance, line)
-	}
 	holder.Terminate(t)
 	holder.WaitExit(t, "SIGTERM")
+	if line := lineWith(holder.Output.String(), "settle hold ended"); line != "" {
+		t.Fatalf("%s settled before shutdown ended its hold: %s", holder.instance, line)
+	}
 	back := listenerJSONRecord(t, &listenerProcess{Process: holder.Process}, "handed the durable's messages back to the next holder")
 	handed, _ := back["handed_back"].(float64)
 	if handed <= 0 {
