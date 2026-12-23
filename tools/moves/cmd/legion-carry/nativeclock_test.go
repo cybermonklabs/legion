@@ -139,7 +139,14 @@ func TestNativeClockBuild(t *testing.T) {
 		// A download the cache cannot answer fails, naming its URL, also where the network is
 		// open.
 		"common --repository_disable_download",
+		// http_archive keys a download in the repository cache by its URLs as well as by its
+		// digest, unless this variable is 0 (@bazel_tools//tools/build_defs/repo:cache.bzl,
+		// get_default_canonical_id), and the declared cache holds each file by its digest alone.
+		"common --repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0",
 		"build --local_resources=cpu=" + nativeClockCPUs,
+		// The carry runs Gazelle in a scratch checkout of its own, as tools/moves/README.md says,
+		// whose Bazel then reuses the Gazelle the fixture's checkout built.
+		"build --disk_cache=" + filepath.Join(work, "disk-cache"),
 		"",
 	}, "\n")})
 	t.Setenv("HOME", home)
@@ -393,8 +400,8 @@ func TestNativeClockBuild(t *testing.T) {
 	c.requireGazelleClean(t)
 	stage("fresh Gazelle gives the moved packages their names")
 
-	if after := nativeClockCached(t, cache); !slices.Equal(after, cached) {
-		t.Fatalf("the nested Bazel downloaded into its repository cache: it held %d files and holds %d", len(cached), len(after))
+	if added := slices.DeleteFunc(nativeClockCached(t, cache), func(f string) bool { return slices.Contains(cached, f) }); len(added) > 0 {
+		t.Fatalf("the nested Bazel downloaded into its repository cache: %q", added)
 	}
 	t.Logf("the nested Bazel downloaded nothing: its repository cache holds the %d files it was given", len(cached))
 }

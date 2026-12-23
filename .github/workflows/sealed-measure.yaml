@@ -38,19 +38,21 @@ jobs:
           free -m > "$out/free.txt"
           target=//tools/moves/cmd/legion-carry:native_clock_${SHARD}_test
           bazel build --config=ci "$target" > "$out/build.log" 2>&1 || { tail -50 "$out/build.log"; exit 1; }
-          # The resident memory of the test's process tree: every process below the newest
-          # process whose command line names the shard's target, sampled every 2 s.
+          # The resident memory of the test's process tree: every process below the oldest process
+          # whose command line names the shard's test (the sandbox, whose PID namespace keeps the
+          # nested Bazel server below it), sampled every 2 s, beside the runner's used memory.
           ( while :; do
-              root=$(pgrep -n -f "native_clock_${SHARD}_test" || true)
+              root=$(pgrep -o -f "legion-carry/native_clock_${SHARD}_test" || true)
+              rss=0
               if [ -n "$root" ]; then
                 tree=$(ps -e -o pid=,ppid= | awk -v root="$root" '{p[$1]=$2} END {for (k in p) {x=k; while (x != "" && x != 0) {if (x == root) {print k; break}; x=p[x]}}}')
-                rss=0
                 for pid in $tree; do
                   r=$(awk '/^VmRSS:/{print $2}' /proc/$pid/status 2>/dev/null || true)
                   rss=$((rss + ${r:-0}))
                 done
-                printf '%s\t%s\n' "$(date +%s)" "$((rss / 1024))"
               fi
+              used=$(awk '/^MemTotal:/{m=$2} /^MemAvailable:/{a=$2} END{print int((m-a)/1024)}' /proc/meminfo)
+              printf '%s\t%s\t%s\n' "$(date +%s)" "$((rss / 1024))" "$used"
               sleep 2
             done ) > "$out/test-tree-rss-mib.tsv" &
           sampler=$!
