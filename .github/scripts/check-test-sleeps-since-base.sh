@@ -89,7 +89,6 @@ infra_packages=(
   internal/natschart
   internal/providers
   internal/pulumitest
-  internal/textcheck
   nats
   provider
   render
