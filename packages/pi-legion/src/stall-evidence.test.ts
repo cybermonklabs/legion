@@ -1014,8 +1014,7 @@ function watchdogWith(teller: StallWatchdogTeller, clock: () => number): StallWa
     processes: { tree: () => ({ read: true, processes: [] }), endCall: () => 0 },
     teller,
     aborter: { abortTurn: () => {}, sendMessage: () => {} },
-    exits: { read: () => 0, write: () => true },
-    exitProcess: () => {},
+    exits: { counter: { read: () => 0, write: () => true }, exitProcess: () => {} },
     log: { debug: () => {}, warn: () => {} },
   });
 }
