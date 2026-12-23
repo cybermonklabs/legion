@@ -754,6 +754,31 @@ func parseArtifactSlug(value string) (string, bool) {
 	return slug, true
 }
 
+// DocumentReferenceVersion reads a version pin from an artifact reference, not
+// an API request. Callers first use ParseRef to resolve the referenced artifact.
+// A link with no pin returns zero; a supplied pin must be a positive integer.
+func DocumentReferenceVersion(ref string) (int, bool) {
+	parsed, err := url.Parse(ref)
+	if err != nil {
+		return 0, false
+	}
+	query := parsed.Query()
+	version := query.Get("version")
+	if version == "" {
+		version = query.Get("v")
+	}
+	if version == "" && parsed.Scheme == "dispatch" {
+		if _, suffix, found := strings.Cut(parsed.Path, "@v"); found {
+			version = suffix
+		}
+	}
+	if version == "" {
+		return 0, true
+	}
+	number, err := strconv.Atoi(version)
+	return number, err == nil && number > 0
+}
+
 // MaxBlockIDBytes bounds a block id, decoded, in UTF-8 bytes. The reference graph keys a block by
 // it in B-tree keys - document_blocks', document_block_texts' and block_refs' primary keys, and a
 // reference's refs.to_id - and a Postgres B-tree key holds at most 2704 bytes, so an unbounded id
