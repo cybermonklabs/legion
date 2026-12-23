@@ -52,7 +52,7 @@ bun_script_test(
 # The WebKit project launches from its own declared tree, with its own libraries and fonts.
 bun_script_test(
     name = "consumer_browser",
-    size = "medium",
+    size = "small",
     command = [
         "scripts/consumer-browser.sh",
         "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
@@ -72,7 +72,6 @@ bun_script_test(
         "@playwright_webkit_linux_amd64//:browsers",
         "@playwright_webkit_linux_amd64//:fonts.conf",
     ],
-    deadline = 285,
     directory = "packages/design",
     env_inherit = [
         "LANG",
