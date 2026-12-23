@@ -365,7 +365,6 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 func TestTheResidualExceptionsAreTheStatedOnes(t *testing.T) {
 	want := []ResidualException{
 		{Identity: "held-operator", Phase: "held", Route: "any", EndsAt: ""},
-		{Identity: "retirement-writer", Phase: "window", Route: "any", EndsAt: ""},
 		{Identity: "jsapi-requester", Phase: "", Route: "reply", EndsAt: "first-hold"},
 		{Identity: "stream-creator", Phase: "", Route: "republish", EndsAt: "stream-configuration-cut"},
 		{Identity: "consumer-creator", Phase: "", Route: "deliver", EndsAt: "containment"},

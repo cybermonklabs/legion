@@ -48,7 +48,6 @@ const (
 	IdentityRoleNonWriter       = "role-non-writer"
 	IdentityCatchupStore        = "catchup-store"
 	IdentityHeldOperator        = "held-operator"
-	IdentityRetirementWriter    = "retirement-writer"
 	IdentityJSAPIRequester      = "jsapi-requester"
 	IdentityStreamCreator       = "stream-creator"
 	IdentityConsumerCreator     = "consumer-creator"
@@ -81,9 +80,6 @@ const (
 	RouteRepublish = "republish"
 	RouteDeliver   = "deliver"
 )
-
-// PhaseWindow is the phase of the retirement writer's exception: while its window is open.
-const PhaseWindow = "window"
 
 // StreamConfigurationCut is the cut that takes stream create and update from the listener family,
 // after the first hold and before the containment cut.
@@ -327,7 +323,7 @@ type familyRow struct {
 var identities = []string{
 	IdentityListener, IdentityWebhookListener, IdentityDispatchListener, IdentityDispatchOutbox,
 	IdentityEdgeListener, IdentityIntakeReceiver, IdentityDaemon, IdentityFanout, IdentityRoleStorage, IdentityRoleNonWriter,
-	IdentityCatchupStore, IdentityHeldOperator, IdentityRetirementWriter, IdentityJSAPIRequester,
+	IdentityCatchupStore, IdentityHeldOperator, IdentityJSAPIRequester,
 	IdentityStreamCreator, IdentityConsumerCreator, IdentityReadinessReader, IdentityReadinessProbe,
 	IdentityNonWriter, IdentityRoleMarkerCollector,
 }
@@ -425,7 +421,7 @@ func decodeResidualExceptions(raw []byte, into *reviewedData) error {
 		switch {
 		case !slices.Contains(identities, row.Identity):
 			return fmt.Errorf("the residual exception names the identity %q, which is no reviewed identity", row.Identity)
-		case !slices.Contains([]string{"", string(natsgrant.OperatorPhaseHeld), PhaseWindow}, row.Phase):
+		case !slices.Contains([]string{"", string(natsgrant.OperatorPhaseHeld)}, row.Phase):
 			return fmt.Errorf("the residual exception of %s names the phase %q", row.Identity, row.Phase)
 		case !slices.Contains([]string{RouteAny, RouteReply, RouteRepublish, RouteDeliver}, row.Route):
 			return fmt.Errorf("the residual exception of %s names the route %q", row.Identity, row.Route)
