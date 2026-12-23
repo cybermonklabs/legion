@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { PROJECT_KEY_PATTERN, PROJECT_KEY_RULE } from "@legion/contracts/dispatch-tools";
 import { isHttpUrl } from "@legion/contracts/log-text";
@@ -189,17 +189,27 @@ export async function tokenFileClient(
   return new TokenFileClient(path, await importDpopKey(pem, ROLE_KEY_NAMED), session, read);
 }
 
-async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
+async function machineKey(env: BrokerEnvironment, boxKey: DpopKey | undefined): Promise<DpopKey> {
+  if (boxKey !== undefined) return boxKey;
   const dir = value(env, KEY_DIR_VAR);
-  const identity = value(env, IDENTITY_VAR);
-  if (dir === "" || (identity !== IDENTITY_KUBERNETES && identity !== IDENTITY_METADATA)) {
-    return await newDpopKey();
+  if (dir !== "" && value(env, IDENTITY_VAR) === IDENTITY_KUBERNETES) {
+    return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED);
   }
-  const pem =
-    identity === IDENTITY_METADATA
-      ? await launcherKey(dir, enrollWaitMs(env))
-      : await readRequiredRoleKeyPem(dir);
-  return pem === undefined ? await newDpopKey() : await importDpopKey(pem, ROLE_KEY_NAMED);
+  return await newDpopKey();
+}
+
+async function enrolledBoxKey(env: BrokerEnvironment): Promise<DpopKey | undefined> {
+  const dir = value(env, KEY_DIR_VAR);
+  if (dir === "" || value(env, IDENTITY_VAR) !== IDENTITY_METADATA) return undefined;
+  const { pem, sawMarker } = await launcherKey(dir, enrollWaitMs(env));
+  const key = pem === undefined ? undefined : await importDpopKey(pem, ROLE_KEY_NAMED);
+  const unfinished = await unfinishedEnrollment(dir, pem !== undefined, sawMarker);
+  if (unfinished !== "") {
+    throw new Error(
+      `${ROLE_KEY_NAMED} is not enrolled: the directory holds ${unfinished}, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it`
+    );
+  }
+  return key;
 }
 
 function enrollWaitMs(env: BrokerEnvironment): number {
@@ -240,15 +250,22 @@ function goDurationMs(text: string): number | undefined {
 
 const PENDING_MARKER = "enrollment.pending";
 const ENROLLMENT_FILE = "enrollment";
+const ENROLLMENT_ERROR_FILE = "enrollment.error";
 const PENDING_MARKER_LIFE_MS = 160_000;
 const ENROLL_WAIT_MS = 20_000;
 const ENROLL_POLL_MS = 100;
 
-async function launcherKey(dir: string, waitMs: number): Promise<string | undefined> {
+async function launcherKey(
+  dir: string,
+  waitMs: number
+): Promise<{ pem: string | undefined; sawMarker: boolean }> {
   const deadline = Date.now() + waitMs;
+  let sawMarker = false;
   for (;;) {
-    const missing = (await freshMarker(dir)) ? await missingSessionFiles(dir) : "";
-    if (missing === "") return await readKeyFile(dir);
+    const fresh = await freshMarker(dir);
+    sawMarker ||= fresh;
+    const missing = fresh ? await missingSessionFiles(dir) : "";
+    if (missing === "") return { pem: await readKeyFile(dir), sawMarker };
     if (Date.now() >= deadline) {
       throw new Error(
         `wait for ${ROLE_KEY_NAMED}: its launcher's ${PENDING_MARKER} is still there and no ${missing} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
@@ -268,6 +285,49 @@ async function missingSessionFiles(dir: string): Promise<string> {
     }
   }
   return missing.join(" and ");
+}
+
+async function unfinishedEnrollment(
+  dir: string,
+  key: boolean,
+  sawMarker: boolean
+): Promise<string> {
+  const marker = sawMarker || (await holds(dir, PENDING_MARKER));
+  const failed = await holds(dir, ENROLLMENT_ERROR_FILE);
+  const enrollment = await readEnrollmentFile(dir);
+  if (key && enrollment !== undefined && enrollment.trim() !== "") return "";
+  const launcherWasHere =
+    marker ||
+    failed ||
+    key ||
+    enrollment !== undefined ||
+    (await holds(dir, ROLE_KEY_FILE)) ||
+    (await holds(dir, ENROLLMENT_FILE));
+  if (!launcherWasHere) return "";
+  const lacks: string[] = [];
+  if (!key) lacks.push(`no ${ROLE_KEY_FILE}`);
+  if (enrollment === undefined) lacks.push(`no ${ENROLLMENT_FILE}`);
+  else if (enrollment.trim() === "") lacks.push(`an empty ${ENROLLMENT_FILE}`);
+  return lacks.join(" and ");
+}
+
+async function holds(dir: string, name: string): Promise<boolean> {
+  try {
+    await lstat(join(dir, name));
+    return true;
+  } catch (error) {
+    return readErrorCode(error) !== "ENOENT";
+  }
+}
+
+async function readEnrollmentFile(dir: string): Promise<string | undefined> {
+  try {
+    return await readFile(join(dir, ENROLLMENT_FILE), "utf8");
+  } catch (error) {
+    const code = readErrorCode(error);
+    if (code === "ENOENT") return undefined;
+    throw new Error(`read the ${ENROLLMENT_FILE} in the directory ${KEY_DIR_VAR} names: ${code}`);
+  }
 }
 
 async function freshMarker(dir: string): Promise<boolean> {
@@ -333,11 +393,12 @@ export async function brokerTokenClient(
     });
     return { client, signIn: undefined };
   }
+  const boxKey = await enrolledBoxKey(env);
   const record = await chooseSignIn(env);
   const machineOwn = async (): Promise<MadeBrokerClient> => {
     const client = new BrokerTokenClient({
       brokerUrl,
-      key: await machineKey(env),
+      key: await machineKey(env, boxKey),
       subject: machine,
       session: tradeSession(env, own),
       launcherCredential: false,

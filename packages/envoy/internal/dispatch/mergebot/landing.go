@@ -39,7 +39,8 @@ type landing struct {
 	s      Staging
 	// merged holds each stack merge request this step read merged: the merge of its unit is the
 	// bot's own call's, not one it found done.
-	merged map[string]bool
+	merged    map[string]bool
+	restReady bool
 }
 
 func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
@@ -108,7 +109,12 @@ func (l *landing) step(ctx context.Context) error {
 	}
 	mainAt := l.s.BaseSHA
 	for i, unit := range StagingUnits(l.s.Members) {
-		done, commit, err := l.landed(ctx, merges, unit, mainAt)
+		var workflows bool
+		var profileErr error
+		if _, confirmed := confirmedIn(merges, unit); !confirmed && mode != ModeDrain {
+			workflows, profileErr = l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
+		}
+		done, commit, pulls, err := l.landed(ctx, merges, unit, mainAt)
 		if err != nil || done == unitStopped {
 			return err
 		}
@@ -122,8 +128,11 @@ func (l *landing) step(ctx context.Context) error {
 		if mode == ModeDrain {
 			return l.end(ctx, drainReason)
 		}
+		if profileErr != nil {
+			return profileErr
+		}
 		rest := l.s.Members[slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == unit[0].Number }):]
-		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, rest, mainAt, i == 0)
+		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, mainAt, i == 0)
 		if err != nil || !landedNow {
 			return err
 		}
@@ -152,17 +161,16 @@ const (
 // first parent, with each layer's commit. If only the lowest layers merged that way (unitPartial),
 // they keep their successes and landed returns the last of their commits. The caller stops the
 // group, and the layers above go back for another test. A merge outside the landing ends the
-// group (unitStopped).
-func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Member, mainAt string) (unitState, string, error) {
-	if i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.of(unit) && !a.ConfirmedAt.IsZero() }); i >= 0 {
-		return unitLanded, merges[i].top().Commit, nil
+func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Member, mainAt string) (unitState, string, []PullRequestState, error) {
+	if a, confirmed := confirmedIn(merges, unit); confirmed {
+		return unitLanded, a.top().Commit, nil, nil
 	}
 	pulls, layers := make([]PullRequestState, len(unit)), make([]MergeLayer, len(unit))
 	merged := 0
 	for i, m := range unit {
 		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
 		if err != nil {
-			return unitOpen, "", err
+			return unitOpen, "", nil, err
 		}
 		pulls[i] = pull
 		layers[i] = MergeLayer{Number: m.Number, Head: m.Head, Commit: pull.MergeCommit, LandedAt: pull.MergedAt}
@@ -171,31 +179,39 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		}
 	}
 	if merged == 0 {
-		return unitOpen, "", nil
+		return unitOpen, "", pulls, nil
 	}
 	parent := mergeParent(merges, unit, mainAt)
 	run, reason, err := l.ownMerge(ctx, unit, pulls, layers, parent)
 	if err != nil {
-		return unitOpen, "", err
+		return unitOpen, "", nil, err
 	}
 	if reason != "" {
 		for i, m := range unit {
 			if pulls[i].Merged {
-				return unitStopped, "", l.failFor(ctx, m, reason)
+				return unitStopped, "", nil, l.failFor(ctx, m, reason)
 			}
 		}
 	}
 	if run < len(unit) {
-		return unitPartial, layers[run-1].Commit, nil
+		return unitPartial, layers[run-1].Commit, nil, nil
 	}
 	id, found, err := l.journalled(ctx, merges, unit, parent)
 	if err != nil {
-		return unitOpen, "", err
+		return unitOpen, "", nil, err
 	}
 	if err := l.store.ConfirmMerge(ctx, id, layers, found); err != nil {
-		return unitOpen, "", err
+		return unitOpen, "", nil, err
 	}
-	return unitLanded, layers[len(layers)-1].Commit, nil
+	return unitLanded, layers[len(layers)-1].Commit, nil, nil
+}
+
+func confirmedIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
+	i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.of(unit) && !a.ConfirmedAt.IsZero() })
+	if i < 0 {
+		return MergeAction{}, false
+	}
+	return merges[i], true
 }
 
 // ownMerge counts the contiguous lower layers that merged at their tested heads, each as one
@@ -270,24 +286,7 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 	return id, true, err
 }
 
-// mergeUnit merges unit, none of whose pull requests merged, on main at mainAt. rest is every
-// member not merged yet, unit first: each must still be ready, so no merge lands a part of the
-// tested group whose rest cannot follow. Main must be mainAt, the commit the landing's last merge
-// made; before the group's first merge (first), main may instead be any commit that holds the tree
-// the staging was built on. The unit's journal row is written before any post, and records the
-// success once it went out on every head. It answers whether the unit landed in this step, and
-// main's commit after it. A stack merge GitHub has not run yet lands at a later step. With less
-// than landUnitBudget of the window lease left it starts no unit, and a unit it starts runs on its
-// own context (unitContext), with its merge's credential minted before its journal row and its
-// posts (PrepareMerge).
-func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Member, mainAt string, first bool) (bool, string, error) {
-	// The change lists are read first, so the reads of main and of the members below are the last
-	// reads before the post and the merge. A unit whose change list cannot be read writes nothing
-	// and waits for a later step: no merge takes a profile its read did not decide.
-	workflows, err := l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
-	if err != nil {
-		return false, "", err
-	}
+func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, pulls []PullRequestState, workflows bool, rest []Member, mainAt string, first bool) (bool, string, error) {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, pr := range seen.snapshot.PullRequests {
 		prs[pr.Number] = pr
@@ -304,11 +303,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		if i > 0 {
 			base = prs[unit[i-1].Number].HeadRef
 		}
-		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
-		if err != nil {
-			return false, "", err
-		}
-		if pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
+		if pull := pulls[i]; pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
 			return false, "", l.failFor(ctx, m, "member head, state or base changed")
 		}
 	}
@@ -317,18 +312,21 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
-	wait := false
-	for _, m := range rest {
-		if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
-			if errors.Is(err, errPeerReadPending) {
-				wait = true
-				continue
+	if !l.restReady {
+		wait := false
+		for _, m := range rest {
+			if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
+				if errors.Is(err, errPeerReadPending) {
+					wait = true
+					continue
+				}
+				return false, "", l.failFor(ctx, m, err.Error())
 			}
-			return false, "", l.failFor(ctx, m, err.Error())
 		}
-	}
-	if wait {
-		return false, "", nil
+		if wait {
+			return false, "", nil
+		}
+		l.restReady = true
 	}
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {
@@ -430,7 +428,7 @@ func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainA
 		ctx, cancel := unitContext(ctx)
 		defer cancel()
 		if merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID); readErr == nil {
-			state, commit, landErr := l.landed(ctx, merges, unit, mainAt)
+			state, commit, _, landErr := l.landed(ctx, merges, unit, mainAt)
 			switch {
 			case landErr == nil && state == unitLanded:
 				return true, commit, nil
@@ -468,7 +466,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	if readErr != nil {
 		return false, "", readErr
 	}
-	switch state, commit, landErr := l.landed(ctx, merges, unit, mainAt); {
+	switch state, commit, _, landErr := l.landed(ctx, merges, unit, mainAt); {
 	case landErr != nil:
 		return false, "", landErr
 	case state == unitLanded:
