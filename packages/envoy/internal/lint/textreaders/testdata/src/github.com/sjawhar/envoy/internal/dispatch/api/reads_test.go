@@ -37,6 +37,19 @@ func TestRawReadsOfTheServersMessages(t *testing.T) {
 	_ = strings.Contains(out.String(), strconv.Quote(listening))
 }
 
+// A constant fmt.Sprintf inside a + or strconv.Quote, with a * width or precision too, is folded
+// into the value it stands in, and a format's constant argument beside one no constant holds is
+// written into its verb; fmt.Sprintf of a value no constant holds is no read.
+func TestReadsOfNestedFormats(t *testing.T) {
+	var out strings.Builder
+	_ = strings.Contains(out.String(), "msg="+fmt.Sprintf("%q", listening))                                  // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), "msg="+strconv.Quote(fmt.Sprintf("%s: %s", "dispatch", "listening"))) // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), "msg="+fmt.Sprintf("%[1]*[2]q", 0, listening))                        // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), "msg="+fmt.Sprintf("%.*s", 21, strconv.Quote(listening)))             // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = fmt.Sprintf("prefix=%s %s", out.String(), `msg="dispatch: listening"`)                               // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "msg="+fmt.Sprintf("%q", out.String()))
+}
+
 // The access line read by route= or path= under each of the server's own roots, by / alone, with
 // an escaped slash, or by the router's own route values, is reported, and so is status= beside the
 // access line's message.

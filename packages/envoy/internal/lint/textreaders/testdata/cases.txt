@@ -17,9 +17,9 @@ read	[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second]
 none	level=WARN
 none	level=ERROR msg="outbox row failed"
 none	jsonPayload.msg="checks settlement published"
-# The access line by its attributes: route= or path= under each of the server's own roots, at a
-# probe's or the metrics' path, or of / alone, a slash escaped too, route= of the router's own
-# values, and method= or status= on a line that names its message.
+# The access line by its attributes, after a pattern's \b, \B or \A too: route= or path= under each
+# of the server's own roots, at a probe's or the metrics' path, or of / alone, a slash escaped too,
+# route= of the router's own values, and method= or status= (a code or a pattern of one) beside its message.
 read	grep ' route=/api/v1/issues ' "$log"
 read	grep -F 'path=/ws/doc/' "$log"
 read	grep 'route=/auth/start' "$log"
@@ -37,9 +37,16 @@ read	grep -c 'route=unmatched' "$1"
 read	grep 'route=refused status=403' "$log"
 read	dispatch: request status=500
 read	msg="dispatch: request" method=POST
+read	grep -E '\broute=unmatched\b' "$log"
+read	grep -E '\Bpath=/api/' "$log"
+read	grep -E '\Aroute=refused' "$log"
+read	grep -E 'dispatch: request.*\bmethod=GET' "$log"
+read	grep -E 'dispatch: request.*\Bstatus=500' "$log"
+read	grep -E 'dispatch: request.*\Astatus=[45]' "$log"
+read	grep -E 'dispatch: request.*status=[45][0-9]{2}' "$log"
 # The daemon's and the listener's paths under /v1/, a flag, a metric's labels, a JSON member, a
-# shell's status=$?, a route that names no path, a query's status, a format of a status, and a
-# value that only starts like a probe's path or a route of the router's are none.
+# shell's status=$?, a route that names no path, a query's status, a format of a status (beside the
+# message too), and a value that only starts like a probe's path or a route of the router's are none.
 none	method=GET status=500 path=/v1/legion/agents
 none	grep -c 'path=/v1/legion/agents status=200' "$log"
 none	gh api --method=GET repos/acme/widgets/pulls
@@ -53,6 +60,12 @@ none	t.Fatalf("status=%d", got)
 none	grep -c 'path=/metricsd' "$log"
 none	grep -c 'route=unmatchedness' "$log"
 none	*/*) path=/${path#*/} ;;
+none	dispatch: request status=$?
+none	dispatch: request status=%d
+none	dispatch: request status=%[1]03d
+none	dispatch: request status=%+5.2f
+none	dispatch: request jsonPayload.status=500
+none	dispatch: request --status=500
 # A shell's declaration of a request path, quoted or after its keyword, names no line.
 none	path="/api/v1/issues"
 none	readonly route="/api/v1/issues"

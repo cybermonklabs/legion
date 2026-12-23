@@ -51,8 +51,9 @@ func eachValue(info *types.Info, file *ast.File, judge func(node ast.Node, value
 
 // constantOf is expression's constant value, or nil: the type checker's where it records one, and
 // otherwise (a file the build leaves out, an import path, a struct tag, or an expression the
-// language does not fold) that of a literal, a + of constant strings, or strconv.Quote of a constant
-// string, which a read writes as the quoted text of a constant.
+// language does not fold) that of a literal, a + of constant strings, strconv.Quote of a constant
+// string, which a read writes as the quoted text of a constant, or fmt.Sprintf of a constant format
+// and constant arguments, which a read writes as what fmt makes of them.
 func constantOf(info *types.Info, expression ast.Expr) constant.Value {
 	if info != nil {
 		if value := info.Types[expression].Value; value != nil {
@@ -78,6 +79,13 @@ func constantOf(info *types.Info, expression ast.Expr) constant.Value {
 		if len(expression.Args) == 1 && calls(info, expression, "strconv", "Quote") {
 			if text, ok := constantString(info, expression.Args[0]); ok {
 				return constant.MakeString(strconv.Quote(text))
+			}
+		}
+		if len(expression.Args) > 0 && calls(info, expression, "fmt", "Sprintf") {
+			if format, ok := constantString(info, expression.Args[0]); ok {
+				if values, ok := goValues(info, expression.Args[1:]); ok {
+					return constant.MakeString(fmt.Sprintf(format, values...))
+				}
 			}
 		}
 	}
@@ -117,12 +125,16 @@ func formatCall(info *types.Info, call *ast.CallExpr) (format ast.Expr, args []a
 	return call.Args[0], call.Args[1:], true
 }
 
-// formatValue is format with each verb whose argument is a constant written as fmt writes that
-// argument, %% as %, and each other verb as it stands. A verb's explicit argument index ([n], just
-// before the verb's letter) chooses its argument and the next verb's, as fmt's does. A * width or
-// precision, or an index anywhere else, leaves it and the rest of format as they stand, since what
-// each verb takes is then no longer read from the verb alone.
+// formatValue is format as fmt writes it with args where each is a constant. Otherwise it is format
+// with each verb whose argument is a constant written as fmt writes that argument, %% as %, and
+// each other verb as it stands. A verb's explicit argument index ([n], just before the verb's
+// letter) chooses its argument and the next verb's, as fmt's does. A * width or precision, or an
+// index anywhere else, leaves it and the rest of format as they stand, since what each verb takes
+// is then no longer read from the verb alone.
 func formatValue(info *types.Info, format string, args []ast.Expr) string {
+	if values, ok := goValues(info, args); ok {
+		return fmt.Sprintf(format, values...)
+	}
 	var value strings.Builder
 	next := 0
 	for at := 0; at < len(format); at++ {
@@ -169,6 +181,17 @@ func formatValue(info *types.Info, format string, args []ast.Expr) string {
 		}
 	}
 	return value.String()
+}
+
+// goValues are args as the Go values fmt formats, where each is a constant goValue takes.
+func goValues(info *types.Info, args []ast.Expr) ([]any, bool) {
+	values := make([]any, len(args))
+	for index, arg := range args {
+		if values[index] = goValue(constantOf(info, arg)); values[index] == nil {
+			return nil, false
+		}
+	}
+	return values, true
 }
 
 // goValue is value as the Go value fmt formats, or nil for no constant.

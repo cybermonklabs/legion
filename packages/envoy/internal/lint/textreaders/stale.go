@@ -47,15 +47,15 @@ func reportGone(pass *analysis.Pass, root string, readers map[string]map[string]
 }
 
 // reportStale reports each of entries, file's census, that admits fewer raw reads of file than its
-// count, or none: counts are the raw reads of file that hold each text.
-func reportStale(pass *analysis.Pass, file heldFile, entries map[string]Entry, counts map[string]int) {
+// count, or none: counts are the places of each text over a raw read's key in file.
+func reportStale(reportf reporter, file heldFile, entries map[string]Entry, counts map[string]int) {
 	for _, text := range slices.Sorted(maps.Keys(entries)) {
 		switch count, entry := counts[text], entries[text]; {
 		case count == 0:
-			report.Absence(pass, file.syntax.Package, "%s's entry %q of textreaders.TextReaders admits no raw read of the server's text form, so it says nothing: "+
+			reportf(file.syntax.Package, "%s's entry %q of textreaders.TextReaders admits no raw read of the server's text form, so it says nothing: "+
 				"delete it, or name the text the read holds now", file.path, text)
 		case count < entry.Reads:
-			report.Absence(pass, file.syntax.Package, "%s's entry %q of textreaders.TextReaders counts %d raw reads of the server's text form, and the file holds %d: "+
+			reportf(file.syntax.Package, "%s's entry %q of textreaders.TextReaders counts %d raw reads of the server's text form, and the file holds %d: "+
 				"make its count %d", file.path, text, entry.Reads, count, count)
 		}
 	}

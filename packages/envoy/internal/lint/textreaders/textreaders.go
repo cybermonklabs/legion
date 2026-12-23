@@ -19,10 +19,13 @@
 //
 // It judges each string value a file holds as one value: a literal, a constant expression (a + of
 // literals and constants, whose value the type checker folds; in a file no set compiles, which it
-// does not check, a + of literals), strconv.Quote of a constant string, and a call of fmt.Sprintf
-// or fmt.Errorf whose format is constant, with each constant argument written into its verb (the
-// argument a verb's index names, as in %[1]q, where it names one). A named constant alone is
-// judged where it is declared.
+// does not check, a + of literals), strconv.Quote of a constant string and fmt.Sprintf of a
+// constant format and constant arguments, each wherever it stands in such an expression, and a
+// call of fmt.Sprintf or fmt.Errorf whose format is constant, with each constant argument written
+// into its verb (the argument a verb's index names, as in %[1]q, where it names one). Where every
+// argument is constant, the value is what fmt writes, * widths and precisions among it; where one
+// is not, a * width or precision, or an index before one, leaves the rest of the format as it
+// stands. A named constant alone is judged where it is declared.
 //
 // A raw read is a value that holds msg= (not as a member of something else, so jsonPayload.msg= is
 // none, though a pattern's \b, \B or \A before it is a boundary), any run of quotes, backslashes,
@@ -48,8 +51,10 @@
 //   - a shell's declaration of a route or a path (readonly, local, export or declare before the
 //     key), which names no line;
 //   - a read TextReaders admits, each by its file and text, with its class, its evidence and its
-//     count: the number of raw reads of the file that hold the text. A read beyond the count is
-//     reported as one no entry admits.
+//     count: the number of places in the file where the text stands over the key (msg=, route=,
+//     path=, method= or status=) of a raw read. Each raw read of a value is judged on its own: a
+//     place over several keys of a value is counted once, and a read no place stands over, or
+//     whose places are all beyond their count, is reported as one no entry admits.
 //
 // A fixture file (testdata/, a captured .stderr file) is no Go file of a package, and the rule reads
 // none. The scripts (one without an extension that starts with #! among them), the documents, the
@@ -72,10 +77,10 @@
 //
 // (-textreaders runs this analyzer alone.) A census line that says nothing (an entry that admits
 // fewer reads than its count, or none, and a writer of messages.txt that holds no text of its
-// message) fails nothing, so a change that deletes a read or a line its writer logs, or the file
-// that holds it, fails no check because the census still names it. The stale mode reports each
-// such line, and fails on one; whoever merges main runs the stale checks. From the repository
-// root, the Bun rule and the supplement take the same variable:
+// message or that the module lacks) fails nothing, so a change that deletes a read or a line its
+// writer logs, or the file that holds it, fails no check because the census still names it. The
+// stale mode reports each such line, and fails on one; whoever merges main runs the stale checks.
+// From the repository root, the Bun rule and the supplement take the same variable:
 //
 //	bazel test //scripts:bun_test_text_readers //packages/envoy/internal/lint/textreaders/passless:passless_test --test_env=TEXT_READERS_STALE=1
 //
@@ -91,14 +96,16 @@
 // package, its build under another tag set), and a pass judges no entry of a file it does not
 // read: a file a tag set leaves out is judged under the set that compiles it, and one no set
 // compiles in each pass that reads it by syntax. The supplement judges files of packages with
-// no pass. A writer that is a directory is judged in that package's pass, and one that holds no
-// package of its own (internal/dispatch) by its being there alone.
+// no pass, and reports each writer the module lacks (os.Stat of its path under the module's
+// directory). A writer that is a directory is judged in that package's pass; one that holds no
+// package of its own (internal/dispatch) only by its being there.
 package textreaders
 
 import (
 	"go/ast"
 	"go/build"
 	"go/parser"
+	"go/token"
 	"go/types"
 	"maps"
 	"regexp"
@@ -124,9 +131,12 @@ func newAnalyzer(readers map[string]map[string]Entry, messages []Message) *analy
 		Doc:  "reports a string value of a Go file of the module, but the shared readers' packages, that reads the Dispatch server's text form raw - msg= and one of the server's messages (textreaders' messages.txt), or the access line's route=, path=, method= or status= - and is neither a captured line, nor a shell's declaration, nor among the reads textreaders.TextReaders admits; with -stale, also each entry of TextReaders that admits fewer reads than its count, and each writer of messages.txt that holds no text of its message",
 	}
 	stale := analyzer.Flags.Bool("stale", false, "also report each entry of textreaders.TextReaders that admits fewer reads than its count (judged in the pass that reads its file) or whose file the module lacks (judged in the pass of package textreaders), and each writer of messages.txt that holds no text of its message")
-	rawRead := rawReadOf(messages)
+	built := newRule(readers, messages, false)
 	analyzer.Run = func(pass *analysis.Pass) (any, error) {
-		return nil, rule{readers: readers, messages: messages, rawRead: rawRead, stale: *stale}.run(pass)
+		// The flag holds its value only once go vet has parsed it, after the analyzer is built.
+		r := built
+		r.stale = *stale
+		return nil, r.run(pass)
 	}
 	return analyzer
 }
@@ -147,6 +157,15 @@ type rule struct {
 	stale    bool
 }
 
+// newRule is the rule over readers and messages, reporting what says nothing where stale holds.
+func newRule(readers map[string]map[string]Entry, messages []Message, stale bool) rule {
+	return rule{readers: readers, messages: messages, rawRead: rawReadOf(messages), stale: stale}
+}
+
+// reporter reports a diagnostic at pos whose message is the analyzer's name, ": " and the
+// formatted text.
+type reporter func(pos token.Pos, format string, args ...any)
+
 // textReaderRule is what a raw read is told: how the server's lines are read, and what the rule
 // passes over.
 const textReaderRule = "The server's lines are read through the shared readers, which take each form the server and its writers " +
@@ -163,9 +182,13 @@ type heldFile struct {
 }
 
 func (r rule) run(pass *analysis.Pass) error {
-	within, ok := strings.CutPrefix(strings.TrimSuffix(pass.Pkg.Path(), "_test"), report.ModulePath+"/")
-	if !ok {
+	pkg := strings.TrimSuffix(pass.Pkg.Path(), "_test")
+	if !report.InModule(pkg) {
 		return nil
+	}
+	within := "."
+	if rest, ok := strings.CutPrefix(pkg, report.ModulePath+"/"); ok {
+		within = rest
 	}
 	if within == censusPackage {
 		return r.runCensus(pass)
@@ -188,12 +211,13 @@ func (r rule) run(pass *analysis.Pass) error {
 			held = append(held, heldFile{file, site.Path, nil})
 		}
 	}
+	reportf := func(pos token.Pos, format string, args ...any) { report.Reportf(pass, pos, format, args...) }
 	values := map[string][]string{}
 	for _, file := range held {
-		counts, fileValues := r.judge(pass, file)
+		counts, fileValues := r.judge(reportf, file)
 		if r.stale {
 			values[file.path] = fileValues
-			reportStale(pass, file, r.readers[file.path], counts)
+			reportStale(reportf, file, r.readers[file.path], counts)
 		}
 	}
 	if r.stale {
@@ -215,38 +239,64 @@ func (r rule) runCensus(pass *analysis.Pass) error {
 	return reportGone(pass, root, r.readers)
 }
 
-// judge reports each raw read of file that no entry of its census admits, and returns how many of
-// its raw reads hold each text of the census, and in the stale mode every string value it holds.
-func (r rule) judge(pass *analysis.Pass, file heldFile) (counts map[string]int, values []string) {
+// judge reports each value of file that holds a raw read no entry of its census admits, and returns
+// how many places of each text of the census stand over a raw read's key, and in the stale mode
+// every string value it holds. A place admits each read whose key it stands over while the places
+// of its text counted so far in the file are within its entry's count.
+func (r rule) judge(reportf reporter, file heldFile) (counts map[string]int, values []string) {
 	entries := r.readers[file.path]
+	texts := slices.Sorted(maps.Keys(entries))
 	test := strings.HasSuffix(file.path, "_test.go")
 	counts = map[string]int{}
+	type place struct {
+		start int
+		text  string
+	}
 	eachValue(file.info, file.syntax, func(node ast.Node, value string, formatted bool) {
 		if r.stale {
 			values = append(values, value)
 		}
-		if !readsRaw(r.rawRead, value, formatted, test) {
+		keys := rawReads(r.rawRead, value, formatted, test)
+		if len(keys) == 0 {
 			return
 		}
-		admitted, spent := false, ""
-		for _, text := range slices.Sorted(maps.Keys(entries)) {
-			if !strings.Contains(value, text) {
-				continue
+		places := map[place]bool{}
+		unadmitted, spent := false, ""
+		for _, key := range keys {
+			admitted, beyond := false, ""
+			for _, text := range texts {
+				// Each place of text over key, the nearest first, as scripts/text-readers.ts takes them.
+				for end := min(key+len(text), len(value)); ; {
+					start := strings.LastIndex(value[:end], text)
+					if start < 0 || key >= start+len(text) {
+						break
+					}
+					at := place{start, text}
+					ok, counted := places[at]
+					if !counted {
+						counts[text]++
+						ok = counts[text] <= entries[text].Reads
+						places[at] = ok
+					}
+					if ok {
+						admitted = true
+					} else if beyond == "" {
+						beyond = text
+					}
+					end = start + len(text) - 1
+				}
 			}
-			counts[text]++
-			if counts[text] <= entries[text].Reads {
-				admitted = true
-			} else if spent == "" {
-				spent = text
+			if !admitted && !unadmitted {
+				unadmitted, spent = true, beyond
 			}
 		}
 		switch {
-		case admitted:
+		case !unadmitted:
 		case spent != "":
-			report.Reportf(pass, node.Pos(), "%s reads the server's text form raw (%q), a read beyond the %d its entry %q of textreaders.TextReaders counts. %s",
+			reportf(node.Pos(), "%s reads the server's text form raw (%q), a read beyond the %d its entry %q of textreaders.TextReaders counts. %s",
 				file.path, excerpt(value), entries[spent].Reads, spent, textReaderRule)
 		default:
-			report.Reportf(pass, node.Pos(), "%s reads the server's text form raw (%q). %s", file.path, excerpt(value), textReaderRule)
+			reportf(node.Pos(), "%s reads the server's text form raw (%q). %s", file.path, excerpt(value), textReaderRule)
 		}
 	})
 	return counts, values

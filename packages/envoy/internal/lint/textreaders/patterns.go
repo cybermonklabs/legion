@@ -16,59 +16,70 @@ const accessLine = "dispatch: request"
 // be escaped.
 const accessRoot = `\\*/(?:(?:api|ws|auth|debug)\\*/|(?:healthz|readyz|livez|metrics)(?:[^-\w]|$)|(?:\\*['"` + "`" + `]|\s|\$(?:[^{(\w]|$)|$))`
 
+// keyStart is what may come before a key of the access line, as the pattern's first group, so the
+// key starts where the group ends: the start of a line, any character but -, ., a word character,
+// {, a comma, [ or + (after which the key is a flag, a JSON member, a metric's label or a query
+// parameter), or a pattern's boundary escape (\b, \B or \A).
+const keyStart = `(^|[^-.\w{,\[+]|\\[bBA])`
+
 var (
 	// accessRoute matches the access line's route= and path= with a value that accessRoot starts,
 	// and route= with the router's own route values, unmatched and refused: either alone reads the
-	// request line by its text attributes. Neither counts after -, ., a word character, {, a comma,
-	// [ or +, where the key is a flag, a JSON member, a metric's label or a query parameter.
-	accessRoute = regexp.MustCompile(`(?:^|[^-.\w{,\[+])(?:(?:route|path)=` + accessRoot + `|route=(?:unmatched|refused)(?:[^-\w]|$))`)
-	// accessAttribute matches the access line's method= with an HTTP method and status= with a
-	// code: the daemon's own lines hold such keys too, so they read the request line only on a
-	// line that names it (accessLine).
-	accessAttribute = regexp.MustCompile(`(?:^|[^-.\w{,\[+])(?:method=(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|status=\d)`)
+	// request line by its text attributes.
+	accessRoute = regexp.MustCompile(keyStart + `(?:(?:route|path)=` + accessRoot + `|route=(?:unmatched|refused)(?:[^-\w]|$))`)
+	// accessAttribute matches the access line's method= with an HTTP method and status= with a code
+	// or a pattern of one (a digit, a class, a group, a dot, or a class escape such as \d or \S);
+	// what a shell ($?) or a format (%d) fills in is none. The daemon's own lines hold such keys
+	// too, so they read the request line only on a line that names it (accessLine).
+	accessAttribute = regexp.MustCompile(keyStart + `(?:method=(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|status=(?:\d|[\[(.]|\\+[dDsSwW]))`)
 	// shellDeclaration matches what comes before a key on a line that declares it in a shell
 	// (readonly route=/api/...): a variable's value, which names no line.
 	shellDeclaration = regexp.MustCompile(`^\s*(?:readonly|local|export|declare)\s+$`)
 )
 
-// rawReadOf matches slog's text form of the lines of messages: the msg= key, not a member of
-// another name (after a pattern's boundary escape, \b, \B or \A, it is no member), any run of
-// quotes, backslashes, question marks and dots (a pattern's stand-in for the quote), and one of
-// the messages.
+// rawReadOf matches slog's text form of the lines of messages: the msg= key, which starts where the
+// pattern's first group ends, not a member of another name (after a pattern's boundary escape, \b,
+// \B or \A, it is no member), any run of quotes, backslashes, question marks and dots (a pattern's
+// stand-in for the quote), and one of the messages.
 func rawReadOf(messages []Message) *regexp.Regexp {
-	return regexp.MustCompile(`(?:^|[^.\w]|\\[bBA])msg=[\\"?.]*(?:` + alternation(messages) + `)`)
+	return regexp.MustCompile(`(^|[^.\w]|\\[bBA])msg=[\\"?.]*(?:` + alternation(messages) + `)`)
 }
 
-// readsRaw reports whether value, a string the code holds, reads the server's text form raw: on a
-// line of value, a match of rawRead, of accessRoute that no shell's declaration comes before, or of
-// accessAttribute on a line that names the access line, that no captured line holds where test,
-// whether value is a test file's, holds that a captured line is a line the test feeds a reader.
-// formatted is whether fmt writes value, whose stamp may then be a verb.
-func readsRaw(rawRead *regexp.Regexp, value string, formatted, test bool) bool {
+// rawReads are the offsets in value, a string the code holds, of the key of each raw read of the
+// server's text form it holds, in order: on a line of value, each match of rawRead, of accessRoute
+// that no shell's declaration comes before, or of accessAttribute on a line that names the access
+// line, whose key no captured line holds where test, whether value is a test file's, holds that a
+// captured line is a line the test feeds a reader. formatted is whether fmt writes value, whose
+// stamp may then be a verb.
+func rawReads(rawRead *regexp.Regexp, value string, formatted, test bool) []int {
 	stamp := capturedStamp
 	if formatted {
 		stamp = formattedStamp
 	}
+	var keys []int
+	offset := 0
 	for _, line := range strings.Split(value, "\n") {
 		var spans [][2]int
 		if test {
 			spans = capturedSpans(line, stamp)
 		}
-		uncaptured := func(at int) bool {
-			return !slices.ContainsFunc(spans, func(span [2]int) bool { return span[0] <= at && at < span[1] })
-		}
-		matched := func(pattern *regexp.Regexp) bool {
-			return slices.ContainsFunc(pattern.FindAllStringIndex(line, -1), func(match []int) bool { return uncaptured(match[0]) })
-		}
-		if matched(rawRead) || strings.Contains(line, accessLine) && matched(accessAttribute) {
-			return true
-		}
-		for _, match := range accessRoute.FindAllStringIndex(line, -1) {
-			key := match[0] + strings.IndexAny(line[match[0]:match[1]], "rp")
-			if uncaptured(key) && !shellDeclaration.MatchString(line[:key]) {
-				return true
+		take := func(pattern *regexp.Regexp, holds func(key int) bool) {
+			for _, match := range pattern.FindAllStringSubmatchIndex(line, -1) {
+				key := match[3]
+				captured := slices.ContainsFunc(spans, func(span [2]int) bool { return span[0] <= key && key < span[1] })
+				if !captured && holds(key) {
+					keys = append(keys, offset+key)
+				}
 			}
 		}
+		always := func(int) bool { return true }
+		take(rawRead, always)
+		take(accessRoute, func(key int) bool { return !shellDeclaration.MatchString(line[:key]) })
+		if strings.Contains(line, accessLine) {
+			take(accessAttribute, always)
+		}
+		offset += len(line) + 1
 	}
-	return false
+	slices.Sort(keys)
+	return keys
 }

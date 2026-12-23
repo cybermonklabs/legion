@@ -6,15 +6,17 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // rowMessages are the server's messages the rows read, with the writers of the stale tree.
@@ -23,29 +25,53 @@ var rowMessages = parseMessages("dispatch\tinternal/dispatch\n" +
 	"ci reconcile\tinternal/dispatch/cireconcile\n" +
 	"webhook redeliver\tinternal/dispatch/redeliver\n")
 
-// A raw read of one of the server's messages, in a non-test file or a test file, is reported in
-// each spelling (msg="dispatch quoted, escaped, bare, as a pattern's optional quote or dot or after
-// its \b, a message of a package the server links, a textPayload filter, a format, a CloudWatch
-// filter, a value composed of constants, quoted from one or formatted from them, by an indexed verb
-// too), and so is a read of the access line by route= or path= under each of the server's own roots
-// or of / alone, an escaped slash too, by route= of the router's own values (in a tool's non-test
-// file of loadtest too), or by status= beside its message; a read beside a read of the Cloud form;
-// a pattern that starts with a stamp, a bare literal whose stamp is a verb, and a captured line in
-// a non-test file; beyond the texts its file's entries name, and beyond an entry's count. A level
-// alone, method= or status= without the access line's message, a daemon's path under /v1/, a flag,
-// a metric's labels, a JSON member, a shell's declaration and its status=$?, a route that is no
-// path, a query's status, a format of a status, a message the server does not write, a named
-// constant alone, a test's captured line, by its whole stamp or one fmt.Sprintf writes into its
-// verb, a read the census admits and the shared reader's package are not.
+// A raw read of one of the server's messages, in a non-test file or a test file, in the module's
+// root package and its external test package too, is reported in each spelling (msg="dispatch
+// quoted, escaped, bare, as a pattern's optional quote or dot or after its \b, a message of a
+// package the server links, a textPayload filter, a format, a CloudWatch filter, a value composed
+// of constants, quoted from one or formatted from them, by an indexed verb too, and fmt.Sprintf of
+// constants inside a + or strconv.Quote, with a * width or precision too), and so is a read of the
+// access line by route= or path= under each of the server's own roots or of / alone, an escaped
+// slash too, by route= of the router's own values (in a tool's non-test file of loadtest too), or
+// by status= beside its message; a read beside a read of the Cloud form; a pattern that starts
+// with a stamp, a bare literal whose stamp is a verb, and a captured line in a non-test file;
+// beyond the texts its file's entries name, and beyond an entry's count. A level alone, method= or
+// status= without the access line's message, a daemon's path under /v1/, a flag, a metric's
+// labels, a JSON member, a shell's declaration and its status=$?, a route that is no path, a
+// query's status, a format of a status, a message the server does not write, a named constant
+// alone, a format of a value no constant holds, a test's captured line, by its whole stamp or one
+// fmt.Sprintf writes into its verb, a read the census admits, the shared reader's package and a
+// package outside the module whose path starts as the module's does are not.
 func TestARawReadOfTheTextFormIsReported(t *testing.T) {
 	t.Parallel()
 	analyzer := newAnalyzer(map[string]map[string]Entry{
 		"internal/dispatch/api/admitted_test.go": {`msg="dispatch: open database; retrying"`: {OwnLogger, "the row's own logger", 1}},
 	}, rowMessages)
 	analysistest.Run(t, analysistest.TestData(), analyzer,
+		"github.com/sjawhar/envoy",
 		"github.com/sjawhar/envoy/internal/dispatch/api",
 		"github.com/sjawhar/envoy/loadtest",
-		"github.com/sjawhar/envoy/dispatchlog")
+		"github.com/sjawhar/envoy/dispatchlog",
+		"github.com/sjawhar/envoyish")
+}
+
+// Each raw read of a value needs a place of an entry's text over its key, within the entry's
+// count: a read appended to an admitted text, and a second copy of the text, are reported, and one
+// place over several keys of a value is counted once.
+func TestEachOccurrenceNeedsItsOwnAllowance(t *testing.T) {
+	t.Parallel()
+	analyzer := newAnalyzer(map[string]map[string]Entry{
+		"internal/allowances/appended_test.go": {
+			`textPayload:"route=/ws/doc/{room}"`: {OlderBuilds, "a filter of older text logs", 1},
+		},
+		"internal/allowances/repeated_test.go": {
+			`msg="dispatch: listening"`: {OwnLogger, "a test's own logger", 1},
+		},
+		"internal/allowances/overlapping_test.go": {
+			`msg="dispatch: request" method=GET status=500 route=/api/`: {OwnLogger, "a test's own logger", 1},
+		},
+	}, rowMessages)
+	analysistest.Run(t, analysistest.TestData(), analyzer, "github.com/sjawhar/envoy/internal/allowances")
 }
 
 // staleCensus is the census of the stale tree's rows.
@@ -171,7 +197,7 @@ func TestEachSharedCaseIsJudgedAsItSays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	judging := rule{messages: Messages, rawRead: rawReadOf(Messages)}
+	judging := newRule(nil, Messages, false)
 	for number, line := range strings.Split(strings.TrimRight(string(text), "\n"), "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -190,8 +216,7 @@ func TestEachSharedCaseIsJudgedAsItSays(t *testing.T) {
 			t.Fatal(err)
 		}
 		reported := false
-		pass := &analysis.Pass{Analyzer: Analyzer, Fset: fset, Report: func(analysis.Diagnostic) { reported = true }}
-		judging.judge(pass, heldFile{file, "case_test.go", info})
+		judging.judge(func(token.Pos, string, ...any) { reported = true }, heldFile{file, "case_test.go", info})
 		if reported != (kind == "read") {
 			t.Errorf("cases.txt:%d: %q is judged a raw read: %t, want %t", number+1, value, reported, kind == "read")
 		}
@@ -206,6 +231,34 @@ func TestEveryEntryHasItsClassEvidenceAndCount(t *testing.T) {
 			if entry.Class < ChangesWithTheFormat || entry.Class > OwnLogger || entry.Evidence == "" || entry.Reads < 1 {
 				t.Errorf("TextReaders' entry %s %q has class %d, evidence %q and count %d, want a class of 1 to 3, its evidence and a count of 1 or more", file, text, entry.Class, entry.Evidence, entry.Reads)
 			}
+		}
+	}
+}
+
+// linuxNames fixes the names go_build_tags.py's NOT_TAGS lists, which no linux tag set chooses,
+// and linux, a platform's name, and no other.
+func TestLinuxBuildInputsAgreeWithTheTagSelector(t *testing.T) {
+	t.Parallel()
+	script := testcheckout.Runfile(".github/scripts/go_build_tags.py")
+	if os.Getenv("TEST_SRCDIR") == "" || os.Getenv("TEST_WORKSPACE") == "" {
+		script = filepath.Join("../../../../..", script)
+	}
+	command := exec.Command("python3", "-c", "import runpy, sys; print('\\n'.join(sorted(runpy.run_path(sys.argv[1])['NOT_TAGS'])))", script)
+	var stderr strings.Builder
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("reading go_build_tags.py's NOT_TAGS: %v\n%s", err, stderr.String())
+	}
+	tags := strings.Fields(string(output))
+	for name := range linuxNames {
+		if name != "linux" && !slices.Contains(tags, name) {
+			t.Errorf("%s is fixed by the analyzer but selectable by go_build_tags.py", name)
+		}
+	}
+	for _, name := range tags {
+		if _, fixed := linuxNames[name]; !fixed {
+			t.Errorf("%s is fixed by go_build_tags.py but selectable by the analyzer", name)
 		}
 	}
 }

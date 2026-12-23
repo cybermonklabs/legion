@@ -121,6 +121,10 @@ func firstPackageClause(pass *analysis.Pass) token.Pos {
 
 func moduleDir(pass *analysis.Pass) (dir string, ok bool) {
 	within, ok := strings.CutPrefix(pass.Pkg.Path(), ModulePath)
+	if within == "_test" {
+		// The root package's external test package sits in the root's own directory.
+		within = ""
+	}
 	if !ok || (within != "" && within[0] != '/') {
 		return "", false
 	}
