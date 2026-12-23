@@ -1,8 +1,10 @@
-import { afterEach, expect, jest, test } from "bun:test";
+import { afterEach, expect, jest, onTestFinished, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { loopbackHost } from "@legion/test-fixtures/loopback-host";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { claimFirstTurnBoundMs, DEFAULT_CLAIM_FIRST_TURN_BOUND_MS } from "./claim-first-turn-bound";
 import { createLegionDaemonClient } from "./daemon-client";
 import {
@@ -91,7 +93,9 @@ function claimHost(options: {
     },
     log: (line) => lines.push(line),
     stopping: "exiting so the daemon launches it again",
-    stop: () => steps.push("stop"),
+    stop: () => {
+      steps.push("stop");
+    },
     ...options.overrides,
   };
   return {
@@ -166,24 +170,88 @@ for (const status of [400, 403, 409]) {
   });
 }
 
-test("a 5xx at claims/register is logged and rejects without stopping; a request that never reached the daemon rejects unlogged", async () => {
-  const failed = claimHost({
-    register: () => Response.json({ error: "register failed" }, { status: 503 }),
-  });
-  await expect(bootLegionClaim(failed.host)).rejects.toThrow(
-    "POST /legion/v1/claims/register failed with 503: register failed"
-  );
-  expect(failed.steps).not.toContain("stop");
-  expect(failed.lines).toEqual(["claims/register registration failed (503): register failed"]);
-
-  const unreachable = claimHost({
-    register: () => {
-      throw new TypeError("fetch failed");
+test("does not replay registration when the recipient redirects to a refused connection", async () => {
+  const refused = refusingOrigin();
+  const requests: string[] = [];
+  const server = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch: async (request) => {
+      requests.push(new URL(request.url).pathname);
+      if (requests.length === 1) {
+        await request.json();
+        return Response.redirect(refused, 307);
+      }
+      return Response.json(registered);
     },
   });
-  await expect(bootLegionClaim(unreachable.host)).rejects.toThrow("fetch failed");
-  expect(unreachable.steps).not.toContain("stop");
-  expect(unreachable.lines).toEqual([]);
+  onTestFinished(() => server.stop(true));
+  const { host, capabilities, steps } = claimHost({
+    overrides: {
+      daemon: createLegionDaemonClient(server.url.origin, { pluginContract: CONTRACT }),
+    },
+  });
+
+  await bootLegionClaim(host);
+  expect(requests).toEqual(["/legion/v1/claims/register"]);
+  expect(steps).toEqual(["stop"]);
+  expect(capabilities).toEqual([]);
+});
+
+test("stops without replaying after the server receives registration and its reply is lost", async () => {
+  const received: unknown[] = [];
+  const server = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch: async (request) => {
+      received.push(await request.json());
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error("connection reset"));
+          },
+        })
+      );
+    },
+  });
+  onTestFinished(() => server.stop(true));
+  const { host, capabilities, steps } = claimHost({
+    overrides: {
+      daemon: createLegionDaemonClient(server.url.origin, { pluginContract: CONTRACT }),
+    },
+  });
+
+  await bootLegionClaim(host);
+  expect(received).toEqual([registration]);
+  expect(steps).toEqual(["stop"]);
+  expect(capabilities).toEqual([]);
+});
+
+test("does not treat a proxy's 429 answer as a refused connection", async () => {
+  let attempts = 0;
+  const { host, capabilities, steps } = claimHost({
+    register: () =>
+      ++attempts === 1 ? new Response("proxy busy", { status: 429 }) : Response.json(registered),
+  });
+
+  await bootLegionClaim(host);
+  expect(steps).toEqual([`claims/register ${JSON.stringify(registration)}`, "stop"]);
+  expect(capabilities).toEqual([]);
+});
+
+test("stopping the host cancels a registration waiting for the daemon", async () => {
+  const stopped = new AbortController();
+  const refused = claimHost({
+    register: () => {
+      throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+    },
+    overrides: { signal: stopped.signal, log: () => stopped.abort() },
+  });
+
+  const boot = await bootLegionClaim(refused.host);
+  await boot.claimed;
+  expect(refused.steps).toEqual([`claims/register ${JSON.stringify(registration)}`]);
+  expect(refused.capabilities).toEqual([]);
 });
 
 // The host stops while its boot's `claims/register` is on the wire, and the daemon refuses it (R24
@@ -212,14 +280,12 @@ for (const status of [403, 503]) {
 const OUTAGES = [408, 429, 500, 501, 503] as const;
 
 for (const status of OUTAGES) {
-  test(`a ${status} at claims/register is logged and rejects without stopping`, async () => {
+  test(`a ${status} at claims/register is logged and stops without replaying`, async () => {
     const { host, steps, lines } = claimHost({
       register: () => Response.json({ error: "register failed" }, { status }),
     });
-    await expect(bootLegionClaim(host)).rejects.toThrow(
-      `POST /legion/v1/claims/register failed with ${status}: register failed`
-    );
-    expect(steps).toEqual([`claims/register ${JSON.stringify(registration)}`]);
+    await bootLegionClaim(host);
+    expect(steps).toEqual([`claims/register ${JSON.stringify(registration)}`, "stop"]);
     expect(lines).toEqual([`claims/register registration failed (${status}): register failed`]);
   });
 
