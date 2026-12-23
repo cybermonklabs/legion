@@ -142,9 +142,6 @@ const unreported = time.Duration(math.MaxInt64)
 // for one of its own; a test that reads the context right after the move would see it still live.
 // The view arms nothing, so the function returned with it releases nothing.
 func WithShownDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
-	if _, reported := ctx.Deadline(); reported {
-		return ctx, func() {}
-	}
 	return shownContext{Context: ctx, deadline: time.Now().Add(unreported)}, func() {}
 }
 
