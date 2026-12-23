@@ -612,12 +612,11 @@ type CheckBasis struct {
 // values). Results is the ids of the results that decide the answer, where the rule that answers
 // names them, the pass before the fail for PassStandsReasonPassAndFail, and Commit is their
 // commit, "" where Results is empty. A before_merge check carries a subject for each head a pass
-// must stand at, within its scope (its ci_repo repository and its branches, where it names
-// them): each open pull request's head there, or, where none is open there, the final head of the
-// one that merged last. A check that is not yet due, or whose branches match no pull request,
-// carries none. Deploy is the current deploy of the program a live check reads (subject
-// production or graph), nil for a check of code and for a live check whose program Dispatch holds
-// no deploy of.
+// must stand at: the head of each open pull request the check applies to, or, if none are open,
+// the final head of the applicable pull request that merged last. If the check applies to no pull
+// request, it carries no subjects. Deploy is the current deploy of the program a live check reads
+// (subject production or graph), nil for a check of code or if Dispatch holds no deploy of that
+// program.
 type PassStands struct {
 	Answer   string              `json:"answer"`
 	Reason   string              `json:"reason,omitempty"`
@@ -659,8 +658,7 @@ const (
 // one Dispatch could not place; and a read Dispatch makes did not answer. A live check has four
 // more: it names no program; Dispatch holds no deploy of its program; the current deploy does not
 // hold the merge; and no result counts at the current deploy.
-// not_yet_due means a before_merge check without branches is waiting for an open part to merge.
-// no_pull_request_on_branches means no open or merged pull request matches the check's branches.
+// no_pull_request_on_branches means no pull request applies to the check, so it has no subjects.
 const (
 	PassStandsReasonFail                    = "fail"
 	PassStandsReasonNoResult                = "no_result"
@@ -671,7 +669,6 @@ const (
 	PassStandsReasonNoDeploy                = "no_deploy"
 	PassStandsReasonDeployNotMerged         = "deploy_not_merged"
 	PassStandsReasonNoResultFromDeploy      = "no_result_from_deploy"
-	PassStandsReasonNotYetDue               = "not_yet_due"
 	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
 
