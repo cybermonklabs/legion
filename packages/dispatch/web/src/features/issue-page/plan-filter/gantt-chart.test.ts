@@ -325,7 +325,14 @@ function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
         }
         return start === null
           ? []
-          : [{ document: null, needs: null, steps: [record(id, "step", start, null, "")], task: id }];
+          : [
+              {
+                document: null,
+                needs: null,
+                steps: [record(id, "step", start, null, "")],
+                task: id,
+              },
+            ];
       })
     ),
     tasks: sketches.map((one) =>
