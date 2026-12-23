@@ -9,6 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type { CommentThreadPage } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -17,7 +18,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type Lists,
@@ -27,6 +29,7 @@ import {
   tab,
 } from "../../__tests__/draft-matrix-fixture";
 import { jump, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import {
   dwellOn,
@@ -39,7 +42,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
-import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
+import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
@@ -63,6 +66,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -74,6 +78,7 @@ import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
+import { heldSends } from "./held-sends";
 import { threadReplySendKey } from "./usePhoneThread";
 
 beforeAll(async () => {
@@ -1524,6 +1529,133 @@ test("a refused Resolve keeps the thread and its reply, and the one that lands c
   }
 });
 
+for (const action of ["Resolve", "Accept", "Reject"] as const) {
+  test(`${action} hands the focus on once its write lands`, async () => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const root = comment("focus-comment", {
+      anchor: {
+        artifact_id: primaryDocument.id,
+        block_id: "root",
+        mark_id: "mark-1",
+        orphaned: false,
+        quote: "Old words",
+        version: 1,
+      },
+      body: "Comment to close",
+      suggestion:
+        action === "Resolve" ? null : { accepted: null, replace_with: "Replacement words" },
+    });
+    const closed = {
+      ...root,
+      resolved: true,
+      suggestion:
+        root.suggestion === null ? null : { ...root.suggestion, accepted: action === "Accept" },
+    };
+    const stub = stubLists({ comments: [root] });
+    const reread = Promise.withResolvers<Awaited<ReturnType<typeof api.listCommentThreads>>>();
+    // The Conversation's comments read: the paged route's (`conversationCommentsQuery`).
+    const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+    const answer = Promise.withResolvers<Comment>();
+    const write = spyOn(
+      api,
+      action === "Resolve"
+        ? "resolveComment"
+        : action === "Accept"
+          ? "acceptComment"
+          : "rejectComment"
+    ).mockReturnValue(answer.promise);
+    const client = newQueryClient();
+    // The shell renders the tab inside main.
+    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+    try {
+      await screen.findByText(root.body);
+      const opener = screen.getByRole("button", { name: "Expand thread" });
+      act(() => opener.focus());
+      await user.keyboard("{Enter}");
+      const control = screen.getByRole("button", {
+        name: action === "Resolve" ? action : `${action} suggestion`,
+      });
+      list.mockReturnValue(reread.promise);
+      act(() => control.focus());
+      await user.keyboard("{Enter}");
+      expect(write).toHaveBeenCalledTimes(1);
+      const notices = holdNotifications();
+      try {
+        await act(async () => answer.resolve(closed));
+        expect(list).toHaveBeenCalledTimes(2);
+      } finally {
+        notices.tell();
+      }
+      await afterFrameAndTasks();
+      if (action !== "Resolve") expect(document.activeElement).toBe(control);
+      await act(async () => reread.resolve(commentThreadPage([closed])));
+      await waitFor(() => expect(control).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      const survivor = view.container.querySelector('[data-turn="comment:focus-comment"]');
+      const buttons = within(survivor as HTMLElement).getAllByRole("button");
+      expect<(Element | null)[]>(buttons).toContain(document.activeElement);
+    } finally {
+      answer.resolve(closed);
+      reread.resolve(commentThreadPage([closed]));
+      view.unmount();
+      write.mockRestore();
+      stub.restore();
+      stopFocusFixup();
+    }
+  });
+}
+
+// Under Open, the reader's own Resolve in the phone thread closes the thread once the server takes
+// it, and the thread view gives the focus back to the card's Expand thread that opened it. The
+// read the landing starts then drops the resolved comment, that Expand thread with it, and the
+// Resolve's press, which the closing view handed to the opener, is still out through that read
+// (`useCommentActionQueue` waits for it), so the focus goes on to the control now at its place.
+test("on a phone under Open, Resolve pressed from the keyboard in the thread hands the focus on when the read after its landing drops the comment", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = stubViewport(PHONE_WIDTH);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = comment("focus-comment", { body: "Comment to resolve" });
+  const resolved = { ...root, resolved: true };
+  const stub = stubLists({ comments: [root] });
+  const reread = Promise.withResolvers<CommentThreadPage>();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const answer = Promise.withResolvers<Comment>();
+  const write = spyOn(api, "resolveComment").mockReturnValue(answer.promise);
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, newQueryClient())}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    const opener = screen.getByRole("button", { name: "Expand thread" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "Thread" });
+    const resolve = within(dialog).getByRole("button", { name: "Resolve" });
+    list.mockReturnValue(reread.promise);
+    act(() => resolve.focus());
+    await user.keyboard("{Enter}");
+    expect(write).toHaveBeenCalledTimes(1);
+    await act(async () => answer.resolve(resolved));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument()
+    );
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(opener);
+    await act(async () => reread.resolve(commentThreadPage([resolved])));
+    await waitFor(() => expect(opener).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Closed" }));
+  } finally {
+    answer.resolve(resolved);
+    reread.resolve(commentThreadPage([resolved]));
+    view.unmount();
+    write.mockRestore();
+    stub.restore();
+    stopFocusFixup();
+    restoreViewport();
+  }
+});
+
 function ownResolveOverAReply() {
   const root = comment("root-comment", { body: "Root comment" });
   const stub = stubLists({ comments: [root] });
@@ -1981,6 +2113,42 @@ test("a reply the docked composer holds refused is posted as a new comment after
   }
 });
 
+// The docked composer stays when the reader ends its reply: only the reply's line goes, Cancel
+// reply with it. The focus goes to the composer's field, which keeps the draft, and not to the
+// page's body.
+test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const stub = stubLists({
+    comments: [comment("comment-a", { body: "Comment A", created_at: "2026-09-20T00:00:00Z" })],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    await screen.findByText("Comment A");
+    const turn = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
+    if (turn === null) throw new Error("expected comment-a's turn");
+    const reply = within(turn).getByRole("button", { name: "Reply" });
+    act(() => reply.focus());
+    await user.keyboard("{Enter}");
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const cancel = within(composer).getByRole("button", { name: "Cancel reply" });
+    act(() => cancel.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(cancel.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect({
+      onBody: document.activeElement === document.body,
+      onField: document.activeElement === field,
+    }).toEqual({ onBody: false, onField: true });
+  } finally {
+    view.unmount();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
 function phoneOverCommentA(
   createComment: Mock<typeof api.createComment>,
   queryClient = newQueryClient()
@@ -2018,6 +2186,48 @@ async function writeInThread(
   await user.paste(body);
   return dialog;
 }
+
+/** Presses the thread composer's own close in `dialog` from the keyboard: Escape in its field when
+ *  `button` is null, else Enter on the button of that name. Answers the field. */
+async function closeThreadComposer(
+  user: UserEvent,
+  dialog: HTMLElement,
+  button: string | null
+): Promise<HTMLTextAreaElement> {
+  const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+  const control = button === null ? field : within(dialog).getByRole("button", { name: button });
+  act(() => control.focus());
+  await user.keyboard(button === null ? "{Escape}" : "{Enter}");
+  return field;
+}
+
+test("Comment hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const sent = Promise.withResolvers<Comment>();
+  const answer = comment("reply-a", { reply_to: "comment-a" });
+  const create = spyOn(api, "createComment").mockReturnValue(sent.promise);
+  const phone = phoneOverCommentA(create);
+  try {
+    await screen.findByText("Comment A");
+    const dialog = await writeInThread(user, phone.turn(), "A reply");
+    const field = within(dialog).getByRole("textbox", { name: "Comment" });
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(create).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(field);
+    await act(async () => sent.resolve(answer));
+    await waitFor(() => expect(field).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect<(Element | null)[]>(within(dialog).getAllByRole("button")).toContain(
+      document.activeElement
+    );
+  } finally {
+    sent.resolve(answer);
+    phone.restore();
+    stopFocusFixup();
+  }
+});
 
 test("on a phone, a thread reply refused is posted as a new comment from the docked composer after Cancel reply", async () => {
   const user = userEvent.setup();
@@ -2183,6 +2393,226 @@ for (const held of ["typed", "refused", "stopped"] as const) {
     }
   });
 }
+
+// The thread composer's own close - Cancel reply, Escape in its field, or Discard draft over a
+// stopped send - takes it off the thread view, which stays open on the comment: the focus goes to
+// that comment's Reply in the thread view, the control that opened the composer, and not to the
+// page's body.
+test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped Send"] as const)(
+  "on a phone, the thread composer's %s pressed from the keyboard hands the focus to the thread view's Reply",
+  async (close) => {
+    const user = userEvent.setup();
+    const createComment = spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    const queryClient = newQueryClient();
+    const body = "A reply the reader closes";
+    const stopped = close === "Discard draft after a stopped Send";
+    if (stopped) {
+      await stopReplySend(queryClient, createComment, threadComposerKey, body, commentAReply);
+    }
+    const phone = phoneOverCommentA(createComment, queryClient);
+    try {
+      await screen.findByText("Comment A");
+      let dialog: HTMLElement;
+      if (stopped) {
+        await user.click(within(phone.turn()).getByRole("button", { name: "Reply" }));
+        dialog = await screen.findByRole("dialog", { name: "Thread" });
+        await within(dialog).findByText(stoppedText);
+      } else {
+        dialog = await writeInThread(user, phone.turn(), body);
+      }
+      const field = await closeThreadComposer(
+        user,
+        dialog,
+        close === "Escape in the field" ? null : stopped ? "Discard draft" : close
+      );
+      await waitFor(() => expect(field.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      expect({
+        composer: field.isConnected,
+        onBody: document.activeElement === document.body,
+        onReply: document.activeElement === within(dialog).getByRole("button", { name: "Reply" }),
+      }).toEqual({ composer: false, onBody: false, onReply: true });
+    } finally {
+      phone.restore();
+    }
+  }
+);
+
+// A send of the tab's holds every Reply while it is out, the thread view's too, and leaves Back
+// alone. The thread composer the reader left with Back before the docked composer's Send shows
+// again with its comment's thread, and its own close, Escape in its field, hands the focus to Back,
+// rather than to the page's body.
+test("on a phone, the thread composer's Escape pressed from the keyboard while a send of the tab's holds the thread view's Reply hands the focus to Back", async () => {
+  const user = userEvent.setup();
+  const docked = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockImplementation(() => docked.promise);
+  const phone = phoneOverCommentA(createComment);
+  try {
+    await screen.findByText("Comment A");
+    await user.click(within(phone.turn()).getByRole("button", { name: "Reply" }));
+    let dialog = await screen.findByRole("dialog", { name: "Thread" });
+    await user.click(within(dialog).getByRole("button", { name: "Back" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument()
+    );
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    await user.click(within(composer).getByRole("textbox", { name: "Comment" }));
+    await user.paste("A message of the tab's");
+    await user.click(within(composer).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+
+    await user.click(within(phone.turn()).getByRole("button", { name: "Expand thread" }));
+    dialog = await screen.findByRole("dialog", { name: "Thread" });
+    const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
+    expect({
+      back: back.disabled,
+      reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
+    }).toEqual({ back: false, reply: true });
+    act(() => field.focus());
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect({
+      onBack: document.activeElement === back,
+      onBody: document.activeElement === document.body,
+    }).toEqual({ onBack: true, onBody: false });
+  } finally {
+    await act(async () => {
+      docked.reject(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }));
+      await docked.promise.catch(() => {});
+    });
+    phone.restore();
+  }
+});
+
+// The thread composer's Retry goes as its press sends the refused reply again, and the shared
+// hand-off walks the focus back onto Send, held while the reply is out. The reply's landing ends
+// the reply and takes the composer away, Send with it: the press that put the focus on Send
+// follows it there (`focus-place.ts`'s `follow`), so the focus goes on from its place.
+test("on a phone, the thread composer's Retry pressed from the keyboard hands the focus on when the reply's landing takes the composer away", async () => {
+  const user = userEvent.setup();
+  const landing = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment")
+    .mockRejectedValueOnce(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }))
+    .mockImplementation(() => landing.promise);
+  const phone = phoneOverCommentA(createComment);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await screen.findByText("Comment A");
+    const dialog = await writeInThread(user, phone.turn(), "A reply sent again");
+    await user.click(within(dialog).getByRole("button", { name: "Send" }));
+    const retry = await within(dialog).findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    const send = within(dialog).getByRole("button", { name: "Sending…" });
+    await afterFrameAndTasks();
+    expect(send).toHaveFocus();
+    await act(async () =>
+      landing.resolve(comment("reply-1", { body: "A reply sent again", reply_to: "comment-a" }))
+    );
+    await waitFor(() => expect(send).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Pin" }));
+  } finally {
+    landing.resolve(comment("reply-1", { body: "A reply sent again", reply_to: "comment-a" }));
+    phone.restore();
+    stopFocusFixup();
+  }
+});
+
+// The thread card's own reply holds Back while it is out, and every Reply with it. The thread
+// composer's stopped reply, drawn again as the tab mounts, shows with its comment's thread, and its
+// own close, Escape in its field, hands the focus to the thread's list, rather than to the page's
+// body.
+test("on a phone, the thread composer's Escape pressed from the keyboard while the thread card's own reply holds Reply and Back hands the focus to the thread's list", async () => {
+  const user = userEvent.setup();
+  const createComment = spyOn(api, "createComment");
+  const queryClient = newQueryClient();
+  await stopReplySend(
+    queryClient,
+    createComment,
+    threadComposerKey,
+    "A reply the reader closes",
+    commentAReply
+  );
+  const cardReply = Promise.withResolvers<Comment>();
+  createComment.mockImplementation(() => cardReply.promise);
+  act(() => {
+    heldSends(queryClient).send(cardReplyKey, sentRequest("The card's own reply", commentAReply));
+  });
+  const phone = phoneOverCommentA(createComment, queryClient);
+  try {
+    await screen.findByText("Comment A");
+    await user.click(within(phone.turn()).getByRole("button", { name: "Expand thread" }));
+    const dialog = await screen.findByRole("dialog", { name: "Thread" });
+    await within(dialog).findByText(stoppedText);
+    const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    expect({
+      back: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled,
+      reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
+    }).toEqual({ back: true, reply: true });
+    act(() => field.focus());
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect({
+      onBody: document.activeElement === document.body,
+      onList: document.activeElement === dialog.querySelector(":scope > ol"),
+    }).toEqual({ onBody: false, onList: true });
+  } finally {
+    await act(async () => {
+      cardReply.reject(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }));
+      await cardReply.promise.catch(() => {});
+    });
+    phone.restore();
+  }
+});
+
+// The docked composer takes no draft over one of its own, so the thread composer's own close over
+// a docked draft puts its reply away: the composer stays in the thread view, hidden, for the
+// comment's Reply to bring back. Hidden with the focus inside it, it has left the reader all the
+// same, so the focus goes to that comment's Reply in the thread view, not to the page's body.
+test.each(["Escape in the field", "Cancel reply"] as const)(
+  "on a phone, the thread composer's %s pressed from the keyboard over a docked draft of its own puts the reply away and hands the focus to the thread view's Reply",
+  async (close) => {
+    const user = userEvent.setup();
+    const createComment = spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    const phone = phoneOverCommentA(createComment);
+    try {
+      await screen.findByText("Comment A");
+      const composer = screen.getByRole("form", { name: "Comment composer" });
+      const docked = within(composer).getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Comment",
+      });
+      await user.click(docked);
+      await user.paste("Docked draft");
+      const dialog = await writeInThread(user, phone.turn(), "Reply meant for A");
+      const field = await closeThreadComposer(
+        user,
+        dialog,
+        close === "Escape in the field" ? null : close
+      );
+      await waitFor(() => expect(field.closest("[hidden]")).not.toBeNull());
+      await afterFrameAndTasks();
+      expect({
+        docked: docked.value,
+        kept: field.isConnected,
+        onBody: document.activeElement === document.body,
+        onReply: document.activeElement === within(dialog).getByRole("button", { name: "Reply" }),
+      }).toEqual({ docked: "Docked draft", kept: true, onBody: false, onReply: true });
+    } finally {
+      phone.restore();
+    }
+  }
+);
 
 for (const held of ["typed", "refused", "stopped"] as const) {
   test(`on a phone, the thread card's own reply ${heldDraftWords[held]} comes back in its thread after Back`, async () => {
@@ -2454,6 +2884,34 @@ test("a comment-delivery retry to a role target checks the role's current live h
   }
 });
 
+test("Retry of a delivery keeps the focus while the retry runs", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    agents: [agent("worker-session", "Worker", ["steer"])],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: "no live session worker" })],
+      }),
+    ],
+  });
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const retry = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const button = await screen.findByRole("button", { name: "Retry" });
+    await pressHeld(user, button, { name: "Retry", sent: () => retry.mock.calls.length });
+    expect(button).toHaveTextContent("Retrying…");
+  } finally {
+    await act(async () =>
+      answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
+    );
+    view.unmount();
+    retry.mockRestore();
+    stub.restore();
+  }
+});
+
 test("a comment-delivery retry guards a same-tick double click to exactly one attempt", async () => {
   const stub = stubLists({
     agents: [agent("worker-session", "Worker", ["steer"])],
@@ -2607,6 +3065,79 @@ test("a reply's targeted-message retry checks the thread's current role holder a
     stub.restore();
   }
 });
+
+for (const location of ["root", "reply"] as const) {
+  for (const control of ["Retry", "Use BTW instead", "Use Send instead"] as const) {
+    test(`${control} hands the focus on once its write lands`, async () => {
+      const user = userEvent.setup();
+      const stopFocusFixup = emulateChromiumFocusFixup();
+      const id = location === "root" ? "delivery-root" : "delivery-reply";
+      const failed = attempt({
+        delivery: control === "Use Send instead" ? "btw" : "steer",
+        error: "no live session s1",
+        message_id: id,
+        state: "failed",
+      });
+      const success = attempt({
+        attempt: 2,
+        delivery: control === "Use BTW instead" ? "btw" : "steer",
+        message_id: id,
+        state: "sent",
+      });
+      const parent = message("delivery-root", { target: "session:s1" });
+      const post = (deliveries: MessageDelivery[]): MessageRead =>
+        location === "root"
+          ? thread({ ...parent, deliveries })
+          : thread(parent, [message(id, { deliveries, in_reply_to: parent.id })]);
+      const stub = stubLists({
+        agents: [agent("s1", "Planner", ["btw", "steer"])],
+        messages: [post([failed])],
+      });
+      const reread = Promise.withResolvers<MessageRead[]>();
+      const list = api.listIssueMessages as Mock<typeof api.listIssueMessages>;
+      const sent = Promise.withResolvers<MessageDelivery>();
+      const retry = spyOn(api, "createMessageDelivery").mockReturnValue(sent.promise);
+      const client = newQueryClient();
+      // The shell renders the tab inside main.
+      const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+      try {
+        const copy = await screen.findByRole("button", {
+          name: `Copy reference dispatch://CORE-1/message/${id}`,
+        });
+        const turn = copy.closest<HTMLElement>("[data-turn]");
+        if (turn === null) throw new Error("Expected the delivery's turn");
+        const scope = within(turn);
+        const button = scope.getByRole("button", { name: control });
+        list.mockReturnValue(reread.promise);
+        act(() => button.focus());
+        await user.keyboard("{Enter}");
+        expect(retry).toHaveBeenCalledTimes(1);
+
+        const notices = holdNotifications();
+        try {
+          await act(async () => sent.resolve(success));
+          expect(list).toHaveBeenCalledTimes(2);
+        } finally {
+          notices.tell();
+        }
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(button);
+        await act(async () => reread.resolve([post([failed, success])]));
+        await waitFor(() => expect(button).not.toBeInTheDocument());
+        await afterFrameAndTasks();
+        const surviving = [...scope.getAllByRole("button"), ...scope.getAllByRole("link")];
+        expect<(Element | null)[]>(surviving).toContain(document.activeElement);
+      } finally {
+        sent.resolve(success);
+        reread.resolve([post([failed, success])]);
+        view.unmount();
+        retry.mockRestore();
+        stub.restore();
+        stopFocusFixup();
+      }
+    });
+  }
+}
 
 async function openRootEdit(user: UserEvent, text: string): Promise<HTMLElement> {
   const card = await screen.findByTestId("margin-comment-root-comment");

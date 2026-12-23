@@ -47,8 +47,6 @@ type ciVerificationResponse struct {
 var ciVerificationIssueVisible = `select ` + access.IssueProjectClause("$1::text", "$2")
 
 func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
-	// No wrapper authenticates an authAny row (routes_table.go), so the caller is authenticated
-	// here, before the query's own checks could answer an anonymous caller 400.
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -60,15 +58,11 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[ciVerificationQuery](r)
 	owner, repo, err := refs.SplitGitHubRepo(query.Owner + "/" + query.Repo)
-	// The decoder holds a given number to min but leaves an absent one 0: `required` only documents
-	// the key (decode_v2.go, queryField.required).
 	if err != nil || !text.IsIssueKey(query.Issue) || query.Number < 1 || !commitid.Valid(query.SHA) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
 			"issue, owner, repo, number and sha must name an issue, a GitHub repository, a positive pull-request number and a head commit of "+commitid.Words))
 		return
 	}
-	// One answer for a hidden issue, an issue of another repository and a head with no record, so
-	// the answer says nothing of which issues or records exist.
 	notFound := func() { s.writeHandlerError(w, r, errorf(apicode.NotFound, "not found")) }
 	var visible bool
 	if err := pool.QueryRow(r.Context(), ciVerificationIssueVisible, query.Issue, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {

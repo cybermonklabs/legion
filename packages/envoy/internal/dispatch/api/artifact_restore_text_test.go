@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file hold both restore routes to refusing every restore, and the by-id text
-// read to answering a document Dispatch does not hold 404 ARTIFACT_TEXT_NOT_FOUND. The removal
-// they read through is in artifact_removal_whole_test.go.
-
 // Both restore routes refuse every restore 409 RESTORE_NOT_AVAILABLE and write nothing: the
 // restore of a document a database holds marked deleted, whose mark, count, asks and events stay
 // as they were, and the restore of a live document. What a restore names that is no document is
@@ -40,10 +36,6 @@ func TestRestoreAnswersRestoreNotAvailable(t *testing.T) {
 		values ($1, '{"kind":"user","id":"alice"}', 'Which way?', $2::uuid, 'q1', 'resolved',
 			'{"kind":"document_deleted","reason":"Withdrawn by the delete of Marked notes.","actor":{"kind":"user","id":"bob"},"at":"2026-12-10T00:00:00Z"}')
 	`, issue.Key, marked.ID)
-	// Everything an earlier build's restore wrote, read whole: the two documents' rows, their nodes' state,
-	// every row of artifact_deletions and of the issue's asks, and the database's count of
-	// versions, stored updates and events of any type. A refusal that wrote any of them, a version
-	// or an event of another type among them, changes this.
 	state := func() string {
 		var read string
 		if err := database.Pool.QueryRow(context.Background(), `
@@ -122,8 +114,6 @@ func TestByIdTextOfAMissingDocumentAnswersTextNotFound(t *testing.T) {
 	for _, missing := range []struct{ what, id string }{
 		{what: "an id no document had", id: "00000000-0000-4000-8000-000000000000"},
 		{what: "a removed document", id: removed.ID},
-		// A short id is resolved before the handler runs (resolvePathValue); one no document
-		// carries is answered there, with the same code and words.
 		{what: "a short id no document carries", id: "ffffffff"},
 	} {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+missing.id+"/text", nil, "alice")
@@ -133,8 +123,6 @@ func TestByIdTextOfAMissingDocumentAnswersTextNotFound(t *testing.T) {
 			t.Fatalf("the by-id text of %s: status=%d body=%s, want 404 ARTIFACT_TEXT_NOT_FOUND %q", missing.what, response.Code, response.Body.String(), kept)
 		}
 	}
-	// Every other read and write of a document by its id keeps ARTIFACT_NOT_FOUND: a page of the
-	// release before reads a delete's 404 as the removal done.
 	for _, other := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/artifacts/" + removed.ID},
 		{http.MethodGet, "/api/v2/artifacts/" + removed.ID},
@@ -162,6 +150,7 @@ func TestByIdTextOfAMissingDocumentAnswersTextNotFound(t *testing.T) {
 // getArtifactTextByID applies; the read by owner and slug maps no error, and its 404
 // ARTIFACT_NOT_FOUND is TestByIdTextOfAMissingDocumentAnswersTextNotFound's). An error that is no
 // missing row stays what it was.
+// If this test fails because it is brittle, delete it.
 func TestAByIdTextReadWhoseDocumentGoesMidReadAnswersTextNotFound(t *testing.T) {
 	t.Parallel()
 	gone := fmt.Errorf("read the document's count of deletes: %w", pgx.ErrNoRows)

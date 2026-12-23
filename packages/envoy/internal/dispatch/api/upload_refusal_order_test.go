@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// uploadRefusal is the code, sentence and live token a refused upload answers. Current is empty
-// for every refusal but the 409 a token behind the live document earns.
 type uploadRefusal struct {
 	Code    string `json:"code"`
 	Error   string `json:"error"`
@@ -25,6 +23,7 @@ type uploadRefusal struct {
 // refusal names only a remedy this route then takes. A replacement with content that names no
 // token is taken, as it was before #3000, until every deployed client sends one (INFRA-4980).
 // Each case drives its refusal, and then the remedy the refusal names, to its answer.
+// If this test fails because it is brittle, delete it.
 func TestUploadRefusalsNameOnlyARemedyTheRouteTakes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -56,9 +55,6 @@ func TestUploadRefusalsNameOnlyARemedyTheRouteTakes(t *testing.T) {
 	blankRefusal := `"notes.md" names artifact notes-md (notes.md), which exists; a write with no ` +
 		`content makes no document and writes no version: edit it with dispatch doc-edit, or give ` +
 		`the new document another name`
-	// blankRefused fails unless the answer is the blank refusal, and one that carries no token:
-	// the 409 a token behind the document earns hands the live token back (`current`), and a
-	// blank write handed a token would read it as a remedy the route then refuses.
 	blankRefused := func(what string, code int, refusal uploadRefusal, raw string) {
 		t.Helper()
 		if code != http.StatusBadRequest || refusal.Code != "ARTIFACT_INPUT" || refusal.Error != blankRefusal {
@@ -69,13 +65,9 @@ func TestUploadRefusalsNameOnlyARemedyTheRouteTakes(t *testing.T) {
 			t.Fatalf("a blank write over notes.md naming %s is handed a token: %s", what, raw)
 		}
 	}
-	// A malformed precondition is answered as malformed, ahead of the blank refusal.
 	if code, refusal, raw := post(token(map[string]any{"name": "notes.md", "content": ""}, "")); code != http.StatusBadRequest || refusal.Code != "INVALID_PRECONDITION" {
 		t.Fatalf("a blank write over notes.md naming an empty token: status=%d body=%s, want 400 INVALID_PRECONDITION", code, raw)
 	}
-	// A blank write over a held name: the blank refusal, whether it names no token, the live one
-	// or one behind it. The token is never checked against the document, and the refusal hands
-	// back no token.
 	for _, c := range []struct {
 		name string
 		body map[string]any
@@ -88,8 +80,6 @@ func TestUploadRefusalsNameOnlyARemedyTheRouteTakes(t *testing.T) {
 		blankRefused(c.name, code, refusal, raw)
 	}
 
-	// Content over a held name naming no token is taken, as it was before #3000, until every
-	// deployed client sends a token (INFRA-4980).
 	if code, _, raw := post(map[string]any{"name": "notes.md", "content": "# Notes\n\nA second text.\n"}); code != http.StatusCreated {
 		t.Fatalf("content over notes.md naming no token: status=%d body=%s, want 201", code, raw)
 	}
@@ -98,22 +88,17 @@ func TestUploadRefusalsNameOnlyARemedyTheRouteTakes(t *testing.T) {
 		t.Fatalf("the replacement naming no token left notes.md at %s", first.Token)
 	}
 
-	// A blank write naming a token the document has moved past is still the blank refusal.
 	code, refusal, raw := post(token(map[string]any{"name": "notes.md", "content": ""}, first.Token))
 	blankRefused("a stale token", code, refusal, raw)
 
-	// Content over a held name naming a stale token: the 409, with the live token beside it.
 	code, refusal, raw = post(token(map[string]any{"name": "notes.md", "content": "# Notes\n\nA third text.\n"}, first.Token))
 	if code != http.StatusConflict || refusal.Code != "PRECONDITION_FAILED" || refusal.Current.Document != second.Token {
 		t.Fatalf("content over notes.md naming a stale token: status=%d body=%s, want 409 naming %s", code, raw, second.Token)
 	}
 
-	// A blank write under a new name is a create, which takes no token.
 	if code, _, raw := post(map[string]any{"name": "fresh.md"}); code != http.StatusCreated {
 		t.Fatalf("a blank create of fresh.md: status=%d body=%s, want 201", code, raw)
 	}
-	// One that names a token names a version that is not there: the 409 asking for it again with
-	// none, and that remedy is taken.
 	code, refusal, raw = post(token(map[string]any{"name": "other.md"}, second.Token))
 	if code != http.StatusConflict || refusal.Code != "PRECONDITION_FAILED" ||
 		!strings.Contains(refusal.Error, "send it again naming no token") {

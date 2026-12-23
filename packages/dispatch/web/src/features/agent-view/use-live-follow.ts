@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { moveTheBox, putTheBoxAt, thePageLeftIt } from "../doc/readers-place";
+import { changeTheBoxRange, moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { LivePlace } from "./live-views";
 import {
@@ -30,6 +30,15 @@ type Landing =
   | ScrollLanding
   | { readonly kind: "captured"; readonly place: LivePlace; readonly current: ScrollLanding };
 
+/** A range reduction can clamp the viewport before the following scroll write, so the padding
+ *  changes inside the boundaries of a page scroll (`changeTheBoxRange`). */
+function setLandingPadding(element: HTMLElement, content: HTMLElement, padding: string): void {
+  if (content.style.paddingBottom === padding) return;
+  changeTheBoxRange(element, () => {
+    content.style.paddingBottom = padding;
+  });
+}
+
 function padForLanding(
   element: HTMLElement,
   viewportTop: number,
@@ -40,7 +49,7 @@ function padForLanding(
   const existing = Number.parseFloat(content.style.paddingBottom) || 0;
   const contentBottom = content.getBoundingClientRect().bottom - viewportTop;
   const needed = Math.ceil(Math.max(0, delta + element.clientHeight - contentBottom + existing));
-  if (needed !== existing) content.style.paddingBottom = needed === 0 ? "" : `${needed}px`;
+  if (needed !== existing) setLandingPadding(element, content, needed === 0 ? "" : `${needed}px`);
   return needed === 0 ? null : content;
 }
 
@@ -145,10 +154,14 @@ export function useLiveFollow({
       if (scrollFloor.current === extent) return;
       scrollFloor.current = extent;
       const floor = spacer.current?.style;
-      if (extent === 0) floor?.removeProperty(LIVE_SCROLL_FLOOR);
-      else floor?.setProperty(LIVE_SCROLL_FLOOR, `${extent}px`);
+      const write = () => {
+        if (extent === 0) floor?.removeProperty(LIVE_SCROLL_FLOOR);
+        else floor?.setProperty(LIVE_SCROLL_FLOOR, `${extent}px`);
+      };
+      if (viewport === null) write();
+      else changeTheBoxRange(viewport, write);
     },
-    [spacer]
+    [spacer, viewport]
   );
 
   const remember = useCallback((place: LivePlace | null) => {
@@ -205,7 +218,7 @@ export function useLiveFollow({
   const moveToLiveEnd = useCallback(
     (element: HTMLElement, reconcileShrink = false) => {
       const { padded } = scrollLanding(landing.current);
-      if (padded !== null) padded.style.paddingBottom = "";
+      if (padded !== null) setLandingPadding(element, padded, "");
       landing.current = NO_LANDING;
       pendingKeyboardEnds.delete(element);
       const floor = scrollFloor.current;
@@ -262,7 +275,6 @@ export function useLiveFollow({
       if (wasFollowing) setScrollFloor(0);
       const top = wasFollowing ? element.scrollTop : observedTop;
       if (current.kind !== "anchored" && atLiveEnd(element, top)) {
-        if (top !== observedTop) thePageLeftIt(element);
         if (current.padded === null) follow(element, top, source === "resize");
         else moveToLiveEnd(element);
         return false;

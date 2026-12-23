@@ -1,6 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   api,
   apiErrorMessage,
@@ -9,7 +9,9 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
+import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
+import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -60,6 +62,7 @@ import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, type LateWrite, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { pressStillReaders } from "../writes/write-store";
 import { stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,
@@ -466,22 +469,55 @@ export function ApprovalChip({
     onSuccess: (_result, { artifact: reviewed, at, refusalKey }) => {
       setKeptRefusal(null);
       setFormRefusal(refusalKey, undefined);
+      // An Approve that landed owes no refusal focus, so its press's watch has nothing to tell.
       settlePress(at);
+      // Today's dialog closes as soon as the review is saved. Keep its opener and Approve
+      // held until the reads can remove them. Inside `NoTooltips` the dialog closes after the
+      // reviewed document's reads, from the press, before the write stops pending, and gives the
+      // focus back to the button that opened it.
       if (page === null) setRequestChangesOpen(false);
       onReviewed?.();
       const rereads = reviewReadKeys(reviewed).map((queryKey) =>
         queryClient.invalidateQueries({ queryKey })
       );
-      if (page === null) return;
+      if (page === null) return readWithinBound(Promise.all(rereads));
       return Promise.all(rereads).then(() => setRequestChangesOpen(false));
     },
   });
   const pending = review.isPending || review.keptPending;
 
+  // Inside `NoTooltips` remember both kinds of review until their write stops pending. Outside,
+  // remember a change request only if the write, not the reader, closes its dialog. The dialog
+  // can return focus to its opener before the read removes it. When the shared hand-off finds
+  // the remembered action gone, it lets the chip take the focus instead of walking the region.
+  // On both sides of `NoTooltips` Approve and Request changes are held while a review is
+  // out (`aria-disabled`, never `disabled`), so while they are drawn they keep the focus, and the
+  // dialog gives it back to Request changes as it closes: as the write lands, or at once when the
+  // reader closes it with Escape or the backdrop, or its Close inside `NoTooltips`, while the write
+  // is out, which goes on (`onClose`). Once the remembered write stops pending with the dialog
+  // closed and the read has taken its own button off the page, a focus that fell to the document,
+  // or stands on an element holding the chip, where Safari's pointer press of the button put it
+  // (`focusIsLoose`), goes to the chip only while the reader has not moved out of it since the send
+  // (`sentWatch`, `useLeavingWatch`); a focus anywhere else is left where it is. The Request changes
+  // dialog is drawn inside the chip, so its round trip keeps the watch, and so does its give-back
+  // to the body once the read took away its opener: that is no move of the reader's. A pointer
+  // press on the body is one, and ends the watch. A change request refused while its dialog is open
+  // keeps the dialog open with its error and the focus in it. One refused after the reader closed
+  // its dialog moves no focus: its refusal is in the shell's write indicator, and inside
+  // `NoTooltips` the dialog opened next shows its error, as it shows any refusal of a review left
+  // over, until a submit or a close clears it. The review is forgotten whenever its write stops
+  // pending, landed or not; its watch then ends unless the review still owes the loss of the
+  // opener (`settledAction`): one that landed, or one that may have been made while its press is
+  // still the reader's (`pressStillReaders`), whose landing a later read draws. The review is
+  // state, not a ref, so the render the press makes reads the write pending, and a write that ends
+  // before its own pending render is drawn still ends it.
   const [sentReview, setSentReview] = useState<CreateArtifactReviewInput["state"] | null>(null);
   const sentWatch = useLeavingWatch();
+  /** The press the review sent was made under (`pressOfWrite`). */
+  const sentPress = useRef<WritePress>(null);
   const sendWatched = (state: CreateArtifactReviewInput["state"]) => {
     setSentReview(state);
+    sentPress.current = pressOfWrite();
     sentWatch.start(
       true,
       (node, by) =>
@@ -491,18 +527,54 @@ export function ApprovalChip({
   const approveButton = useRef<HTMLButtonElement>(null);
   const requestChangesButton = useRef<HTMLButtonElement>(null);
   const chipButton = useRef<HTMLButtonElement>(null);
+  // The dialog can return to either review action before the new read is drawn (Shift+R can
+  // open it from Approve). The watch can see that action go after the effect forgets the review.
+  const settledAction = useRef<{
+    from: HTMLButtonElement;
+    sent: { readonly current: HTMLButtonElement | null };
+  } | null>(null);
+  const sentButton =
+    sentReview === null ? null : sentReview === "approved" ? approveButton : requestChangesButton;
+  const readSentReviewLoss = useCallback((): boolean => {
+    if (requestChangesOpen || !focusIsLoose(chipRef.current) || sentWatch.held() === undefined) {
+      return false;
+    }
+    if (sentButton === null) {
+      const action = settledAction.current;
+      if (action === null || action.from.isConnected || action.sent.current !== null) return false;
+    } else if (sentButton.current !== null) {
+      return false;
+    }
+    const target = chipButton.current;
+    if (target === null) return false;
+    // The read can remove the action before the write stops pending. Leave focus for the effect.
+    if (pending) return true;
+    settledAction.current = null;
+    sentWatch.take();
+    target.focus();
+    return document.activeElement === target;
+  }, [sentButton, requestChangesOpen, pending, sentWatch]);
+  useFocusLossOwner(chipRef, readSentReviewLoss);
+
   useEffect(() => {
-    if (sentReview === null || pending) return;
+    if (sentButton === null || pending) return;
+    const active = document.activeElement;
+    settledAction.current =
+      sentWatch.held() !== undefined &&
+      (review.isSuccess || pressStillReaders(sentPress.current)) &&
+      !requestChangesOpen &&
+      active instanceof HTMLButtonElement &&
+      (active === approveButton.current || active === requestChangesButton.current)
+        ? { from: active, sent: sentButton }
+        : null;
+    readSentReviewLoss();
     setSentReview(null);
-    const owed = sentWatch.take() !== undefined;
-    if (requestChangesOpen || !owed) return;
-    const sentButton = sentReview === "approved" ? approveButton : requestChangesButton;
-    if (sentButton.current === null && focusIsLoose(chipRef.current)) chipButton.current?.focus();
-  }, [sentReview, pending, requestChangesOpen, sentWatch]);
+    if (settledAction.current === null) sentWatch.take();
+  }, [sentButton, pending, review.isSuccess, requestChangesOpen, readSentReviewLoss, sentWatch]);
 
   useEffect(() => {
     if (formRefusal === undefined) return;
-    if (takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current)) {
+    if (takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current, { kind: "chip" })) {
       approveButton.current?.focus();
     }
   }, [formRefusal, formRefusalKey, refusalSurface]);
@@ -512,7 +584,13 @@ export function ApprovalChip({
 
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
-  const requestChangesLabel = "Request changes";
+  const isChangeRequest = review.variables?.input.state === "changes_requested";
+  const changeRequestRefused = isChangeRequest && review.isError;
+  const clearChangeRequestRefusal = () => {
+    if (changeRequestRefused && !submitGuard.held()) review.reset();
+  };
+  const submittingChanges = page === null && review.isPending && isChangeRequest;
+  const requestChangesLabel = submittingChanges ? "Submitting…" : "Request changes";
   const actionNames =
     page === null || actionsDocument === undefined
       ? undefined
@@ -523,7 +601,12 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const requestChangesPress = heldPress(pending, () => setRequestChangesOpen(true));
+  const requestChangesPress = heldPress(pending, () => {
+    settledAction.current = null;
+    sentWatch.take();
+    if (page === null) clearChangeRequestRefusal();
+    setRequestChangesOpen(true);
+  });
 
   const reviewNotice = (): ReactNode => {
     if (formRefusal !== undefined) {
@@ -618,6 +701,7 @@ export function ApprovalChip({
               }
               {...heldPress(pending, () =>
                 submitGuard.guard(() => {
+                  settledAction.current = null;
                   setKeptRefusal(null);
                   setFormRefusal(formRefusalKey, undefined);
                   if (page !== null) sendWatched("approved");
@@ -642,7 +726,7 @@ export function ApprovalChip({
             </button>
           )}
           <button
-            aria-label={actionNames?.requestChanges}
+            aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
             className={
               size === "compact"
                 ? pageHeaderControl
@@ -651,7 +735,7 @@ export function ApprovalChip({
             aria-disabled={requestChangesPress["aria-disabled"]}
             onClick={(event) => {
               if (event.detail > 0 && !pending) event.currentTarget.focus();
-              requestChangesPress.onClick();
+              requestChangesPress.onClick(event);
             }}
             ref={requestChangesButton}
             type="button"
@@ -681,23 +765,27 @@ export function ApprovalChip({
       ) : null}
       {requestChangesOpen ? (
         <RequestChangesDialog
-          error={
-            review.isError && review.variables?.input.state === "changes_requested"
-              ? review.error
-              : null
-          }
+          error={changeRequestRefused ? review.error : null}
           initialReason={formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
           late={review.late}
           onClose={() => {
-            if (page === null || !pending) review.reset();
+            // Closing the dialog leaves a pending review attached, so its opener cannot
+            // reopen while the write is out. A refusal that comes later appears in the shell's
+            // write indicator. With no review pending, closing clears the dialog's refusal.
+            clearChangeRequestRefusal();
+            if (page === null) {
+              setSentReview(null);
+              settledAction.current = null;
+              sentWatch.take();
+            }
             setRequestChangesOpen(false);
           }}
           onStop={review.stop}
           onSubmit={(reason) =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
-              if (page !== null) sendWatched("changes_requested");
+              sendWatched("changes_requested");
               onReviewSent?.();
               review.mutate({
                 artifact,

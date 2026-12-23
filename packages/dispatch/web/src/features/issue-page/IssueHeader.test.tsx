@@ -9,7 +9,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { nextFrame } from "../../__tests__/frames";
+import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import {
   COMPOSING,
   KEY_CODE_229,
@@ -807,6 +807,122 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
     view.unmount();
     putIssueState.mockRestore();
     state.mockRestore();
+    restore();
+  }
+});
+
+/** The header's slot at `path` in the page's main content, with the view row's Conversation
+ *  control after it: on `/conversation` that is the first control after the header the keyboard
+ *  reaches, since the view row gives a Tab stop to its current view alone (`IssuePresets.tsx`). */
+function renderHeaderInMain(path: string, queryClient: QueryClient) {
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <IssueScope />
+          <main>
+            <Routes>
+              <Route path="/issues/:key/*" element={<HeaderAlone />} />
+            </Routes>
+            <button type="button">Conversation</button>
+          </main>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+/** Where the focus is, as a failed check prints it: the page's body, or the focused element's tag
+ *  and its name. */
+function whereFocusIs(): string {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active === document.body) return "the body";
+  const name = active.getAttribute("aria-label") ?? active.textContent?.trim();
+  return `${active.tagName.toLowerCase()} ${name}`;
+}
+
+/** Presses the drawn refusal line's Retry by Enter. While the write it sends again is out (`sent`
+ *  counts two writes) the focus stays on Retry; once `land` lets that write land and the line
+ *  goes, the header's keeper has put the focus on Issue actions. */
+async function retryLandsOnIssueActions(
+  user: UserEvent,
+  line: string,
+  sent: () => number,
+  land: () => void
+): Promise<void> {
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  act(() => retry.focus());
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(sent()).toBe(2));
+  await afterFrameAndTasks();
+  expect(whereFocusIs(), `${line} Retry, while its write was out again`).toBe("button Retry");
+  await act(async () => land());
+  await waitFor(() => expect(retry).not.toBeInTheDocument());
+  await afterFrameAndTasks();
+  expect(whereFocusIs(), `${line} line, gone once its write landed`).toBe(
+    `button ${CONTROL_LABELS.issue_actions}`
+  );
+}
+
+// The refusal line's Retry follows its write, so its press is still live as that write lands and
+// the line goes. The header's keeper hands that loss on (decision 216), not the shared hand-off,
+// whose walk over the page's main content lands on the control after the header that took
+// Retry's place, the view row's Conversation (issue-page-p.e2e.ts's keyboard Retry row).
+test("a keyboard Retry of the refused pin leaves the focus on Issue actions once its write lands", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const landing = Promise.withResolvers<UserIssueState>();
+  const putIssueState = spyOn(api, "putIssueState")
+    .mockRejectedValueOnce(new ApiError(400, { code: "INVALID_INPUT", error: "refused" }))
+    .mockReturnValueOnce(landing.promise);
+  const view = renderHeaderInMain("/issues/CORE-1/conversation", headerClient());
+
+  try {
+    await within(view.container).findByRole("heading", { level: 1, name: issue.title });
+    act(() => within(view.container).getByRole("button", { name: "Issue actions" }).focus());
+    await user.keyboard("{Enter}");
+    const pin = await within(view.container).findByRole("button", { name: "Pin issue" });
+    act(() => pin.focus());
+    await user.keyboard("{Enter}");
+    await retryLandsOnIssueActions(
+      user,
+      "the pin's",
+      () => putIssueState.mock.calls.length,
+      () => landing.resolve({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 })
+    );
+  } finally {
+    view.unmount();
+    putIssueState.mockRestore();
+    restore();
+  }
+});
+
+test("a keyboard Retry of the refused title leaves the focus on Issue actions once its write lands", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const landing = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches()
+    .mockRejectedValueOnce(new ApiError(400, { code: "INVALID_INPUT", error: "refused" }))
+    .mockImplementationOnce(() => landing.promise);
+  const view = renderHeaderInMain("/issues/CORE-1/conversation", headerClient());
+
+  try {
+    await within(view.container).findByRole("heading", { level: 1, name: issue.title });
+    act(() => editTitleButton().focus());
+    await user.keyboard("{Enter}");
+    const editor = await screen.findByRole("textbox", { name: "Issue title" });
+    await waitFor(() => expect(editor).toHaveFocus());
+    await user.keyboard("{End} again{Enter}");
+    await retryLandsOnIssueActions(
+      user,
+      "the issue's",
+      () => patchIssue.mock.calls.length,
+      () => landing.resolve({ ...issue, title: `${issue.title} again` })
+    );
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
     restore();
   }
 });

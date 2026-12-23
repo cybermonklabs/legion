@@ -37,6 +37,21 @@ export function ReadMarkFoot({ markRef }: { readonly markRef: DwellRef }): React
   );
 }
 
+/**
+ * One comment or message of an opened record (dispatch://INFRA-5704/spec#b-r-open, R9): its
+ * author, its time and its whole words, drawn through the outline's renderer (`RowText`), then its
+ * reply control and, on the reader's own comment, Edit, each marked with the post's id
+ * (`data-entry-reply`, `data-entry-edit`), which the record finds them by. A message carries no
+ * Edit. A post its author deleted draws the deleted line in its words' place and takes neither, as
+ * the server refuses a reply to one and an edit of one. The entry stands at the indent of its
+ * depth, and the entries of a record are siblings in document order (`OpenedRecord`).
+ *
+ * The author is named as a row of Threads names one (`nameOf`, root R9), and the words of the
+ * entry are the author's, so each stands inside `data-author-text`. The entry an address focuses
+ * (`focusRef`) takes the focus from a script alone, so it adds no tab stop (R12). Its words are a
+ * text of Quote reply (`threads/quote-reply.ts`) where the record hands `onQuote`: the record
+ * says which box a quote of them goes to.
+ */
 export function RecordEntry({
   author,
   depth,
@@ -94,11 +109,23 @@ export function RecordEntry({
       )}
       {deleted !== null || edit !== undefined ? null : (
         <p className="flex gap-2 text-xs">
-          <button className={ENTRY_CONTROL} onClick={onReply} type="button" {...pageChrome}>
+          <button
+            className={ENTRY_CONTROL}
+            data-entry-reply={post.id}
+            onClick={onReply}
+            type="button"
+            {...pageChrome}
+          >
             {CONTROL_LABELS.reply}
           </button>
           {onEdit === undefined ? null : (
-            <button className={ENTRY_CONTROL} onClick={onEdit} type="button" {...pageChrome}>
+            <button
+              className={ENTRY_CONTROL}
+              data-entry-edit={post.id}
+              onClick={onEdit}
+              type="button"
+              {...pageChrome}
+            >
               {CONTROL_LABELS.edit}
             </button>
           )}

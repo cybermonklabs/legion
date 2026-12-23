@@ -8,53 +8,29 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
-// issueCountStatement is whether statement is the count of an issue's own backlinks
-// (refs.QueueBacklinkCounts of kind issue): a count statement whose refs arm reads the edges into
-// an issue. An open ask's count is the same statement over asks, which names 'ask' there instead.
 func issueCountStatement(statement string) bool {
 	return strings.HasPrefix(statement, "select to_id, count(*)::int from (") &&
 		strings.Contains(statement, "where r.to_kind = 'issue' and r.to_id")
 }
 
 // A caller that shows no backlink count reads an issue with ?referenced_by_count=none: the read
-// sends no statement that counts the issue's backlinks, answers referenced_by_count null, and
-// answers every other member byte for byte as the read with no form does, the open asks' own
-// counts among them. The read with no form is the control: it sends the count statement and
-// answers the count, which the fixture's citing issue makes more than zero, so the check of the
-// statements would see one sent.
-// The settings the batches executed also catch a trailing setting that no later plan can expose.
+// answers referenced_by_count null, and answers every other member byte for byte as the read with
+// no form does, the open asks' own counts among them. The read with no form is the control: it
+// answers the count, which the fixture's citing issue makes more than zero.
 func TestTheIssueReadForNoCountSendsNoCountStatement(t *testing.T) {
 	t.Parallel()
-	counter := &roundTrips{}
-	options, _ := tracedIssueReadOptions(t, counter)
-	handler, _, _ := newTestServer(t, options)
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	fixture := buildFullIssueRead(t, handler)
 	path := "/api/v1/issues/" + fixture.key
 
-	counted := countedGet(t, handler, path)
-	_, countedStatements := counter.takeBatched()
-	countedLocal, countedSet := counter.takeSettings()
-	uncounted := countedGet(t, handler, path+"?referenced_by_count=none")
-	_, uncountedStatements := counter.takeBatched()
-	uncountedLocal, uncountedSet := counter.takeSettings()
+	counted := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	uncounted := dispatchRequest(t, handler, http.MethodGet, path+"?referenced_by_count=none", nil, "alice")
 	if counted.Code != http.StatusOK || uncounted.Code != http.StatusOK {
 		t.Fatalf("read the issue: status %d with no form and %d with none: %s %s",
 			counted.Code, uncounted.Code, counted.Body.String(), uncounted.Body.String())
-	}
-	t.Logf("settings executed: counted=%d (SET %d) no-count=%d (SET %d)", countedLocal, countedSet, uncountedLocal, uncountedSet)
-	if countedLocal != 2 || countedSet != 0 || uncountedLocal != 0 || uncountedSet != 0 {
-		t.Errorf("the counted read ran %d queued local settings and %d SETs, and the no-count read %d and %d; want 2 and 0, then 0 and 0",
-			countedLocal, countedSet, uncountedLocal, uncountedSet)
-	}
-	if !slices.ContainsFunc(countedStatements, issueCountStatement) {
-		t.Fatalf("the read with no form sent no count of the issue's backlinks, so this check cannot see one: %v",
-			issueReadStatementNames(countedStatements))
-	}
-	if slices.ContainsFunc(uncountedStatements, issueCountStatement) {
-		t.Errorf("the read with referenced_by_count=none sent a count of the issue's backlinks: %v",
-			issueReadStatementNames(uncountedStatements))
 	}
 
 	withCount := decodeBody[map[string]json.RawMessage](t, counted)

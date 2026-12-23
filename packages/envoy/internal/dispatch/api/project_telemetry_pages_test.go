@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// projectTelemetryPageAnswer is the part of a project's Delivery or Pipeline answer a test reads:
-// its project, whether the telemetry store was read, and the window or the days it covers.
 type projectTelemetryPageAnswer struct {
 	Project   string            `json:"project"`
 	Telemetry telemetryStatus   `json:"telemetry"`
@@ -22,14 +20,11 @@ type projectTelemetryPageAnswer struct {
 	Days      []string          `json:"days"`
 }
 
-// projectTelemetryPageLists are the lists of each page's answer, which a read that did not reach
-// the store answers empty.
 var projectTelemetryPageLists = map[string][]string{
 	"delivery": {"lead_times", "ci_runs"},
 	"pipeline": {"ci_runs", "slowest_jobs", "failing_jobs", "lead_times"},
 }
 
-// readProjectTelemetryPage is login's GET of a project's page, through the test header identity.
 func readProjectTelemetryPage(t *testing.T, rig *privateProjectRig, login, project, page string, query url.Values) *httptest.ResponseRecorder {
 	t.Helper()
 	path := "/api/v2/projects/" + project + "/" + page
@@ -39,8 +34,6 @@ func readProjectTelemetryPage(t *testing.T, rig *privateProjectRig, login, proje
 	return rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), login))
 }
 
-// requireTelemetryNotConfigured holds a page's answer to 200 with telemetry not_configured, its
-// note, and every list of the page empty.
 func requireTelemetryNotConfigured(t *testing.T, what, page string, response *httptest.ResponseRecorder) projectTelemetryPageAnswer {
 	t.Helper()
 	if response.Code != http.StatusOK {

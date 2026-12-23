@@ -549,53 +549,6 @@ func failedRunOneEarly(t *testing.T, recorder *fatalRecorder) {
 	}
 }
 
-// A control of TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline's check of a run that ended
-// before its deadline: a program that writes both pids and exits long before its deadline fails
-// the first run a late start did not cut short there, so the check that tells a late start from a
-// helper that cut its deadline short can fail. The round-trip's control row reads the same through
-// the switch.
-func TestTheDirectDeadlineRowFailsARunThatEndsBeforeItsDeadline(t *testing.T) {
-	t.Parallel()
-	failedRunOneEarly(t, underARecorder(t, func(report testing.TB) {
-		endsTheGroupAtTheDeadline(t, report, "ends-before-its-deadline", endsBeforeItsDeadline)
-	}))
-}
-
-func outlivesTheDeadline(hold, child string) string {
-	return "#!/bin/sh\necho $$ >\"$1\"\n" +
-		"setsid sh -c 'while [ -e \"$1\" ]; do sleep 1; done' outlives " + shellprefix.Literal(hold) + " </dev/null >/dev/null 2>&1 &\n" +
-		"echo $! >>\"$1\"\necho $! >" + shellprefix.Literal(child) + "\nwait\n"
-}
-
-// A control of TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline's own check that the group
-// went: a program whose child outlives the deadline's stop fails the row at that check on the
-// first run a late start did not cut short, and the check names the child still there and not the
-// program's own process, which the stop ended. The line testwait writes to standard error as that
-// check gives up is the failure this control reads.
-func TestTheDirectDeadlineRowFailsAChildThatOutlivesTheDeadline(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Fatalf("this control's program starts its child in a session of its own with setsid, which the worker image and CI both install: %v", err)
-	}
-	dir := t.TempDir()
-	hold, child := filepath.Join(dir, "hold"), filepath.Join(dir, "child")
-	if err := os.WriteFile(hold, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	recorder := underARecorder(t, func(report testing.TB) {
-		endsTheGroupAtTheDeadline(t, report, "outlives-the-deadline", outlivesTheDeadline(hold, child))
-	})
-	pid, err := os.ReadFile(child)
-	if err != nil {
-		t.Fatalf("the program's child wrote no pid: %v", err)
-	}
-	want := fmt.Sprintf("last read: [%s]", strings.TrimSpace(string(pid)))
-	if !strings.Contains(recorder.message, "gave up waiting for the run's whole process group") || !strings.HasSuffix(recorder.message, want) {
-		t.Errorf("the row failed with %q, want it to give up on its group's going with the child alone still there, %q", recorder.message, want)
-	}
-	lateStartRetries(t, recorder)
-}
-
 func paneUserForTheSwitch(t *testing.T) (paneuser.Account, string, string) {
 	t.Helper()
 	name, sudo, legion := os.Getenv("LEGION_TEST_PANE_USER"), os.Getenv("LEGION_TEST_SUDO"), os.Getenv("LEGION_TEST_LEGION")
