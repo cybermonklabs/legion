@@ -1152,6 +1152,14 @@ type Config struct {
 	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
 	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
 	TestSecond time.Duration
+	// BROKER_TEST_GIVE_UP: the moment a test gives up, in RFC 3339, or none for a test with no end
+	// (clock.ParseDeadline). Set, every bound of the broker's reads of the test's issuers below the
+	// request's deadline, and every bound the API server arms on its clock, ends then in place of
+	// its production duration (cmd/cipherd's give-up clock); unset, the zero value keeps them. For
+	// tests alone: every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker
+	// on a store that is no development store, and one in a cluster (KUBERNETES_SERVICE_HOST set)
+	// unless it is the one test-only link that sets testGiveUpInCluster (cmd/cipherd's
+	// cipherd_test_time_unit_in_cluster, which only its tests start).
 	TestGiveUp clock.Deadline
 	// BROKER_SESSION_CARRY_SECONDS: how long what a session holds — its grants and its pending
 	// requests — waits on the enrollment of a box the session has left, for the next enrollment of
@@ -2509,6 +2517,21 @@ func parseTestDuration(name, raw string, most time.Duration) (time.Duration, err
 	return d, nil
 }
 
+const testGiveUpInClusterOn = "on"
+
+var testGiveUpInCluster = ""
+
+func parseTestGiveUp(raw, kubernetesServiceHost string) (clock.Deadline, error) {
+	if kubernetesServiceHost != "" && testGiveUpInCluster != testGiveUpInClusterOn {
+		return clock.Deadline{}, errors.New("BROKER_TEST_GIVE_UP is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
+	}
+	giveUp, err := clock.ParseDeadline(raw)
+	if err != nil {
+		return clock.Deadline{}, fmt.Errorf("BROKER_TEST_GIVE_UP: %w", err)
+	}
+	return giveUp, nil
+}
+
 const databasePasswordPlaceholder = "${BROKER_DATABASE_PASSWORD}"
 
 const rdsHostSuffix = ".rds.amazonaws.com"
@@ -3047,11 +3070,8 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 	if raw := getenv("BROKER_TEST_GIVE_UP"); raw != "" {
-		if cfg.kubernetesServiceHost != "" && testGiveUpInCluster != "on" {
-			return Config{}, errors.New("BROKER_TEST_GIVE_UP is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
-		}
-		if cfg.TestGiveUp, err = clock.ParseDeadline(raw); err != nil {
-			return Config{}, fmt.Errorf("BROKER_TEST_GIVE_UP: %w", err)
+		if cfg.TestGiveUp, err = parseTestGiveUp(raw, cfg.kubernetesServiceHost); err != nil {
+			return Config{}, err
 		}
 	}
 	if !cfg.PolicyConfiguration.SignInOff {
@@ -3165,8 +3185,6 @@ const (
 )
 
 var uppercaseNamesDefault = uppercaseNamesOnValue
-
-var testGiveUpInCluster = ""
 
 func parseUppercaseNames(value string) (bool, error) {
 	if value == "" {

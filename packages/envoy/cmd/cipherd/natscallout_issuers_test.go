@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -61,6 +62,18 @@ func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
 	tokenOf := map[string]func(t *testing.T, account string) string{
 		"A": func(t *testing.T, account string) string { return natsToken(t, a, aKey, account) },
 		"B": func(t *testing.T, account string) string { return natsToken(t, b, bKey, account) },
+	}
+
+	// A callout decision reads a key set within natscallout's 1.5 s decideBudget, so a token login
+	// of each issuer reads its keys first, on the test's give-up.
+	client := namedClient{t: t, base: "http://" + broker.Addr}
+	for _, issuer := range []struct{ name, token string }{
+		{"A", clusterToken(t, a, aKey, stranger, "")},
+		{"B", clusterToken(t, b, bKey, stranger, "")},
+	} {
+		if got, _ := client.tokenLogin(issuer.token, proofKey(t)); got.status != http.StatusForbidden || got.code != "ACCOUNT_NOT_LISTED" {
+			t.Fatalf("a token login of %s's token = %s, want 403 ACCOUNT_NOT_LISTED once %s's keys verify it", issuer.name, got, issuer.name)
+		}
 	}
 
 	refused := 0

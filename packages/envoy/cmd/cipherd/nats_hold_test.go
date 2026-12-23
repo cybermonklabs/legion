@@ -179,6 +179,11 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		return nats.Connect(hub, nats.UserInfo(natscred.ServiceUser, natsToken(listenerAccount)), nats.NoReconnect(), nats.Timeout(5*time.Second))
 	}
 
+	// A callout decision reads the key set within natscallout's 1.5 s decideBudget, so the pod's
+	// token login reads the issuer's keys first, on the test's give-up.
+	pods := testPods(t, base, podclient.IssuerTokens(t, issuer, signer, podAudience))
+	login := pods.LogIn(service, loginAccount)
+
 	t.Log("--- with no hold row, a listener entry is refused hold_unknown")
 	if conn, err := connectListener(); err == nil {
 		conn.Close()
@@ -195,8 +200,7 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	})
 
 	t.Log("--- the secrets broker serves a pod its grant meanwhile")
-	pods := testPods(t, base, podclient.IssuerTokens(t, issuer, signer, podAudience))
-	pod := pods.Enroll(pods.LogIn(service, loginAccount), "pod-a", podAccount)
+	pod := pods.Enroll(login, "pod-a", podAccount)
 	reply := pods.Ask(pod, secretName)
 	if reply.State != "granted" || reply.GrantID == nil {
 		t.Fatalf("the pod's request = %+v, want granted at once", reply)

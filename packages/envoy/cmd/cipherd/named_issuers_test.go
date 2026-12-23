@@ -409,7 +409,7 @@ func TestTheExchangeTakesTheIssuersItNames(t *testing.T) {
 			[]string{exchangeIssuer, "BROKER_EXCHANGE_READ_ACCOUNTS", readingB, `\"b\"`, "twice"}},
 	} {
 		t.Run("the broker refuses to boot when "+refusal.name, func(t *testing.T) {
-			out := runRefusedBroker(t, binary, append([]string{
+			out := runRefusedBroker(t, buildBroker(t), append([]string{
 				"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 				"BROKER_PUBLIC_URL=https://secrets.internal.example",
 				"BROKER_K8S_OIDC_ISSUER=" + threeIssuers,

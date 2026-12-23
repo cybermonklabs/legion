@@ -804,7 +804,7 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 	})
 
 	t.Run("an entry naming a project and no person refuses the start", func(t *testing.T) {
-		out := runRefusedBroker(t, binary, append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
+		out := runRefusedBroker(t, buildBroker(t), append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
 			"BROKER_EXCHANGE_ACCOUNTS="+podAccount+"="+project+"="+person+" "+listedAccount+"=OTHER=mallory@example.com "+
 				personlessAccount+"="+project+"=")...)
 		if !strings.Contains(out, "names no person only when it names no project either") {

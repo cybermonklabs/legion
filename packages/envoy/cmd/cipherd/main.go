@@ -861,14 +861,17 @@ func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	if allowed {
 		return nil
 	}
-	if cfg.TestSecond != 0 {
-		return errors.New("BROKER_TEST_SECOND is for tests alone and is refused by this build; take it out")
-	}
-	if cfg.ProjectAccessTestFailureTTL != 0 {
-		return errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is for tests alone and is refused by this build; take it out")
-	}
-	if !cfg.TestGiveUp.IsZero() {
-		return errors.New("BROKER_TEST_GIVE_UP is for tests alone and is refused by this build; take it out")
+	for _, setting := range []struct {
+		name string
+		set  bool
+	}{
+		{"BROKER_TEST_SECOND", cfg.TestSecond != 0},
+		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
+		{"BROKER_TEST_GIVE_UP", !cfg.TestGiveUp.IsZero()},
+	} {
+		if setting.set {
+			return fmt.Errorf("%s is for tests alone and is refused by this build; take it out", setting.name)
+		}
 	}
 	return nil
 }
