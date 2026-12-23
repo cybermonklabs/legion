@@ -34,7 +34,9 @@ private theorem dutyKeepsResult {s t f g z z' p event}
     (move : NativeDuties.Step s f z p event t g z') (id : Nat) : g.results id = f.results id := by
   cases move <;> try rfl
   case delivery => cases ‹NativeDuties.Duty› <;> rfl
-  case finalized => exact finalizationKeepsResult (‹NativeFinalization.Step _ _ _ _ _ _›) id
+  case finalized =>
+    have remembered := finalizationKeepsResult (‹NativeFinalization.Step _ _ _ _ _ _›) id
+    exact remembered
 
 private theorem dutyInputKeepsResult {fault s t f g z z' p duty attempt}
     (move : NativeDuties.DutyIntake fault s f z p duty attempt t g z') (id : Nat) : g.results id = f.results id := by
